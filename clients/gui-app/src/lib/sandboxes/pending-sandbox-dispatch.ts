@@ -16,6 +16,8 @@ import {
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  deliveryPoint,
+  bindArrival,
   finishSandboxDelivery,
   markSandboxDelivery,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
@@ -92,6 +94,7 @@ export async function runPendingDispatch(
       .holdObservation(send.id, plan);
     if (boundary === null) return;
     let response: CreateChatResponseV17;
+    bindArrival(send.id, dispatch.delivery.sandboxId, dispatch.delivery.hostId);
     markSandboxDelivery(send.id, "issue");
     try {
       response = await execution.create(() => {
@@ -132,15 +135,20 @@ export async function runPendingDispatch(
     }
     let handoffFailed = false;
     try {
+      deliveryPoint(send.id, "callback", {});
       execution.register();
     } catch {
       handoffFailed = true;
     }
     try {
       const receiptOwnership = ownsPendingSandboxSend(send.id);
+      deliveryPoint(send.id, "receiptStore", {});
       const recorded = usePendingSandboxSendStore
         .getState()
         .markDelivered(send.id, dispatch.delivery);
+      deliveryPoint(send.id, "receiptAck", {
+        result: recorded ? "recorded" : "failed",
+      });
       if (!recorded) {
         finishSandboxDelivery(send.id, "unrecorded");
         return;
@@ -459,6 +467,10 @@ export async function claimMarkedPendingDispatch(
       decision.effects.includes("persist-claim")
     ) {
       const claimed: PendingSandboxSendDispatch = structuredClone(claim);
+      deliveryPoint(send.id, "claim", {
+        chatId: claim.delivery.chatId,
+        path: "ipc",
+      });
       result = proof.claim(
         pendingSandboxSendRecordText({
           ...send,
@@ -470,8 +482,11 @@ export async function claimMarkedPendingDispatch(
   } finally {
     proof.release();
   }
-  if (result !== "held" && result !== "unproved")
+  deliveryPoint(send.id, "claimBoundary", { result });
+  if (result !== "held" && result !== "unproved") {
     await usePendingSandboxSendStore.persist.rehydrate();
+    deliveryPoint(send.id, "reload", { result });
+  }
   if (result === "claimed") markSandboxDelivery(send.id, "claimed");
   return result;
 }
@@ -570,7 +585,11 @@ async function observeMarkedRun(
     proof.release();
     return null;
   }
+  deliveryPoint(send.id, "observe", { chatId: dispatch.delivery.chatId });
   const observed = proof.observe();
+  deliveryPoint(send.id, "observed", {
+    result: typeof observed === "string" ? observed : "accepted",
+  });
   // A held observation wrote nothing; reloading for it could only ask again.
   if (observed === "held") return null;
   await usePendingSandboxSendStore.persist.rehydrate();
@@ -603,12 +622,15 @@ async function issueMarkedCreate(
     )
       return null;
     latch.mayHaveLeft = true;
+    const target = observed.send.dispatch?.delivery;
+    if (target) bindArrival(observed.send.id, target.sandboxId, target.hostId);
     markSandboxDelivery(observed.send.id, "issue");
     try {
       const response = await execution.create(issue.current);
       markSandboxDelivery(observed.send.id, "answer");
       return { answered: true, response };
     } catch (error: unknown) {
+      deliveryPoint(observed.send.id, "issueFailed", {});
       if (!mayHaveReachedHost(error)) latch.mayHaveLeft = false;
       appLogger.errorWithFields("[pending-send] marked create did not answer", {
         pendingId: observed.send.id,
@@ -668,6 +690,7 @@ async function recordMarkedCreateReceipt(
   const { send, dispatch, execution, latch } = run;
   let handoffFailed = false;
   try {
+    deliveryPoint(send.id, "callback", {});
     execution.register();
   } catch {
     handoffFailed = true;
@@ -765,9 +788,15 @@ function recordMarkedReceipt(
   const proof = sameDispatch(accepted, dispatch)
     ? captureMarkedRecordProof(accepted, recordCurrent, false)
     : null;
-  if (proof === null) return "held";
+  if (proof === null) {
+    deliveryPoint(send.id, "receiptHeld", {});
+    return "held";
+  }
   try {
-    return proof.receipt();
+    deliveryPoint(send.id, "receiptIPC", {});
+    const result = proof.receipt();
+    deliveryPoint(send.id, "receiptAck", { result });
+    return result;
   } finally {
     proof.release();
   }
@@ -967,7 +996,11 @@ export function recordObservedMarkedReceipt(
         const proof = captureMarkedRecordProof(send, recordCurrent, false);
         if (proof === null) return "held";
         try {
-          if (proof.state === "claimed") result = proof.receipt();
+          if (proof.state === "claimed") {
+            deliveryPoint(id, "receiptIPC", { retry: true });
+            result = proof.receipt();
+            deliveryPoint(id, "receiptAck", { result });
+          }
         } finally {
           proof.release();
         }

@@ -1,3 +1,4 @@
+import { sandboxReadTap } from "@traycer-clients/shared/host-client/sandbox-read-timing";
 import { listActivity } from "@/lib/list-reads";
 import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ListRead } from "@traycer/protocol/common/list-read";
@@ -5423,7 +5424,10 @@ export class AuthService
       return { kind: "unauthorized" };
     }
     const chosen = this.chosenSignIn();
+    const tap = sandboxReadTap();
+    tap?.("runnerSend", "sent");
     const result = await this.runnerHost.listSandboxes(bearer, read);
+    tap?.("runnerAnswer", "answered");
     if (this.signInCurrent(chosen)) return result;
     if (result.kind === "ok")
       listActivity.count(read ?? "sandbox-query:user-action", "discard", 1);
@@ -5463,7 +5467,10 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
+    const tap = sandboxReadTap();
+    tap?.("runnerSend", "sent");
     const result = await this.runnerHost.getSandbox(bearer, sandboxId);
+    tap?.("runnerAnswer", "answered");
     this.assertLiveAuthEra(era);
     return result;
   }

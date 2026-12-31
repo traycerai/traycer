@@ -1,3 +1,4 @@
+import { watchEligible } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { waitingSends } from "@/lib/host/send-interest";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -192,15 +193,15 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     if (options.directory.awaitsFirstListing()) return wanted;
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
-      if (
-        row === null ||
-        !isRemoteHostDirectoryEntry(row) ||
-        hostTransportKeyFor(row, hasReadyRemoteSession(hostId)) === null
-      )
-        continue;
+      if (row === null || !isRemoteHostDirectoryEntry(row)) continue;
+      const ready = hasReadyRemoteSession(hostId);
+      if (hostTransportKeyFor(row, ready) === null) continue;
+      const mayStart = !retainOnly.has(hostId);
+      if (mayStart)
+        watchEligible(hostId, setup.readHostRegistrationEpoch(hostId), ready);
       wanted.set(hostId, {
         key: watchKey(row),
-        mayStart: !retainOnly.has(hostId),
+        mayStart,
         row,
       });
     }

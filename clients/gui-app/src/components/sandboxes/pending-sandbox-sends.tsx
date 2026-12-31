@@ -7,6 +7,9 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
+  deliveryPoint,
+  deliveryChange,
+  joinRead,
   finishSandboxDelivery,
   markSandboxDelivery,
   markSandboxDeliveryListed,
@@ -3091,6 +3094,7 @@ function prepareAndDeliverSend(input: {
     sendsAsQueueOwner(input.client, send.userId);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
+  deliveryPoint(send.id, "lastGate", {});
   markSandboxDelivery(send.id, "prepare");
   void preparePendingChatContent(hostId, input.client, send.content, {
     browserAnnotations,
@@ -3473,9 +3477,16 @@ function claimPendingDispatch(
     return;
   }
   confirmedClaimEpisodes.set(send.id, confirmed.episode);
+  deliveryPoint(send.id, "claim", {
+    chatId: claim.delivery.chatId,
+    path: "store",
+  });
   const claimed = usePendingSandboxSendStore
     .getState()
     .beginDispatch(send.id, claim);
+  deliveryPoint(send.id, "claimBoundary", {
+    result: claimed ? "claimed" : "failed",
+  });
   if (claimed) {
     markSandboxDelivery(send.id, "claimed");
   } else {
@@ -4624,6 +4635,12 @@ function usePendingDispatchLifecycle(
   useEffect(() => {
     if (listSentAt !== null) markSandboxDeliveryListed(send.id, listSentAt);
   }, [listSentAt, send.id]);
+  const qualified = owned && plan.effects.includes("dispatch");
+  useEffect(() => {
+    if (listSentAt !== null) joinRead(send.id, row.readSequence, "observation");
+    if (qualified)
+      deliveryChange(send.id, "qualified", { sequence: row.readSequence });
+  }, [listSentAt, qualified, row.readSequence, send.id]);
   useEffect(() => {
     if (!owned) return;
     if (wakeRequested.current !== send.observationRequestedAt)

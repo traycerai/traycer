@@ -1,3 +1,4 @@
+import { hostChange } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -74,6 +75,7 @@ export function observeHostRegistration(
   const next = registrationFor(before, entry);
   if (next !== before) {
     hostRegistrations.set(hostId, next);
+    hostChange(hostId, "registration", { registration: next.epoch });
     notifyHostRegistrationListeners(hostId);
   }
   return next;
@@ -234,12 +236,23 @@ export const useSetupAfter = create(() => new Map<string, Guard>());
 const newerRows = new Map<string, { row: SandboxSummary; sequence: number }>();
 let lastSetupListSeq = -1;
 
+function traceSetupRow(row: SandboxSummary): void {
+  if (row.state === "awake")
+    hostChange(row.hostId, "seen", {
+      operationAt: row.operation?.at ?? null,
+      frozen: !!row.frozen,
+    });
+  if (row.wakeOperationId)
+    hostChange(row.hostId, "wakeOperation", { operation: row.wakeOperationId });
+}
+
 function applySetupRow(
   next: Map<string, Guard>,
   row: SandboxSummary,
   seq: number,
 ): boolean {
   const { hostId, guestConfigured } = row;
+  traceSetupRow(row);
   const old = next.get(hostId);
   const guard: Guard = old ?? { since: -1, proof: new WeakSet() };
   if (seq <= guard.since || !guard.proof) return false;
@@ -247,6 +260,9 @@ function applySetupRow(
   if (ready && admitted(row)) return false;
   const report = ready || guestConfigured === false ? row : undefined;
   next.set(hostId, { ...guard, report, stamp: ready ? seq : undefined });
+  if (ready) hostChange(hostId, "setupAccepted", { stamp: seq });
+  else if (guard.stamp !== undefined)
+    hostChange(hostId, "setupInvalidated", { stamp: guard.stamp });
   return true;
 }
 

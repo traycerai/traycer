@@ -19,6 +19,8 @@ import {
 import { watchDestination, publishedTask } from "./send-destination-fixture";
 import { act, renderHook, fireEvent, screen } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { appLogger } from "@/lib/logger";
 import * as remote from "@traycer-clients/shared/host-transport/remote/index";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useHostBinding } from "@/lib/host";
@@ -207,6 +209,7 @@ it.each(scenarios)(
       vi.restoreAllMocks();
       vi.useRealTimers();
     });
+    const debug = vi.spyOn(appLogger, "debug");
     const start = Date.now();
     const trace = new Map<string, number>();
     const record = (event: string) => {
@@ -261,6 +264,51 @@ it.each(scenarios)(
       "settings ready": main["settings ready"] - saved,
       "epic.createChat": main["epic.createChat"] - saved,
     });
+    const lines = debug.mock.calls.filter(
+      ([name]) => name === "[sandbox-delivery-trace]",
+    );
+    expect(lines).toHaveLength(1);
+    const fields = lines[0][1];
+    expect(fields).toMatchObject({
+      kind: path === "create" ? "create" : "wake",
+      hostId: SANDBOX_HOST,
+      sandboxId: SANDBOX_ID,
+      dropped: 0,
+      outcome: "delivered",
+    });
+    const marks = z
+      .array(z.array(z.object({ name: z.string(), ms: z.number() })))
+      .parse(fields.pages)
+      .flat();
+    const milestones = [
+      "run",
+      "seen",
+      "setupAccepted",
+      "stamp",
+      "stagedSettings",
+      "stageReady",
+      "handoff",
+      "lastGate",
+      "prepare",
+      "content",
+      "claim",
+      "claimBoundary",
+      "claimed",
+      "qualified",
+      "issue",
+      "answer",
+      "callback",
+      "receiptAck",
+      "receipt",
+    ];
+    expect(
+      marks
+        .map((point) => point.name)
+        .filter((name) => milestones.includes(name)),
+    ).toEqual(milestones);
+    expect(marks.find((point) => point.name === "issue")?.ms).toBe(
+      main["epic.createChat"] - saved,
+    );
   },
 );
 

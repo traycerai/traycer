@@ -1,3 +1,4 @@
+import { hostChange } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   hostRegistrationSignature,
   observeHostRegistration,
@@ -109,11 +110,29 @@ export function useSandboxSettingsStatus(
   // A receipt can change in the cache before React renders the next poll, and a
   // setup or registration change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
-    if (episodeNow() !== episode.identity) return "pending";
-    if (supported !== true) return legacyReady ? "ready" : "pending";
+    function verdict(
+      result: SandboxSettingsStatusNow,
+      source: string,
+    ): SandboxSettingsStatusNow {
+      if (hostId)
+        hostChange(hostId, "settingsStatus", {
+          registration: registrationEpoch,
+          stamp: stamp ?? null,
+          result,
+          source,
+        });
+      return result;
+    }
+    if (episodeNow() !== episode.identity)
+      return verdict("pending", "invalidated");
+    if (supported !== true)
+      return verdict(legacyReady ? "ready" : "pending", "legacy");
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
-    if (current === undefined) return "pending";
-    return sandboxSettingsReadiness(current).ready ? "ready" : "unready";
+    if (current === undefined) return verdict("pending", "missing");
+    return verdict(
+      sandboxSettingsReadiness(current).ready ? "ready" : "unready",
+      "cache",
+    );
   }
   function failureNow() {
     const current = cache.get<typeof query.data>(query.entryHash)?.state;

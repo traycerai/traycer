@@ -1,3 +1,4 @@
+import { markConnection, markUnary } from "./delivery-marks";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
   hostDispatchIsCurrent,
@@ -2534,7 +2535,32 @@ export class RemoteSession<
       ? versionSelection.requiredHostMethodVersion
       : versionSelection;
     const requestId = this.options.requestId();
+    markUnary(
+      this.options.hostId,
+      this,
+      this.connectGeneration,
+      "enqueue",
+      method,
+      requestId,
+    );
+    if (this.phase === "ready" && this.connection !== null)
+      markUnary(
+        this.options.hostId,
+        this,
+        this.connectGeneration,
+        "reuse",
+        method,
+        requestId,
+      );
     if (abortSignal !== null && abortSignal.aborted) {
+      markUnary(
+        this.options.hostId,
+        this,
+        this.connectGeneration,
+        "cancel",
+        method,
+        requestId,
+      );
       throw abortedRequestError(requestId, method);
     }
     this.start();
@@ -2572,6 +2598,14 @@ export class RemoteSession<
         ) {
           this.wake("pre-send-failure", null);
         }
+        markUnary(
+          this.options.hostId,
+          this,
+          this.connectGeneration,
+          abortSignal?.aborted ? "cancel" : "reject",
+          method,
+          requestId,
+        );
         throw cause;
       }
       // LOAD-BEARING, not belt-and-braces. The abort listener above cannot
@@ -2582,6 +2616,14 @@ export class RemoteSession<
       // else stands between that cancelled read and the wire - the enqueue is
       // a few statements down.
       if (abortSignal !== null && abortSignal.aborted) {
+        markUnary(
+          this.options.hostId,
+          this,
+          this.connectGeneration,
+          "cancel",
+          method,
+          requestId,
+        );
         throw abortedRequestError(requestId, method);
       }
     }
@@ -3648,6 +3690,7 @@ export class RemoteSession<
       return;
     }
     const generation = ++this.connectGeneration;
+    markConnection(this.options.hostId, this, generation, "dial");
     // Any intent recorded against an earlier generation is stale by
     // construction: that dial ended (its failure spent the intent, or a path
     // that never consults it retired the attempt), and this fresh dial must
@@ -5529,6 +5572,7 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
+    markConnection(this.options.hostId, this, generation, "open");
     this.releaseDoorAdmission();
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
@@ -6673,6 +6717,14 @@ export class RemoteSession<
       return;
     }
     const { streamId, entry } = pending;
+    markUnary(
+      this.options.hostId,
+      this,
+      this.connectGeneration,
+      parsed.data.error === null ? "reply" : "error",
+      entry.method,
+      entry.requestId,
+    );
     this.clearPendingUnary(streamId);
     this.traffic?.end(streamId, false);
     // The response ends the exchange; the client sends nothing further here.
@@ -7571,6 +7623,7 @@ export class RemoteSession<
   ): void {
     const connection = this.connection;
     if (this.isCurrent(generation) && connection !== null) {
+      markConnection(this.options.hostId, this, generation, "lost");
       if (connection.relinking) {
         this.onClaimDialFailed(generation, connection, cause, provenance);
         return;
@@ -9229,7 +9282,19 @@ export class RemoteSession<
         : undefined,
       null,
       declaration,
-      reportWritten,
+      pending === undefined
+        ? reportWritten
+        : () => {
+            markUnary(
+              this.options.hostId,
+              this,
+              generation,
+              "write",
+              pending.method,
+              pending.requestId,
+            );
+            reportWritten();
+          },
       index,
     );
   }
@@ -9781,6 +9846,14 @@ export class RemoteSession<
     if (entry === undefined) {
       return;
     }
+    markUnary(
+      this.options.hostId,
+      this,
+      this.connectGeneration,
+      entry.abortSignal?.aborted ? "cancel" : "reject",
+      entry.method,
+      entry.requestId,
+    );
     this.clearPendingUnary(streamId);
     this.traffic?.end(streamId, true);
     const nextSeq = this.retireOutboundSeq(streamId);

@@ -1,4 +1,11 @@
 import {
+  startRead,
+  readTap,
+  readPoint,
+  rowRead,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { withSandboxReadTap } from "@traycer-clients/shared/host-client/sandbox-read-timing";
+import {
   listActivity,
   listQueryRead,
   noteListJoin,
@@ -379,10 +386,14 @@ export function sandboxListQueryOptions(
         if (invalidated) query.invalidate();
         return null;
       }
+      startRead(read.sequence, null);
       const request = session
         ? readCheckedSandboxList(session, attribution, current, read.sequence)
-        : auth.listSandboxes(attribution);
+        : withSandboxReadTap(readTap(read.sequence), () =>
+            auth.listSandboxes(attribution),
+          );
       const result = await request.catch((error: unknown) => {
+        readPoint(read.sequence, "return", "failed");
         if (session && !current()) return null;
         // Even a non-Error rejection needs an identity for the retry fence.
         const failure =
@@ -393,9 +404,11 @@ export function sandboxListQueryOptions(
         if (authority()) forgetListedSandboxStates();
         throw failure;
       });
+      readPoint(read.sequence, "return", result?.kind ?? "cancelled");
       function deliver() {
         if (!result) return retire();
         const discard = () => {
+          readPoint(read.sequence, "invalidated", "discard");
           if ("discard" in result) result.discard();
           if (result.kind === "ok")
             listActivity.count(attribution, "discard", 1);
@@ -872,23 +885,41 @@ async function tryReadSingleSandboxRow(
   sameLifetime: () => boolean,
 ): Promise<SandboxSingleRowAnswer | "fallback" | null> {
   const { auth, userId, sandboxId, signal } = input;
-  if (typeof auth.getSandbox !== "function") return "fallback";
+  const getSandbox = auth.getSandbox;
+  if (typeof getSandbox !== "function") return "fallback";
   const sentAt = Date.now();
   const read = setup.beginSandboxRowRead(userId, sandboxId);
-  const result = await auth.getSandbox(sandboxId).catch((): null => null);
+  startRead(read.sequence, sandboxId);
+  const result = await withSandboxReadTap(readTap(read.sequence), () =>
+    getSandbox.call(auth, sandboxId),
+  ).catch((): null => null);
+  readPoint(
+    read.sequence,
+    "return",
+    signal.aborted ? "cancelled" : (result?.kind ?? "failed"),
+  );
   if (
     !sameLifetime() ||
     !read.sameLifetime() ||
     (userId !== null && userId !== signedInUserId())
-  )
+  ) {
+    readPoint(read.sequence, "invalidated", "lifetime");
     return null;
+  }
   if (
     result === null ||
     result.kind !== "ok" ||
     result.sandbox.id !== sandboxId
   )
     return "fallback";
-  if (signal.aborted || !read.current()) return null;
+  if (signal.aborted || !read.current()) {
+    readPoint(
+      read.sequence,
+      "invalidated",
+      signal.aborted ? "cancelled" : "stale",
+    );
+    return null;
+  }
   if (userId === signedInUserId()) {
     applySingleSandboxRowAnswer(input, result.sandbox, read);
   }
@@ -898,6 +929,21 @@ async function tryReadSingleSandboxRow(
     sentAt,
     sequence: read.sequence,
   };
+}
+
+// The physical list can already be in flight. Bind its existing sequence
+// before awaiting it, including when cancellation leaves no selected row.
+function traceListWaiter(
+  client: QueryClient,
+  key: QueryKey,
+  sandboxId: string,
+  boundary: number,
+): void {
+  const query = cachedSandboxListQuery(client, key);
+  if (!query?.promise || query.state.fetchStatus === "idle") return;
+  const sequence = listReadInFlight.get(query.promise);
+  if (sequence !== undefined)
+    rowRead(sandboxId, sequence, sequence <= boundary ? "shared" : "fallback");
 }
 
 async function fallbackSandboxRowFromList(
@@ -929,6 +975,7 @@ async function fallbackSandboxRowFromList(
     cachedSeq !== null &&
     cachedSeq > listBoundaryBefore
   ) {
+    rowRead(sandboxId, cachedSeq, "cache");
     listActivity.count("sandbox-row:retry", "cache", 1);
     return listAnswerForSandbox(
       sandboxId,
@@ -944,12 +991,21 @@ async function fallbackSandboxRowFromList(
   };
   signal.addEventListener("abort", onAbort, { once: true });
   try {
+    const beforeList = sandboxListReadBoundary();
     noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
-    const response = await fetchSandboxListObservation(client, {
+    const observation = fetchSandboxListObservation(client, {
       ...listOptions,
       retry: false,
     });
+    traceListWaiter(client, listOptions.queryKey, sandboxId, beforeList);
+    const response = await observation;
     if (isAborted() || outOfAccount() || response === null) return null;
+    const sequence = sandboxListReadSequence(response);
+    rowRead(
+      sandboxId,
+      sequence,
+      sequence !== null && sequence <= beforeList ? "shared" : "fallback",
+    );
     return listAnswerForSandbox(
       sandboxId,
       response,
@@ -992,6 +1048,7 @@ export function sandboxRowQueryOptions(
       };
       const direct = await tryReadSingleSandboxRow(fetchInput, sameLifetime);
       if (direct !== "fallback") return direct;
+      rowRead(sandboxId, null, "list");
       return fallbackSandboxRowFromList(
         fetchInput,
         listBoundaryBefore,

@@ -1,3 +1,5 @@
+import { observeDeliveryTransport } from "@traycer/protocol/host-transport/remote/delivery-marks";
+import type { ReadTap } from "@traycer-clients/shared/host-client/sandbox-read-timing";
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { StartTiming } from "./new-sandbox-start";
@@ -48,6 +50,279 @@ export type SandboxDeliveryOutcome =
   | "withdrawn"
   | "interrupted"
   | NonNullable<StagedSandbox["failure"]>["kind"];
+
+// The logger retains at most 20 array elements per level. Group flat marks into
+// pages so its normal sanitization preserves every field, including RPC ids.
+type Fields = Record<string, string | number | boolean | null>;
+type Point = { at: number; name: string; fields: Fields };
+type Arrival = {
+  pendingId: string;
+  attempt: number;
+  kind: "create" | "wake" | "resume" | "retry";
+  sandboxId: string | null;
+  hostId: string | null;
+  start: number;
+  utcMs: number;
+  points: Point[];
+  last: Map<string, string>;
+  eligibleRegistration?: number;
+  dropped: number;
+};
+const arrivals = new Map<string, Arrival>();
+const sessions = new WeakMap<object, number>();
+let nextSession = 0;
+let nextAttempt = 0;
+let windowKey: string | undefined;
+const limit = 160;
+
+function push(trace: Arrival, point: Point): void {
+  // Preserve the launch and the latest evidence through a long series of polls.
+  if (trace.points.length === limit) {
+    trace.points.splice(32, 1);
+    trace.dropped++;
+  }
+  trace.points.push(point);
+}
+
+export function deliveryPoint(
+  id: string | null,
+  name: string,
+  fields: Fields,
+): void {
+  const trace = id === null ? undefined : arrivals.get(id);
+  if (trace) push(trace, { at: performance.now(), name, fields });
+}
+
+/** Only changes of the same verdict/stamp count, even across React renders. */
+export function deliveryChange(
+  id: string | null,
+  name: string,
+  fields: Fields,
+): void {
+  const trace = id === null ? undefined : arrivals.get(id);
+  if (!trace) return;
+  const key = JSON.stringify(fields);
+  if (trace.last.get(name) === key) return;
+  trace.last.set(name, key);
+  deliveryPoint(id, name, fields);
+}
+
+export function beginArrival(
+  id: string | null,
+  kind: Arrival["kind"],
+  sandboxId: string | null,
+  hostId: string | null,
+): void {
+  if (id === null) return;
+  endArrival(id, "replaced");
+  if (arrivals.size >= 16) {
+    const oldest = arrivals.keys().next().value;
+    if (oldest !== undefined) endArrival(oldest, "evicted");
+  }
+  windowKey ??= crypto.randomUUID();
+  arrivals.set(id, {
+    pendingId: id,
+    attempt: ++nextAttempt,
+    kind,
+    sandboxId,
+    hostId,
+    start: performance.now(),
+    utcMs: Date.now(),
+    points: [],
+    last: new Map(),
+    dropped: 0,
+  });
+}
+
+export function bindArrival(
+  id: string | null,
+  sandboxId: string,
+  hostId: string,
+): void {
+  if (id === null) return;
+  const trace = arrivals.get(id);
+  if (!trace) return beginArrival(id, "resume", sandboxId, hostId);
+  trace.sandboxId = sandboxId;
+  trace.hostId = hostId;
+}
+
+export function endArrival(id: string | null, outcome: string): void {
+  if (id === null) return;
+  const trace = arrivals.get(id);
+  if (!trace) return;
+  arrivals.delete(id);
+  if (!arrivals.size) reads.clear();
+  else for (const read of reads.values()) read.waiters.delete(trace.attempt);
+  const pages: Fields[][] = [];
+  for (const point of trace.points.sort((a, b) => a.at - b.at)) {
+    if (!pages.length || pages[pages.length - 1].length === 16) pages.push([]);
+    pages[pages.length - 1].push({
+      ms: Math.round((point.at - trace.start) * 1000) / 1000,
+      name: point.name,
+      ...point.fields,
+    });
+  }
+  appLogger.debug("[sandbox-delivery-trace]", {
+    windowKey: windowKey ?? null,
+    pendingId: id,
+    attempt: trace.attempt,
+    kind: trace.kind,
+    sandboxId: trace.sandboxId,
+    hostId: trace.hostId,
+    utcMs: trace.utcMs,
+    outcome,
+    durationMs: Math.round(performance.now() - trace.start),
+    dropped: trace.dropped,
+    pages,
+  });
+}
+
+function uniqueArrival(
+  key: "hostId" | "sandboxId",
+  value: string,
+): Arrival | undefined {
+  let found: Arrival | undefined;
+  for (const trace of arrivals.values()) {
+    if (trace[key] !== value) continue;
+    if (found) return undefined;
+    found = trace;
+  }
+  return found;
+}
+
+export function hostChange(hostId: string, name: string, fields: Fields): void {
+  const trace = uniqueArrival("hostId", hostId);
+  if (trace) deliveryChange(trace.pendingId, name, fields);
+}
+
+export function watchEligible(
+  hostId: string,
+  registration: number,
+  existing: boolean,
+): void {
+  const trace = uniqueArrival("hostId", hostId);
+  if (!trace || trace.eligibleRegistration === registration) return;
+  trace.eligibleRegistration = registration;
+  deliveryPoint(trace.pendingId, "eligible", { registration, existing });
+}
+
+export function directoryResult(
+  entries: readonly { hostId: string }[] | "discard" | "failed",
+): void {
+  for (const trace of arrivals.values()) {
+    const host = trace.hostId;
+    if (!host || uniqueArrival("hostId", host) !== trace) continue;
+    let result: string;
+    if (typeof entries === "string") result = entries;
+    else
+      result = entries.some((row) => row.hostId === host) ? "listed" : "miss";
+    deliveryPoint(trace.pendingId, "directory", { result });
+  }
+}
+
+observeDeliveryTransport((host, session, generation, mark) => {
+  const trace = uniqueArrival("hostId", host);
+  if (!trace) return;
+  const instance = sessions.get(session) ?? ++nextSession;
+  sessions.set(session, instance);
+  // Never attach a late write/answer to a different attempt on the same host.
+  if (
+    "requestId" in mark &&
+    mark.event !== "enqueue" &&
+    !trace.points.some(
+      (point) =>
+        point.name === "enqueue" &&
+        point.fields.session === instance &&
+        point.fields.requestId === mark.requestId,
+    )
+  )
+    return;
+  const { event, ...rpc } = mark;
+  deliveryPoint(trace.pendingId, event, {
+    session: instance,
+    generation,
+    ...rpc,
+  });
+});
+
+// Query joins are known only once the selected answer supplies its sequence.
+// Retain a small history, including reads started by a different waiter.
+interface ReadTrace {
+  points: Point[];
+  waiters: Set<number>;
+  kind: "single" | "list";
+}
+const reads = new Map<number, ReadTrace>();
+
+export function readPoint(
+  sequence: number,
+  event: string,
+  result: string,
+): void {
+  const read = reads.get(sequence);
+  if (!read) return;
+  const point = {
+    at: performance.now(),
+    name: event,
+    fields: { sequence, source: read.kind, result },
+  };
+  if (read.points.length < 16) read.points.push(point);
+  for (const trace of arrivals.values())
+    if (read.waiters.has(trace.attempt)) push(trace, point);
+}
+
+export function startRead(sequence: number, sandboxId: string | null): void {
+  if (!arrivals.size) return;
+  if (reads.size >= 64) {
+    const first = reads.keys().next().value;
+    if (first !== undefined) reads.delete(first);
+  }
+  const trace =
+    sandboxId === null ? undefined : uniqueArrival("sandboxId", sandboxId);
+  reads.set(sequence, {
+    points: [],
+    waiters: new Set(trace ? [trace.attempt] : []),
+    kind: sandboxId === null ? "list" : "single",
+  });
+  readPoint(sequence, "dispatch", "sent");
+}
+
+export function readTap(sequence: number): ReadTap | undefined {
+  const read = reads.get(sequence);
+  if (!read) return undefined;
+  return (event, result) => {
+    if (reads.get(sequence) === read) readPoint(sequence, event, result);
+  };
+}
+
+export function joinRead(
+  id: string | null,
+  sequence: number | null,
+  reason: string,
+): void {
+  if (id === null || sequence === null) return;
+  const trace = arrivals.get(id);
+  const read = reads.get(sequence);
+  if (!trace || !read) return;
+  if (!read.waiters.has(trace.attempt)) {
+    read.waiters.add(trace.attempt);
+    for (const point of read.points) push(trace, point);
+  }
+  deliveryChange(id, "join", { sequence, source: read.kind, reason });
+}
+
+export function rowRead(
+  sandboxId: string,
+  sequence: number | null,
+  reason: string,
+): void {
+  const trace = uniqueArrival("sandboxId", sandboxId);
+  if (trace) {
+    if (sequence === null)
+      deliveryPoint(trace.pendingId, "fallback", { reason });
+    else joinRead(trace.pendingId, sequence, reason);
+  }
+}
 
 const starts = new WeakMap<StagedSandboxLineage, StartTiming>();
 
@@ -106,8 +381,12 @@ export function markSandboxDelivery(
     delivery = { startedAt: now, reached: new Map(), listReadMs: null };
     deliveries.set(pendingId, delivery);
   }
-  if (!delivery.reached.has(step))
+  if (!arrivals.has(pendingId) && FIRST_STEPS.has(step))
+    beginArrival(pendingId, "retry", null, null);
+  if (!delivery.reached.has(step)) {
     delivery.reached.set(step, Math.round(now - delivery.startedAt));
+    deliveryPoint(pendingId, step, {});
+  }
 }
 
 function markAgentGate(
@@ -140,7 +419,15 @@ export function markSandboxDeliveryReadiness(
   },
   stage: StagedSandbox,
 ): void {
+  if (stage.createdSandboxId && stage.createdHostId)
+    bindArrival(pendingId, stage.createdSandboxId, stage.createdHostId);
   markSandboxDelivery(pendingId, "handoff");
+  deliveryChange(pendingId, "gates", {
+    settings: facts.settingsReady,
+    agent: facts.agentReady,
+    model: facts.modelReady,
+    gate: answered.gate ?? null,
+  });
   const delivery = deliveries.get(pendingId);
   const lineage = stagedSandboxLineage(stage);
   const timing = starts.get(lineage);
@@ -180,6 +467,7 @@ export function finishSandboxDelivery(
   const delivery = deliveries.get(pendingId);
   if (delivery === undefined) return;
   deliveries.delete(pendingId);
+  endArrival(pendingId, outcome);
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,

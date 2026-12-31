@@ -1,3 +1,4 @@
+import { sandboxReadTap, type ReadTap } from "./sandbox-read-timing";
 import {
   LIST_CHECK_HEADER,
   LIST_CHECK_ROUTES,
@@ -287,6 +288,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly tap?: ReadTap | undefined;
   readonly listRead?: ListRead;
   readonly candidateProof?: string | null;
   readonly method: string;
@@ -358,8 +360,9 @@ function dispatchSandboxRequest(
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<Response> {
-  return listVolume.dispatch(headers[LIST_READ_HEADER], () =>
-    untilAborted(
+  return listVolume.dispatch(headers[LIST_READ_HEADER], () => {
+    init.tap?.("get", "sent");
+    return untilAborted(
       fetchServer(url, {
         method: init.method,
         headers,
@@ -369,8 +372,8 @@ function dispatchSandboxRequest(
         redirect: "manual",
       }),
       signal,
-    ),
-  );
+    );
+  });
 }
 
 export type SandboxListExchange =
@@ -421,6 +424,7 @@ export async function exchangeSandboxList(
     body,
     timeoutMs,
     listRead: read,
+    tap: body === null ? sandboxReadTap() : undefined,
   };
   const url =
     body === null
@@ -475,17 +479,21 @@ async function exchangeWithSignal(
   try {
     response = await dispatchSandboxRequest(url, init, headers, signal);
   } catch (error: unknown) {
+    init.tap?.("getReturn", signal.aborted ? "cancelled" : "failed");
     return neverCompleted(error);
   }
   const { status } = response;
   if (isRedirectAnswer(status)) {
     await response.body?.cancel().catch(() => undefined);
+    init.tap?.("getReturn", "failed");
     return { kind: "response", status, hint: null, text: "" };
   }
   let text: string;
   try {
     text = await untilAborted(response.text(), signal);
+    init.tap?.("getReturn", "answered");
   } catch (error: unknown) {
+    init.tap?.("getReturn", signal.aborted ? "cancelled" : "failed");
     // An interrupted check must never be mistaken for an unsupported route.
     // Ordinary refusals still use the status when the body is unavailable.
     if (
@@ -594,6 +602,7 @@ export async function listSandboxesViaHttpWithSignal(
   const raw = await call(
     sandboxesUrl(serverBaseUrl, ""),
     {
+      tap: sandboxReadTap(),
       listRead: read ?? "shared-client:user-action",
       method: "GET",
       body: null,
@@ -857,7 +866,12 @@ export async function fetchSandboxViaHttp(
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
     sandboxesUrl(serverBaseUrl, `/${sandboxId}`),
-    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    {
+      tap: sandboxReadTap(),
+      method: "GET",
+      body: null,
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+    },
     bearerToken,
     proxyToken,
   );

@@ -53,6 +53,12 @@ import {
   releaseTerminalRequestLive,
 } from "@/lib/sandboxes/pending-stage-storage";
 import {
+  beginArrival,
+  bindArrival,
+  endArrival,
+  deliveryChange,
+  deliveryPoint,
+  joinRead,
   dropSandboxCreateTiming,
   finishSandboxCreateTiming,
   recordStartTiming,
@@ -70,6 +76,7 @@ import {
   sandboxListReadSentAt,
   sandboxRowQueryOptions,
   selectNewestSandboxRowAnswer,
+  type SandboxSingleRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
@@ -309,6 +316,58 @@ function clearPendingHold(surfaceKey: string, runToken: object): void {
     pendingHolds.delete(surfaceKey);
 }
 
+function traceRun(
+  id: string | null,
+  stage: StagedSandbox,
+  resume: boolean,
+  operation: string,
+): void {
+  if (id === null) return;
+  const target = stage.target;
+  const kind = target.kind === "existing" ? "wake" : "create";
+  beginArrival(
+    id,
+    resume ? "resume" : kind,
+    target.kind === "existing" ? target.sandboxId : stage.createdSandboxId,
+    target.kind === "existing" ? target.hostId : stage.createdHostId,
+  );
+  deliveryPoint(id, "run", { operation });
+}
+
+function finishTraceBeforeHandoff(id: string | null, surfaceKey: string): void {
+  if (id === null) return;
+  const live = readStagedSandbox(surfaceKey);
+  if (live?.phase !== "handoff")
+    endArrival(id, live?.failure?.kind ?? "cancelled");
+}
+
+function traceWakeOperation(
+  id: string | null,
+  operation: string | null | undefined,
+): void {
+  if (operation) deliveryChange(id, "wakeOperation", { operation });
+}
+
+function traceRow(
+  id: string | null,
+  hostId: string,
+  { row, sequence }: SandboxSingleRowAnswer,
+  beforeRead: number,
+): void {
+  joinRead(
+    id,
+    sequence,
+    sequence !== null && sequence <= beforeRead ? "shared" : "setup",
+  );
+  if (row?.hostId !== hostId) return;
+  traceWakeOperation(id, row.wakeOperationId);
+  if (row.state === "awake")
+    deliveryChange(id, "seen", {
+      operationAt: row.operation?.at ?? null,
+      frozen: !!row.frozen,
+    });
+}
+
 /** The held message a surface's run sends for, if it is one. */
 function pendingSendIdOfSurfaceKey(surfaceKey: string): string | null {
   return surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
@@ -397,6 +456,7 @@ export async function runStagedSandbox(
     clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
     running.set(surfaceKey, clientRequestId);
+    traceRun(pendingId, stage, request.resume, clientRequestId);
     markSandboxCreate(pendingId, "run");
     await drivePreparedRun(
       { surfaceKey, clientRequestId, session, terminal, ...request },
@@ -410,6 +470,7 @@ export async function runStagedSandbox(
       if (running.get(surfaceKey) === clientRequestId) {
         running.delete(surfaceKey);
         dropSandboxCreateTiming(pendingId);
+        finishTraceBeforeHandoff(pendingId, surfaceKey);
       }
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
     }
@@ -1345,6 +1406,10 @@ async function startTarget(
     return null;
   }
   const { sandboxId, hostId } = result.accepted;
+  bindArrival(pendingId, sandboxId, hostId);
+  deliveryPoint(pendingId, "created", {
+    operationAt: result.accepted.sandbox.operation?.at ?? null,
+  });
   if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
@@ -1844,7 +1909,13 @@ async function settle(
 ): Promise<void> {
   const { surfaceKey, clientRequestId, deps } = input;
   let trigger: RowTrigger = "initial";
+  bindArrival(
+    pendingSendIdOfSurfaceKey(surfaceKey),
+    input.started.sandboxId,
+    input.started.hostId,
+  );
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
+  traceWakeOperation(pendingSendIdOfSurfaceKey(surfaceKey), savedWake);
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
     : null;
@@ -2002,28 +2073,44 @@ async function settleSettings(
   ) {
     const after = matchingSetup(started);
     if (!after) return "waiting";
-    const record = started.newSend?.beginSettingsCheck();
+    const id = pendingSendIdOfSurfaceKey(surfaceKey);
+    deliveryChange(id, "stamp", { stamp: after.stamp ?? null });
+    const prior = started.newSend?.beginSettingsCheck();
     const { registration, settings } = await readRegisteredSettings(
       deps,
       started.hostId,
       entry,
     );
-    if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
+    const record: RecordSettingsCheck = (result) => {
+      deliveryPoint(id, "stagedSettings", {
+        registration: registration.epoch,
+        result,
+        stamp: after.stamp ?? null,
+      });
+      prior?.(result);
+    };
+    if (!stillCurrent(surfaceKey, clientRequestId)) {
+      deliveryPoint(id, "stagedSettings", {
+        result: "cancelled",
+        registration: registration.epoch,
+      });
+      return "finished";
+    }
     const nextEntry = deps.directory.findById(started.hostId);
     const nextRegistration = setup.observeHostRegistration(
       started.hostId,
       nextEntry,
     );
     if (setup.setupFor(started.hostId)?.stamp !== after.stamp) {
-      record?.("stamp-changed");
+      record("stamp-changed");
       return "waiting";
     }
     if (dialableHostEndpoint(nextEntry) === null) {
-      record?.("offline");
+      record("offline");
       return "waiting";
     }
     if (nextRegistration.epoch !== registration.epoch) {
-      record?.("registration-changed");
+      record("registration-changed");
       entry = nextEntry;
       continue;
     }
@@ -2038,19 +2125,19 @@ function consumeSettings(
   input: SandboxSettlement,
   proof: WeakSet<object> | null,
   settings: EnvironmentStatusResponseV11 | "unsupported" | null,
-  record: RecordSettingsCheck | undefined,
+  record: RecordSettingsCheck,
 ): "waiting" | "settings" | "finished" {
   if (settings === null) {
-    record?.("unavailable");
+    record("unavailable");
     return "waiting";
   }
   if (settings === "unsupported") {
-    record?.("unsupported");
+    record("unsupported");
     return handOffReadySandbox(input);
   }
   const { ready, failure } = sandboxSettingsReadiness(settings);
   if (failure !== null) {
-    record?.("failed");
+    record("failed");
     const problem: StagedSandboxFailure = {
       kind: "settings",
       code: "SBX-0520",
@@ -2060,7 +2147,7 @@ function consumeSettings(
     fail(input.surfaceKey, problem);
     return "finished";
   }
-  record?.(ready ? "ready" : "applying");
+  record(ready ? "ready" : "applying");
   return ready ? handOffReadySandbox(input) : "settings";
 }
 
@@ -2077,6 +2164,7 @@ function handOffReadySandbox(
     stagedSandboxLineage(stage).draftSendChecks > 0
   )
     return "settings";
+  deliveryPoint(pendingSendIdOfSurfaceKey(surfaceKey), "stageReady", {});
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps, input.lifetime);
   if (started.newSend)
@@ -2101,6 +2189,7 @@ async function readRow(
     sandboxId,
     true,
   );
+  const beforeRead = sandboxListReadBoundary();
   const answer = await deps.queryClient
     .fetchQuery({ ...options, staleTime: 0 })
     .catch(() => undefined);
@@ -2115,6 +2204,8 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
+  const id = pendingSendIdOfSurfaceKey(surfaceKey);
+  traceRow(id, started.hostId, selected, beforeRead);
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
@@ -2129,6 +2220,7 @@ async function readRow(
     );
   }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
+    deliveryPoint(id, "invalidated", { sequence });
     driveBeforeAdmission(input, before, row);
     return undefined;
   }

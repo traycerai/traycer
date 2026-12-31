@@ -1,3 +1,4 @@
+import { directoryResult } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { listActivity } from "@/lib/list-reads";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
@@ -1449,6 +1450,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // else.
     const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
+      directoryResult("discard");
       listActivity.count(
         typeof read === "object" ? "registry-directory:ring" : read,
         "discard",
@@ -1460,6 +1462,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // generation that lands after a newer commit is discarded like any other
     // stale result, rather than recording a failure over the newer success.
     if (outcome.kind === "failed") {
+      directoryResult("failed");
       this.scheduleFailedReadRetry();
       return this.retainOrDropAfterFailedRefresh(era);
     }
@@ -1479,6 +1482,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       era.identity,
       startedAt,
     );
+    directoryResult(listed ? outcome.entries : []);
     // Tracks BOTH directions. `signed-out` un-observes the listing it once
     // saw: it clears `remoteEntries` without the registry having said a word,
     // so a bearer that rotates out from under a directory holding host A left

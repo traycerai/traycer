@@ -1,3 +1,5 @@
+import { readTap, readPoint } from "@/lib/sandboxes/sandbox-delivery-timing";
+import { withSandboxReadTap } from "@traycer-clients/shared/host-client/sandbox-read-timing";
 import {
   type ListCheckReader,
   type ListCheckResponse,
@@ -174,14 +176,19 @@ export async function readCheckedSandboxList(
         }
         const timeoutMs = deadline - performance.now();
         if (timeoutMs <= 0 || !dispatch()) throw failedRequest();
-        const call = session.send(prepared.id, {
-          read: recovery ? retryLabel(source) : source,
-          body: attempt.kind === "ordinary" ? null : attempt.body,
-          timeoutMs,
-          fallback,
-        });
+        const mode = fallback ? "fallback" : attempt.kind;
+        readPoint(order, "listSend", recovery ? "recovery" : mode);
+        const call = withSandboxReadTap(readTap(order), () =>
+          session.send(prepared.id, {
+            read: recovery ? retryLabel(source) : source,
+            body: attempt.kind === "ordinary" ? null : attempt.body,
+            timeoutMs,
+            fallback,
+          }),
+        );
         if (!call) throw failedRequest();
         const result = await call;
+        readPoint(order, "listAnswer", result.kind);
         if (result.kind === "network-error")
           throw new Error(sandboxFailureMessage(result));
         receipt.completed = result.status >= 200 && result.status < 300;
