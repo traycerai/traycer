@@ -11,11 +11,10 @@ export type PanelTileSource = "panes" | MobileTileSlot;
 
 /** A drawer belongs to its own slot, even if the other tile has focus. */
 export function makeSelectPanelFrontTile(
-  tabId: string | null,
+  tabId: string,
   source: PanelTileSource,
 ): (state: EpicCanvasStore) => EpicCanvasTileRef | null {
-  if (tabId === null || source === "panes")
-    return makeSelectActiveTileRef(tabId ?? undefined);
+  if (source === "panes") return makeSelectActiveTileRef(tabId);
   return (state) => {
     const canvas = state.canvasByTabId[tabId];
     if (!canvas) return null;
