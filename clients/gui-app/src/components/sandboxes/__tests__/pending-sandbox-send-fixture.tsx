@@ -478,7 +478,9 @@ const mocks = vi.hoisted(() => ({
   legacyMutate: vi.fn(),
   readSettings:
     vi.fn<
-      () => Promise<typeof LEGACY_APPLIED_STATUS | typeof READY_SETTINGS_STATUS>
+      (
+        hostId: string,
+      ) => Promise<typeof LEGACY_APPLIED_STATUS | typeof READY_SETTINGS_STATUS>
     >(),
   stagedReceipt: undefined as typeof LEGACY_APPLIED_STATUS | undefined,
   settingsStatus: undefined as
@@ -734,8 +736,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 // Successful staged runs receive an applied settings receipt from the host.
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: () => ({
-    request: mocks.readSettings,
+  resolveNamedHostClient: (_binding: unknown, hostId: string) => ({
+    request: () => mocks.readSettings(hostId),
   }),
 }));
 

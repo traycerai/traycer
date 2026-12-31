@@ -1,7 +1,9 @@
+import { transport } from "./send-transport-fixture";
 import {
   answerHost,
   CODEX_READY,
   createChatCalls,
+  installImmediateExclusiveLocks,
   listAnswers,
   mocks,
   mount,
@@ -14,153 +16,24 @@ import {
   sandboxListState,
   sendFromTaskComposer,
 } from "./pending-sandbox-send-fixture";
-import { act, renderHook } from "@testing-library/react";
+import { watchDestination, publishedTask } from "./send-destination-fixture";
+import { act, renderHook, fireEvent, screen } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { hostRpcRegistry } from "@traycer/protocol/host";
-import {
-  createHostTokenSource,
-  createMemoryHostTokenPersistence,
-} from "@traycer-clients/shared/auth/host-token-source";
-import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
-import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
-import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import * as remote from "@traycer-clients/shared/host-transport/remote/index";
-import {
-  recordNegotiatedStreamMethodVersions,
-  resetNegotiatedStreamVersions,
-} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useHostBinding } from "@/lib/host";
-import { mountReturnWatch } from "@/lib/host/return-watch";
-import * as owners from "@/lib/host/host-owner";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import {
-  clearSessionCreatedEpics,
-  markEpicCreatedThisSession,
-} from "@/lib/epics/session-created-epics";
-import {
-  __getOpenEpicRegistryForTests,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 
-const transport = vi.hoisted(() => ({
-  start: vi.fn<() => void>(),
-  open: vi.fn(),
-}));
-vi.mock("@/lib/host/host-messenger", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/host-messenger")>()),
-  buildRawHostMessengerForTarget: () => ({
-    remoteTransport: {
-      session: {
-        start: transport.start,
-        close: () => {},
-        isClosed: () => false,
-        terminalFatal: () => null,
-      },
-    },
-  }),
-}));
-vi.mock("@/lib/registries/epic-session-controller", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/epic-session-controller")
-  >()),
-  getEpicSessionController: () => ({ openStatusTransport: transport.open }),
-}));
-
-function watchDestination() {
+function mountWatch() {
   const { result } = renderHook(useHostBinding);
   const directory = result.current?.directory;
   if (!directory) throw new Error("missing directory");
-  const kernel = new SelectionEvidenceKernel({
-    client: {
-      attach: () => Promise.reject(new Error("unexpected attachment")),
-      reportEvidence: () => Promise.resolve(),
-      onSelectionChanged: () => ({ dispose: () => undefined }),
-      onLeasesChanged: () => ({ dispose: () => undefined }),
-      onReattachRequired: () => ({ dispose: () => undefined }),
-    },
-    now: Date.now,
-    log: silentAuthorityLog,
-  });
-  const requestContextProvider = new DefaultRequestContextProvider({
-    origin: "renderer",
-  });
-  const context = createRequestContextFixture({
-    origin: "renderer",
-    bearerToken: "token",
-  });
-  vi.spyOn(requestContextProvider, "current").mockReturnValue({
-    ...context,
-    identity: { ...context.identity, userId: "user-1" },
-  });
-  const watch = mountReturnWatch({
-    kernel,
-    directory,
-    requestContextProvider,
-    awakeChatSandboxes: {
-      read: () => new Set(),
-      subscribe: () => () => undefined,
-    },
-    registry: hostRpcRegistry,
-    auth: {
-      revalidateForReconnect: () =>
-        Promise.reject(new Error("unexpected reconnect")),
-    },
-    authnBaseUrl: "https://authn.traycer.invalid",
-    hostTokens: createHostTokenSource({
-      persistence: createMemoryHostTokenPersistence(),
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: Date.now,
-    }),
-    requestId: () => "request-1",
-  });
-  onTestFinished(() => {
-    watch.dispose();
-    kernel.dispose();
-  });
+  watchDestination(directory, "user-1");
 }
-
-function publishedTask() {
-  const registry = __getOpenEpicRegistryForTests();
-  const handle = registry.acquire("epic-1", () =>
-    openStoreForTest({
-      epicId: "epic-1",
-      userId: "user-1",
-      factories: silentLaneFactories(),
-      writeCommand: null,
-    }),
-  );
-  handleHostIds.set(handle, "origin");
-  markEpicCreatedThisSession("epic-1", "origin");
-  handle.store.setState({
-    snapshotLoaded: true,
-    hostTransportStatus: "open",
-    cloudSyncStatus: "connected",
-    permissionRole: "owner",
-    statusAuthorityEpoch: "published",
-    durabilityStatus: "cloud",
-  });
-  vi.spyOn(owners, "readHostOwner").mockReturnValue({
-    kind: "user",
-    id: "user-1",
-  });
-  const stream = new FakeStreamClient(true);
-  transport.open.mockReturnValue({ wsStreamClient: stream, close: () => {} });
-  onTestFinished(() => {
-    registry.release("epic-1", "discard", null);
-    clearSessionCreatedEpics();
-    resetNegotiatedStreamVersions();
-  });
-  return vi.spyOn(stream, "subscribe");
-}
-
 type Path = "create" | "wake" | "short wake";
 type RecordTime = (event: string) => void;
 
@@ -168,7 +41,8 @@ type RecordTime = (event: string) => void;
 // compete to start one dial. The settings receipt arrives 1312 ms after
 // the RPC gets its connection. Opening the task cannot move that deadline.
 function destinationConnection(record: RecordTime, subscribed: () => boolean) {
-  const ready = Promise.withResolvers<void>();
+  const live = new Map<string, { ready: Promise<void>; connected: boolean }>();
+  const dials: string[] = [];
   const changes = new Set<() => void>();
   vi.spyOn(remote, "subscribeRemoteSessionReadiness").mockImplementation(
     (listener) => {
@@ -178,46 +52,55 @@ function destinationConnection(record: RecordTime, subscribed: () => boolean) {
       };
     },
   );
-  let dialing = false;
-  let connected = false;
+
   vi.spyOn(remote, "hasReadyRemoteSession").mockImplementation(
-    (id) => id === SANDBOX_HOST && connected,
+    (id) => live.get(id)?.connected === true,
   );
   // The watch and the first host RPC share a single connection.
-  function dial() {
-    if (dialing) return;
-    dialing = true;
+  function dial(hostId: string) {
+    const existing = live.get(hostId);
+    if (existing) return existing.ready;
+    const ready = Promise.withResolvers<void>();
+    const session = { ready: ready.promise, connected: false };
+    live.set(hostId, session);
+    dials.push(hostId);
     record("dial");
     setTimeout(() => {
-      connected = true;
+      if (live.get(hostId) !== session) return;
+      session.connected = true;
       recordNegotiatedStreamMethodVersions(
-        SANDBOX_HOST,
+        hostId,
         new Map([["epic.status.subscribe", { major: 1, minor: 3 }]]),
       );
       record("connected");
       for (const change of changes) change();
       ready.resolve();
     }, 800);
+    return ready.promise;
   }
-  transport.start.mockImplementation(dial);
+  transport.start.mockImplementation((hostId) => {
+    void dial(hostId);
+  });
+  transport.close.mockImplementation((hostId) => {
+    live.delete(hostId);
+  });
   let statusBeforeReceipt = false;
-  mocks.readSettings.mockImplementation(async () => {
+  mocks.readSettings.mockImplementation(async (hostId) => {
     record("settings requested");
-    dial();
-    await ready.promise;
+    await dial(hostId);
     await new Promise((resolve) => setTimeout(resolve, 1312));
     statusBeforeReceipt = subscribed();
     record("settings ready");
     return READY_SETTINGS_STATUS;
   });
 
-  return () => statusBeforeReceipt;
+  return { dials, openedDuringSetup: () => statusBeforeReceipt };
 }
 
 // The control plane takes 100 ms to accept the POST. An ordinary two-second
 // poll can see the short wake already awake. The other two paths see an
 // attaching row before the first Awake. No test directly grants Send demand.
-function controlPlane(path: Path, start: number, record: RecordTime) {
+function controlPlane(path: Path, awakeAt: number, record: RecordTime) {
   const waiting = sandboxSummaryFixture({
     id: SANDBOX_ID,
     hostId: SANDBOX_HOST,
@@ -239,9 +122,7 @@ function controlPlane(path: Path, start: number, record: RecordTime) {
   );
   const row = () => {
     if (!admitted) return { ...waiting, state: "suspended" } as const;
-    return Date.now() - start < (path === "short wake" ? 1800 : 3800)
-      ? waiting
-      : awake;
+    return Date.now() < awakeAt ? waiting : awake;
   };
   sandboxListState.realRows = true;
   mocks.createSandbox.mockImplementation(async () => {
@@ -279,8 +160,6 @@ function controlPlane(path: Path, start: number, record: RecordTime) {
   );
 }
 
-// Recorded from the same mounted consumers on c106767118, with only
-// this test and its fixture installed. Times are ms from the composer Send.
 const scenarios = [
   {
     path: "create",
@@ -333,18 +212,18 @@ it.each(scenarios)(
     const record = (event: string) => {
       trace.set(event, Date.now() - start);
     };
-    const subscribe = publishedTask();
-    const openedDuringSetup = destinationConnection(
+    const { subscribe } = publishedTask("epic-1", "user-1");
+    const { dials, openedDuringSetup } = destinationConnection(
       record,
       () => subscribe.mock.calls.length === 1,
     );
-    controlPlane(path, start, record);
+    controlPlane(path, start + (path === "short wake" ? 1800 : 3800), record);
     answerHost(SANDBOX_HOST, CODEX_READY);
     const surface = newConversationSurfaceKey("epic-1");
     useStagedSandboxStore
       .getState()
       .stage(surface, path === "create" ? NEW_TARGET : RESUME_TARGET);
-    watchDestination();
+    mountWatch();
     mount();
     const push = mocks.createChatCalls.push.bind(mocks.createChatCalls);
     vi.spyOn(mocks.createChatCalls, "push").mockImplementation((...calls) => {
@@ -362,7 +241,11 @@ it.each(scenarios)(
     expect(createChatCalls()).toHaveLength(1);
     expect(createChatCalls()[0].clientHostId).toBe(SANDBOX_HOST);
 
-    expect(mocks.readSettings).toHaveBeenCalledOnce();
+    expect(dials).toEqual([SANDBOX_HOST]);
+    expect(transport.start).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
+    expect(transport.close).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
+    expect(transport.open).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
+    expect(mocks.readSettings).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
     expect(subscribe).toHaveBeenCalledExactlyOnceWith("epic.status.subscribe", {
       epicId: "epic-1",
     });
@@ -380,3 +263,42 @@ it.each(scenarios)(
     });
   },
 );
+
+it("releases the early connection on Cancel while the sandbox is attaching", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  onTestFinished(installImmediateExclusiveLocks());
+  controlPlane("create", Infinity, () => {});
+  destinationConnection(
+    () => {},
+    () => false,
+  );
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const surface = newConversationSurfaceKey("epic-1");
+  useStagedSandboxStore.getState().stage(surface, NEW_TARGET);
+  mountWatch();
+  mount();
+  sendFromTaskComposer(surface);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+  expect(transport.start).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
+  expect(transport.close).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(STAGED_TAKING_LONGER_MS);
+  });
+  expect(transport.close).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Cancel and keep the draft" }),
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(transport.close).toHaveBeenCalledExactlyOnceWith(SANDBOX_HOST);
+  expect(transport.start).toHaveBeenCalledOnce();
+  expect(transport.open).not.toHaveBeenCalled();
+  expect(createChatCalls()).toHaveLength(0);
+});

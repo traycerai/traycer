@@ -255,6 +255,7 @@ export interface DraftTileSetup {
 }
 
 export interface MountedTileRig {
+  readonly directory: HostDirectoryService;
   readonly draft: ChatDraft;
   readonly tabId: string;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -446,6 +447,7 @@ async function mountWithClient(
   mountTile();
 
   const rig: MountedTileRig = {
+    directory,
     draft,
     tabId,
     messenger,

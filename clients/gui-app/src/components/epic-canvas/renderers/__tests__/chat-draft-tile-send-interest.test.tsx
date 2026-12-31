@@ -19,8 +19,7 @@ import * as status from "@/hooks/host/use-pending-task-status";
 beforeEach(startDraftTileCase);
 afterEach(endDraftTileCase);
 
-// Captured with the same mounted computer on this branch's main parent c106767118.
-it("keeps main's requests on Send to an existing computer", async () => {
+it("requests only models and chat creation on Send to an existing computer", async () => {
   const single = vi.spyOn(AuthService.prototype, "getSandbox");
   // The rig's default fetch returns a profile even for a list request.
   // Give the computer an empty sandbox list so mounts do not retry it.
