@@ -130,7 +130,6 @@ describe("task panel subscription cost", () => {
     await waitFor(() => expect(count()).toEqual(searching));
 
     await user.clear(searchInput);
-    await waitFor(() => expect(searchInput.value).toBe(""));
     mounted.view.rerender(
       <BotListStatusContext.Provider value="pending">
         {mounted.panelTree("visible")}

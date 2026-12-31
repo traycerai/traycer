@@ -193,6 +193,7 @@ export interface BotsListState {
   /** What the rows reach the bots' connector settings through; null: nothing. */
   connectors: BotConnectorSettingsClient | null;
   permissionRole: "editor" | null;
+  tooltipsSuppressed: boolean;
 }
 
 export const botsListState: BotsListState = {
@@ -209,6 +210,7 @@ export const botsListState: BotsListState = {
   origins: {},
   connectors: null,
   permissionRole: "editor",
+  tooltipsSuppressed: true,
 };
 
 function indicators() {
@@ -405,7 +407,9 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
           <EpicViewTabContext.Provider value={botsListState.tabId}>
             <DndContext sensors={[]}>
               <TooltipProvider delayDuration={150}>
-                <TooltipsSuppressedProvider value>
+                <TooltipsSuppressedProvider
+                  value={botsListState.tooltipsSuppressed}
+                >
                   <Suspense
                     fallback={<div data-testid="bots-suspense-fallback" />}
                   >
@@ -537,6 +541,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.origins = {};
   botsListState.connectors = null;
   botsListState.permissionRole = "editor";
+  botsListState.tooltipsSuppressed = true;
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,

@@ -329,6 +329,8 @@ export function WorkerArrow({
   const descriptionId = useId();
   const [open, setOpen] = useState(false);
   if (!counts && open) setOpen(false);
+  // Radix supplies its own description while the tooltip is open.
+  const fallbackId = counts && !open ? descriptionId : undefined;
   return (
     <>
       <TooltipWrapper
@@ -346,7 +348,7 @@ export function WorkerArrow({
           aria-label={`${fold.open ? "Hide" : "Show"} workers of ${title}`}
           aria-expanded={fold.open}
           aria-disabled={fold.held}
-          aria-describedby={counts ? descriptionId : undefined}
+          aria-describedby={fallbackId}
           className="relative z-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
@@ -378,8 +380,8 @@ export function WorkerArrow({
           />
         </button>
       </TooltipWrapper>
-      {counts ? (
-        <span className="sr-only" id={descriptionId}>
+      {fallbackId ? (
+        <span className="sr-only" id={fallbackId}>
           {counts}
         </span>
       ) : null}
