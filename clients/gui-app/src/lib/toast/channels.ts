@@ -47,6 +47,8 @@ export const authSignInFailureToast =
 export const linkLoginAlreadySignedInToast =
   scopedToastChannel("link-login")("already-signed-in");
 
+export const taskLinkRefusedToast = scopedToastChannel("task-link")("refused");
+
 /** An "Open in Traycer" link to a chat this person can't open. */
 export const chatLinkRefusedToast = scopedToastChannel("chat-link")("refused");
 

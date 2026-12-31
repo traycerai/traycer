@@ -468,67 +468,150 @@ test("a desktop card uses the pane's half-height, with a 240 px floor and 480 px
   }
 });
 
-test("a cut page is inert and its press opens the raised reader", async ({
+/** A page longer than its card on a computer is whole and live. */
+async function expectLongPageLive(page: Page): Promise<void> {
+  const { frame } = previewA(page);
+  await expect.poll(() => pageRoom(page)).toBeGreaterThan(0);
+  await nextFrames(page, 4);
+  expect(
+    await frame.evaluate((element) => element.closest("[inert]") !== null),
+  ).toBe(false);
+  await expect(frame).toHaveCSS("mask-image", "none");
+}
+
+/** How far card A's page can scroll. */
+function pageRoom(page: Page): Promise<number> {
+  return pageFrame(page, CARD_A)
+    .locator("html")
+    .evaluate((root) => root.scrollHeight - root.clientHeight);
+}
+
+test("a longer page scrolls inside its card, and the wheel goes on to the chat at both ends", async ({
   page,
 }) => {
-  await openAt(page, `${fixture("chat-artifact-card")}?tall&controls`);
-  await bringIntoView(page, CARD_A);
-  await expectCutFrame(page);
+  await openLongCard(page, 60);
+  const scroller = page.locator(transcriptNode());
+  const chatAt = () => scroller.evaluate((node) => node.scrollTop);
+  const pageAt = async () => (await pageState(page)).scrolled;
+  const start = await chatAt();
+  const { height } = await boxOf(card(page, CARD_A));
+  const over = await elementCenter(page, CARD_A, "#plain");
+  await page.mouse.move(over.x, over.y);
+
+  await page.mouse.wheel(0, 100);
+  await expect.poll(pageAt).toBe(100);
+  expect(await chatAt()).toBe(start);
+
+  const room = await pageRoom(page);
+  await page.mouse.wheel(0, room);
+  await expect.poll(async () => room - (await pageAt())).toBeLessThan(1);
+  expect(await chatAt()).toBe(start);
+
+  await page.mouse.wheel(0, 50);
+  await expect.poll(chatAt).toBeCloseTo(start + 50, 0);
+
+  await page.mouse.wheel(0, -room);
+  await expect.poll(pageAt).toBe(0);
+  expect(await chatAt()).toBeCloseTo(start + 50, 0);
+
+  await page.mouse.wheel(0, -50);
+  await expect.poll(chatAt).toBeCloseTo(start, 0);
+  expect((await boxOf(card(page, CARD_A))).height).toBeCloseTo(height, 0);
+});
+
+test("a longer page's own controls work in its card", async ({ page }) => {
+  await openLongCard(page, 60);
+  await expectLongPageLive(page);
   const link = await elementCenter(page, CARD_A, "#link");
 
   await page.mouse.click(link.x, link.y);
 
-  await expect(raisedCard(page, CARD_A)).toBeVisible();
-  expect(await pageState(page)).toEqual({ followed: null, scrolled: 0 });
+  await expect.poll(async () => (await pageState(page)).followed).toBe("yes");
+  await pageFrame(page, CARD_A).locator("summary").click();
+  await expect(pageFrame(page, CARD_A).locator("#more")).toHaveAttribute(
+    "open",
+    "",
+  );
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
 });
 
-test("a page fits at the threshold and becomes cut one pixel beyond it", async ({
+test("the wheel over a long page leaves the latest message once the page is at its top", async ({
+  page,
+}) => {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall&last`);
+  await scrollTranscriptToEnd(page);
+  await expectLongPageLive(page);
+  await atRest(card(page, CARD_A));
+  const scroller = page.locator(transcriptNode());
+  const end = await scroller.evaluate((node) => node.scrollTop);
+  const over = await elementCenter(page, CARD_A, "#plain");
+  await page.mouse.move(over.x, over.y);
+
+  await page.mouse.wheel(0, -120);
+
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollTop))
+    .toBeCloseTo(end - 120, 0);
+  await nextFrames(page, 12);
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBeCloseTo(
+    end - 120,
+    0,
+  );
+});
+
+test("a page read further down while raised keeps its place in the card", async ({
+  page,
+}) => {
+  await openLongCard(page, 60);
+  await expandCard(page, CARD_A);
+  await pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate(() => window.scrollTo(0, 600));
+
+  await closeCard(page, CARD_A);
+
+  await expectCardHeight(page);
+  await nextFrames(page, 4);
+  expect((await pageState(page)).scrolled).toBe(600);
+});
+
+test("a growing form in use stays live when the window narrows to phone width", async ({
   page,
 }) => {
   await openAt(page, `${fixture("chat-artifact-card")}?controls`);
   await bringIntoView(page, CARD_A);
-  const frame = previewA(page).frame;
-  const height = await frame.evaluate((element) => element.clientHeight);
   await pageFrame(page, CARD_A)
     .locator("body")
-    .evaluate((body, pageHeight) => {
-      body.style.boxSizing = "border-box";
-      body.style.height = `${String(pageHeight)}px`;
-    }, height);
-  await expect
-    .poll(() =>
-      frame.evaluate((element) => element.closest("[inert]") !== null),
-    )
-    .toBe(false);
+    .evaluate((body) => {
+      const input = document.createElement("input");
+      input.id = "growing-form";
+      body.append(input);
+    });
+  const input = pageFrame(page, CARD_A).locator("#growing-form");
+  await input.click();
+  await input.evaluate((element) => {
+    element.ownerDocument.body.style.minHeight = `${String(
+      window.innerHeight + 600,
+    )}px`;
+  });
+  await expectLongPageLive(page);
 
-  await pageFrame(page, CARD_A)
-    .locator("body")
-    .evaluate((body, pageHeight) => {
-      body.style.height = `${String(pageHeight + 1)}px`;
-    }, height);
-  await expect
-    .poll(() =>
-      frame.evaluate((element) => element.closest("[inert]") !== null),
-    )
-    .toBe(true);
-  await expectCutFrame(page);
-});
+  await page.setViewportSize({ width: 390, height: 700 });
+  await expectCardTotalHeight(page, 240);
+  await nextFrames(page, 5);
 
-test("a quarter-pixel over the well does not count as scroll overflow", async ({
-  page,
-}) => {
-  await openAt(page, fixture("chat-artifact-card"));
-  await bringIntoView(page, CARD_A);
-  const frame = previewA(page).frame;
-  const wellHeight = await frame.evaluate((element) => element.clientHeight);
-  await setPageRootHeight(page, `${String(wellHeight + 0.25)}px`);
-  await expectCardHeight(page);
-  await expect(previewA(page).frame).toHaveCSS("mask-image", "none");
-  await expect
-    .poll(() =>
-      frame.evaluate((element) => element.closest("[inert]") !== null),
-    )
-    .toBe(false);
+  const inert = () =>
+    previewA(page).frame.evaluate(
+      (element) => element.closest("[inert]") !== null,
+    );
+  expect(await inert()).toBe(false);
+  await input.pressSequentially("kept");
+  await expect(input).toHaveValue("kept");
+
+  await page
+    .locator('[data-row-key="message-2"]')
+    .click({ position: { x: 8, y: 8 } });
+  await expect.poll(inert).toBe(true);
 });
 
 async function openMoreAfterUncut(page: Page): Promise<void> {
@@ -552,91 +635,11 @@ async function openMoreAfterUncut(page: Page): Promise<void> {
   await expect(content.locator("#more")).toHaveAttribute("open", "");
 }
 
-test("zooming a slightly too-tall page out makes its inline controls usable", async ({
-  page,
-}) => {
-  await openAt(page, `${fixture("chat-artifact-card")}?controls`);
-  await bringIntoView(page, CARD_A);
-  const frame = previewA(page).frame;
-  const wellHeight = await frame.evaluate((element) => element.clientHeight);
-  await setPageRootHeight(page, `${String(Math.ceil(wellHeight * 1.1))}px`);
-  await expectCutFrame(page);
-  await card(page, CARD_A).getByRole("button", { name: "Expand" }).click();
-  const dialog = raisedCard(page, CARD_A);
-  await dialog.getByRole("button", { name: "Zoom out" }).click();
-  await closeButton(page, CARD_A).click();
-
-  await openMoreAfterUncut(page);
-});
-
-test("a focused form stays live when its page grows past the cut", async ({
-  page,
-}) => {
-  await openAt(page, `${fixture("chat-artifact-card")}?controls`);
-  await bringIntoView(page, CARD_A);
-  await pageFrame(page, CARD_A)
-    .locator("body")
-    .evaluate((body) => {
-      const input = document.createElement("input");
-      input.id = "growing-form";
-      body.append(input);
-    });
-  const input = pageFrame(page, CARD_A).locator("#growing-form");
-  await input.click();
-  await input.evaluate((element) => {
-    element.ownerDocument.body.style.minHeight = `${String(
-      window.innerHeight + 600,
-    )}px`;
-  });
-  await expect(input).toBeFocused();
-  await nextFrames(page, 5);
-  await input.evaluate(() => window.scrollTo(0, 300));
-  await expect.poll(async () => (await pageState(page)).scrolled).toBe(300);
-  await expect
-    .poll(() =>
-      previewA(page).frame.evaluate(
-        (element) => element.closest("[inert]") !== null,
-      ),
-    )
-    .toBe(false);
-  await input.fill("kept focus");
-  await expect(input).toHaveValue("kept focus");
-
-  await page
-    .locator('[data-row-key="message-2"]')
-    .click({ position: { x: 8, y: 8 } });
-
-  await expect
-    .poll(() =>
-      previewA(page).frame.evaluate(
-        (element) => element.closest("[inert]") !== null,
-      ),
-    )
-    .toBe(true);
-});
-
-test("Tab never enters the cut page", async ({ page }) => {
-  await openAt(page, `${fixture("chat-artifact-card")}?tall&controls`);
-  await bringIntoView(page, CARD_A);
-  await expectCutFrame(page);
-  const expand = card(page, CARD_A).getByRole("button", { name: "Expand" });
-  const frame = previewA(page).frame;
-  await expand.focus();
-  for (let tab = 0; tab < 6; tab += 1) {
-    await page.keyboard.press("Tab");
-    expect(
-      await frame.evaluate((element) => document.activeElement === element),
-    ).toBe(false);
-  }
-});
-
 async function expectCutFrame(page: Page): Promise<void> {
   const frame = previewA(page).frame;
   const frameHeight = await boxOf(frame).then((box) => box.height);
   const cardHeight = await boxOf(card(page, CARD_A)).then((box) => box.height);
-  const phone = (await page.evaluate(() => window.innerWidth)) < 768;
-  if (phone) expect(frameHeight).toBeLessThanOrEqual(cardHeight);
-  else expect(frameHeight).toBeLessThan(cardHeight);
+  expect(frameHeight).toBeLessThanOrEqual(cardHeight);
   await expect
     .poll(() =>
       frame.evaluate((element) => element.closest("[inert]") !== null),
@@ -663,54 +666,6 @@ async function setPageRootHeight(page: Page, height: string): Promise<void> {
       });
     }, height);
   await nextFrames(page, 4);
-}
-
-for (const parent of ["body", "#app"]) {
-  for (const change of ["grows", "shrinks"]) {
-    test(`a child of a full-height ${parent} ${change} after load`, async ({
-      page,
-    }) => {
-      await openAt(page, `${fixture("chat-artifact-card")}?controls`);
-      await bringIntoView(page, CARD_A);
-      const growing = change === "grows";
-      const content = pageFrame(page, CARD_A);
-      await content.locator("body").evaluate(
-        (body, options) => {
-          const app = document.createElement("div");
-          const child = document.createElement("div");
-          child.id = "changing";
-          child.style.height = options.growing ? "1px" : "900px";
-          if (options.parent === "#app") {
-            app.id = "app";
-            app.style.height = "100%";
-            while (body.firstChild !== null) app.append(body.firstChild);
-            body.append(app);
-          }
-          (options.parent === "#app" ? app : body).append(child);
-          for (const el of [document.documentElement, body])
-            Object.assign(el.style, {
-              height: "100%",
-              padding: "0",
-              margin: "0",
-            });
-        },
-        { growing, parent },
-      );
-      await nextFrames(page, 6);
-      const frame = previewA(page).frame;
-      const inert = () =>
-        frame.evaluate((element) => element.closest("[inert]") !== null);
-      await expect.poll(inert).toBe(!growing);
-      await content.locator("#changing").evaluate(
-        (el, value) => {
-          el.style.height = value;
-        },
-        growing ? "900px" : "1px",
-      );
-      if (growing) await expectCutFrame(page);
-      else await openMoreAfterUncut(page);
-    });
-  }
 }
 
 test("page size reads stay at one per frame during multiple mutation bursts", async ({
@@ -759,7 +714,7 @@ async function openTallCard(page: Page): Promise<void> {
   await openAt(page, `${fixture("chat-artifact-card")}?tall`);
   await bringIntoView(page, CARD_A);
   await expectCardHeight(page);
-  await expectCutFrame(page);
+  await expectLongPageLive(page);
 }
 
 /**
@@ -1095,7 +1050,7 @@ test("a page that grows as its preview leaves the transcript's top moves no scro
     .evaluate((body) => {
       body.style.minHeight = "2400px";
     });
-  await expectCutFrame(page);
+  await expectLongPageLive(page);
   await expectCardHeight(page);
   await nextFrames(page, 4);
 
@@ -1115,7 +1070,7 @@ test("a long inline page keeps its controls inside the fixed card", async ({
   });
   const row = toolbar.locator("xpath=..");
   await expectCardHeight(page);
-  await expectCutFrame(page);
+  await expectLongPageLive(page);
   await expect(toolbar).toHaveCSS("opacity", "1");
   await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(1);
   expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
@@ -1156,11 +1111,20 @@ function pageState(page: Page) {
     }));
 }
 
+/** Raise card A as a revealed comment thread does, the phone's one way. */
+async function raiseFromThread(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const probe = (window as ProbeWindow).__chatCardProbe;
+    if (probe === undefined) throw new Error("no chat card probe");
+    probe.revealThread("report-a");
+  });
+  await expect(raisedCard(page, CARD_A)).toBeVisible();
+}
+
 /** Card A's long preview with a link, its top `offset` under the transcript's. */
-async function openCutCard(page: Page, offset: number): Promise<void> {
+async function openLongCard(page: Page, offset: number): Promise<void> {
   await openAt(page, `${fixture("chat-artifact-card")}?tall&controls`);
   await bringIntoView(page, CARD_A);
-  await expectCardTotalHeight(page, 240);
   await scrollEdgeTo(page, card(page, CARD_A), "top", offset);
 }
 
@@ -1336,7 +1300,8 @@ for (const layout of [
             .evaluate((body) => {
               body.style.minHeight = "2400px";
             });
-          await expectCutFrame(page);
+          if (device.phone) await expectCutFrame(page);
+          else await expectLongPageLive(page);
           await advanceHead(page, "report-a");
           await expect(pageFrame(page, CARD_A).locator("#known")).toContainText(
             "version 2",
@@ -1444,7 +1409,7 @@ test("short, late growing, and version-switched pages leave both neighboring lin
     .evaluate((body) => {
       body.style.minHeight = "2400px";
     });
-  await expectCutFrame(page);
+  await expectLongPageLive(page);
   await expect(pageFrame(page, CARD_A).getByText("Drawn later")).toBeAttached();
   await advanceHead(page, "report-a");
   await expect(pageFrame(page, CARD_A).locator("#known")).toContainText(
@@ -1478,10 +1443,122 @@ test.describe("on a phone", () => {
     });
   }
 
+  test("a page fits at the threshold and becomes cut one pixel beyond it", async ({
+    page,
+  }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+    await bringIntoView(page, CARD_A);
+    const frame = previewA(page).frame;
+    const height = await frame.evaluate((element) => element.clientHeight);
+    await pageFrame(page, CARD_A)
+      .locator("body")
+      .evaluate((body, pageHeight) => {
+        body.style.boxSizing = "border-box";
+        body.style.height = `${String(pageHeight)}px`;
+      }, height);
+    await expect
+      .poll(() =>
+        frame.evaluate((element) => element.closest("[inert]") !== null),
+      )
+      .toBe(false);
+
+    await pageFrame(page, CARD_A)
+      .locator("body")
+      .evaluate((body, pageHeight) => {
+        body.style.height = `${String(pageHeight + 1)}px`;
+      }, height);
+    await expect
+      .poll(() =>
+        frame.evaluate((element) => element.closest("[inert]") !== null),
+      )
+      .toBe(true);
+    await expectCutFrame(page);
+  });
+
+  test("a quarter-pixel over the well does not count as scroll overflow", async ({
+    page,
+  }) => {
+    await openAt(page, fixture("chat-artifact-card"));
+    await bringIntoView(page, CARD_A);
+    const frame = previewA(page).frame;
+    const wellHeight = await frame.evaluate((element) => element.clientHeight);
+    await setPageRootHeight(page, `${String(wellHeight + 0.25)}px`);
+    await expectCardTotalHeight(page, 240);
+    await expect(previewA(page).frame).toHaveCSS("mask-image", "none");
+    await expect
+      .poll(() =>
+        frame.evaluate((element) => element.closest("[inert]") !== null),
+      )
+      .toBe(false);
+  });
+
+  test("Tab never enters the cut page", async ({ page }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?tall&controls`);
+    await bringIntoView(page, CARD_A);
+    await expectCutFrame(page);
+    const open = card(page, CARD_A).getByRole("button", { name: "Open" });
+    const frame = previewA(page).frame;
+    await open.focus();
+    for (let tab = 0; tab < 6; tab += 1) {
+      await page.keyboard.press("Tab");
+      expect(
+        await frame.evaluate((element) => document.activeElement === element),
+      ).toBe(false);
+    }
+  });
+
+  for (const parent of ["body", "#app"]) {
+    for (const change of ["grows", "shrinks"]) {
+      test(`a child of a full-height ${parent} ${change} after load`, async ({
+        page,
+      }) => {
+        await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+        await bringIntoView(page, CARD_A);
+        const growing = change === "grows";
+        const content = pageFrame(page, CARD_A);
+        await content.locator("body").evaluate(
+          (body, options) => {
+            const app = document.createElement("div");
+            const child = document.createElement("div");
+            child.id = "changing";
+            child.style.height = options.growing ? "1px" : "900px";
+            if (options.parent === "#app") {
+              app.id = "app";
+              app.style.height = "100%";
+              while (body.firstChild !== null) app.append(body.firstChild);
+              body.append(app);
+            }
+            (options.parent === "#app" ? app : body).append(child);
+            for (const el of [document.documentElement, body])
+              Object.assign(el.style, {
+                height: "100%",
+                padding: "0",
+                margin: "0",
+              });
+          },
+          { growing, parent },
+        );
+        await nextFrames(page, 6);
+        const frame = previewA(page).frame;
+        const inert = () =>
+          frame.evaluate((element) => element.closest("[inert]") !== null);
+        await expect.poll(inert).toBe(!growing);
+        await content.locator("#changing").evaluate(
+          (el, value) => {
+            el.style.height = value;
+          },
+          growing ? "900px" : "1px",
+        );
+        if (growing) await expectCutFrame(page);
+        else await openMoreAfterUncut(page);
+      });
+    }
+  }
+
   test("a swipe that starts on a preview's link scrolls the chat and not the page", async ({
     page,
   }) => {
-    await openCutCard(page, 200);
+    await openLongCard(page, 200);
     const scroller = page.locator(transcriptNode());
     const before = await scroller.evaluate((node) => node.scrollTop);
     const from = await elementCenter(page, CARD_A, "#link");
@@ -1499,7 +1576,7 @@ test.describe("on a phone", () => {
   test("a tap on a link in a preview opens the artifact instead", async ({
     page,
   }) => {
-    await openCutCard(page, 200);
+    await openLongCard(page, 200);
     const link = await elementCenter(page, CARD_A, "#link");
     expect(await openedArtifacts(page)).toEqual([]);
 
@@ -1618,13 +1695,8 @@ test.describe("on a phone", () => {
   test("a preview read further down while raised shows its top again", async ({
     page,
   }) => {
-    await openCutCard(page, 200);
-    await page.evaluate(() => {
-      const probe = (window as ProbeWindow).__chatCardProbe;
-      if (probe === undefined) throw new Error("no chat card probe");
-      probe.revealThread("report-a");
-    });
-    await expect(raisedCard(page, CARD_A)).toBeVisible();
+    await openLongCard(page, 200);
+    await raiseFromThread(page);
     await pageFrame(page, CARD_A)
       .locator("body")
       .evaluate(() => window.scrollTo(0, 600));
@@ -1635,6 +1707,29 @@ test.describe("on a phone", () => {
     await expect(raisedCard(page, CARD_A)).toHaveCount(0);
     await expectCardTotalHeight(page, 240);
     await expect.poll(async () => (await pageState(page)).scrolled).toBe(0);
+  });
+
+  test("zooming a slightly too-tall page out makes its preview's controls usable", async ({
+    page,
+  }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+    await bringIntoView(page, CARD_A);
+    const height = await previewA(page).frame.evaluate(
+      (element) => element.clientHeight,
+    );
+    await setPageRootHeight(page, `${String(Math.ceil(height * 1.1))}px`);
+    await expectCutFrame(page);
+    await raiseFromThread(page);
+    const raised = raisedCard(page, CARD_A);
+    await raised.getByRole("button", { name: "More actions" }).tap();
+    await page.getByRole("menuitem", { name: "Zoom out" }).tap();
+    // The menu stays open for the next step.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    await closeCard(page, CARD_A);
+
+    await openMoreAfterUncut(page);
   });
 
   test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
