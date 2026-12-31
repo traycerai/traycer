@@ -55,6 +55,15 @@ vi.mock(
       state: "loading",
       retry: () => undefined,
     }),
+    useHostsRunningConfigurationRead: () => ({
+      membership: {
+        hosts: [],
+        state: "loading",
+        retry: () => undefined,
+      },
+      listed: undefined,
+      listEntryHash: null,
+    }),
   }),
 );
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
