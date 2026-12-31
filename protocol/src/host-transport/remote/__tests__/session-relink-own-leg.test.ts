@@ -3571,30 +3571,46 @@ describe("RemoteSession relink on an own-leg loss", () => {
         expect(relay.legs).toHaveLength(kind === "claim" ? 1 : 0);
       });
 
-      it(
-        "rechecks a queued " + kind + " after the factory returns",
-        async () => {
-          let allowed = true;
+      it.each([true, false])(
+        "rechecks a queued " + kind + " with permission %s at dequeue",
+        async (allowed) => {
+          const checks: { kind: string; leg: object; allowed: boolean }[] = [];
+          let atFactory = true;
           const fixture = await openFixture(
             {
               ...LIVE,
-              permit: (operation) => operation.kind !== kind || allowed,
+              permit: (operation) => {
+                if (operation.kind !== kind) return true;
+                const answer = atFactory || allowed;
+                checks.push({
+                  kind: operation.kind,
+                  leg: operation.leg,
+                  allowed: answer,
+                });
+                return answer;
+              },
             },
             kind === "claim",
           );
           const { relay } = fixture;
           const before = relay.legs.length;
-          const gate = vi
-            .spyOn(Leg.prototype, "setDialAdmission")
-            .mockImplementationOnce(function (this: Leg, read) {
+          vi.spyOn(Leg.prototype, "setDialAdmission").mockImplementationOnce(
+            function (this: Leg, read) {
               this.admission = read;
-              allowed = false;
-            });
+              atFactory = false;
+            },
+          );
           if (kind === "claim") relay.dropLeg(1006, "net");
           await step(kind === "claim" ? RECONNECT_INITIAL_BACKOFF_MS : 0);
-          expect(relay.legs).toHaveLength(before + 1);
-          expect(relay.legs[before].started).toBe(false);
-          expect(gate).toHaveBeenCalledTimes(1);
+          expect(checks.map((check) => [check.kind, check.allowed])).toEqual([
+            [kind, true],
+            [kind, allowed],
+          ]);
+          expect(checks[1].leg).toBe(checks[0].leg);
+          expect(relay.legs[before].started).toBe(allowed);
+          if (kind === "claim")
+            expect(relay.resumes).toHaveLength(allowed ? 1 : 0);
+          else expect(relay.handshakes).toBe(allowed ? 1 : 0);
         },
       );
     }
@@ -3764,8 +3780,12 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
     for (const kind of ["request", "subscribe"] as const) {
       for (const outcome of ["release", "fail"] as const) {
-        it.each(["before", "after"])(
-          "keeps one " + kind + " on seal " + outcome + " %s attachment",
+        it.each([
+          "before attachment",
+          "after attachment",
+          "after another loss",
+        ])(
+          "keeps one " + kind + " on seal " + outcome + " %s",
           async (when) => {
             const fixture = await readyFixture(LIVE);
             const { session, relay } = fixture;
@@ -3778,14 +3798,15 @@ describe("RemoteSession relink on an own-leg loss", () => {
                 : null;
             await seal.entered;
             relay.dropLeg(1006, "net");
-            if (when === "after") {
+            if (when !== "before attachment") {
               await advanceUntil(() => relay.legs.length === 2, 30_000);
               expect(relay.currentLeg().binarySends).toBe(0);
-              relay.dropLeg(1006, "net again");
+              if (when === "after another loss")
+                relay.dropLeg(1006, "net again");
             }
             seal[outcome]();
             await untilResumed(fixture, 1);
-            const leg = when === "after" ? 2 : 1;
+            const leg = when === "after another loss" ? 2 : 1;
             expect(
               relay.clientFrames
                 .filter((frame) => frame.leg === leg)
@@ -4157,7 +4178,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(tunnel.opens).toBe(1);
     });
 
-    it("does not transplant a held request when a second claim opens a fresh session", async () => {
+    it("retains uncertainty for a held request when a second claim opens a fresh session", async () => {
       const { relay, session } = await readyFixture(LIVE);
       const seal = holdSeal();
       const handed = vi.fn();
