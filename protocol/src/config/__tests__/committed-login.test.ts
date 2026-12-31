@@ -11,13 +11,16 @@ import {
   rotateOk,
 } from "./credentials-mutation-fixture";
 
-const credentialFaults = vi.hoisted(() => ({
-  renameTarget: "",
-  renameActive: false,
-  readTarget: "",
-  readReplacement: "",
-  readActive: false,
-}));
+const credentialFaults = vi.hoisted(() => {
+  vi.resetModules();
+  return {
+    renameTarget: "",
+    renameActive: false,
+    readTarget: "",
+    readReplacement: "",
+    readActive: false,
+  };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
