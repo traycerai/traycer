@@ -171,6 +171,38 @@ describe("pending landing return proposal", () => {
       ownershipEpoch: null,
       clearRevision: 0,
     };
+    const storeId = "70e92a44-6a36-49cd-8253-7c612b8d72ad";
+    const withAttempt = (accountId: string) =>
+      proposal(
+        JSON.stringify({
+          ...parsed,
+          sourceMirrorHostId: "host",
+          landingSource: {
+            ...reference,
+            sentLanding: {
+              accountId,
+              hostId: "host",
+              landing: {
+                storeId,
+                operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+                contentFingerprint: "submitted",
+                baseRevision: 7,
+                expectedRevision: 8,
+                outstandingDigest: hash,
+              },
+            },
+          },
+        }),
+      );
+    expect(withAttempt("alice")?.draft.returnedMirror).toEqual({
+      kind: "landing-return-v1",
+      draftId: reference.draftId,
+      hostId: "host",
+      storeId,
+      revision: 7,
+      attempt: { revision: 8, digest: hash },
+    });
+    expect(withAttempt("bob")?.draft.returnedMirror).toBeUndefined();
     const marked = JSON.stringify({ ...parsed, landingSource: reference });
     expect(
       pendingLandingReturnRecord(marked, "send-1", "alice")?.landingSource,
