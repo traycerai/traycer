@@ -6,6 +6,9 @@ import {
 } from "@/stores/comments/pending-comment-store";
 
 export const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
+const COMMENT_UNCONFIRMED = "This comment could not be confirmed.";
+/** For a box, whose own button sends the comment again. */
+export const CONFIRM_COMMENT_FAILED = `${COMMENT_UNCONFIRMED} Try again.`;
 export const SELECT_AGAIN =
   "The page changed. Select the element again. Your text is kept.";
 export const GO_BACK_TO_ELEMENT =
@@ -14,7 +17,7 @@ export const GO_BACK_TO_ELEMENT =
 function failureText(reason: PendingCommentFailure): string {
   switch (reason) {
     case "unconfirmed":
-      return "This comment could not be confirmed.";
+      return COMMENT_UNCONFIRMED;
     case "FORBIDDEN":
     case "E_EPIC_READ_ONLY":
       return "You can't comment on this task.";
