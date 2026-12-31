@@ -3090,18 +3090,19 @@ export class HostController {
             confirm,
           );
     let registerResult: RegisterHostLoginItemResult;
-    // A start of a host that is down stops nothing, so it owes no note, and a
-    // note that can't be written must not keep the host down.
+    // A start of a host that is down stops nothing, so it owes no note.
     if (restartNote === "caller-wrote" || downOnlyStart !== null) {
       registerResult = await register(confirmTarget);
     } else {
       const noted = await this.registerWithRestartNote(
         capability,
-        async () =>
-          (confirmTarget === null || (await confirmTarget())) &&
-          // Writing the note can take seconds on a stalled disk, long enough
-          // for the host to pick up work.
-          (force || (await probeHostBusyVerdict(this.layout)) !== "busy"),
+        {
+          mayStop: async () => confirmTarget === null || confirmTarget(),
+          stillMayStop: async () =>
+            force || (await probeHostBusyVerdict(this.layout)) !== "busy",
+          // A forced activation is also the repair for a broken host.
+          stopWithoutNote: force,
+        },
         register,
       );
       if (noted.noteRefused) {
@@ -3183,13 +3184,24 @@ export class HostController {
    * can stop a running host. Without the note the stopping host announces a
    * final stop and every client drops it.
    *
-   * `mayStop` and then the note are asked for at each edge that can stop a
-   * host, because the host only honours a note under 30s old, and `mayStop`
-   * again after the write. No note, no bootout (`noteRefused`).
+   * The note is written again at each edge that can stop a host, because the
+   * host only honours one under 30s old. Only the first write can refuse
+   * (`noteRefused`): after it the host may already be stopped, and refusing
+   * would leave it down and unregistered. Lost authority refuses at any edge.
    */
   private async registerWithRestartNote(
     capability: UpdateMutationCapability,
-    mayStop: () => Promise<boolean>,
+    gate: {
+      /** Asked at each edge, before the note is written. */
+      readonly mayStop: () => Promise<boolean>;
+      /**
+       * Asked once, after the first write: that can take seconds on a stalled
+       * disk, long enough for the host to pick up work.
+       */
+      readonly stillMayStop: () => Promise<boolean>;
+      /** Whether to go on when the first note can't be written. */
+      readonly stopWithoutNote: boolean;
+    },
     register: (
       confirm: () => Promise<boolean>,
     ) => Promise<RegisterHostLoginItemResult>,
@@ -3202,7 +3214,7 @@ export class HostController {
     let restarting = false;
     try {
       const status = await register(async () => {
-        if (!(await mayStop())) return false;
+        if (!(await gate.mayStop())) return false;
         if (!(await this.publishedHostMayBeRunning())) return true;
         // It throws only when the authority is gone.
         const note = await publishRestartTombstoneWithAttempt(
@@ -3210,15 +3222,19 @@ export class HostController {
           this.layout,
         ).catch(() => null);
         if (note === null || note.kind !== "published") {
-          noteRefused = true;
+          noteRefused = note === null || !(noted || gate.stopWithoutNote);
           log.warn(
-            "[host-controller] login item registration stopped - restart note not written",
-            { cause: note === null ? "authority lost" : note.cause },
+            "[host-controller] login item registration: no restart note",
+            {
+              cause: note === null ? "authority lost" : note.cause,
+              stopped: noteRefused,
+            },
           );
-          return false;
+          return !noteRefused;
         }
+        if (noted) return true;
         noted = true;
-        return mayStop();
+        return gate.stillMayStop();
       });
       // After these four, this cycle brings no host back. Every other status
       // is a host that returns: registered, or restored by the CLI takeover.
@@ -4279,18 +4295,23 @@ export class HostController {
         // stopped and unregistered.
         const { status } = await this.registerWithRestartNote(
           capability,
-          async () => {
-            // Inside the registration lock, before manifest removal and each
-            // bootout. Leave a working fallback to the next explicit
-            // activation instead of tearing it down on every app launch.
-            if (!(await canRefreshHostLoginItem())) {
-              this.pendingRevisionRefreshQuarantined = true;
-              return false;
-            }
-            return (
-              (await probeHostBusyVerdict(this.layout)) === "idle" &&
-              !(await this.hasPublishedBelowFloorHost())
-            );
+          {
+            mayStop: async () => {
+              // Inside the registration lock, before manifest removal and each
+              // bootout. Leave a working fallback to the next explicit
+              // activation instead of tearing it down on every app launch.
+              if (!(await canRefreshHostLoginItem())) {
+                this.pendingRevisionRefreshQuarantined = true;
+                return false;
+              }
+              return (
+                (await probeHostBusyVerdict(this.layout)) === "idle" &&
+                !(await this.hasPublishedBelowFloorHost())
+              );
+            },
+            stillMayStop: async () =>
+              (await probeHostBusyVerdict(this.layout)) === "idle",
+            stopWithoutNote: false,
           },
           (confirm) =>
             registerHostLoginItemWithAttempt(
@@ -7425,9 +7446,14 @@ export class HostController {
             record.runtimeVersion === null
               ? attestedInstallGenerationFromDisk(record)
               : null;
-          const { status, noteRefused } = await this.registerWithRestartNote(
+          const { status } = await this.registerWithRestartNote(
             capability,
-            async () => !(await this.hasPublishedBelowFloorHost()),
+            {
+              mayStop: async () => !(await this.hasPublishedBelowFloorHost()),
+              stillMayStop: async () => true,
+              // "Register service" is a repair, so it goes on.
+              stopWithoutNote: true,
+            },
             (confirm) =>
               registerHostLoginItemWithAttempt(
                 capability,
@@ -7438,7 +7464,6 @@ export class HostController {
           );
           return {
             status,
-            noteRefused,
             prePid,
             expectedInstallGeneration,
             expectedRuntimeVersion: record.runtimeVersion,
@@ -7456,7 +7481,6 @@ export class HostController {
           errorCode: null,
         };
       }
-      if (registration.noteRefused) return HOST_UPDATE_SHUTDOWN_DEFERRED;
       if (registration.status === "deferred-busy") {
         return this.hostBusyOutcome<ServiceRegistrationOk>("activate");
       }
