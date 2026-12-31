@@ -58,7 +58,10 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import {
   composerShowsHandBack,
+  readComposerDraftSnapshot,
   removeConfirmedDraftPrompts,
+  restoreComposerDraft,
+  useComposerDraftStore,
   useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -5628,8 +5631,53 @@ function buildChatSessionStore(
       status === "accepted" ? "ack_accepted" : "ack_rejected",
     );
   };
+  // Main gives a refusal a fresh draft id and retires the original take.
+  // Only the return in this chat's one composer can still be withdrawn.
+  let refusedReturn: {
+    readonly messageId: string;
+    readonly handBack: MainDraftHandBack;
+    readonly restore: ChatSendRestore;
+    confirmed: boolean;
+  } | null = null;
+
+  const withdrawConfirmedReturn = (messages: readonly OpenMessage[]): void => {
+    const returned = refusedReturn;
+    if (!returned) return;
+    returned.confirmed ||= messageExists(messages, returned.messageId);
+    if (!returned.confirmed) return;
+    const { handBack, restore } = returned;
+    // Proof can beat the projection of the return into this window.
+    const shown = composerShowsHandBack(options, handBack);
+    if (shown === "pending") return;
+    refusedReturn = null;
+    if (
+      shown !== "shown" ||
+      !restore.lifetime ||
+      !draftWriteStillCurrent(restore.lifetime)
+    )
+      return;
+    restoreComposerDraft(
+      options,
+      () => {
+        // Main installs an unedited slot. Recheck inside the guarded write:
+        // a sibling may have edited it and even typed the original text again.
+        const draft = readComposerDraftSnapshot(options);
+        if (
+          draft.draftId !== handBack.returnedTo?.draftId ||
+          draft.draftEditId !== undefined ||
+          !jsonValuesEqual(draft.content, restore.content) ||
+          !jsonValuesEqual(draft.browserAnnotations, restore.browserAnnotations)
+        )
+          return false;
+        useComposerDraftStore.getState().clearDraft(options);
+        return true;
+      },
+      null,
+    );
+  };
+
   const noteSendSnapshot = (
-    messages: readonly { readonly messageId: string }[],
+    messages: readonly OpenMessage[],
     queue: OpenChatQueueState,
   ): void => {
     const shown = [
@@ -5639,6 +5687,7 @@ function buildChatSessionStore(
       ),
     ];
     observeDesktopChatDraftSends(chatDraftScope, shown);
+    withdrawConfirmedReturn(messages);
     dropUnsentMessages(shown);
     removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
       shown.includes(id),
@@ -17449,15 +17498,28 @@ function buildChatSessionStore(
       if (
         pending.action === "send" &&
         pending.messageId !== null &&
-        pending.restore?.draftDeliveries !== undefined
-      )
-        return chatDraftScope !== null &&
-          returnDesktopDraftTake(chatDraftScope, pending.messageId, {
-            clientActionId: pending.clientActionId,
-            fromChat: true,
-          }) === "displaced"
-          ? "displaced"
-          : "ordinary";
+        pending.restore?.draftDeliveries !== undefined &&
+        chatDraftScope !== null
+      ) {
+        const { messageId, clientActionId, restore } = pending;
+        const outcome = returnDesktopDraftTake(chatDraftScope, messageId, {
+          clientActionId,
+          fromChat: true,
+        });
+        if (outcome === "displaced") return "displaced";
+        if (outcome === "slot") {
+          const handBack = peekMainDraftHandBack(messageId, clientActionId);
+          if (handBack) {
+            const { content, browserAnnotations, lifetime } = restore;
+            refusedReturn = {
+              messageId,
+              handBack,
+              restore: { content, browserAnnotations, lifetime },
+              confirmed: false,
+            };
+          }
+        }
+      }
       return "ordinary";
     };
 
@@ -19493,6 +19555,7 @@ function buildChatSessionStore(
           frame.message.messageId,
           true,
         );
+        withdrawConfirmedReturn([frame.message]);
         dropUnsentMessages([frame.message.messageId]);
         removeConfirmedDraftPrompts(
           options,
@@ -21133,6 +21196,7 @@ function buildChatSessionStore(
     const stopResumedHandBackReview = useComposerDraftProjection.subscribe(
       () => {
         reviewPendingResumedHandBacks();
+        withdrawConfirmedReturn([]);
         removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
           chatSendConfirmed(get(), id),
         );
