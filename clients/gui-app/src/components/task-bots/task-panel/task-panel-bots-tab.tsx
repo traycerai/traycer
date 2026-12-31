@@ -254,7 +254,12 @@ import {
 } from "./row-press-menu-context";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useArchivedBotMenuEntries } from "./use-archived-bot-menu-entries";
-import { useThreadDisplayTitle } from "./use-thread-display-title";
+import {
+  sortedThreadTitle,
+  useLinkedThreadTitles,
+  useThreadDisplayTitle,
+  type LinkedThreadTitles,
+} from "./use-thread-display-title";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import {
   PanelListReaderContext,
@@ -625,6 +630,7 @@ function TaskBotsList(
     edit: liveEdit,
     ordering: useTaskBotsOrdering(epicId),
   });
+  const linkedTitles = useLinkedThreadTitles(props.bots, archived, ordering);
   const levels =
     useTaskPanelDrawerClose() === null
       ? DESKTOP_THREAD_LEVELS
@@ -658,6 +664,7 @@ function TaskBotsList(
     showArchived,
     levels,
     ordering,
+    linkedTitles,
   });
   const removed =
     (showArchived && complete) || archived.length > 0
@@ -669,6 +676,7 @@ function TaskBotsList(
           sessionHostId: props.sessionHostId,
           archived,
           ordering,
+          linkedTitles,
         })
       : NO_SECTION;
   const empty =
@@ -1361,16 +1369,17 @@ interface LiveBotInput extends RowPlace {
   readonly showArchived: boolean;
   readonly levels: number;
   readonly ordering: BotsOrdering;
+  readonly linkedTitles: LinkedThreadTitles;
 }
 
 /** A chat as a sort reads it: the title and the time its row shows. */
 function chatOrderingKeys(
   chat: TaskChatRow,
-  kind: "bot" | "thread",
+  title: string,
 ): StartedOrderingKeys {
   return {
     id: chat.id,
-    title: displayTitle(chat.title, kind),
+    title,
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
   };
@@ -1380,10 +1389,11 @@ function chatOrderingKeys(
 function archivedThreadsInOrder(
   threads: ReadonlyArray<TaskChatRow>,
   ordering: BotsOrdering,
+  linkedTitles: LinkedThreadTitles,
 ): ReadonlyArray<TaskChatRow> {
   return inBotsOrderingByStart(
     threads,
-    (chat) => chatOrderingKeys(chat, "thread"),
+    (chat) => chatOrderingKeys(chat, sortedThreadTitle(chat, linkedTitles)),
     ordering,
   );
 }
@@ -1409,6 +1419,7 @@ function liveBotSection(
     input.showArchived,
     input.levels,
     input.ordering,
+    input.linkedTitles,
   ];
   // Only "mine" reads the chats that need attention, and of those only a
   // bot's own threads: another chat's leaves the bot's rows as they are.
@@ -1472,11 +1483,19 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       : (siblings) =>
           inBotsOrderingByStart(
             siblings,
-            (thread) => chatOrderingKeys(thread.chat, "thread"),
+            (thread) =>
+              chatOrderingKeys(
+                thread.chat,
+                sortedThreadTitle(thread.chat, input.linkedTitles),
+              ),
             ordering,
           ),
   );
-  const archivedThreads = archivedThreadsInOrder(bot.archivedThreads, ordering);
+  const archivedThreads = archivedThreadsInOrder(
+    bot.archivedThreads,
+    ordering,
+    input.linkedTitles,
+  );
   const hasArchived = showArchived && archivedThreads.length > 0;
   const cloud =
     input.cloud
@@ -1851,6 +1870,7 @@ interface ArchivedInput extends RowPlace {
   readonly workers: PanelWorkers | null;
   readonly levels: number;
   readonly ordering: BotsOrdering;
+  readonly linkedTitles: LinkedThreadTitles;
 }
 
 function archivedBotBlock(
@@ -1860,7 +1880,11 @@ function archivedBotBlock(
   const rows: PanelVirtualRow[] = [];
   const focusChats = new Map<string, TaskChatRow>();
   const projection = input.workers?.blocks.get(bot.chat.id);
-  const threads = archivedThreadsInOrder(bot.threads, input.ordering);
+  const threads = archivedThreadsInOrder(
+    bot.threads,
+    input.ordering,
+    input.linkedTitles,
+  );
   if (projection && bot.chat.ownedByViewer) {
     appendOutline({
       ...input,
@@ -1906,6 +1930,7 @@ function archivedBotSection(
     input.sessionHostId,
     input.levels,
     input.ordering,
+    input.linkedTitles,
   ];
   return sharedSection(
     archivedSections,
@@ -1938,7 +1963,8 @@ function archivedBotSection(
         });
       const drawn = inBotsOrdering(
         archived,
-        (bot) => chatOrderingKeys(bot.chat, "bot"),
+        (bot) =>
+          chatOrderingKeys(bot.chat, displayTitle(bot.chat.title, "bot")),
         input.ordering,
       );
       for (const bot of drawn) {
