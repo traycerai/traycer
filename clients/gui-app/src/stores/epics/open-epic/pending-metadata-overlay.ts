@@ -48,6 +48,7 @@
  */
 import type {
   ArtifactsSlice,
+  ChatProjection,
   ChatsSlice,
   DeletedArtifactsSlice,
   EpicHeader,
@@ -409,10 +410,27 @@ function nodesWithMutations(
   return ids;
 }
 
-/** The row fields the overlay patches, shared by all three slices. */
 interface OverlayPatchableRow {
   readonly title: string;
   readonly parentId: string | null;
+  readonly chatKind?: ChatProjection["chatKind"];
+  readonly isTitleEditedByUser?: boolean;
+}
+
+/** The host can fill an empty bot title while its first rename is in flight.
+ * That title precedes the rename even if it arrives after the acknowledgement. */
+function titleBeforeRename(
+  chain: readonly PendingMetadataMutation[],
+  row: OverlayPatchableRow | undefined,
+): readonly string[] {
+  const first = chain.at(0);
+  return first?.kind === "rename" &&
+    first.baseline === "" &&
+    row?.chatKind === "bot" &&
+    row.title !== "" &&
+    row.isTitleEditedByUser === false
+    ? [row.title]
+    : [];
 }
 
 interface OverlayPatchableSlice<Row extends OverlayPatchableRow> {
@@ -447,10 +465,11 @@ function applyPendingOverlayToSlice<Row extends OverlayPatchableRow>(
     // `pending-chat-creations.ts`.
     if (!Object.hasOwn(slice.byId, id)) continue;
     const row = slice.byId[id];
+    const renames = chainFor(overlay, "rename", id);
     const title = resolvePendingChain(
       row.title,
-      chainFor(overlay, "rename", id),
-      [],
+      renames,
+      titleBeforeRename(renames, row),
     );
     const parent = resolvePendingChain(
       row.parentId,
@@ -617,7 +636,11 @@ export function authoritativeValueFor(
   kind: PendingMetadataMutation["kind"],
   nodeId: string | null,
   population: "artifacts" | "union",
-): { readonly found: boolean; readonly value: PendingMetadataValue } {
+): {
+  readonly found: boolean;
+  readonly value: PendingMetadataValue;
+  readonly row?: OverlayPatchableRow;
+} {
   if (kind === "epic-title") return { found: true, value: state.epicTitle };
   if (nodeId === null) return { found: false, value: null };
   if (kind === "delete") {
@@ -642,6 +665,7 @@ export function authoritativeValueFor(
     return {
       found: true,
       value: kind === "reparent" ? row.parentId : row.title,
+      row,
     };
   }
   return { found: false, value: null };
@@ -707,7 +731,11 @@ export function collectDeadPendingMutationOutcomes(
       "union",
     );
     const resolved = authoritative.found
-      ? resolvePendingChain(authoritative.value, chain, [])
+      ? resolvePendingChain(
+          authoritative.value,
+          chain,
+          titleBeforeRename(chain, authoritative.row),
+        )
       : null;
     // A vanished node is dead the same way a caught-up one is: there is no
     // row left for the patch to apply to, and no RPC outcome still owed.
