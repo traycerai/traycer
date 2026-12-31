@@ -13,6 +13,7 @@ import {
   resetDevice,
   StandInCloud,
 } from "@/lib/account-settings/__tests__/stand-in-cloud";
+import { setWebApp } from "@/lib/mobile-app";
 import { RootSurface } from "@/routes/root-route-components";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -79,6 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setWebApp(false);
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -118,8 +120,9 @@ describe("the tour and the account", () => {
     ["their account has nothing saved", false],
     ["their first read fails", true],
   ])(
-    "shows to a second person on this device when %s",
+    "shows to a second person on the website when %s",
     async (_name, fails) => {
+      setWebApp(true);
       cloud.seed({ "tour.completedAt": 123 });
       const view = await open();
       expect(view.queryByTestId("onboarding")).toBeNull();
