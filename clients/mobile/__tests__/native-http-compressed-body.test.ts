@@ -1,14 +1,19 @@
 import { globSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInThisContext } from "node:vm";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 type Phone = "android" | "ios";
 
 interface NativeCall {
   readonly pluginId: string;
-  readonly options: { readonly data: unknown; readonly dataType: string };
+  readonly options: {
+    readonly method: string;
+    readonly headers: Record<string, string>;
+    readonly data: unknown;
+    readonly dataType: string;
+  };
 }
 
 const capacitorPackages = resolve(
@@ -50,8 +55,10 @@ function postedToNative(phone: Phone, body: ArrayBuffer): Promise<NativeCall> {
     vi.stubGlobal("CapacitorNativeConfig", { httpEnabled: true });
     vi.stubGlobal("CapacitorHttpAndroidInterface", { isEnabled: () => true });
     vi.stubGlobal("prompt", () => "true");
-    // The bridge replaces `fetch`; stubbing it first lets the cleanup restore it.
+    // The bridge replaces these; stubbing them first lets the cleanup restore them.
     vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("XMLHttpRequest", XMLHttpRequest);
+    vi.stubGlobal("Capacitor", undefined);
     runInThisContext(shippedBridge(phone));
     void fetch("https://reports.invalid/e/", {
       method: "POST",
@@ -71,16 +78,17 @@ describe("a compressed report sent through Capacitor's native HTTP", () => {
   it.each<Phone>(["android", "ios"])(
     "reaches native whole on %s",
     async (phone) => {
-      const report = JSON.stringify({ event: "app_opened" });
-      const call = await postedToNative(
-        phone,
-        Uint8Array.from(gzipSync(report)).buffer,
-      );
+      const report = Uint8Array.from(gzipSync('{"event":"app_opened"}'));
+      const { options } = await postedToNative(phone, report.buffer);
 
-      // Native decodes base64 only for this type.
-      expect(call.options.dataType).toBe("file");
-      const received = Buffer.from(String(call.options.data), "base64");
-      expect(gunzipSync(received).toString()).toBe(report);
+      // Native decodes `data` only for this type, and only from strict base64.
+      expect(options.dataType).toBe("file");
+      expect(options.data).toBe(Buffer.from(report).toString("base64"));
+      // Without a content type or as a GET, native leaves the body out.
+      expect(options.method).toBe("POST");
+      expect(new Headers(options.headers).get("content-type")).toContain(
+        "text/plain",
+      );
     },
   );
 });
