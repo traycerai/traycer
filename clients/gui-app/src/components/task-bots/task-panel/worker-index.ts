@@ -175,8 +175,28 @@ function siblingOrder(
 export type WorkerPriority = "failed" | "asking";
 export interface WorkerOrder {
   readonly base: WorkerIndex["children"];
+  readonly own: ReadonlyMap<string, WorkerPriority>;
   readonly priority: ReadonlyMap<string, WorkerPriority>;
   readonly changed: ReadonlyMap<string, readonly string[]>;
+}
+
+// A worker carries the highest urgency in its branch even while expanded.
+// Only its own state contributes to the counts on its ancestors.
+function branchPriorities(
+  index: WorkerIndex,
+  own: ReadonlyMap<string, WorkerPriority>,
+) {
+  const priority = new Map<string, WorkerPriority>();
+  for (const [id, state] of own) {
+    let worker = index.workers.get(id);
+    while (worker) {
+      const known = priority.get(worker.chat.id);
+      if (known === "failed" || known === state) break;
+      priority.set(worker.chat.id, state);
+      worker = index.workers.get(worker.parentId);
+    }
+  }
+  return priority;
 }
 
 function urgentParents(
@@ -209,7 +229,14 @@ export function orderWorkers(
   needs: ReadonlyMap<string, unknown>,
   previous: WorkerOrder | null,
 ): WorkerOrder {
-  const priority = workerPriorities(index, failures, needs);
+  const own = workerPriorities(index, failures, needs);
+  if (
+    previous?.base === index.children &&
+    own.size === previous.own.size &&
+    Array.from(own).every(([id, state]) => previous.own.get(id) === state)
+  )
+    return previous;
+  const priority = branchPriorities(index, own);
   const { dirty, urgent } = urgentParents(index, priority, previous);
   const base = index.children;
   const changed = new Map<string, readonly string[]>();
@@ -227,13 +254,7 @@ export function orderWorkers(
         list.toSorted((a, b) => rank(a) - rank(b)),
       );
   }
-  if (
-    previous?.base === base &&
-    !dirty.size &&
-    priority.size === previous.priority.size
-  )
-    return previous;
-  return { base, priority, changed };
+  return { base, own, priority, changed };
 }
 
 export interface WorkerCounts {
@@ -280,7 +301,7 @@ export function workerSummary(
   turn: ReadonlySet<string>,
   previous: WorkerSummary | null,
 ): WorkerSummary {
-  const states = new Map<string, Urgency>(order.priority);
+  const states = new Map<string, Urgency>(order.own);
   for (const id of turn) {
     if (!states.has(id) && index.workers.get(id)?.archived === false)
       states.set(id, "working");

@@ -107,6 +107,39 @@ describe("indexWorkers", () => {
     ]);
   });
 
+  it("ranks a live sibling from an urgent descendant behind its closed arrow", () => {
+    const workerIndex = workerIndexForTest(
+      [
+        bot("bot"),
+        worker("newer-sibling", "bot", 20, null),
+        worker("ancestor", "bot", 10, null),
+        worker("failed-descendant", "ancestor", 30, null),
+      ],
+      [],
+      null,
+    );
+    const failure = chatFailureKey(HOST, "failed-descendant");
+    const failed = orderWorkers(
+      workerIndex,
+      new Map([[failure, true]]),
+      new Map(),
+      null,
+    );
+
+    expect(failed.changed.get("bot")).toEqual(["ancestor", "newer-sibling"]);
+    expect(failed.priority.get("ancestor")).toBe("failed");
+    expect(failed.priority.get("failed-descendant")).toBe("failed");
+
+    const asking = orderWorkers(
+      workerIndex,
+      new Map(),
+      new Map([["failed-descendant", { kind: "approval" }]]),
+      failed,
+    );
+    expect(asking.changed.get("bot")).toEqual(["ancestor", "newer-sibling"]);
+    expect(asking.priority.get("ancestor")).toBe("asking");
+  });
+
   it("reuses structural sibling order after an unrelated rename and dirties only the changed parent's urgency order", () => {
     const original = [
       bot("bot"),
@@ -186,6 +219,79 @@ describe("indexWorkers", () => {
       failed: 0,
       asking: 0,
       working: 1,
+    });
+  });
+
+  it("counts a descendant urgency once at each ancestor and clears its stale asking rank", () => {
+    const workerIndex = workerIndexForTest(
+      [
+        bot("bot"),
+        worker("parent", "bot", 1, null),
+        worker("middle", "parent", 2, null),
+        worker("leaf", "middle", 3, null),
+      ],
+      [],
+      null,
+    );
+    const asking = orderWorkers(
+      workerIndex,
+      new Map(),
+      new Map([["parent", { kind: "question" }]]),
+      null,
+    );
+    const askingSummary = workerSummary(workerIndex, asking, new Set(), null);
+    expect(askingSummary.counts.get("bot")).toEqual({
+      failed: 0,
+      asking: 1,
+      working: 0,
+    });
+
+    const failed = orderWorkers(
+      workerIndex,
+      new Map([[chatFailureKey(HOST, "leaf"), true]]),
+      new Map([["parent", { kind: "question" }]]),
+      asking,
+    );
+    const failedSummary = workerSummary(
+      workerIndex,
+      failed,
+      new Set(),
+      askingSummary,
+    );
+    expect(failed.priority.get("parent")).toBe("failed");
+    expect(failed.priority.get("leaf")).toBe("failed");
+    expect(failedSummary.counts.get("middle")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 0,
+    });
+    expect(failedSummary.counts.get("parent")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 0,
+    });
+    expect(failedSummary.counts.get("bot")).toEqual({
+      failed: 1,
+      asking: 1,
+      working: 0,
+    });
+
+    const cleared = orderWorkers(
+      workerIndex,
+      new Map([[chatFailureKey(HOST, "leaf"), true]]),
+      new Map(),
+      failed,
+    );
+    const clearedSummary = workerSummary(
+      workerIndex,
+      cleared,
+      new Set(),
+      failedSummary,
+    );
+    expect(clearedSummary.counts.get("bot")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 0,
     });
   });
 });

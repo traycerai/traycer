@@ -953,6 +953,79 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ]);
   });
 
+  it("promotes and demotes a worker by its failed descendant, not by working alone", async () => {
+    const numbered = (at: number) =>
+      `rank-worker-${String(at).padStart(3, "0")}`;
+    const mounted = mountBotsList([
+      bot("rank-bot", 900),
+      ...Array.from({ length: 105 }, (_, at) => ({
+        ...worker(numbered(at + 1), "rank-bot", 800 - at),
+        createdAt: 800 - at,
+      })),
+      worker("rank-failed-descendant", numbered(80), 600),
+    ]);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Show workers of Bot rank-bot" }),
+    );
+
+    const directIds = () =>
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id") ?? "")
+        .filter((id) => id.startsWith("rank-worker-"));
+    const firstPage = Array.from({ length: 50 }, (_, at) => numbered(at + 1));
+    expect(directIds()).toEqual(firstPage);
+
+    setWorking([numbered(80)]);
+    expect(directIds()).toEqual(firstPage);
+
+    botsListState.unreadFailures = new Set(["rank-failed-descendant"]);
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    const promotedPage = [numbered(80), ...firstPage.slice(0, 49)];
+    expect(directIds()).toEqual(promotedPage);
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show workers of Worker rank-worker-080",
+      }),
+    );
+    expect(
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .some(
+          (row) =>
+            row.getAttribute("data-chat-id") === "rank-failed-descendant",
+        ),
+    ).toBe(true);
+    const openedPage = directIds();
+    expect(openedPage).toEqual(promotedPage);
+    await user.click(
+      screen.getByRole("button", {
+        name: "Hide workers of Worker rank-worker-080",
+      }),
+    );
+    expect(
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .some(
+          (row) =>
+            row.getAttribute("data-chat-id") === "rank-failed-descendant",
+        ),
+    ).toBe(false);
+    expect(directIds()).toEqual(openedPage);
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(directIds()).toEqual(firstPage);
+    expect(
+      screen.queryByRole("button", {
+        name: "Show workers of Worker rank-worker-080",
+      }),
+    ).toBeNull();
+  });
+
   it("nests a thread the person started under its bot and not one another person started", () => {
     botsListState.starters = { "th-mine": OWNER, "th-theirs": "teammate-1" };
     mountBotsList([
