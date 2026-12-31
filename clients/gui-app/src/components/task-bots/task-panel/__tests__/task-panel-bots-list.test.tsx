@@ -1885,6 +1885,7 @@ describe("the Bots panel lists bots, threads and workers", () => {
               revealActive={false}
               arrange={null}
               regionRef={null}
+              ordering={null}
             />
           </div>
         </ShowWorkersContext>

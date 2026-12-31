@@ -2,8 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // Under a sort a row changes place by itself, when its chat is active or is
-// renamed. Chrome blurs an element the DOM moves, so another row crossing the
-// focused one could drop the person's place in the list.
+// renamed. Chrome blurs an element the DOM moves, and a row that lands above
+// the view pushes the rows in it down, so either could cost the person their
+// place in the list.
 
 declare global {
   interface Window {
@@ -19,51 +20,93 @@ declare global {
   }
 }
 
-interface Crossing {
-  readonly kind: "bot" | "thread";
+interface Move {
+  readonly what: string;
   readonly sort: "Last updated" | "Name";
   readonly focused: string;
   readonly mover: { readonly id: string; readonly name: string };
   /** The mover's new name; under Last updated it is active instead. */
   readonly renamed: string | null;
-  /** Where the list stands, with both of the mover's places in view. */
+  /** The row the mover ends above, or `null` when it ends above the view. */
+  readonly over: string | null;
   readonly scrollTop: number;
 }
 
-const CROSSINGS: ReadonlyArray<Crossing> = [
+const MOVES: ReadonlyArray<Move> = [
   {
-    kind: "bot",
+    what: "a bot crosses a focused bot to row one of a list at its top",
     sort: "Last updated",
     focused: "Bot 03",
     mover: { id: "bot-06", name: "Bot 06" },
     renamed: null,
+    over: "Bot 00",
     scrollTop: 0,
   },
   {
-    kind: "bot",
+    what: "a bot crosses a focused bot",
     sort: "Name",
     focused: "Bot 06",
     mover: { id: "bot-08", name: "Bot 08" },
     renamed: "Bot 03 again",
+    over: "Bot 04",
     scrollTop: 70,
   },
   {
-    kind: "thread",
+    what: "a thread crosses a focused thread",
     sort: "Last updated",
     focused: "Thread 02",
     mover: { id: "thread-04", name: "Thread 04" },
     renamed: null,
+    over: "Thread 00",
     scrollTop: 500,
   },
   {
-    kind: "thread",
+    what: "a thread crosses a focused thread",
     sort: "Name",
     focused: "Thread 02",
     mover: { id: "thread-04", name: "Thread 04" },
     renamed: "Thread 00 again",
+    over: "Thread 01",
     scrollTop: 500,
   },
+  {
+    what: "the focused thread itself moves",
+    sort: "Last updated",
+    focused: "Thread 04",
+    mover: { id: "thread-04", name: "Thread 04" },
+    renamed: null,
+    over: "Thread 00",
+    scrollTop: 500,
+  },
+  {
+    what: "a bot moves from below a focused bot to above the view",
+    sort: "Last updated",
+    focused: "Bot 05",
+    mover: { id: "bot-08", name: "Bot 08" },
+    renamed: null,
+    over: null,
+    scrollTop: 210,
+  },
+  {
+    what: "the first bot in view moves above it",
+    sort: "Last updated",
+    focused: "Bot 05",
+    mover: { id: "bot-03", name: "Bot 03" },
+    renamed: null,
+    over: null,
+    scrollTop: 210,
+  },
 ];
+
+const WORKER_MOVE: Move = {
+  what: "a worker crosses a focused worker",
+  sort: "Last updated",
+  focused: "Worker 00",
+  mover: { id: "worker-01", name: "Worker 01" },
+  renamed: null,
+  over: "Worker 00",
+  scrollTop: 500,
+};
 
 function row(page: Page, name: string): Locator {
   return page.getByRole("button", { name, exact: true });
@@ -74,9 +117,9 @@ async function topOf(locator: Locator): Promise<number> {
 }
 
 for (const showWorkers of [false, true]) {
-  for (const crossing of CROSSINGS) {
-    const { kind, sort, focused, mover, renamed, scrollTop } = crossing;
-    test(`a focused ${kind} row keeps focus and the list its place when a ${sort} sort moves another row across it, Show workers ${showWorkers ? "on" : "off"}`, async ({
+  for (const move of showWorkers ? [...MOVES, WORKER_MOVE] : MOVES) {
+    const { sort, focused, mover, renamed, over, scrollTop } = move;
+    test(`focus and the rows in view stay when ${move.what}, by ${sort}, Show workers ${showWorkers ? "on" : "off"}`, async ({
       page,
     }) => {
       await page.goto(fixture("bots-panel-sorted-focus"));
@@ -102,11 +145,10 @@ for (const showWorkers of [false, true]) {
       await expect(row(page, mover.name)).toBeInViewport({ ratio: 1 });
       await row(page, focused).focus();
       await nextFrames(page, 4);
-      const placed = await list.evaluate((element) => element.scrollTop);
-      expect(placed).toBe(scrollTop);
-      expect(await topOf(row(page, mover.name))).toBeGreaterThan(
-        await topOf(row(page, focused)),
+      expect(await list.evaluate((element) => element.scrollTop)).toBe(
+        scrollTop,
       );
+      const focusedTop = await topOf(row(page, focused));
 
       await page.evaluate(
         ({ id, title }) => {
@@ -116,16 +158,23 @@ for (const showWorkers of [false, true]) {
         { id: mover.id, title: renamed },
       );
       const moved = row(page, renamed ?? mover.name);
-      await expect
-        .poll(
-          async () => (await topOf(moved)) < (await topOf(row(page, focused))),
-        )
-        .toBe(true);
-      await nextFrames(page, 4);
-
-      await expect(moved).toBeInViewport({ ratio: 1 });
+      if (over === null) {
+        await expect(moved).not.toBeInViewport();
+        await nextFrames(page, 4);
+        expect(await topOf(row(page, focused))).toBe(focusedTop);
+      } else {
+        await expect
+          .poll(
+            async () => (await topOf(moved)) < (await topOf(row(page, over))),
+          )
+          .toBe(true);
+        await nextFrames(page, 4);
+        await expect(moved).toBeInViewport({ ratio: 1 });
+        expect(await list.evaluate((element) => element.scrollTop)).toBe(
+          scrollTop,
+        );
+      }
       await expect(row(page, focused)).toBeFocused();
-      expect(await list.evaluate((element) => element.scrollTop)).toBe(placed);
     });
   }
 }

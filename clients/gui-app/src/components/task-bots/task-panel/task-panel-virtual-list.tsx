@@ -41,6 +41,7 @@ import {
   registerOverlayAnchor,
 } from "@/components/ui/overlay-anchor-hold";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -293,9 +294,14 @@ export function TaskPanelVirtualList(props: {
    * scroller; `null` when nothing else needs it.
    */
   readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
+  /**
+   * The sort `rows` are in, whose rows change place by themselves: the rows in
+   * view stay where they are then. `null` for a list in its own order.
+   */
+  readonly ordering: BotsOrdering;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow, regionRef } = props;
+  const { rows, canFocusRow, regionRef, ordering } = props;
   const workers = use(ShowWorkersContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
@@ -885,8 +891,9 @@ export function TaskPanelVirtualList(props: {
           >
             <span data-panel-font-probe="" className="block h-[1rem] w-0" />
           </span>
-          {workers ? (
+          {workers || ordering !== null ? (
             <WorkerListPosition
+              ordering={ordering}
               requested={() => focus.requested}
               region={region}
               indexes={indexByKey}
@@ -908,6 +915,7 @@ export function TaskPanelVirtualList(props: {
 }
 
 interface PositionProps {
+  ordering: BotsOrdering;
   requested: () => boolean;
   region: HTMLElement | null;
   indexes: ReadonlyMap<string, number>;
@@ -940,6 +948,39 @@ function survivingAnchor(
   return null;
 }
 
+/**
+ * `indexes` without the rows that changed place among the others since
+ * `before`: the longest run still in its old order. It is read from the end,
+ * so of two rows that changed places the one that rose is left out.
+ */
+function unmovedRows(
+  before: readonly PanelVirtualRow[],
+  indexes: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> {
+  interface Link {
+    readonly key: string;
+    readonly index: number;
+    readonly next: Link | undefined;
+  }
+  const runs: Link[] = [];
+  for (const { key } of before.toReversed()) {
+    const index = indexes.get(key);
+    if (index === undefined) continue;
+    let low = 0;
+    let high = runs.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (runs[middle].index > index) low = middle + 1;
+      else high = middle;
+    }
+    runs[low] = { key, index, next: low === 0 ? undefined : runs[low - 1] };
+  }
+  const unmoved = new Map<string, number>();
+  for (let link = runs.at(-1); link !== undefined; link = link.next)
+    unmoved.set(link.key, link.index);
+  return unmoved;
+}
+
 // Only displacement affects scroll anchoring. A focused action can
 // disappear even when all the row keys stay in the same places.
 class WorkerListPosition extends Component<
@@ -948,7 +989,7 @@ class WorkerListPosition extends Component<
   WidthAnchor | null
 > {
   override getSnapshotBeforeUpdate(old: PositionProps): WidthAnchor | null {
-    const { region, indexes, rows } = this.props;
+    const { region, indexes, rows, ordering } = this.props;
     const scroller = region?.parentElement;
     // A filtered link can leave even when its descendants preserve its rank.
     // A pure append can't displace an existing key.
@@ -960,7 +1001,10 @@ class WorkerListPosition extends Component<
       old.rows.every((row, i) => row.key === rows[i]?.key)
     )
       return null;
-    return survivingAnchor(scroller, region, indexes);
+    if (ordering === null) return survivingAnchor(scroller, region, indexes);
+    // A sort just picked replaces every row: there is no place to keep.
+    if (old.ordering !== ordering) return null;
+    return survivingAnchor(scroller, region, unmovedRows(old.rows, indexes));
   }
   override componentDidUpdate(
     _old: PositionProps,

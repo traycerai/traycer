@@ -883,6 +883,7 @@ function TaskBotsList(
             canFocusRow={canFocusRow}
             arrange={null}
             regionRef={target.setRegion}
+            ordering={ordering}
           />
         </RowPressMenuContext>
       </BotOrderListContext>
