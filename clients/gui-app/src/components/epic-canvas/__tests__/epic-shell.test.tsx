@@ -1,6 +1,9 @@
 import { moveComputer } from "./computer-move-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import {
+  EpicSurfaceActiveContext,
+  EpicSurfaceArrivingContext,
+} from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -599,12 +602,12 @@ describe("<EpicShell />", () => {
     }
   });
 
-  it("prewarms an opening task on this computer only while it is the active one", () => {
+  function openingLocalTask(): EpicSessionPresentation {
     hostDirectory = {
       findById: (hostId) => ({ hostId, kind: "local" }),
       onChange: () => ({ dispose: () => undefined }),
     };
-    const opening: EpicSessionPresentation = {
+    return {
       ...buildPresentation({
         kind: "establishing",
         targetHostId: "host-test",
@@ -612,6 +615,10 @@ describe("<EpicShell />", () => {
       }),
       desktopOwnershipClaimed: true,
     };
+  }
+
+  it("stops prewarming an opening task on this computer when it loses focus", () => {
+    const opening = openingLocalTask();
     const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />;
     const surface = (active: boolean) => (
       <EpicSessionPresentationContext.Provider value={opening}>
@@ -628,6 +635,38 @@ describe("<EpicShell />", () => {
 
     rerender(surface(false));
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+  });
+
+  it("prewarms the selected chat before the snapshot when the route matches late", async () => {
+    const controlled = installControlledFactory();
+    const client = new QueryClient();
+    const opening = openingLocalTask();
+    const surface = (arriving: boolean) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicSessionPresentationContext value={opening}>
+              <EpicSurfaceActiveContext value={!arriving}>
+                <EpicSurfaceArrivingContext value={arriving}>
+                  <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+                </EpicSurfaceArrivingContext>
+              </EpicSurfaceActiveContext>
+            </EpicSessionPresentationContext>
+          </TestEpicSessionTab>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(surface(true));
+    expect(screen.getByTestId("epic-shell").dataset.sessionReady).toBe("false");
+    const lease = screen.getByTestId("chat-stream-prewarm");
+    expect(lease.dataset.snapshotLoaded).toBe("false");
+
+    await waitForSessionReady();
+    await serveEpic(controlled, "Live Epic");
+    await waitFor(() => expect(lease.dataset.snapshotLoaded).toBe("true"));
+    rerender(surface(false));
+    expect(screen.getByTestId("chat-stream-prewarm")).toBe(lease);
+    client.clear();
   });
 
   it("starts the canvas at the top of its column, with no row above it", () => {

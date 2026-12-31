@@ -167,7 +167,8 @@ async function edit(command: string): Promise<void> {
 
 function listReads({ harness }: FormAuthn): number {
   return harness.cloudRequests.filter(
-    ({ method, url }) => method === "GET" && url.endsWith("/mcp-servers"),
+    ({ method, url }) =>
+      method === "GET" && new URL(url).pathname.endsWith("/mcp-servers"),
   ).length;
 }
 

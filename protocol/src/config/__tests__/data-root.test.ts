@@ -1,3 +1,4 @@
+import { useHome } from "../../../../scripts/test-home";
 import {
   access,
   mkdir,
@@ -274,17 +275,11 @@ describe.skipIf(process.platform === "win32")("resolveDataRoot", () => {
 });
 
 function withTempHome<T>(home: string, run: () => T): T {
-  const previousHome = process.env.HOME;
-  const previousProfile = process.env.USERPROFILE;
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  const restoreHome = useHome(home);
   try {
     return run();
   } finally {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousProfile;
+    restoreHome();
   }
 }
 
@@ -377,17 +372,11 @@ describe.skipIf(process.platform === "win32")(
   "currentDataRootResolution / traycerDataRoot",
   () => {
     function withHome<T>(home: string, run: () => T): T {
-      const previousHome = process.env.HOME;
-      const previousProfile = process.env.USERPROFILE;
-      process.env.HOME = home;
-      process.env.USERPROFILE = home;
+      const restoreHome = useHome(home);
       try {
         return run();
       } finally {
-        if (previousHome === undefined) delete process.env.HOME;
-        else process.env.HOME = previousHome;
-        if (previousProfile === undefined) delete process.env.USERPROFILE;
-        else process.env.USERPROFILE = previousProfile;
+        restoreHome();
       }
     }
 

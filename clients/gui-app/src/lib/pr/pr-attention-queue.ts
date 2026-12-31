@@ -173,23 +173,21 @@ function firstMeaningfulLine(body: string): string | null {
  * an unparsed one.
  */
 export function stripInlineMarkdown(line: string): string {
-  return (
-    line
-      // Leading block markers: `#`, `>`, and list bullets.
-      .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/u, "")
-      // `[text](url)` -> `text`. Runs before emphasis so a bracketed label
-      // holding `*` is not half-stripped first.
-      .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
-      // `**bold**`, `__bold__`, `*em*`, `_em_`, `~~strike~~`.
-      .replace(/(\*\*|__|~~)(.*?)\1/gu, "$2")
-      .replace(
-        /(?<![A-Za-z0-9])[*_](?=\S)(.+?)(?<=\S)[*_](?![A-Za-z0-9])/gu,
-        "$1",
-      )
-      // `` `code` ``
-      .replace(/`([^`]*)`/gu, "$1")
-      .trim()
-  );
+  return line
+    // Leading block markers: `#`, `>`, and list bullets.
+    .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/u, "")
+    // `[text](url)` -> `text`. Runs before emphasis so a bracketed label
+    // holding `*` is not half-stripped first.
+    .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    // `**bold**`, `__bold__`, `*em*`, `_em_`, `~~strike~~`.
+    .replace(/(\*\*|__|~~)(.*?)\1/gu, "$2")
+    .replace(
+      /(?<![A-Za-z0-9])[*_](?=\S)(.+?)(?<=\S)[*_](?![A-Za-z0-9])/gu,
+      "$1",
+    )
+    // `` `code` ``
+    .replace(/`([^`]*)`/gu, "$1")
+    .trim();
 }
 
 /**

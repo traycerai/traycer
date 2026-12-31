@@ -125,6 +125,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
   connectionEpoch: "counter included in the fixed store charge",
+  adoptOpeningStop: "one action included in the fixed store charge",
   pendingResume: "one request callback included in the fixed store charge",
   transcriptHydrationSequence: "counter included in the fixed store charge",
   transcriptRowContext:
@@ -174,6 +175,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "small scalar included in the fixed store charge",
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
   historyFactProtocolSupported:
+    "small scalar included in the fixed store charge",
+  spokenSendProtocolSupported:
     "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",

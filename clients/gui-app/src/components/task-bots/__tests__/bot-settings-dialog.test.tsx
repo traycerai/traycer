@@ -51,6 +51,7 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import {
   closeBotSettings,
   openBotConfirm,
+  openBotOverSettings,
   openBotSettings,
   openUsageBotSettings,
   useBotSettingsDialogStore,
@@ -604,6 +605,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
       await within(channels).findByRole("button", { name: "Add to Slack" }),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Runs on")).toBeNull();
+  });
+
+  it("lets another bot open after the bot being edited disappears from the loaded list", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const opening = useBotSettingsDialogStore.getState().target;
+    act(() => {
+      mounted.store.setState({ snapshotLoaded: false });
+      seedTask(
+        mounted.store,
+        [botChat({ id: SIBLING_ID, title: "Docs helper" })],
+        [],
+      );
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+
+    act(() => mounted.store.setState({ snapshotLoaded: true }));
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    act(() => {
+      openBotOverSettings({
+        bot: {
+          taskId: TASK_ID,
+          botChatId: SIBLING_ID,
+          botOwnerKey: OWNER_ID,
+          title: "Docs helper",
+        },
+        initialTab: "channels",
+        triggersOn: null,
+        opener: null,
+        releaseAnchor: null,
+      });
+    });
+    expect(useBotSettingsDialogStore.getState().target?.botChatId).toBe(
+      SIBLING_ID,
+    );
   });
 
   it("keeps Save off until something changes, with no read to wait on", async () => {

@@ -81,10 +81,7 @@ function CacheKeyLifecycleHarness(): ReactNode {
         type="button"
         onClick={() => {
           const file = { name: "src/index.ts", contents: `${content}!` };
-          editAdapter.editorOptions.onChange?.(file, undefined, {
-            changes: [],
-            file,
-          });
+          editAdapter.editorOptions.onChange?.({ file: file });
         }}
       >
         Type
@@ -141,7 +138,7 @@ describe("<WorkspaceFileRenderer /> cacheKey lifecycle", () => {
     const firstSessionKeys = state.capture.mock.calls.map((call) => call[0]);
     expect(firstSessionKeys.length).toBeGreaterThan(0);
     // Every call for this activation carries the SAME key (generation 1) -
-    // `persistState` requires this to stay stable for the whole session.
+    // Rerenders of the same editing session must keep its cache key.
     expect(new Set(firstSessionKeys).size).toBe(1);
     const firstKey = firstSessionKeys[0];
     expect(firstKey).not.toBeUndefined();

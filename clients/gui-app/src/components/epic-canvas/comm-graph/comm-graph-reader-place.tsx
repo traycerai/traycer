@@ -40,17 +40,6 @@ function isInView(list: HTMLElement, row: Element): boolean {
   );
 }
 
-/** Whether the rows above `row` are the first of `rows`, as they were. */
-function sameRowsBefore(
-  list: HTMLElement,
-  row: Element,
-  rows: ReadonlyArray<Element>,
-): boolean {
-  const drawn = commGraphRowsOfList(list);
-  const above = drawn.slice(0, drawn.indexOf(row));
-  return above.every((candidate, index) => candidate === rows[index]);
-}
-
 /**
  * Keeps the row the reader is on in place while rows come and go around it, or
  * grow as their texts come in. If it leaves, the next one still drawn takes its
@@ -89,7 +78,7 @@ export class CommGraphReaderPlace extends Component<
   }
 
   override componentDidUpdate(
-    _previous: CommGraphReaderPlaceProps,
+    previous: CommGraphReaderPlaceProps,
     _state: unknown,
     place: ReaderPlace | null | undefined,
   ): void {
@@ -106,14 +95,11 @@ export class CommGraphReaderPlace extends Component<
     }
     const row = left ?? commGraphRowsOfList(list).at(reading);
     if (row === undefined) return;
-    const moved = edgeInList(list, row, edge) - offset;
-    list.scrollTop += moved;
-    // A row measures its text as that comes in and can change height in the next
-    // render. Above the reader's row that moves it, so this takes part in that
-    // render too, which moves nothing further and so asks for no other.
-    if (Math.abs(moved) >= 1 || !sameRowsBefore(list, row, rows)) {
-      this.forceUpdate();
-    }
+    list.scrollTop += edgeInList(list, row, edge) - offset;
+    // Even if the browser held the row still, measuring a preview can move
+    // it on the next render. Join that render once. Our own update keeps
+    // the same children, so it cannot schedule another.
+    if (previous.children !== this.props.children) this.forceUpdate();
   }
 
   override render(): ReactNode {

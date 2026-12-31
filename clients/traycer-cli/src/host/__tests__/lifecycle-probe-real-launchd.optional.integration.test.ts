@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -238,8 +239,7 @@ describe.skipIf(!ENABLED)(
         join(tmpdir(), "launchd-home-registering-"),
       );
       const marker = join(registeringHome, "host-used-registering-home");
-      const originalHome = process.env.HOME;
-      process.env.HOME = registeringHome;
+      const restoreHome = useHome(registeringHome);
       let plistText = "";
 
       try {
@@ -295,8 +295,7 @@ describe.skipIf(!ENABLED)(
           },
         );
       } finally {
-        if (originalHome === undefined) delete process.env.HOME;
-        else process.env.HOME = originalHome;
+        restoreHome();
         await rm(registeringHome, { recursive: true, force: true });
       }
     }, 30_000);

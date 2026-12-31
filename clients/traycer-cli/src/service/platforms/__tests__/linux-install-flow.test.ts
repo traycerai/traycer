@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import { mkdtempSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,6 +41,12 @@ import {
   isServiceMutationAuthorityError,
   withServiceMutationAuthority,
 } from "../../mutation-authority";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 // The rollback-failure pins need `rm(unitFile())` itself to reject, which a
 // real filesystem removal never does for a file this suite just wrote. Gate
@@ -250,12 +257,6 @@ afterAll(async () => {
   await rm(TEST_UNIT_DIR, { recursive: true, force: true });
 });
 
-/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
-function stubHome(home: string): void {
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
-}
-
 /** The home as a systemd unit's quoted `Environment=` value spells it. */
 function unitEscaped(home: string): string {
   return home.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
@@ -266,7 +267,7 @@ describe("linux service install flow", () => {
     const home = await mkdtemp(
       join(tmpdir(), "traycer-linux-registering-home-"),
     );
-    stubHome(home);
+    stubHome(home, vi);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -286,7 +287,7 @@ describe("linux service install flow", () => {
 
   it("escapes systemd metacharacters in the registering home", async () => {
     const home = `${tmpdir()}/traycer home%\"quoted\\home`;
-    stubHome(home);
+    stubHome(home, vi);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -304,7 +305,7 @@ describe("linux service install flow", () => {
   });
 
   it("refuses a registering home with a line break before writing the unit", async () => {
-    stubHome(`${tmpdir()}/traycer-line-one\nline-two`);
+    stubHome(`${tmpdir()}/traycer-line-one\nline-two`, vi);
     const { runner } = recordingRunner(() => false);
 
     try {

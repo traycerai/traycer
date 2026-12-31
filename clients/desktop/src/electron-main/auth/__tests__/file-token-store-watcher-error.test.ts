@@ -23,7 +23,7 @@ import {
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { basename, dirname, join } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
@@ -38,7 +38,7 @@ import {
 
 vi.mock("electron", () => ({
   app: {
-    getPath: (): string => join(homedir(), "desktop-userdata"),
+    getPath: (): string => join(homedir(), "desktop-userdata"), // home-use homedir read Electron data directory fixture
   },
 }));
 

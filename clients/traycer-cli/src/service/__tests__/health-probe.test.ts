@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `probeHostHealth` gates whether `host update` rolls back a swap. Its one
 // hard requirement is the binary-health / coordination-server(CS)-
 // reachability separation: its default must never make a network call that could be

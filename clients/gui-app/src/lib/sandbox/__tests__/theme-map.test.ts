@@ -57,16 +57,32 @@ describe("sandboxThemeVariables", () => {
     expect(variables["--border-radius-sm"]).toBe("calc(<--radius> - 2px)");
     expect(variables["--border-radius-lg"]).toBe("calc(<--radius> + 2px)");
   });
-
-  it("adds six chart colors from the terminal palette", () => {
-    const variables = sandboxThemeVariables(read);
-    expect(variables["--traycer-chart-1"]).toBe("<--term-ansi-blue>");
-    expect(variables["--traycer-chart-6"]).toBe("<--term-ansi-red>");
-    expect(variables["--traycer-chart-7"]).toBeUndefined();
-  });
 });
 
 describe("sandboxTheme", () => {
+  it("sends MCP Apps only the standard variables in either mode", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const { variables } = sandboxTheme("app", mode, read);
+      expect(Object.keys(variables).sort()).toEqual([...SPEC_NAMES].sort());
+    }
+  });
+
+  it.each(["page", "wireframe"] as const)(
+    "keeps the six terminal chart colors on a %s",
+    (kind) => {
+      const { variables } = sandboxTheme(kind, "dark", read);
+      expect(variables).toEqual({
+        ...sandboxTheme("app", "dark", read).variables,
+        "--traycer-chart-1": "<--term-ansi-blue>",
+        "--traycer-chart-2": "<--term-ansi-green>",
+        "--traycer-chart-3": "<--term-ansi-yellow>",
+        "--traycer-chart-4": "<--term-ansi-magenta>",
+        "--traycer-chart-5": "<--term-ansi-cyan>",
+        "--traycer-chart-6": "<--term-ansi-red>",
+      });
+    },
+  );
+
   it("lets a page follow the app's mode and paint the transcript surface", () => {
     for (const mode of ["light", "dark"] as const) {
       const theme = sandboxTheme("page", mode, read);

@@ -22,7 +22,7 @@ export function useOnScreenHistoryRefresh(
     >;
   },
 ): void {
-  const { onScreen, ticks, history } = input;
+  const { onScreen, history } = input;
   const { hostId, currentUserId, activityRefreshScope } = history;
   // A layout effect, so it is done before the activity layer's own effects
   // decide what a list that has just come on screen is owed.
@@ -34,5 +34,5 @@ export function useOnScreenHistoryRefresh(
       refreshScope: activityRefreshScope,
     });
   }, [onScreen, hostId, currentUserId, activityRefreshScope]);
-  useOnScreenListRefresh({ onScreen, ticks, list: history });
+  useOnScreenListRefresh({ ...input, list: history });
 }

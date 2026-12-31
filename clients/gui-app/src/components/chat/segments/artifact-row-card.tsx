@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { PanelsTopLeft, TextQuote } from "lucide-react";
 import {
   useArtifactExpanded,
@@ -30,58 +24,11 @@ import type { HtmlArtifactVersionState } from "@/hooks/epic/use-epic-html-artifa
 import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import type { CardPick } from "./artifact-row-state";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
-import { cn } from "@/lib/utils";
-
-const MIN_PAGE_HEIGHT_PX = 80;
-const MAX_PAGE_HEIGHT_PX = 4000;
-
-/** How much of an artifact a phone's chat shows, upright and on its side. */
-const PHONE_PREVIEW_HEIGHT_PX = 240;
-const PHONE_SIDEWAYS_PREVIEW_HEIGHT_PX = 140;
-
-/** How long a page keeps one height before its card gives up unused room. */
-const HEIGHT_SETTLE_MS = 500;
-
-/**
- * The height each phone card's page settled at, by its tool call. A card
- * scrolled out of the chat unmounts, and one scrolled back to has its height at
- * once.
- */
-const settledHeights = new Map<string, number>();
-
-/**
- * The room a phone's card keeps for its page. Most pages fill the preview, so
- * it is the whole preview until a shorter page has settled: a page still
- * arriving, or drawing itself after its load, does not move the chat.
- */
-function useRoomKept(
-  toolCallId: string,
-  height: number | null,
-  previewHeight: number | null,
-): number {
-  const settled = useDebouncedValue(
-    previewHeight === null ? null : height,
-    HEIGHT_SETTLE_MS,
-  );
-  useEffect(() => {
-    if (settled !== null) settledHeights.set(toolCallId, settled);
-  }, [toolCallId, settled]);
-  if (previewHeight === null) return 0;
-  return Math.min(previewHeight, settled ?? previewHeight);
-}
-
-function usePreviewHeight(): number | null {
-  const phone = useIsMobileViewport();
-  const sideways = useShortLandscape();
-  if (!phone) return null;
-  return sideways ? PHONE_SIDEWAYS_PREVIEW_HEIGHT_PX : PHONE_PREVIEW_HEIGHT_PX;
-}
+import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
+import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 
 export type ArtifactFrameSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -123,6 +70,14 @@ const CARD_NOTICES: Readonly<
   unavailable: "Artifact unavailable.",
 };
 
+function useCardHeight(): number | string {
+  const phone = useIsMobileViewport();
+  const sideways = useShortLandscape();
+  // The nearest size container is the chat pane, including the composer.
+  if (!phone) return "clamp(240px, 50cqh, 480px)";
+  return sideways ? 140 : 240;
+}
+
 /**
  * A chat turn's artifact card: its page, or what stands in for it. Its size
  * and a crashed page's reload are kept across whatever it shows.
@@ -138,11 +93,7 @@ export function ArtifactRowBody(props: {
 }) {
   const { view, toolCallId } = props;
   const viewTabId = useEpicViewTabId();
-  const previewHeight = usePreviewHeight();
-  // `null` until the page has measured itself.
-  const [height, setHeight] = useState<number | null>(() =>
-    previewHeight === null ? null : (settledHeights.get(toolCallId) ?? null),
-  );
+  const height = useCardHeight();
   const [crashedSource, setCrashedSource] = useState<SandboxSource | null>(
     null,
   );
@@ -154,22 +105,10 @@ export function ArtifactRowBody(props: {
     },
     [source],
   );
-  const handleSize = useCallback((size: SandboxSize): void => {
-    if (size.height === null) return;
-    setHeight(
-      Math.min(MAX_PAGE_HEIGHT_PX, Math.max(MIN_PAGE_HEIGHT_PX, size.height)),
-    );
-  }, []);
-  // A failed read can outlast the normal height settling delay. Keep the
-  // space the reader saw even if the page eventually turns out to be short.
-  const [retryRoom, setRetryRoom] = useState(0);
-  const roomKept = useRoomKept(toolCallId, height, previewHeight);
-  const reserved = Math.max(roomKept, Math.min(retryRoom, previewHeight ?? 0));
-
   let content: ReactNode;
   if (view.kind === "version-unavailable") {
     content = (
-      <div className="flex flex-col items-start gap-2 p-4 text-ui-sm text-muted-foreground">
+      <div className="flex flex-col items-start gap-2 overflow-y-auto p-4 text-ui-sm text-muted-foreground">
         <span>This version can't be shown here.</span>
         {viewTabId === null ? null : (
           <HtmlArtifactVersionPicker version={props.version} />
@@ -178,20 +117,19 @@ export function ArtifactRowBody(props: {
     );
   } else if (view.kind !== "page") {
     content = (
-      <div className="p-4 text-ui-sm text-muted-foreground">
+      <div className="overflow-y-auto p-4 text-ui-sm text-muted-foreground">
         {CARD_NOTICES[view.kind]}
       </div>
     );
   } else if (crashedSource === view.source) {
     content = (
-      <div className="flex flex-col items-start gap-2 p-4 text-ui-sm text-muted-foreground">
+      <div className="flex flex-col items-start gap-2 overflow-y-auto p-4 text-ui-sm text-muted-foreground">
         <span>This artifact stopped responding.</span>
         <Button
           variant="outline"
           size="sm"
           onClick={() => {
             setCrashedSource(null);
-            setHeight(null);
             setGeneration((value) => value + 1);
           }}
         >
@@ -209,39 +147,20 @@ export function ArtifactRowBody(props: {
         viewTabId={viewTabId}
         view={view}
         pick={props.pick}
-        height={height ?? MIN_PAGE_HEIGHT_PX}
-        previewHeight={previewHeight}
-        onPageWaiting={() => setRetryRoom(reserved)}
-        onSize={handleSize}
         onStatus={handleStatus}
         version={props.version}
       />
     );
   }
 
-  const showsPage = view.kind === "page" || view.kind === "loading";
-  const cut =
-    view.kind === "page" &&
-    previewHeight !== null &&
-    height !== null &&
-    height > previewHeight;
   return (
     <figure
       aria-label={`Artifact: ${props.stamp.title}`}
       data-testid="artifact-row"
       data-find-skip=""
       data-quote-exclude=""
-      className={cn(
-        "m-0 flex min-h-(--room-kept) w-full flex-col",
-        // With a line above the page, the preview is still no taller.
-        cut && "max-h-(--preview-height) overflow-clip",
-      )}
-      style={
-        {
-          "--room-kept": `${String(showsPage ? reserved : 0)}px`,
-          "--preview-height": `${String(previewHeight ?? 0)}px`,
-        } as CSSProperties
-      }
+      className="m-0 flex w-full shrink-0 flex-col"
+      style={{ height }}
     >
       {content}
     </figure>
@@ -255,11 +174,6 @@ interface CardPageProps {
   readonly viewTabId: string | null;
   readonly view: CardPageView;
   readonly pick: CardPick;
-  readonly height: number;
-  /** Where a phone's chat cuts a longer page; `null` shows all of it. */
-  readonly previewHeight: number | null;
-  readonly onPageWaiting: () => void;
-  readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly version: HtmlArtifactVersionState;
 }
@@ -270,12 +184,12 @@ interface CardPageProps {
  * nowhere for a comment to go, so it is the plain page with its actions.
  */
 function CardPage(props: CardPageProps) {
-  const { stamp, scope, viewTabId, view, previewHeight } = props;
+  const { stamp, scope, viewTabId, view } = props;
   const { source, selected } = view;
   const tileInstanceId = useChatCollapsibleTileInstanceId();
   const caption =
     view.captureMissing && props.pick.kind === "capture" ? (
-      <figcaption className="mb-2 text-ui-xs text-muted-foreground">
+      <figcaption className="mb-2 shrink-0 text-ui-xs text-muted-foreground">
         Showing latest
       </figcaption>
     ) : null;
@@ -290,8 +204,7 @@ function CardPage(props: CardPageProps) {
   const open = (): void => {
     if (view.openable) openInTile();
   };
-  const cut = previewHeight !== null && props.height > previewHeight;
-  const height = cut ? previewHeight : props.height;
+  const preview = { open: view.openable ? open : null };
   const openArtifact = (
     <OpenArtifactButton
       epicId={scope.epicId}
@@ -339,11 +252,7 @@ function CardPage(props: CardPageProps) {
           viewTabId={viewTabId}
           source={source}
           caption={caption}
-          height={height}
-          onCutPress={cut ? open : undefined}
-          className="w-full"
-          onPageWaiting={props.onPageWaiting}
-          onSize={props.onSize}
+          preview={preview}
           onStatus={props.onStatus}
           toolbarControls={
             <>
@@ -375,13 +284,9 @@ function CardPage(props: CardPageProps) {
         <ArtifactPagesFrame
           source={source}
           title={stamp.title}
-          className="w-full"
-          height={height}
-          onCutPress={cut ? open : undefined}
           commenting={false}
           onCommentPage={null}
-          onPageWaiting={props.onPageWaiting}
-          onSize={props.onSize}
+          preview={preview}
           onStatus={props.onStatus}
           onBridge={null}
           onTextSelection={null}

@@ -111,12 +111,8 @@ test("a returning live bot and its successor keep their gutter after a failure c
   const successor = port.locator(
     `[data-testid="task-panel-bot-row"][data-chat-id="${successorId}"]`,
   );
-  await page.evaluate(() => {
+  await port.evaluate((scroller) => {
     document.documentElement.style.fontSize = "16px";
-    const scroller = document.querySelector<HTMLElement>(
-      '[data-testid="task-panel-bots-scrollport"]',
-    );
-    if (scroller === null) throw new Error("no Bots scroller");
     scroller.style.width = "380px";
   });
   await expect

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -167,13 +168,12 @@ describe("serviceManagerRunsThisHome", () => {
 
 let tempHome = "";
 let testCliScript = "";
-let originalHome: string | undefined;
+let restoreHome: (() => void) | undefined;
 let children: ChildProcess[] = [];
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "traycer-home-binding-"));
-  process.env.HOME = tempHome;
+  restoreHome = useHome(tempHome);
   testCliScript = join(tempHome, "cli-entry.cjs");
   await writeFile(testCliScript, "process.exit(0);\n");
   assertNotInsideHostUnit.mockClear();
@@ -185,8 +185,7 @@ afterEach(async () => {
       child.kill("SIGKILL");
   }
   children = [];
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  restoreHome?.();
   await rm(tempHome, { recursive: true, force: true });
 });
 
