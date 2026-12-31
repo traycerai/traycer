@@ -3001,9 +3001,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     const view = mount();
     await uploading.promise;
     act(() => {
-      chat.handle.store
-        .getState()
-        .adoptOpeningStop?.(stopOpening(firstMessage));
+      chat.handle.store.getState().adoptOpeningStop(stopOpening(firstMessage));
     });
     const finish = async (success: boolean) => {
       await act(async () => {
@@ -3238,7 +3236,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
         });
         chat.handle.store
           .getState()
-          .adoptOpeningStop?.(stopOpening(firstMessage));
+          .adoptOpeningStop(stopOpening(firstMessage));
       });
       expect(chat.handle.store.getState().heldStop?.messageId).toBe("msg-1");
       if (order === "setup failed first") {
@@ -3273,7 +3271,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
   it("never infers an upload return from an idle snapshot alone", () => {
     registerWaitingHandoff(textDoc("first message"), true);
     const chat = openChat();
-    chat.handle.store.getState().adoptOpeningStop?.(stopOpening(firstMessage));
+    chat.handle.store.getState().adoptOpeningStop(stopOpening(firstMessage));
     mountSending(chat.handle, CHAT_ID, supplyWithNoComputer);
     expect(draftText()).toBe("");
     expect(chat.sent).toEqual([]);

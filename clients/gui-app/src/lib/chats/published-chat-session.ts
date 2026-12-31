@@ -529,6 +529,7 @@ export function publishedChatSessionState(
     deleteMessageSuffix: () => null,
     editUserMessage: () => null,
     revertFileChanges: () => null,
+    adoptOpeningStop: () => undefined,
     stopTurn: () => null,
     fallbackHoldForChoice: () => null,
     fallbackReleaseChoice: () => null,

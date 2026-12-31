@@ -2032,7 +2032,6 @@ export interface ChatSessionState extends ChatEventFacts {
   readonly pendingTurn?: PendingTurn | null;
   readonly turnObservedAt?: number;
   readonly queueTurnContinuity?: boolean;
-  readonly adoptOpeningStop?: (stop: OpeningStop) => void;
   readonly heldStop?: {
     readonly opening?: OpeningStop;
     readonly messageId: string;
@@ -3200,6 +3199,7 @@ export interface ChatSessionState extends ChatEventFacts {
     filePaths: ReadonlyArray<string> | null,
     revertArtifacts: boolean,
   ) => string | null;
+  adoptOpeningStop: (stop: OpeningStop) => void;
   stopTurn: () => string | null;
   /**
    * Open the destination menu on a live grace window: freeze the remainder and
@@ -7212,7 +7212,11 @@ function buildChatSessionStore(
       flushHeldStop();
     };
 
-    const openingWires = new Set<string>();
+    // Keep retired attempt IDs for late acknowledgements until this store closes.
+    const openingWires = ownedStateAccount.createPrivateStringSet(
+      "openingWires",
+      settlePrivateStringSetCharge,
+    );
     const openingOwner = Symbol();
     let acceptedOpening: OpeningStop | null = null;
     let parkedOpening: OpeningStop | null = null;
