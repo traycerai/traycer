@@ -228,7 +228,6 @@ describe("formatCanvasJson", () => {
       }),
     );
     expect(text.endsWith("}\n")).toBe(true);
-    expect(text.endsWith("\n\n")).toBe(false);
     expect(text.startsWith('{\n  "v": 1,\n  "title": "T",\n  "pages": [')).toBe(
       true,
     );
@@ -818,15 +817,12 @@ describe("between", () => {
   it("stays ordered when inserting repeatedly into the same gap", () => {
     let low = between(null, null);
     const high = between(low, null);
-    const inserted: string[] = [];
     for (let step = 0; step < 40; step += 1) {
       const next = between(low, high);
       expect(next > low).toBe(true);
       expect(next < high).toBe(true);
-      inserted.push(next);
       low = next;
     }
-    expect([...inserted].sort()).toEqual(inserted);
   });
 });
 

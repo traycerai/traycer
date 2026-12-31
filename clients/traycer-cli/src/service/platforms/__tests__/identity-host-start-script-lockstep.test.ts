@@ -13,22 +13,8 @@ import {
 import { serviceLauncherScriptPath } from "../../label";
 
 /**
- * The emitter and the recognizer must agree on one string.
- *
- * They did not. `host-start-script.ts` moved the probe from
- * `host start --help | grep` to `host capabilities --has service-label`;
- * `host-lifecycle/identity.ts` carried its own copy of the old prefix and was
- * left behind. `attestTraycerRegistration` therefore stopped recognising the
- * `/bin/sh -c` program that this very repository writes into the plist.
- *
- * The consequence is not cosmetic. With no content tag and no exact
- * known-label match, the attestation degrades to `indeterminate`, and
- * `isEvictableTraycerIdentity` refuses to evict on `indeterminate` — so the
- * repair paths that exist to clear a wedged registration decline to touch a
- * registration that is unambiguously ours. That is a lockout surviving the
- * thing built to end it.
- *
- * These rows fail if either side moves alone.
+ * Without a content tag or exact known label, the recognizer must match the
+ * emitted launcher. Drift makes attestation indeterminate and blocks repair.
  */
 describe("host-start script / identity attestation lockstep", () => {
   const labelId = "ai.traycer.host.dev";
@@ -44,9 +30,6 @@ describe("host-start script / identity attestation lockstep", () => {
   ];
 
   it("emits a script whose head is the shared prefix, byte for byte", () => {
-    expect(buildCompatibleHostStartScript(labelId)).toContain(
-      COMPATIBLE_HOST_START_SCRIPT_PREFIX,
-    );
     expect(
       buildCompatibleHostStartScript(labelId).startsWith(
         COMPATIBLE_HOST_START_SCRIPT_PREFIX,
@@ -65,10 +48,7 @@ describe("host-start script / identity attestation lockstep", () => {
   });
 
   it("attests a registration built by the real emitter, on label shape alone", () => {
-    // `knownLabels: null` and `contentTag: null` is the case that regressed:
-    // the ONLY strong signal available is the program arguments, so a
-    // recognizer that cannot read them produces `indeterminate` and blocks
-    // eviction. Anything weaker than `attested` here is the bug.
+    // Only the program arguments can supply a strong signal here.
     const attestation = attestTraycerRegistration({
       labelId,
       knownLabels: null,
@@ -101,14 +81,8 @@ describe("host-start script / identity attestation lockstep", () => {
   });
 
   it("attests a launcher-file registration built by the real path helper, on label shape alone", () => {
-    // The 2026-07 plist shape: ProgramArguments[0] is the launcher FILE
-    // (`~/.traycer/service/<label>/traycer-host-start`), so there is no
-    // inline script for the recognizer to read. The same regression class
-    // as the inline-prefix drift applies: if the emitter's path layout and
-    // the recognizer's basename/label matching moved apart, every
-    // launcher-form plist would attest `indeterminate` and stop being
-    // evictable. This row uses the REAL `serviceLauncherScriptPath` so the
-    // two cannot drift silently.
+    // The launcher file replaces the inline script. Use the real path helper
+    // so the recognizer must match the emitted basename and parent label.
     const launcherPath = serviceLauncherScriptPath({
       id: labelId,
       displayName: "Traycer Host (Dev)",
@@ -207,16 +181,9 @@ describe("host-start script / identity attestation lockstep", () => {
   });
 
   it("still refuses to evict a foreign script on the same label shape", () => {
-    // The negative control: without it, a recognizer that answered yes to
-    // everything would pass every row above while the eviction gate stopped
-    // discriminating at all.
-    //
-    // The verdict is `indeterminate`, not `not-traycer`, and that is the
-    // designed behaviour rather than a weaker result — a Traycer-shaped label
-    // is an ownership signal, and annex §2.1.2 has ownership deliberately
-    // suppress argument-based refutation so a squatter on our label stays
-    // evictable. Label *shape* alone is then caught by the strong-signal gate.
-    // What must hold either way is the gate itself.
+    // A foreign script rules out a recognizer that accepts every launcher.
+    // Ownership signals suppress argument-based refutation so a squatter on
+    // an owned label stays evictable. Label shape alone cannot allow eviction.
     const attestation = attestTraycerRegistration({
       labelId,
       knownLabels: null,

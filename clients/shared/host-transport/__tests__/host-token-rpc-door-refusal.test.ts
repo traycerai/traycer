@@ -646,7 +646,6 @@ function lastRequest(
   if (last === undefined) throw new Error("expected a request frame");
   return last;
 }
-// Starts one more call on the open socket and returns it with the request it wrote.
 async function startCallOn(
   harness: DoorHarness,
   socket: StubWebSocket,
@@ -717,7 +716,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
       }
 
       const error = await pending;
-      expect(error).toBeInstanceOf(HostRpcError);
       if (!(error instanceof HostRpcError))
         throw new Error("expected the /rpc door refusal");
 
@@ -835,7 +833,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
         ),
       );
       const appError = await firstCall;
-      expect(appError).toBeInstanceOf(HostRpcError);
       if (!(appError instanceof HostRpcError)) {
         throw new Error("expected the host's own error");
       }
@@ -889,12 +886,10 @@ describe("persistent /rpc door refusals through the host-only token", () => {
         ),
       );
       const olderError = await firstCall;
-      expect(olderError).toBeInstanceOf(HostRpcError);
       if (!(olderError instanceof HostRpcError)) {
         throw new Error("expected the older host's refusal");
       }
       expect(olderError.code).toBe("UNAUTHORIZED");
-      // The messenger asks the lease for nothing more: no further mint.
       expect(harness.minted).toEqual(["host-token-2"]);
       expect(requestFrames(socket.sent)).toHaveLength(2);
       const later = await startCallOn(harness, socket, "second change");
@@ -974,7 +969,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
       ),
     );
     const olderError = await firstCall;
-    expect(olderError).toBeInstanceOf(HostRpcError);
     if (!(olderError instanceof HostRpcError)) {
       throw new Error("expected the older host's refusal");
     }
@@ -1010,7 +1004,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
     const refusedAtOnce = await refuseAndAwaitRetry(socket, first, refusal);
     socket.fireMessage(refusalFrame(refusedAtOnce, refusal));
     const error = await firstCall;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the second refusal");
     }
@@ -1237,7 +1230,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
         details: fatalDetails(code, undefined, false),
       });
       const error = await pending;
-      expect(error).toBeInstanceOf(HostRpcError);
       if (!(error instanceof HostRpcError))
         throw new Error("expected the refused open to be rethrown");
       expect(error.fatalDetails?.code).toBe(code);
@@ -1263,7 +1255,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
       ),
     );
     const error = await pending;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError))
       throw new Error("expected the host refusal");
     expect(error.doorRefusal?.doorReason).toBe("enrolment_broken");
@@ -1289,7 +1280,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
       ),
     );
     const error = await pending;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the undirected refusal");
     }

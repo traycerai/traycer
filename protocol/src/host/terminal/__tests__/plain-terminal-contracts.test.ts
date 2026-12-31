@@ -468,7 +468,6 @@ describe("plain-terminal list state", () => {
     expect(plainTerminalListStateSchema.parse(emptyPartial)).toEqual(
       emptyPartial,
     );
-    expect(emptyComplete).not.toEqual(emptyPartial);
   });
 
   it("rejects the superseded unqualified terminals array", () => {

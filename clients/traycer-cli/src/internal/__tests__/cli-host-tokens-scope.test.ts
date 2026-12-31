@@ -46,12 +46,8 @@ const harness = vi.hoisted(() => ({
   /** Every authn request, in the order sent. */
   mints: [] as Array<{ readonly hostId: string; readonly signIn: string }>,
   /** How the request at an index is answered when it is sent. */
-  answerFor: ((_index: number): MintAnswer => "ok") as (
-    index: number,
-  ) => MintAnswer,
+  answerFor: (_index: number): MintAnswer => "ok",
   table: new Map() as HostTokenTable,
-  /** Called as each authn request is sent, before it is answered. */
-  onSend: null as ((index: number) => void) | null,
   /** While set, the stored host tokens are not yet read. */
   loadGate: null as Promise<void> | null,
   /** How many times the stored host tokens were read. */
@@ -181,7 +177,6 @@ vi.mock(
         new Promise<HostTokenMintOutcome>((resolve) => {
           const index = harness.mints.length;
           harness.mints.push({ hostId, signIn });
-          harness.onSend?.(index);
           const answer = harness.answerFor(index);
           if (answer === "refused") resolve({ kind: "sign-in-rejected" });
           if (answer === "not-admitted") resolve({ kind: "not-admitted" });
@@ -251,7 +246,6 @@ beforeEach(async () => {
   harness.table = new Map();
   harness.loadGate = null;
   harness.loads = 0;
-  harness.onSend = null;
   credentialsFile.refreshes.splice(0);
   hostCount += 1;
   // A host process's flights and memory are kept per host id.

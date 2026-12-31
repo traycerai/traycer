@@ -110,16 +110,9 @@ export type HostClientUnsubscribe = () => void;
 /**
  * Everything a caller may ask of ONE unary dispatch, in one object.
  *
- * The narrow entry points below (`requestWithSignal`,
- * `requestWithIdempotencyKey`, `requestWithResponseTimeout`,
- * `requestWithSignalRequiringHostMethodVersion`) each hard-code the three
- * options they do not take, so no caller could combine a retry key with an
- * extended budget, or a key with a version floor. Both combinations are now
- * required by one flow: `drafts.putBlob` needs its digest key AND its 120 s
- * budget, and `epic.create` needs its `epicId` key AND the `@1.2` floor that
- * makes the keyed params byte-stable. This is that surface, and the narrow four
- * are thin wrappers over it so there is exactly one place the messenger is
- * called.
+ * drafts.putBlob pairs its digest key with a 120 s budget. epic.create
+ * pairs its epicId key with the @1.2 floor for byte-stable keyed params.
+ * Keep both options together when dispatching through the messenger.
  *
  * The key, budget, floor and signal are required, `null`/`undefined` included. A defaulted option here
  * would be a silent policy: a caller that forgot the key would still dispatch,
@@ -144,8 +137,7 @@ export interface HostRequestDispatchOptions {
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   /**
-   * Caller cancellation. `undefined` is what the key and budget entry points
-   * have always passed; the version-floor one threads a real signal.
+   * Caller cancellation. Pass undefined when no signal is available.
    */
   readonly signal: AbortSignal | undefined;
   /** Cancels dispatch and transport retries, including work queued in FIFO. */
@@ -162,10 +154,7 @@ export interface HostClientChangeEvent {
 }
 
 /**
- * Two reasons, and there used to be five. `host-bound` / `host-updated` /
- * `host-unbound` were the active slot announcing itself; the slot is gone
- * (redesign D17 / P4.2) and a host becoming effective is a fact the selection
- * layer publishes, not an event this client emits.
+ * The selection layer publishes changes to the effective host.
  */
 export type HostClientChangeReason = "auth-changed" | "availability-recovered";
 
@@ -254,11 +243,6 @@ export interface HostRequester<Registry extends VersionedRpcRegistry> {
     idempotencyKey: string | null,
   ): Promise<ResponseOfMethod<Registry, Method>>;
   /**
-   * Every dispatch option at once (see {@link HostRequestDispatchOptions}), for
-   * the callers that need a combination the four narrow entry points cannot
-   * express - a retry key WITH an extended budget, or a retry key WITH a
-   * version floor.
-   *
    * On the narrow requester surface, not only on the class, for the same reason
    * `requestWithSignalRequiringHostMethodVersion` is: gui-app's mutation layer
    * holds a requester and no `HostDirectoryEntry`, so an option it cannot
@@ -329,7 +313,7 @@ export const CLIENT_PREFLIGHT_REQUEST_ID = "client-preflight";
  * App-facing host client used by `gui-app`.
  *
  * Responsibilities:
- * 1. Hold the currently selected host and the active `RequestContext`.
+ * 1. Hold the active `RequestContext` shared by all requesters.
  *    The context is the runtime auth authority below the auth boundary -
  *    raw bearer strings live only inside `ctx.credentials` and are
  *    extracted by final transport clients (`WsRpcClient`, stream clients)
@@ -337,9 +321,8 @@ export const CLIENT_PREFLIGHT_REQUEST_ID = "client-preflight";
  * 2. Delegate typed unary requests to an `IHostMessenger` - the messenger
  *    performs the actual envelope/transport work (see `WsRpcClient`).
  * 3. Invalidate host-scoped TanStack Query state whenever the
- *    `RequestContext` identity transitions (sign-in / sign-out /
- *    cross-user), the selected host changes, or a previously
- *    unavailable endpoint reports availability recovery. Same-user
+ *    `RequestContext` identity changes or an unavailable endpoint
+ *    reports recovery. Same-user
  *    credential rotation does NOT replace the context reference (the
  *    `RequestContextProvider` rotates the lease in place), so the cache
  *    is preserved across token refreshes - only identity transitions
@@ -397,15 +380,11 @@ export class HostClient<
       });
     this.authorityRegistry =
       options.authorityRegistry ?? new HostBindingAuthorityRegistry();
-    // No fallback to a bound host: there is none. A client built without a
-    // directory lookup resolves nothing, which is the honest answer now that
-    // nothing is implicitly a host - and it is what makes an unrouted request
-    // fail loudly at the preflight instead of landing on whatever was bound.
+    // A missing directory entry must never fall back to a bound host.
     this.findHostById = options.findHostById ?? (() => null);
     this.routing = options.routing ?? null;
   }
 
-  /** Returns the registry this client was constructed with (for type callers). */
   getRegistry(): Registry {
     return this.registry;
   }
@@ -413,13 +392,8 @@ export class HostClient<
   /**
    * ∅ — this client addresses no host, and both accessors say so.
    *
-   * They are not vestigial. Every requester is a Proxy over THIS object
-   * (see {@link createPinnedRequester}) and intercepts these two, so the
-   * members must exist for `HostClient` to be the type a requester is handed
-   * out as. What is gone is the field they used to read: the spine owns the
-   * messenger, the coordinator, the authority registry and the request
-   * context, and none of those is a host. Asking the spine which host it is
-   * on is the question redesign D17 removed, and ∅ is the answer.
+   * Requester proxies intercept both accessors, so HostClient must expose them
+   * even though the underlying client has no host.
    */
   getActiveHost(): HostDirectoryEntry | null {
     return null;
@@ -444,12 +418,8 @@ export class HostClient<
    * bearer out of a context is how a call helps itself to a credential the
    * composition never authorized for cloud use.
    *
-   * An earlier version of this comment said final transport clients call this
-   * to extract a bearer when opening a WS frame. That was wrong in both halves:
-   * they receive an `OpenFrameBearerSource` INJECTED and call
-   * `source.getBearerToken()` on it (`ws-rpc-client.ts`,
-   * `auth-aware-messenger.ts` — the fence's allowlist), and they never call
-   * this method at all.
+   * For WS open frames, ws-rpc-client.ts and auth-aware-messenger.ts read
+   * the injected OpenFrameBearerSource without calling getRequestContext.
    */
   getRequestContext(): RequestContext | null {
     return this.requestContext;
@@ -505,44 +475,14 @@ export class HostClient<
   }
 
   /**
-   * THE uniform `hostId -> client` resolution (redesign D17). Identical
-   * machinery to {@link createRequester} - one pinned requester, one live
-   * entry lookup per access - reached by ID rather than by a captured row, so
-   * a window-global consumer resolves the selection layer's `effectiveHostId`
-   * through exactly the path a pinned consumer resolves its own host through.
-   * Nothing here reads the active slot, which is what lets P4.2 delete the
-   * slot without a second resolution path having to be built first.
-   *
-   * `null` is ∅ - "no host is effective" - not "follow whatever is bound".
-   * The id-pinned requester also reports `getActiveHostId() === null` while
-   * the named row is UNRESOLVED, and its requests reject with the same
-   * preflight error an unbound client has always produced. That is deliberate
-   * rather than incidental: `HostDirectoryService.selectById` binds `null` for
-   * an id it cannot resolve, so this reproduces the answer the active slot
-   * gave, and a consumer gating on "is a host addressable yet" keeps gating on
-   * the same value. A pinned requester freezes its id instead, because it was
-   * handed a row that existed; this one was handed an intent that may not have
-   * landed.
-   *
-   * Unresolved is not a dead end, and how it un-sticks is SETTLED (P4.1).
-   * The requester re-reads the row on every access, so one that ARRIVES late
-   * is picked up with nothing to re-resolve - but a React consumer still has
-   * to be told to look again. That signal used to be `bind()`'s change event,
-   * which is the active slot; it is now
-   * `host-connection-registry.ts`'s `subscribeHostRowChanged` (per host) /
-   * `subscribeAnyHostRowChanged` (for consumers that resolve their own id at
-   * read time, which is every reactive projection over a pinned requester -
-   * they cannot name the host at subscribe time, because the row not existing
-   * yet is the thing they are waiting on).
-   *
-   * P4.2 DID THIS, and it was a deletion rather than a migration. The three
-   * reactive projections (`useReactiveHostReadiness`,
-   * `useReactiveOwnerIdentityKey`, and `stream-runtime.tsx`'s
-   * `useReactiveHostTransportKey`) each subscribed to BOTH arms; the
-   * `client.onChange` arm came out of all three and the registry arm already
-   * carried them. It was proved rather than asserted: neutering `bind()`'s two
-   * `emitChange` calls and re-running the row-arrival regression CAUGHT before
-   * P4.1 and SURVIVED after, which is what made the arm removable.
+   * Keep the supplied id and look up its row on every access. A later
+   * selection does not change the id. Null means no effective host.
+   * While the row is missing, getActiveHostId returns null. Requests that
+   * require that host fail, but account-wide calls can still use the pool.
+   * Unlike createRequester, this requester may start before its row exists.
+   * React consumers need host-connection-registry.ts notifications to
+   * retry when it arrives. Use subscribeHostRowChanged for a known host or
+   * subscribeAnyHostRowChanged when the id is resolved at read time.
    */
   createRequesterForHostId(hostId: string | null): HostClient<Registry> {
     const resolveEntry = (): HostDirectoryEntry | null =>
@@ -576,7 +516,6 @@ export class HostClient<
           return readActiveHostId;
         }
         if (property === "request") {
-          // Capture the entry at property access, like the other request methods.
           const entry = resolveEntry();
           return <Method extends keyof Registry & string>(
             method: Method,
@@ -606,11 +545,7 @@ export class HostClient<
             );
         }
         if (property === "requestWithOptions") {
-          // Re-pointed like every other request member. Falling through to the
-          // generic bind below would reach `requestWithOptions` on the TARGET,
-          // which addresses no host (∅) and rejects at the preflight - i.e. the
-          // combined entry point would be the one option a routed facade could
-          // not express, which is exactly the failure its own doc warns about.
+          // Generic binding loses the pinned host, breaking host calls.
           return target.requestForWithOptions.bind(target, resolveEntry());
         }
         if (property === "requestWithSignal") {
@@ -645,16 +580,6 @@ export class HostClient<
    * names the edge that fired: after a `"stall"` the sweep re-asks only the
    * reads that failed, after a `"reconnect"` every settled read too
    * (`AvailabilityRecoveryKind`). The change event is the same for both.
-   *
-   * There used to be a no-argument sibling that read the active slot to
-   * decide whose queries to un-strand, and this method delegated to it when
-   * the named host happened to be the bound one. Both are gone with the slot
-   * (redesign P4.2). That is not a simplification for its own sake: the
-   * no-arg form would have become a permanent no-op the moment nothing was
-   * bound, and its one production caller - the app-wide stream's recovery
-   * wiring - would have stopped un-stranding queries entirely, silently, with
-   * nothing failing anywhere. Naming the host is what makes the recovery
-   * expressible at all now.
    *
    * Delivery is coalesced per host both in the current microtask and across a
    * short time window. Streams can reconnect at different times after the
@@ -779,10 +704,7 @@ export class HostClient<
           ? { ignoreWorktreeReplayCoverage: true }
           : {}),
       });
-      // No active-host gate: there is no active host. The event carries the
-      // host it is about, and consumers that care which one filter on
-      // `currentHostId` - which is what the gate was standing in for while a
-      // privileged binding existed.
+      // Consumers interested in a particular host filter by currentHostId.
       if (entry.emitChangeEvent) {
         this.emitChange({
           previousHostId: hostId,
@@ -811,14 +733,7 @@ export class HostClient<
       return;
     }
     this.requestContext = ctx;
-    // SCOPE-FREE, and that is the truthful statement rather than a widening.
-    // An identity transition invalidates work on every host this client
-    // serves, not on a privileged one: the context is shared by every
-    // requester handed out, so a request issued under the outgoing credential
-    // is stale wherever it was aimed. This used to name the bound host
-    // because a bound host existed; with the slot gone there is no host to
-    // name, and `null` is what both ports already document as "all
-    // host-scoped".
+    // Every requester shares the context, so invalidate all hosts (null).
     this.invalidator.invalidateHostScope(null, { refetchActive: false });
     this.cancelThenAbortAll();
     this.emitChange({
@@ -839,7 +754,7 @@ export class HostClient<
 
   /**
    * Subscribes to in-place bearer rotations (same-user token refresh). Distinct
-   * from `onChange`, which only fires on identity transitions; rotation keeps
+   * from `onChange`, which also reports recovery. Rotation keeps
    * the same context reference. Stream transports listen here to push the fresh
    * credential onto open connections (`credentialUpdate`) without a reconnect.
    */
@@ -879,11 +794,7 @@ export class HostClient<
     }
   }
 
-  /**
-   * Delegates to the messenger. The messenger reads the latest endpoint /
-   * context state at call time, so any `bind` / `setRequestContext` update
-   * that happened before `request` is resolved takes effect for this call.
-   */
+  /** Requester proxies supply the host. Direct calls have no host. */
   async request<Method extends keyof Registry & string>(
     method: Method,
     params: RequestOfMethod<Registry, Method>,
@@ -947,17 +858,11 @@ export class HostClient<
     );
   }
 
-  /**
-   * {@link HostRequester.requestWithOptions} - the instance-level face of
-   * {@link requestForWithOptions}, for callers that hold a client rather than a
-   * directory entry.
-   */
   async requestWithOptions<Method extends keyof Registry & string>(
     method: Method,
     params: RequestOfMethod<Registry, Method>,
     options: HostRequestDispatchOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
-    // ∅ — see `request`.
     return this.requestForWithOptions(null, method, params, options);
   }
 
@@ -976,11 +881,8 @@ export class HostClient<
 
   /**
    * {@link cancelActiveRead} for an explicitly named host, so a requester
-   * cancels the read IT issued rather than one on whatever the slot happens
-   * to hold. The coordinator's cancellation key is `(hostId, userId, method,
-   * params)`, so routing this through the slot would let a pinned surface's
-   * cancel land on another host's identical read - or, once its own host
-   * stopped being effective, on nothing at all.
+   * cancels its own read. The coordinator keys on hostId, userId, method and
+   * params to isolate identical reads across hosts.
    */
   cancelActiveReadFor<Method extends keyof Registry & string>(
     entry: HostDirectoryEntry | null,
@@ -1009,7 +911,7 @@ export class HostClient<
     params: RequestOfMethod<Registry, Method>,
     responseTimeoutMs: number,
   ): Promise<ResponseOfMethod<Registry, Method>> {
-    const expectedTimeout = this.schedulingPolicyTimeout(method);
+    const expectedTimeout = this.schedulingPolicy.joinResponseTimeoutMs(method);
     if (expectedTimeout === null || expectedTimeout !== responseTimeoutMs) {
       return Promise.reject(
         new Error(
@@ -1018,7 +920,6 @@ export class HostClient<
       );
     }
     return this.requestForWithResponseTimeout(
-      // ∅ — see `request`.
       null,
       method,
       params,
@@ -1082,7 +983,8 @@ export class HostClient<
     const { idempotencyKey, responseTimeoutMs, requiredHostMethodVersion } =
       options;
     if (responseTimeoutMs !== null) {
-      const expectedTimeout = this.schedulingPolicyTimeout(method);
+      const expectedTimeout =
+        this.schedulingPolicy.joinResponseTimeoutMs(method);
       if (expectedTimeout === null || expectedTimeout !== responseTimeoutMs) {
         return Promise.reject(
           new Error(
@@ -1164,7 +1066,6 @@ export class HostClient<
     requiredHostMethodVersion: RequiredHostMethodVersion,
   ): Promise<ResponseOfMethod<Registry, Method>> {
     return this.requestForWithSignalRequiringHostMethodVersion(
-      // ∅ — see `request`.
       null,
       method,
       params,
@@ -1201,9 +1102,6 @@ export class HostClient<
       // requires one - see `requestForWithOptions`.
       idempotencyKey,
       responseTimeoutMs: null,
-      // No floor: an ordinary caller dispatches whatever the handshake
-      // negotiates. `requestWithSignalRequiringHostMethodVersion` is the
-      // opt-in.
       requiredHostMethodVersion: null,
       signal: undefined,
     });
@@ -1374,14 +1272,9 @@ export class HostClient<
         endpoint: binding.endpoint,
         bearer: context.credentials,
         abortSignal: binding.abortSignal,
-        // A READER over this exact context, not its value at capture. The
-        // earlier version snapshotted here and argued that pairing it with the
-        // bearer made them "one snapshot"; that was wrong in the one direction
-        // that matters. `bearer` above is a LIVE source read when the open
-        // frame is built, while this was frozen at capture - so a request
-        // queued by the coordinator and then parked on `session.dial()` sent a
-        // stale verdict alongside a fresh bearer. Bound to the same context so
-        // both answer for the same session.
+        // Read authorization from the same live context as the bearer. A
+        // snapshot could pair a stale verdict with a fresh token after
+        // queueing or dialing.
         cloudAuthorized: () => context.cloudAuthorized,
       },
       authorityDomain: {
@@ -1391,25 +1284,13 @@ export class HostClient<
     };
   }
 
-  private schedulingPolicyTimeout<Method extends keyof Registry & string>(
-    method: Method,
-  ): number | null {
-    return this.schedulingPolicy.joinResponseTimeoutMs(method);
-  }
-
   /**
    * Cancels every host-scoped observer, then aborts the read jobs that
    * existed when the identity transition began.
    *
-   * The ORDER is the contract and predates this change: Query observers must
-   * consume cancellation before the coordinator aborts their jobs, or a
-   * cancelled read settles as a failure the caller sees. What changed is the
-   * SCOPE — this was `cancelThenAbortHost(hostId)`, reachable only through
-   * the active slot, and the slot's deletion (redesign D17 / P4.2) leaves no
-   * host to name. Nothing is lost by widening: the one surviving caller is
-   * the identity transition, and a credential change invalidates work on
-   * every host at once. The snapshot is still taken BEFORE the cancel so
-   * work submitted while cancellation is in flight is spared.
+   * Snapshot all hosts before cancellation so new jobs survive. Let query
+   * observers consume cancellation before aborting jobs or callers may see
+   * failures.
    */
   private cancelThenAbortAll(): void {
     const transition = this.requestCoordinator.snapshotAllTransitions();

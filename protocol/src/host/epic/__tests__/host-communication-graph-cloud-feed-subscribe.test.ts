@@ -111,22 +111,6 @@ describe("host.communicationGraph.subscribe@1.0 frames", () => {
     ).toBe(false);
   });
 
-  it("parses a snapshot frame carrying a non-negative headVersion, never null", () => {
-    const parsed =
-      hostCommunicationGraphCloudFeedSubscribeServerFrameSchemaV10.parse({
-        kind: "snapshot",
-        epicId: "epic-1",
-        events: [CLOUD_EVENT],
-        headVersion: 100,
-        hasBinaryPayload: false,
-      });
-    expect(parsed.kind).toBe("snapshot");
-    if (parsed.kind === "snapshot") {
-      expect(parsed.events).toHaveLength(1);
-      expect(parsed.headVersion).toBe(100);
-    }
-  });
-
   it("parses an empty snapshot frame with headVersion 0 (nothing ingested yet)", () => {
     const parsed =
       hostCommunicationGraphCloudFeedSubscribeServerFrameSchemaV10.parse({

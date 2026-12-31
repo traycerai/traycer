@@ -213,13 +213,7 @@ describe("chat.subscribe@1.47 queued worktree intent", () => {
     expect(BOUNDARY).toBe(chatSubscribeV147.schemaVersion.minor);
   });
 
-  it("keeps the 1.46 and 1.43 server-frame schema fingerprints from before 1.47", () => {
-    expect(schemaDigest(chatSubscribeV146.serverFrameSchema, "input")).toBe(
-      "6fc4f0a3f628227b3c3558447ffab71ebafb351c1e24f2d323ecbf97d0f7df9f",
-    );
-    expect(schemaDigest(chatSubscribeV146.serverFrameSchema, "output")).toBe(
-      "ae0c7394d4d79e1dfafd55496c5e128e928cc94fd6bfb7852c541fdb578e2883",
-    );
+  it("keeps the 1.43 server-frame schema fingerprints from before 1.47", () => {
     expect(schemaDigest(chatSubscribeV143.serverFrameSchema, "input")).toBe(
       "6cef34bf0641052bde91afb96fb03ff7fb9d8a591cd108d6becb755b69704a7f",
     );

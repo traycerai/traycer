@@ -69,7 +69,6 @@ function expectBytes(
   if (actual === undefined) {
     throw new Error("expected a frame, got none");
   }
-  expect(actual.byteLength).toBe(expected.byteLength);
   expect(Buffer.compare(actual, expected)).toBe(0);
 }
 
@@ -434,7 +433,6 @@ class Peer {
     return frames;
   }
 
-  /** An opened inbound plaintext: count it, check its index against the sender's order, dispatch. */
   accept(plaintext: Uint8Array, sender: Peer): void {
     const index = this.ledger.receive(plaintext);
     expectBytes(sender.authored[index ?? -1], plaintext);
@@ -691,7 +689,6 @@ describe("two ledgers over a lossy link", () => {
 
     // The client relinks before any of that arrives and sends attempt 2 with
     // an unchanged count; the host's new RESUME supersedes the running replay.
-    client.resumeAttempt = 2;
     const hostSees2 = await initiator
       .encrypt(encodeResumeFrame(client.ledger.received, 2), EMPTY)
       .then((wire) => responder.decrypt(wire, EMPTY));

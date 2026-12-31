@@ -49,7 +49,7 @@ interface MockSpec {
 let originalFetch: typeof globalThis.fetch;
 let calls: MockFetchCall[];
 
-function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
+function installMockFetch(specs: ReadonlyArray<MockSpec>): void {
   let index = 0;
   const fetchMock = (async (
     input: RequestInfo | URL,
@@ -81,7 +81,6 @@ function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
     });
   }) as typeof fetch;
   globalThis.fetch = fetchMock;
-  return calls;
 }
 
 // A real `Response` (so it stays `Response`-typed with no casts) whose body read
