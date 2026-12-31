@@ -11,6 +11,9 @@ import {
   authenticatedUserResponseRecordV300,
 } from "@traycer/protocol/auth/registry";
 import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
+import { creditLeft, member } from "./credit-left-fixture";
+
+const teamCreditLeft = [member];
 
 type V200 = ValueOf<typeof authenticatedUserResponseRecordV200>;
 type V300 = ValueOf<typeof authenticatedUserResponseRecordV300>;
@@ -79,11 +82,42 @@ function baseV300(): V300 {
   };
 }
 
-describe("authenticated-user-response campaignCredits", () => {
+describe("authenticated-user-response campaign credits and balances", () => {
   describe.each([
     ["major 2", authenticatedUserResponseRecordV200, baseV200],
     ["major 3", authenticatedUserResponseRecordV300, baseV300],
   ])("%s", (_label, record, base) => {
+    it("preserves personal and team balances", () => {
+      const parsed = record.schema.parse({
+        ...base(),
+        creditLeft,
+        teamCreditLeft,
+      });
+      expect(parsed).toMatchObject({ creditLeft, teamCreditLeft });
+    });
+
+    it("drops only a malformed personal balance", () => {
+      const parsed = record.schema.parse({
+        ...base(),
+        creditLeft: { ...creditLeft, total: -1 },
+        teamCreditLeft,
+      });
+      expect(parsed.creditLeft).toBeUndefined();
+      expect(parsed).toMatchObject({ user: base().user, teamCreditLeft });
+    });
+
+    it("drops only a malformed seat allowance", () => {
+      const parsed = record.schema.parse({
+        ...base(),
+        creditLeft,
+        teamCreditLeft: [
+          { ...member, budget: { ...member.budget, renewsAt: "soon" } },
+        ],
+      });
+      expect(parsed.teamCreditLeft).toBeUndefined();
+      expect(parsed).toMatchObject({ user: base().user, creditLeft });
+    });
+
     it("keeps a valid campaignCredits list", () => {
       const parsed = record.schema.parse({ ...base(), campaignCredits });
       expect(parsed.campaignCredits).toEqual(campaignCredits);
@@ -118,11 +152,15 @@ describe("authenticated-user-response campaignCredits", () => {
     });
   });
 
-  it("strips campaignCredits on the frozen major-1 schema", () => {
+  it("strips campaign credits and balances on the frozen major-1 schema", () => {
     const parsed = authenticatedUserResponseRecordV100.schema.parse({
       ...baseV200(),
       campaignCredits,
+      creditLeft,
+      teamCreditLeft,
     });
+    expect(parsed).not.toHaveProperty("creditLeft");
+    expect(parsed).not.toHaveProperty("teamCreditLeft");
     expect(Object.hasOwn(parsed, "campaignCredits")).toBe(false);
   });
 
@@ -158,14 +196,18 @@ describe("authenticated-user-response campaignCredits", () => {
       ).toBe(false);
     });
 
-    it("drops campaignCredits on 3 to 1", () => {
+    it("drops campaign credits and balances on 3 to 1", () => {
       const result = downgradeRecordAcrossMajors(registry, 3, 1, {
         ...baseV300(),
+        creditLeft,
+        teamCreditLeft,
         campaignCredits,
       });
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error("unreachable");
       expect(Object.hasOwn(result.value, "campaignCredits")).toBe(false);
+      expect(result.value).not.toHaveProperty("creditLeft");
+      expect(result.value).not.toHaveProperty("teamCreditLeft");
     });
 
     it("keeps campaignCredits on 2 to 3", () => {
