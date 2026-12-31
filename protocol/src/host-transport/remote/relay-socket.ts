@@ -182,6 +182,8 @@ export interface RelayResumeClaim {
   readonly key: string;
 }
 
+type RelayWrite = "sent" | "withheld" | "failed";
+
 type RelayOperation =
   | "dial"
   | "claim"
@@ -419,32 +421,33 @@ export class RelaySocket {
     data: string | Uint8Array,
     kind: RelayOperation,
     streamId: number | null,
-  ): void {
-    if (!this.permits(kind, streamId) || socket !== this.socket)
-      throw new Error("Relay write withheld");
-    socket.send(data);
+  ): RelayWrite {
+    if (!this.permits(kind, streamId)) return "withheld";
+    if (socket !== this.socket) return "failed";
+    try {
+      socket.send(data);
+      return "sent";
+    } catch {
+      return "failed";
+    }
   }
 
   sendData(ciphertext: Uint8Array): boolean {
-    return this.sendOperation(ciphertext, "handshake", null);
+    return this.sendOperation(ciphertext, "handshake", null) === "sent";
   }
 
+  /** A refused operation must never enter socket-loss recovery. Only a
+   * transport failure permits the session to replay its counted gap. */
   sendOperation(
-    ciphertext: Uint8Array,
+    data: Uint8Array | string,
     kind: RelayOperation,
     streamId: number | null,
-  ): boolean {
+  ): RelayWrite {
     const socket = this.socket;
-    if (socket === null || !this.opened) {
-      return false;
-    }
-    try {
-      this.write(socket, ciphertext, kind, streamId);
-      this.noteOutbound();
-      return true;
-    } catch {
-      return false;
-    }
+    if (socket === null || !this.opened) return "failed";
+    const result = this.write(socket, data, kind, streamId);
+    if (result === "sent") this.noteOutbound();
+    return result;
   }
 
   sendLocalText(text: string): boolean {
@@ -460,8 +463,12 @@ export class RelaySocket {
   }
 
   /** Re-presents a fresh attach grant in-band on the live socket (§4b). */
-  sendReauth(grantJws: string): boolean {
-    return this.sendControl({ type: "reauth", grant: grantJws });
+  sendReauth(grantJws: string): RelayWrite {
+    return this.sendOperation(
+      JSON.stringify({ type: "reauth", grant: grantJws }),
+      "reauth",
+      null,
+    );
   }
 
   /**
@@ -546,12 +553,8 @@ export class RelaySocket {
       }
       return;
     }
-    this.runKeepaliveTick();
-    if (this.closed) {
-      // The staleness check failed the socket synchronously - no arm was
-      // raised, so the close that just happened inherited no probe policy.
-      return;
-    }
+    // Neither a local veto nor a failed ping earns a silence deadline.
+    if (!this.runKeepaliveTick() || this.closed) return;
     this.probeArmToken += 1;
     this.probeUnanswered = true;
     this.probeImmediateRedialOnFailure = immediateRedialOnFailure;
@@ -620,20 +623,6 @@ export class RelaySocket {
       socket.close(code, reason);
     } catch {
       // best-effort close
-    }
-  }
-
-  private sendControl(message: { type: "reauth"; grant: string }): boolean {
-    const socket = this.socket;
-    if (socket === null || !this.opened) {
-      return false;
-    }
-    try {
-      this.write(socket, JSON.stringify(message), "reauth", null);
-      this.noteOutbound();
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -707,13 +696,8 @@ export class RelaySocket {
       // The relay auto-responds to pings; a relay-originated ping is not
       // expected, but answer it symmetrically to be safe.
       const socket = this.socket;
-      if (socket !== null) {
-        try {
-          this.write(socket, SOCKET_KEEPALIVE_PONG, "maintenance", null);
-        } catch {
-          // ignore
-        }
-      }
+      if (socket !== null)
+        this.write(socket, SOCKET_KEEPALIVE_PONG, "maintenance", null);
       return;
     }
     if (this.direct) {
@@ -922,9 +906,9 @@ export class RelaySocket {
       }
       this.lastPingSentAt = now;
       try {
-        if (this.local === null)
-          this.write(socket, SOCKET_KEEPALIVE_PING, "maintenance", null);
-        else {
+        if (this.local === null) {
+          if (!this.sendPing(socket)) return;
+        } else {
           const sent = this.local.sendPing();
           if (sent === null) return;
           if (!sent) throw new Error("local ping not sent");
@@ -944,9 +928,9 @@ export class RelaySocket {
    * force-send a ping now so the probe's own deadline has an answer to wait
    * for. Stamps `lastPingSentAt` so the scheduled tick does not double-send.
    */
-  private runKeepaliveTick(): void {
+  private runKeepaliveTick(): boolean {
     if (this.closed || !this.opened) {
-      return;
+      return false;
     }
     const now = Date.now();
     const missed = this.missedDeadline(
@@ -956,11 +940,11 @@ export class RelaySocket {
     );
     if (missed) {
       this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
-      return;
+      return false;
     }
     const socket = this.socket;
     if (socket === null) {
-      return;
+      return false;
     }
     // Deliberately NOT timed into the estimator: this ping is sent at wake,
     // so its round trip carries the runtime's own resume cost and would
@@ -968,15 +952,26 @@ export class RelaySocket {
     this.path.retireRun();
     this.lastPingSentAt = Date.now();
     try {
-      if (this.local === null)
-        this.write(socket, SOCKET_KEEPALIVE_PING, "maintenance", null);
-      else {
-        const sent = this.local.sendPing();
-        if (sent === false) throw new Error("local ping not sent");
-      }
+      if (this.local === null) return this.sendPing(socket);
+      if (this.local.sendPing() === false)
+        throw new Error("local ping not sent");
+      return true;
     } catch {
       this.fail(4005, RELAY_PING_SEND_FAILED_CLOSE_REASON);
+      return false;
     }
+  }
+
+  private sendPing(socket: StreamWebSocketLike): boolean {
+    const result = this.write(
+      socket,
+      SOCKET_KEEPALIVE_PING,
+      "maintenance",
+      null,
+    );
+    if (result === "failed")
+      this.fail(4005, RELAY_PING_SEND_FAILED_CLOSE_REASON);
+    return result === "sent";
   }
 
   private clearKeepalive(): void {

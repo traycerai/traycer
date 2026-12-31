@@ -40,6 +40,7 @@ import {
   clearRegistrations,
   memoryRegistrations,
   observeHostRegistrations,
+  type RegistrationHistory,
 } from "../host-registration";
 
 import {
@@ -1387,16 +1388,18 @@ function directoryRow(row: Row): HostListItem {
   };
 }
 
-// Disk staging, rename and fsync are exercised with the desktop writer. A
-// local twin has no bearing on the remote half of the listing tested here.
-const memoryCases = hostRegistrationOrderingCases.filter(
-  (scenario) =>
-    !scenario.steps.some(
-      (step) => step.op === "settle" || (step.op === "read" && step.save),
+// Exercise the reader up to its writer boundary. Disk bytes, restart and
+// the local half of a twin are checked by the desktop and directory suites.
+const readerCases = hostRegistrationOrderingCases.filter(
+  ({ steps }) =>
+    !steps.some(
+      (step) =>
+        (step.op === "answer" && step.pause === "sync") ||
+        (step.op === "read" && step.save && step.expect?.x !== "present"),
     ),
 );
 describe("shared directory ordering through HTTP and the real registration store", () => {
-  it.each(memoryCases)("$name", async ({ name, steps }) => {
+  it.each(readerCases)("$name", async ({ name, steps }) => {
     const registry = hostRegistryUrl(AUTHN);
     const coherent = !steps.some(
       (step) => step.op === "read" && step.coverage === "unknown",
@@ -1416,6 +1419,21 @@ describe("shared directory ordering through HTTP and the real registration store
     const sources = { A: source(controllers.A), B: source(controllers.B) };
     if (shared) sources.B = sources.A;
     const last = new Map<string, DirectoryResult>();
+    const live = new Map<string, DirectoryView>();
+    const paused = new Map<string, PromiseWithResolvers<void>>();
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi.spyOn(memoryRegistrations, "settle");
+    const get = memoryRegistrations.get.bind(memoryRegistrations);
+    let pending: RegistrationHistory["pending"] = null;
+    const history = vi
+      .spyOn(memoryRegistrations, "get")
+      .mockImplementation((url, id) => {
+        const stored = get(url, id);
+        return pending && url === registry && id === "X" && stored
+          ? { accepted: stored.accepted, pending }
+          : stored;
+      });
+    let attached: Extract<HostLookup, { kind: "present" }> | undefined;
     const active = new Map<
       string,
       {
@@ -1475,6 +1493,7 @@ describe("shared directory ordering through HTTP and the real registration store
       manual = answer;
       const current = () => !authority.signal.aborted;
       const changed = (view: DirectoryView) => {
+        live.set(caller, view);
         const x = view.lookup("X");
         if (x.kind === "absent") observedAbsence++;
         if (x.kind === "present") {
@@ -1544,7 +1563,17 @@ describe("shared directory ordering through HTTP and the real registration store
           const answer = checks[0];
           expect(answer).toBeDefined();
           active.set(step.request, { caller, answer, result: checked.promise });
+        } else if (step.op === "attach") {
+          attached = held;
         } else if (step.op === "read") {
+          if (step.save === "fail")
+            writer.mockImplementationOnce(async (...args) => {
+              const receipts = new Map(await settle(...args));
+              if (receipts.get("X")?.kind === "accepted")
+                receipts.set("X", { kind: "dirty" });
+              return receipts;
+            });
+          if (step.expect?.diskK) writer.mockClear();
           const operation = issue(caller, undefined, false);
           operation.answer.resolve(
             step.malformedEnvelope
@@ -1553,15 +1582,56 @@ describe("shared directory ordering through HTTP and the real registration store
           );
           result = await operation.result;
           if (nested) await nested;
-        } else if (step.op === "answer" || step.op === "fail") {
+        } else if (
+          step.op === "answer" ||
+          step.op === "fail" ||
+          step.op === "settle"
+        ) {
           const op = active.get(step.request);
           if (!op) throw new Error("unissued request");
           caller = op.caller;
-          if (step.op === "answer") op.answer.resolve(replyRows(step.rows));
-          else if (step.cause === "network")
-            op.answer.reject(new TypeError("offline"));
-          else await vi.advanceTimersByTimeAsync(1000);
-          result = await op.result;
+          if (step.op === "answer" && step.pause) {
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            paused.set(step.request, release);
+            writer.mockImplementationOnce(async (...args) => {
+              const value = args[1][0]?.value;
+              if (
+                step.pause === "before-rename" &&
+                value?.registrationRevision !== undefined
+              )
+                pending = {
+                  ...value,
+                  registrationRevision: value.registrationRevision,
+                };
+              args[4]?.(new Map());
+              entered.resolve();
+              await release.promise;
+              const receipts = await settle(...args);
+              if (receipts.get("X")?.kind === "accepted") pending = null;
+              return receipts;
+            });
+            op.answer.resolve(replyRows(step.rows));
+            await Promise.race([entered.promise, op.result]);
+            expect(live.get(caller)?.lookup("X")).toMatchObject({
+              kind: "withheld",
+              reason: "pending",
+            });
+            if (step.pause === "before-rename")
+              expect(held?.status()).toBe("stale");
+          } else {
+            if (step.op === "settle") {
+              const release = paused.get(step.request);
+              if (!release) throw new Error("unpaused request");
+              release.resolve();
+              paused.delete(step.request);
+            } else if (step.op === "answer")
+              op.answer.resolve(replyRows(step.rows));
+            else if (step.cause === "network")
+              op.answer.reject(new TypeError("offline"));
+            else await vi.advanceTimersByTimeAsync(1000);
+            result = await op.result;
+          }
         } else if (step.op === "withdraw") controllers[caller].abort();
         else if (step.op === "regrant-identical") {
           controllers[caller] = new AbortController();
@@ -1590,6 +1660,14 @@ describe("shared directory ordering through HTTP and the real registration store
           expect(
             (facts?.pending ?? facts?.accepted)?.registrationRevision ?? null,
           ).toBe(expected.m);
+        if (expected.attachedSurvives)
+          expect(attached?.status()).toBe("first-k");
+        // An identical retry must actually reach the writer with the key.
+        if (expected.diskK)
+          expect(writer.mock.calls[0]?.[1][0]?.value).toMatchObject({
+            registrationRevision: expected.diskN,
+            pqPublicKey: pqKeyWire(expected.diskK),
+          });
         if (expected.accepted) {
           const accepted = directoryRow(expected.accepted);
           expect(facts?.accepted).toEqual({
@@ -1636,7 +1714,10 @@ describe("shared directory ordering through HTTP and the real registration store
           expect(memoryRegistrations.get(registry, "Y")).toBeNull();
           continue;
         }
-        const view = last.get(caller);
+        const view =
+          step.op === "cache-replay" && !shared
+            ? live.get(caller)
+            : last.get(caller);
         if (
           expected.x ||
           expected.y ||
@@ -1658,7 +1739,12 @@ describe("shared directory ordering through HTTP and the real registration store
           ] as const) {
             if (!value) continue;
             const slot = view.lookup(id);
-            if (
+            if (id === "Y" && expected.yRevision !== undefined)
+              expect(slot).toMatchObject({
+                kind: value,
+                row: { registrationRevision: expected.yRevision },
+              });
+            else if (
               value === "present" ||
               value === "absent" ||
               value === "withdrawn" ||
@@ -1685,6 +1771,9 @@ describe("shared directory ordering through HTTP and the real registration store
     } finally {
       controllers.A.abort();
       controllers.B.abort();
+      for (const release of paused.values()) release.resolve();
+      history.mockRestore();
+      writer.mockRestore();
       settlement.mockRestore();
       readBase.mockRestore();
       if (timed) vi.useRealTimers();
