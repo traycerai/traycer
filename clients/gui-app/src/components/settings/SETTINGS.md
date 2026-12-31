@@ -6104,8 +6104,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   (Computer, Sandbox, or Team machine, or Host when the kind is unknown) is a
   tag on the name row. The fact line is the sandbox state word, or the health
   label when there is no sandbox or that word yields to health; **Out of
-  credits** when the sandbox is frozen; platform · architecture · version
-  when any of those is known; the work fact (a named breakdown with the
+  credits** when the sandbox is frozen, or **The team no longer pays** when it
+  is frozen because the person left the team that paid; platform ·
+  architecture · version when any of those is known; the work fact (a named breakdown with the
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
@@ -6125,7 +6126,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   CLI-floor remedies stay on Overview.
 
   Exceptions sit under the tab bar, on every tab: offline, update required, settings failure,
-  out of credits with whose credits ran out and the removal date, withdrawal and update progress.
+  out of credits with whose credits ran out (for a sandbox of the person's own
+  that a team pays for, only which team pays) and the removal date, withdrawal and update progress.
   The Environment row is a sentence plus a Move button, not a select. On a
   computer it is `HostEnvironmentSection`: **Move to Personal…** while the
   host is local, **Move to…** while it is on Personal. Both call
@@ -6135,7 +6137,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   which still offers **Move to…**. A sandbox draws the row with no Move
   button. There is no Remote access row and no Name row; the host header
   keeps the name.
-  Out of credits sits beside a frozen sandbox's lifecycle state. The separate
+  Out of credits, or The team no longer pays, sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
   The six host tools are Overview, Updates, Ports, Simulators, Data and
