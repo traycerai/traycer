@@ -22,6 +22,12 @@ export interface VoiceAvailability {
 const FIRST_REASK_MS = 5_000;
 const LONGEST_REASK_MS = 5 * 60_000;
 
+/**
+ * The server refused who is asking. Asking again changes nothing until the
+ * sign-in does, and that asks again by itself (`signInReadMeta`).
+ */
+class VoiceSignInRefusedError extends Error {}
+
 /** How long to wait after `failures` reads that got no answer. */
 function reaskDelay(failures: number): number {
   return Math.min(
@@ -54,11 +60,9 @@ function voiceAvailabilityQueryOptions(
           voiceSelection: result.voiceSelection,
         };
       }
-      throw new Error(
-        result.kind === "unauthorized"
-          ? "Sign in to use voice."
-          : "Voice could not be checked.",
-      );
+      if (result.kind === "unauthorized")
+        throw new VoiceSignInRefusedError("Sign in to use voice.");
+      throw new Error("Voice could not be checked.");
     },
     enabled,
     // Whether a deployment offers voice changes with a deploy, not with a
@@ -68,7 +72,12 @@ function voiceAvailabilityQueryOptions(
     // less often, or Call would stay hidden until the app restarts.
     staleTime: Number.POSITIVE_INFINITY,
     refetchInterval: ({ state }) =>
-      state.status === "error" ? reaskDelay(state.errorUpdateCount) : false,
+      state.status === "error" &&
+      !(state.error instanceof VoiceSignInRefusedError)
+        ? reaskDelay(state.errorUpdateCount)
+        : false,
+    // The interval is the retry: the app's own would ask twice every time.
+    retry: false,
     refetchOnWindowFocus: false,
   });
 }

@@ -256,6 +256,10 @@ describe("useVoiceAvailabilityQuery", () => {
     "asks again after failed reads, with growing pauses, until the answer is %s",
     async (available) => {
       vi.useFakeTimers();
+      // The app retries a failed read once by default.
+      queryClient.setDefaultOptions({
+        queries: { queryKeyHashFn: hashAppQueryKey, retry: 1 },
+      });
       try {
         fake.getVoiceAvailability.mockRejectedValue(new Error("unreachable"));
         const { result } = renderHook(() => useVoiceAvailabilityQuery(true), {
@@ -289,4 +293,19 @@ describe("useVoiceAvailabilityQuery", () => {
       }
     },
   );
+
+  it("does not ask again by itself after the server refused the sign-in", async () => {
+    vi.useFakeTimers();
+    try {
+      fake.getVoiceAvailability.mockResolvedValue({ kind: "unauthorized" });
+      const { result } = renderHook(() => useVoiceAvailabilityQuery(true), {
+        wrapper,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+      expect(result.current.isError).toBe(true);
+      expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
