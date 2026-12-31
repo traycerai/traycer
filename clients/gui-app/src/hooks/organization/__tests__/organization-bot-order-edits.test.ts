@@ -335,6 +335,55 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     return { edits, onFailed, onKept };
   }
 
+  it.each([
+    [
+      "names it waiting",
+      view([order("task-a", "3", sorted.entries)], [], waitingFor(sorted)),
+      true,
+    ],
+    ["serves it past with its entries", servedPast, true],
+    [
+      "names it failed",
+      view(
+        [order("task-a", "4", sorted.entries)],
+        [failure(sorted)],
+        waitingFor(sorted),
+      ),
+      false,
+    ],
+    [
+      "serves it past with other entries",
+      view([order("task-a", "4", sorted.shownBefore)], [], []),
+      false,
+    ],
+    [
+      "serves the old version",
+      view([order("task-a", "3", sorted.entries)], [], []),
+      false,
+    ],
+    ["does not serve the task", view([], [], []), false],
+  ])(
+    "reads whether a save out was taken from a view that %s",
+    (_how, next, taken) => {
+      const { edits } = sent();
+
+      edits.settle(next);
+
+      expect(edits.shownTaken(sorted.commandId)).toBe(taken);
+    },
+  );
+
+  it("shows no save taken without a view, or for a command with none out", () => {
+    const { edits } = sent();
+    expect(edits.shownTaken(sorted.commandId)).toBe(false);
+
+    edits.settle(servedPast);
+
+    expect(edits.shownTaken("command-other")).toBe(false);
+    edits.release(sorted);
+    expect(edits.shownTaken(sorted.commandId)).toBe(false);
+  });
+
   it("releases the save in one update", () => {
     const { edits } = sent();
     const listener = vi.fn<() => void>();
