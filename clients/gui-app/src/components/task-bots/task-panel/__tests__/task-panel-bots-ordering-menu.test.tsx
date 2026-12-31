@@ -54,6 +54,7 @@ function radio(name: string): HTMLElement {
 afterEach(() => {
   cleanup();
   edits.reset();
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
 });
 
 describe("Bots filter menu ordering", () => {

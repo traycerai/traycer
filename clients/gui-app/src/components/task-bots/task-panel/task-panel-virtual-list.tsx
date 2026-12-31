@@ -948,37 +948,46 @@ function survivingAnchor(
   return null;
 }
 
+/** For each number, the length of the longest rising run that ends on it. */
+function risingRunLengths(numbers: readonly number[]): readonly number[] {
+  const ends: number[] = [];
+  return numbers.map((number) => {
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ends[middle] < number) low = middle + 1;
+      else high = middle;
+    }
+    ends[low] = number;
+    return low + 1;
+  });
+}
+
 /**
  * `indexes` without the rows that changed place among the others since
- * `before`: the longest run still in its old order. It is read from the end,
- * so of two rows that changed places the one that rose is left out.
+ * `before`. A row stays if any of the longest runs still in their old order
+ * holds it: when two neighbours swap, each has such a run, so the first of them
+ * in view keeps its place.
  */
 function unmovedRows(
   before: readonly PanelVirtualRow[],
   indexes: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, number> {
-  interface Link {
-    readonly key: string;
-    readonly index: number;
-    readonly next: Link | undefined;
-  }
-  const runs: Link[] = [];
-  for (const { key } of before.toReversed()) {
+  const kept = before.flatMap(({ key }) => {
     const index = indexes.get(key);
-    if (index === undefined) continue;
-    let low = 0;
-    let high = runs.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (runs[middle].index > index) low = middle + 1;
-      else high = middle;
-    }
-    runs[low] = { key, index, next: low === 0 ? undefined : runs[low - 1] };
-  }
-  const unmoved = new Map<string, number>();
-  for (let link = runs.at(-1); link !== undefined; link = link.next)
-    unmoved.set(link.key, link.index);
-  return unmoved;
+    return index === undefined ? [] : [{ key, index }];
+  });
+  const upTo = risingRunLengths(kept.map(({ index }) => index));
+  const onward = risingRunLengths(
+    kept.map(({ index }) => -index).toReversed(),
+  ).toReversed();
+  const longest = upTo.reduce((most, length) => Math.max(most, length), 0);
+  return new Map(
+    kept
+      .filter((_, at) => upTo[at] + onward[at] - 1 === longest)
+      .map(({ key, index }) => [key, index]),
+  );
 }
 
 // Only displacement affects scroll anchoring. A focused action can
