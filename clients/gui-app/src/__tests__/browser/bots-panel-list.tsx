@@ -795,7 +795,10 @@ if (new URLSearchParams(window.location.search).has("handoff")) {
   });
 }
 
-if (PENDING === "all")
+if (PENDING === "all") {
+  const approvalChat =
+    new URLSearchParams(window.location.search).get("approval") ??
+    "wp-release-bot";
   useHostNotificationsStore.getState().applySnapshot({
     attention: { entries: [], nextCursor: null },
     recent: {
@@ -810,12 +813,12 @@ if (PENDING === "all")
           outcome: null,
           resolvedAt: null,
           epicId: EPIC_ID,
-          chatId: "wp-release-bot",
+          chatId: approvalChat,
           payload: {
             kind: "approval",
             epicId: EPIC_ID,
-            chatId: "wp-release-bot",
-            chatTitle: "Release helper",
+            chatId: approvalChat,
+            chatTitle: chatRow(CHATS_SLICE.byId, approvalChat)?.title ?? "",
             taskTitle: "Task",
             approvalId: "bots-panel-approval",
           },
@@ -825,6 +828,7 @@ if (PENDING === "all")
     },
     summary: { unreadCount: 1, attentionCount: 0 },
   });
+}
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
