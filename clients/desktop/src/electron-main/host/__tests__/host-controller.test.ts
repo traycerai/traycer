@@ -115,6 +115,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   TraycerCliError: class extends Error {
@@ -549,6 +553,7 @@ vi.mock("../update-mutation", async () => {
 });
 
 import {
+  resolveBundledTraycerCliInvocation,
   runBundledTraycerCliJson,
   streamBundledTraycerCliJson,
   TraycerCliError,
@@ -556,6 +561,7 @@ import {
   type StreamTraycerCliResult,
 } from "../../cli/traycer-cli";
 import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
+import { duringHostPolicyWrite } from "../automatic-update-policy";
 import {
   canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
@@ -867,6 +873,7 @@ function newControllerWithReachability(
 function newControllerWithLifecycle(
   lifecycle: HostControllerHostLifecycle,
   reachabilityProbe: (websocketUrl: string) => Promise<boolean>,
+  mayUpdateAutomatically: (() => Promise<boolean>) | undefined,
 ): HostController {
   return new HostController({
     environment: "production",
@@ -875,6 +882,7 @@ function newControllerWithLifecycle(
     desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
     desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
     supervisorRun: SUPERVISOR_RUN_PORT,
+    mayUpdateAutomatically: mayUpdateAutomatically ?? (async () => true),
   });
 }
 
@@ -902,6 +910,7 @@ function newControllerWithLockTiming(
     desktopLockWaitMs,
     desktopLockPollIntervalMs,
     supervisorRun: SUPERVISOR_RUN_PORT,
+    mayUpdateAutomatically: async () => true,
   });
 }
 
@@ -5325,6 +5334,50 @@ describe("yank/apply ordering", () => {
     expect(applyCalls).toBe(1);
   });
 
+  it("rechecks launch permission after a stage fingerprint mismatch", async () => {
+    let allowed = true;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => allowed,
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const layout = getHostFsLayout("production");
+    let applyCalls = 0;
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("apply")) {
+        applyCalls++;
+        writeFileSync(
+          layout.stagedRecordFile,
+          JSON.stringify({
+            stageId: "stage-replaced",
+            version: "1.8.0",
+            runtimeVersion: "1.8.0",
+          }),
+        );
+        allowed = false;
+        return { data: { outcome: "stage-fingerprint-mismatch" } };
+      }
+      return { data: {} };
+    });
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: { applied: false, appliedVersion: "1.7.0" },
+    });
+    expect(applyCalls).toBe(1);
+  });
+
   it("re-eligibility retries a stage-fingerprint mismatch once and never reports the first stage applied", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -5999,6 +6052,71 @@ describe("yank/apply ordering", () => {
     expect(downloadCalls).toBe(0);
   });
 
+  it("a queued launch apply drops permission before dispatch behind a restart", async () => {
+    let allowed = true;
+    let permissionChecks = 0;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => {
+        permissionChecks++;
+        return allowed;
+      },
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const restartGate = deferred<void>();
+    const preflightDone = deferred<void>();
+    const preflightReturn = deferred<void>();
+    let applyCalls = 0;
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("restart")) {
+        await restartGate.promise;
+        return { data: { activated: true } };
+      }
+      if (opts.args.includes("apply")) applyCalls++;
+      return { data: {} };
+    });
+
+    const runPreflight = controller.stageLatest.bind(controller);
+    vi.spyOn(controller, "stageLatest").mockImplementation(async () => {
+      await runPreflight();
+      preflightDone.resolve(undefined);
+      await preflightReturn.promise;
+    });
+    const launchApply = controller.applyStaged("launch", false);
+    await preflightDone.promise;
+    const restart = controller.respawn({ kind: "background" }, "force");
+    await vi.waitFor(() =>
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining(["restart", "--force"]),
+        }),
+      ),
+    );
+    preflightReturn.resolve(undefined);
+    await vi.waitFor(() =>
+      expect(controller["inFlightMutations"].has("apply:launch:false")).toBe(
+        true,
+      ),
+    );
+    expect(permissionChecks).toBe(0);
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
+    restartGate.resolve(undefined);
+    await Promise.all([restart, launchApply]);
+    expect(permissionChecks).toBe(1);
+    expect(applyCalls).toBe(0);
+  });
+
   it("F1: a queued apply rechecks staged eligibility under its own mutation without starting a second download", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -6255,6 +6373,7 @@ describe("idle activation Defer handoff", () => {
       const controller = newControllerWithLifecycle(
         lifecycle,
         async () => true,
+        undefined,
       );
       const activation = controller.activateIdleHandoffWhenIdle(target, origin);
       await expect(
@@ -6669,7 +6788,11 @@ describe("platform matrix", () => {
     });
     const lifecycle = fakeHostLifecycle();
     return {
-      controller: newControllerWithLifecycle(lifecycle, async () => true),
+      controller: newControllerWithLifecycle(
+        lifecycle,
+        async () => true,
+        undefined,
+      ),
       lifecycle,
     };
   }
@@ -6741,6 +6864,7 @@ describe("platform matrix", () => {
       const controller = newControllerWithLifecycle(
         lifecycle,
         async () => true,
+        undefined,
       );
 
       const result = await controller.applyStaged("manual", false);
@@ -6784,6 +6908,39 @@ describe("platform matrix", () => {
       expectNoNativeActivation(lifecycle);
     },
   );
+
+  it("does not apply a staged release on launch when automatic updates are off", async () => {
+    const handoffResponse = vi.fn(async () => ({
+      data: { outcome: "activated" },
+    }));
+    const { lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      async () => false,
+    );
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: {
+        applied: false,
+        appliedVersion: "1.7.0",
+        runningActivated: true,
+      },
+    });
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["host", "apply"]),
+      }),
+    );
+    expect(handoffResponse).not.toHaveBeenCalled();
+    expect(lifecycle.notifyRespawningCalls).toEqual([]);
+  });
 
   it("uses one strict activation handoff after an automatic apply with an attested generation", async () => {
     const handoffResponse = vi.fn(async () => ({
@@ -6984,7 +7141,11 @@ describe("platform matrix", () => {
       opts.args[1] === "activation-handoff" ? handoffResponse() : { data: {} },
     );
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
 
     await expect(controller.activateInstalled(false, false)).resolves.toEqual({
       kind: "ok",
@@ -9231,6 +9392,183 @@ describe("platform matrix", () => {
   // identity themselves — the queued one because its wait is unbounded, the
   // watched one because an await between its lane test and its submit would
   // reopen the window the test exists to close.
+
+  it("does not dispatch launch apply when a save turns permission off during invocation resolution", async () => {
+    let allowed = true;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => allowed,
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const invocation = deferred<{ command: string; args: string[] }>();
+    vi.mocked(resolveBundledTraycerCliInvocation).mockReturnValueOnce(
+      invocation.promise,
+    );
+    const observed: Array<string | null> = [];
+    controller.onMutationStatus((status) =>
+      observed.push(status?.kind ?? null),
+    );
+    const apply = controller.applyStaged("launch", false);
+    await vi.waitFor(() =>
+      expect(resolveBundledTraycerCliInvocation).toHaveBeenCalled(),
+    );
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
+    invocation.resolve({ command: "fixture", args: [] });
+    await apply;
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["host", "apply"]),
+      }),
+    );
+    expect((await controller.getStatus()).mutation).toBeNull();
+    expect(observed).not.toContain("apply");
+  });
+
+  it("keeps apply status private while permission is pending and publishes before a granted spawn", async () => {
+    let decide: ((value: boolean) => void) | undefined;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      () =>
+        new Promise<boolean>((resolve) => {
+          decide = resolve;
+        }),
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const observed: Array<string | null> = [];
+    controller.onMutationStatus((status) =>
+      observed.push(status?.kind ?? null),
+    );
+    vi.mocked(resolveBundledTraycerCliInvocation).mockResolvedValue({
+      command: "fixture",
+      args: [],
+    });
+    let spawnSawPublishedApply = false;
+    let spawnUsedResolvedInvocation = false;
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("apply")) {
+        spawnSawPublishedApply = observed.includes("apply");
+        spawnUsedResolvedInvocation = opts.invocation?.command === "fixture";
+      }
+      return { data: {} };
+    });
+    const pending = controller.applyStaged("launch", false);
+    await vi.waitFor(() => expect(decide).toBeDefined());
+    expect((await controller.getStatus()).mutation).toBeNull();
+    expect(observed).not.toContain("apply");
+    decide?.(true);
+    await pending;
+    expect(spawnSawPublishedApply).toBe(true);
+    expect(spawnUsedResolvedInvocation).toBe(true);
+  });
+
+  it("background ensure uses preserve-installed when a save turns permission off during invocation resolution", async () => {
+    let allowed = true;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => allowed,
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const invocation = deferred<{ command: string; args: string[] }>();
+    vi.mocked(resolveBundledTraycerCliInvocation).mockReturnValueOnce(
+      invocation.promise,
+    );
+    const ensure = controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    await vi.waitFor(() =>
+      expect(resolveBundledTraycerCliInvocation).toHaveBeenCalled(),
+    );
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
+    invocation.resolve({ command: "fixture", args: [] });
+    await ensure;
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--desktop-preserve-installed"]),
+      }),
+    );
+  });
+
+  it("background converge preserves installed bytes when automatic updates are off, while Doctor keeps explicit keep-installed", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    const background = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await background.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "--keep-installed",
+          "--desktop-preserve-installed",
+        ]),
+      }),
+    );
+
+    vi.mocked(streamBundledTraycerCliJson).mockClear();
+    const doctor = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await doctor.convergeReady(
+      false,
+      {
+        kind: "user-repair",
+        targetHostId: "local-host",
+        guard: () => Promise.resolve({ kind: "proceed" }),
+      },
+      "keep-installed",
+    );
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--keep-installed"]),
+      }),
+    );
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--desktop-preserve-installed"]),
+      }),
+    );
+  });
 
   it("a user-repair converge clears the removal sentinel at the head of the lane", async () => {
     // The bug this closes: `convergeReady` short-circuits to
@@ -15051,7 +15389,11 @@ describe("Class B CLI-owned caller publication", () => {
 
   it("activateInstalledCliOwned performs only completeServiceStart's publication reload", async () => {
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     writeInstallRecord("production", {
       version: "1.7.0",
       runtimeVersion: null,
@@ -16860,7 +17202,11 @@ describe("F3: routeForceRestartContinuation via respawn", () => {
   it("if-idle never reaches the force-restart continuation route: no notifyRespawning, no update-verify CLI call, and the parked record is untouched", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     writeInstallRecord("production", {
       version: "2.0.0",
       runtimeVersion: "2.0.0",
@@ -16967,7 +17313,11 @@ describe("respawn: if-idle mode", () => {
 
   it("an E_HOST_BUSY CLI error classifies as busy, reloads the snapshot, and does not short-circuit a later force respawn's generation check", async () => {
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     writeInstallRecord("production", {
       version: "1.7.0",
       runtimeVersion: "1.7.0",
@@ -17106,7 +17456,11 @@ describe("packaged-mac recovery delegates safe-stop to the CLI", () => {
   it("respawn uses host restart --force and does not activate a direct safe-stop result", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
       data: { restarted: false },
     });
@@ -17138,7 +17492,11 @@ describe("packaged-mac recovery delegates safe-stop to the CLI", () => {
   it("recoverIfDown uses host restart and accepts a nested safe-stop envelope", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => false);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => false,
+      undefined,
+    );
     vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
       data: { data: { restarted: false } },
     });
@@ -17167,7 +17525,11 @@ describe("packaged-mac recovery delegates safe-stop to the CLI", () => {
   it("freePortAndRestart uses host free-port-and-restart and handles a direct safe-stop", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
       data: { restartedLabel: null },
     });
@@ -17256,6 +17618,7 @@ describe("packaged-mac recovery delegates safe-stop to the CLI", () => {
       const controller = newControllerWithLifecycle(
         lifecycle,
         async () => hostReachable,
+        undefined,
       );
       vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
         data: { restarted: false, deferredForParkedActivation: true },
@@ -17287,7 +17650,11 @@ describe("packaged-mac recovery delegates safe-stop to the CLI", () => {
   it("a safe-stop WITHOUT the deferral flag is still reported as ok/activated:false", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => true,
+      undefined,
+    );
     vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
       data: { restarted: false, deferredForParkedActivation: false },
     });
@@ -17623,7 +17990,11 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       reason: "ready",
     });
     const lifecycle = fakeHostLifecycle();
-    const controller = newControllerWithLifecycle(lifecycle, async () => false);
+    const controller = newControllerWithLifecycle(
+      lifecycle,
+      async () => false,
+      undefined,
+    );
     return { controller, lifecycle };
   }
 
@@ -18226,6 +18597,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       const controller = newControllerWithLifecycle(
         fakeHostLifecycle(),
         async () => true,
+        undefined,
       );
       vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
         data: { restarted: false },
@@ -18252,6 +18624,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       const controller = newControllerWithLifecycle(
         fakeHostLifecycle(),
         async () => false,
+        undefined,
       );
       vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
         data: { restarted: false },
@@ -19445,6 +19818,7 @@ describe("packaged-mac converge: an installed host that is down starts before it
         startDone.resolve();
         return answering;
       },
+      undefined,
     );
     return {
       controller,

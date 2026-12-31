@@ -42,6 +42,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   spawnDetachedBundledTraycerCliJson: vi.fn(async () => ({

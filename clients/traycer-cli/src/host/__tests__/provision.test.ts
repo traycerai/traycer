@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import type { RuntimeContext } from "../../runner/runtime";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { noopLogger } from "../../logger";
 import {
   assertWindowsEnsureCanMutate,
@@ -1546,6 +1547,44 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
     // install", and it must never run for a viable install.
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a withdrawn installed version under viability.preserveWithdrawn", async () => {
+    createServiceControllerMock.mockReturnValue(runningController());
+    readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.2.0"));
+    isVersionYankedMock.mockResolvedValue(true);
+
+    const result = await provisionHost(
+      makeOpts({
+        satisfaction: { kind: "viability", preserveWithdrawn: true },
+      }),
+    );
+
+    expect(result.action).toBe("noop");
+    expect(isVersionYankedMock).not.toHaveBeenCalled();
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates an invalid install record under viability.preserveWithdrawn", async () => {
+    createServiceControllerMock.mockReturnValue(runningController());
+    const invalid = cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message: "invalid install record",
+      details: null,
+      exitCode: 1,
+    });
+    readHostInstallRecordMock.mockRejectedValue(invalid);
+
+    await expect(
+      provisionHost(
+        makeOpts({
+          satisfaction: { kind: "viability", preserveWithdrawn: true },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    });
   });
 
   it("a yanked installed version is replaced even under viability", async () => {

@@ -17,7 +17,6 @@ import {
   chatTurnMinimapItems,
   createChatTurnMinimapItemsCache,
   createChatTurnMinimapPicturePlacer,
-  type MinimapActivity,
   type ChatTurnMinimapItem,
   resolveChatTurnMinimapCurrentIndex,
   resolveChatTurnMinimapHeightStyle,
@@ -80,7 +79,6 @@ export interface ChatTurnMinimapProps {
    * the marker and never name the turns.
    */
   readonly picture: ReadonlyArray<TranscriptListRow> | null;
-  readonly activity?: MinimapActivity;
   /**
    * Where the list's rows start in `picture ?? rows`. A turn outside the
    * list's slice has no position in it, and a turn inside it is asked for by
@@ -94,11 +92,8 @@ export interface ChatTurnMinimapProps {
    * moved under turns that did not.
    */
   readonly transcriptWindow: TranscriptWindow | null;
-  /**
-   * Leads each item with its sender's name: a bot's channel and its threads,
-   * where several people post and the preview alone does not say who.
-   */
-  readonly senderFirst: boolean;
+  /** Whether another person owns the chat (`isViewerTypedRow`). */
+  readonly teammateChat: boolean;
   readonly listRef: RefObject<LegendListRef | null>;
   /**
    * Whether the timeline is at its end: the owner's mirror of its follow
@@ -156,12 +151,11 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     listStartRef,
     rows,
     picture,
-    activity,
     onRailDrawsChange,
     onSelect,
-    senderFirst,
     shown,
     side,
+    teammateChat,
     topOffsetAdjustmentRef,
     transcriptWindow,
     viewportRef,
@@ -185,11 +179,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       chatTurnMinimapItems({
         rows,
         window: transcriptWindow,
-        senderFirst,
+        teammateChat,
         cache: itemsCache,
-        activity,
       }),
-    [itemsCache, rows, transcriptWindow, senderFirst, activity],
+    [itemsCache, rows, transcriptWindow, teammateChat],
   );
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const readingWidthMaxPx = useReadingWidthMaxPx();
