@@ -833,8 +833,22 @@ async function openWait(page: Page, extra: string) {
       extra,
   );
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(160);
-  await page.evaluate(() => window.__mountTask?.());
+  if (!new URLSearchParams(extra).has("arm")) {
+    await page.clock.runFor(160);
+    return;
+  }
+
+  // The armed shell stays closed until its layout effect installs the opener.
+  for (let frame = 0; frame < 64; frame++) {
+    await page.clock.runFor(16);
+    const opened = await page.evaluate(() => {
+      if (!window.__mountTask) return false;
+      window.__mountTask();
+      return true;
+    });
+    if (opened) return;
+  }
+  throw new Error("The task opener was never installed");
 }
 
 async function waitFrame(page: Page, text: string) {
