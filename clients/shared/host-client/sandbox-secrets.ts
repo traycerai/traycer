@@ -3,6 +3,7 @@ import {
   type SandboxGrantsSummary,
 } from "@traycer/protocol/host/sandbox-secrets";
 import { z } from "zod";
+import { authnFetch } from "../auth/authn-fetch";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
 import {
@@ -131,9 +132,11 @@ async function callWithHeaders(
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
   const abort = composeRequestAbort(null, SANDBOX_SECRETS_FETCH_TIMEOUT_MS);
+  // The profile connection write requires the browser's proof. The reads do not.
+  const send = method === "POST" ? authnFetch : fetch;
   try {
     const response = await untilAborted(
-      fetch(url, {
+      send(url, {
         method,
         headers:
           body === null

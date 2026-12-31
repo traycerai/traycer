@@ -183,6 +183,40 @@ describe("what is sent, by stored sign-in and key store", () => {
 });
 
 describe("the proof", () => {
+  it("proves the profile connection POST and leaves the binding read unchanged", async () => {
+    const tab = await openTab("refuse");
+    await tab.keys.ensureBrowserKey();
+    seed(2);
+    const { replaceEnvironmentApiKeyViaHttp } =
+      await import("../../../host-client/sandbox-secrets");
+    const profile = { profileId: "profile.one", harnessId: "claude" } as const;
+    serve(() =>
+      Response.json(
+        sent.length === 1
+          ? {
+              connections: [
+                { profileId: profile.profileId, bindingVersion: 7 },
+              ],
+            }
+          : { ...profile, kind: "api_key", status: "connected" },
+      ),
+    );
+
+    const result = await replaceEnvironmentApiKeyViaHttp(AUTHN, "token-1", {
+      ...profile,
+      environmentId: "env-team",
+      expectedHostId: null,
+      key: "example",
+    });
+
+    expect(result.kind).toBe("ok");
+    expect(sent.map((headers) => headers.has("dpop"))).toEqual([false, true]);
+    expect(await proofOf(sent[1])).toMatchObject({
+      htm: "POST",
+      htu: `${AUTHN}/api/v3/environments/env-team/secrets/harness-connections/profile.one/connect`,
+    });
+  });
+
   it("lets the dashboard explicitly sign only the sign-in server", async () => {
     vi.resetModules();
     const { installBrowserProof } = await import("../browser-proof");
