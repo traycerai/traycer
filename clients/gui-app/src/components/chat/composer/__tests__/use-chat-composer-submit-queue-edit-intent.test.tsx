@@ -326,6 +326,47 @@ describe("F1: queue-edit submit intent invalidation", () => {
     expect(typeof atoms[0]?.b64content).toBe("string");
     expect(editor.clearCount).toBe(1);
   });
+
+  it("rechecks and submits the same queued edit after typing during image preparation", async () => {
+    const taskId = "chat-queue-edit-typing-during-image-read";
+    let release: (() => void) | null = null;
+    resolveMocks.resolveDraftImageBytes.mockImplementation(() => {
+      if (release !== null) return Promise.resolve(IMAGE_BYTES);
+      return new Promise<Uint8Array | null>((resolve) => {
+        release = () => resolve(IMAGE_BYTES);
+      });
+    });
+    const editor = mutableFakeEditor(
+      docWithHashOnlyImage(IMAGE_HASH, "queued edit"),
+    );
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result } = mountSubmit(taskId, editor.handle, submit, {
+      queueEditTargetId: "Q",
+    });
+
+    act(() => result.current.submitDraft("enter"));
+
+    const typedDoc = docWithHashOnlyImage(IMAGE_HASH, "queued edit after read");
+    act(() => {
+      editor.setJSON(typedDoc);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), typedDoc, {
+          from: 1,
+          to: 2,
+        });
+    });
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ contentText: "queued edit after read" }),
+    );
+    expect(editor.clearCount).toBe(1);
+  });
 });
 
 describe("steering a queue edit that changes settings", () => {

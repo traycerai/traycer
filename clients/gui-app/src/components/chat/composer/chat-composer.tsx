@@ -50,6 +50,8 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
+import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -1452,8 +1454,7 @@ function ChatComposerImpl(
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, noteKey, repeatsSubmit } =
-    useSendNotice(sendDisabledNotice);
+  const sendNotice = useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
     submitDraft,
@@ -1625,12 +1626,6 @@ function ChatComposerImpl(
       uploadNoticeDue,
     ],
   );
-  const handleKeyboardSubmit = useCallback(
-    (source: ChatComposerSubmitSource) => {
-      if (!repeatsSubmit()) handleSubmitDraft(source);
-    },
-    [handleSubmitDraft, repeatsSubmit],
-  );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
   }, [handleSubmitDraft]);
@@ -1772,7 +1767,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={noteKey}
+            onKeyDownCapture={consumeHeldSubmit}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1825,7 +1820,7 @@ function ChatComposerImpl(
                           }
                           onUserInput={handleEditorInput}
                           onSelectionChange={saveEditorSelection}
-                          onSubmit={handleKeyboardSubmit}
+                          onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}
                           introPlaceholder={emptyBoxWords(
                             openingDraft,
@@ -1913,27 +1908,24 @@ function ChatComposerImpl(
   );
 }
 
-/**
- * A held submit key can reach a freshly focused editor with the prior
- * draft back in it. Only keyboard submits consult the captured key.
- */
-function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
-  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
-  /** Hears each key before the editor does. */
-  readonly noteKey: (event: ReactKeyboardEvent) => void;
-  readonly repeatsSubmit: () => boolean;
-} {
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
-  const keyRepeats = useRef(false);
-  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
-    keyRepeats.current = event.repeat;
-  }, []);
-  const repeatsSubmit = useCallback((): boolean => keyRepeats.current, []);
-  return {
-    sendNotice: where === "tooltip" ? tooltip : null,
-    noteKey,
-    repeatsSubmit,
-  };
+  return where === "tooltip" ? tooltip : null;
+}
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
+    return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /**

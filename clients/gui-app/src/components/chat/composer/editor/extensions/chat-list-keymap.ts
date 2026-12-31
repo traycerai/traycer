@@ -137,7 +137,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
  * device (the web app opened on a phone). A narrow window under a fine pointer
  * - a zoomed desktop app - keeps Enter-to-send.
  */
-function enterInsertsNewline(): boolean {
+export function enterInsertsNewline(): boolean {
   if (isPhoneLayoutOnly()) return true;
   return isMobileViewport() && isCoarsePointer();
 }

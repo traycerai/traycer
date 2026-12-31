@@ -111,6 +111,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerSendNotice } from "@/components/home/composer/composer-send-notice-context";
 import type { ChatComposerSubmitInput } from "./chat-composer";
+import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
 import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
@@ -663,7 +664,12 @@ export function useChatComposerSubmit(
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
   };
-  const submitReentry = useRef<SubmitReentry | null>(null);
+  const submitReentry = useRef<
+    | (SubmitReentry & {
+        readonly incarnation: ComposerEditorIncarnation | null;
+      })
+    | null
+  >(null);
   const startingReentry = useRef<SubmitReentry | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
@@ -1583,11 +1589,7 @@ export function useChatComposerSubmit(
               ) {
                 // Bounded to ONE: typing through both passes sends nothing and
                 // clears nothing, leaving the draft intact to send again.
-                if (
-                  intent.queueEditTargetId === null &&
-                  !sideChatPreflight &&
-                  submitReentryAttempt.current === 0
-                ) {
+                if (!sideChatPreflight && submitReentryAttempt.current === 0) {
                   submitReentryRequested.current = true;
                 }
                 return;
@@ -1646,7 +1648,11 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentry.current = { ...sendPress, account: submittedAccount };
+          submitReentry.current = {
+            ...sendPress,
+            account: submittedAccount,
+            incarnation,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1790,6 +1796,8 @@ export function useChatComposerSubmit(
     if (
       writePressEnded(reentry.press) ||
       reentry.queueEditTargetId !== queueEditTargetId ||
+      (queueEditTargetId !== null &&
+        reentry.incarnation !== editorRef.current?.getEditorIncarnation()) ||
       reentry.resetEpoch !== readComposerDraftSnapshot(storedDraft).resetEpoch
     ) {
       submitReentryAttempt.current = 0;
@@ -1799,6 +1807,7 @@ export function useChatComposerSubmit(
     submitDraft(reentry.source);
   }, [
     submitReentryTick,
+    editorRef,
     submitDraft,
     targetHostId,
     toolbarStore,

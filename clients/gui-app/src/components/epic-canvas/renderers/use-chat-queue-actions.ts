@@ -359,39 +359,68 @@ const EDITED_ROW_STARTED_NOTICE =
 const EDITED_ROW_REMOVED_NOTICE =
   "This message was removed before your edit was saved. Your changes are in the composer.";
 
-// Invalidate a Move even if the person later types identical words.
-// Typing below the inserted block leaves it alone.
-function watchMovedBlock(
-  address: ChatDraftAddress,
-  top: JsonContent[],
-  onLost: () => void,
-): () => void {
-  const id = selectComposerDraft(
-    useComposerDraftStore.getState().drafts,
-    address,
-  )?.draftId;
-  const unsubscribe = useComposerDraftStore.subscribe((state, before) => {
-    const live = selectComposerDraft(state.drafts, address);
-    if (live === selectComposerDraft(before.drafts, address)) return;
-    if (
-      live &&
-      live.draftId === id &&
-      sameDraftHostContent(
-        { type: "doc", content: top },
-        {
-          type: "doc",
-          content: live.content.content?.slice(0, top.length) ?? [],
-        },
-      )
-    )
-      return;
-    unsubscribe();
-    onLost();
-  });
-  return unsubscribe;
+interface MovedBlock {
+  readonly queueItemId: string;
+  readonly messageId: string;
+  readonly start: number;
+  readonly source: JsonContent;
+  readonly content: JsonContent;
+}
+
+function afterPrepend(
+  moves: readonly MovedBlock[],
+  count: number,
+): MovedBlock[] {
+  return moves.map((move) => ({ ...move, start: move.start + count }));
+}
+
+// An explicit Move records the row and its own block, never the separator.
+// Watch writes so deleting a block and later retyping its words cannot revive it.
+function useMovedBlocks(address: ChatDraftAddress) {
+  const blocks = useRef<readonly MovedBlock[]>([]);
+  const stop = useRef<(() => void) | null>(null);
+  const clear = useCallback(() => {
+    stop.current?.();
+    stop.current = null;
+    blocks.current = [];
+  }, []);
+  useEffect(() => clear, [address, clear]);
+
+  const track = useCallback(
+    (moves: readonly MovedBlock[]) => {
+      clear();
+      if (moves.length === 0) return;
+      blocks.current = moves;
+      const id = selectComposerDraft(
+        useComposerDraftStore.getState().drafts,
+        address,
+      )?.draftId;
+      stop.current = useComposerDraftStore.subscribe((state, before) => {
+        const live = selectComposerDraft(state.drafts, address);
+        const prior = selectComposerDraft(before.drafts, address);
+        if (live === prior) return;
+        if (!live || live.draftId !== id) {
+          clear();
+          return;
+        }
+        if (live.content === prior?.content) return;
+        const content = live.content.content ?? [];
+        blocks.current = blocks.current.filter(({ start, content: moved }) =>
+          sameDraftHostContent(moved, {
+            type: "doc",
+            content: content.slice(start, start + (moved.content?.length ?? 0)),
+          }),
+        );
+        if (blocks.current.length === 0) clear();
+      });
+    },
+    [address, clear],
+  );
+  return { blocks, track };
 }
 
 interface QueuedEditDraftSnapshot {
+  readonly moves: readonly MovedBlock[];
   readonly inherited: readonly string[];
   readonly hadDraft: boolean;
   readonly content: JsonContent;
@@ -677,6 +706,8 @@ export function useChatQueueActions(
       return snapshot;
     }, [savedDraftHolderId]);
 
+  const { blocks: movedBlocks, track: trackMoves } =
+    useMovedBlocks(draftAddress);
   const restoreQueuedEditDraft = useCallback((): void => {
     // Peek at the snapshot WITHOUT dropping it. Both branches below do their
     // store write first and only then call `dropQueuedEditSnapshot`, which is
@@ -707,9 +738,11 @@ export function useChatQueueActions(
     // debounced reconcile runs in.
     setHostHeldImageHashes(nodeId, null, snapshot.inherited);
     replaceDraftContent(draftAddress, snapshot.content, snapshot.selection);
+    trackMoves(snapshot.moves);
     dropQueuedEditSnapshot();
   }, [
     clearDraftContent,
+    trackMoves,
     draftAddress,
     dropQueuedEditSnapshot,
     nodeId,
@@ -735,25 +768,19 @@ export function useChatQueueActions(
     [nodeId],
   );
 
-  // A refused cancellation can leave Move available. Only the very block
-  // put at the top by this row counts, even when two rows say the same thing.
-  const lastMove = useRef<{
-    readonly row: OpenChatQueuedPromptItem;
-    readonly forget: () => void;
-  } | null>(null);
-  useEffect(() => () => lastMove.current?.forget(), [draftAddress]);
-
   const moveQueuedItem = useCallback(
     (item: OpenChatQueuedPromptItem) => {
       if (chatActions.queueCancel(item.queueItemId) === null) return;
-      const previous = lastMove.current?.row;
+      const previous = movedBlocks.current;
       if (
-        previous?.queueItemId === item.queueItemId &&
-        previous.messageId === item.messageId &&
-        sameDraftHostContent(previous.message.content, item.message.content)
+        previous.some(
+          (move) =>
+            move.queueItemId === item.queueItemId &&
+            move.messageId === item.messageId &&
+            sameDraftHostContent(move.source, item.message.content),
+        )
       )
         return;
-      lastMove.current?.forget();
       const draft = selectComposerDraft(
         useComposerDraftStore.getState().drafts,
         draftAddress,
@@ -773,17 +800,29 @@ export function useChatQueueActions(
       setHostHeldImageHashes(nodeId, null, [...hashes]);
       replaceDraftContent(draftAddress, next, null);
       const blocks = next.content ?? [];
-      const forget = watchMovedBlock(
-        draftAddress,
-        blocks.slice(0, blocks.length - below.length),
-        () => {
-          lastMove.current = null;
+      const added = blocks.length - below.length;
+      const ownLength = below.length ? added - 1 : added;
+      trackMoves([
+        {
+          queueItemId: item.queueItemId,
+          messageId: item.messageId,
+          start: 0,
+          source: item.message.content,
+          content: { type: "doc", content: blocks.slice(0, ownLength) },
         },
-      );
-      lastMove.current = { row: item, forget };
+        ...afterPrepend(previous, added),
+      ]);
       dispatchUi({ type: "endQueueEdit" });
     },
-    [chatActions, draftAddress, nodeId, replaceDraftContent, dispatchUi],
+    [
+      chatActions,
+      draftAddress,
+      nodeId,
+      replaceDraftContent,
+      dispatchUi,
+      movedBlocks,
+      trackMoves,
+    ],
   );
 
   const editQueuedItem = useCallback(
@@ -807,6 +846,7 @@ export function useChatQueueActions(
           draftAddress,
         );
         const snapshot = {
+          moves: movedBlocks.current,
           inherited: draft
             ? blobHashesFromContent(draft.content).filter((hash) =>
                 hostHeldImageHashes(nodeId, null).has(hash),
@@ -842,6 +882,7 @@ export function useChatQueueActions(
     },
     [
       moveQueuedItem,
+      movedBlocks,
       nodeId,
       dispatchUi,
       draftAddress,
@@ -880,10 +921,14 @@ export function useChatQueueActions(
       const kept =
         replyQuote === null ? edited : withHeldReplyQuote(replyQuote, edited);
       if (snapshot.hadDraft) {
-        replaceDraftContent(
-          draftAddress,
-          appendBelow(kept, snapshot.content.content ?? []),
-          null,
+        const below = snapshot.content.content ?? [];
+        const joined = appendBelow(kept, below);
+        replaceDraftContent(draftAddress, joined, null);
+        trackMoves(
+          afterPrepend(
+            snapshot.moves,
+            (joined.content?.length ?? 0) - below.length,
+          ),
         );
       } else if (kept !== edited) {
         replaceDraftContent(draftAddress, kept, null);
@@ -900,6 +945,7 @@ export function useChatQueueActions(
       dropQueuedEditSnapshot,
       handle.store,
       onEditedRowLeftQueue,
+      trackMoves,
       replaceDraftContent,
       restoreQueuedEditDraft,
     ],
