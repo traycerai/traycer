@@ -118,6 +118,7 @@ import {
   setShowArchived,
   setWorking,
   thread,
+  worker,
 } from "./task-panel-bots-list-test-fixture";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -257,18 +258,6 @@ const SEED = [
 ];
 
 const WORKER_IDS = ["w1", "w2", "w2x", "w3", "b1", "r1", "g1"];
-
-function worker(id: string, parentId: string | null, updatedAt: number) {
-  return chatProjection(id, {
-    title: `Worker ${id}`,
-    userId: OWNER,
-    hostId: HOST,
-    chatKind: "agent",
-    parentId,
-    updatedAt,
-    createdAt: 1,
-  });
-}
 
 function startedThread(
   id: string,

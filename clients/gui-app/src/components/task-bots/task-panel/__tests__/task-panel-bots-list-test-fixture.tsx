@@ -126,6 +126,18 @@ export function bot(id: string, updatedAt: number): ChatProjection {
   });
 }
 
+export function worker(id: string, parentId: string | null, updatedAt: number) {
+  return chatProjection(id, {
+    title: `Worker ${id}`,
+    userId: OWNER,
+    hostId: HOST,
+    chatKind: "agent",
+    parentId,
+    updatedAt,
+    createdAt: 1,
+  });
+}
+
 export function thread(
   id: string,
   parentId: string | null,
