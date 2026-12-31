@@ -697,6 +697,28 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(lanes.lint).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.compile).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.build).toEqual([".nx/react-compiler-cache"]);
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      expect.stringContaining("hashFiles('bun.lock')"),
+      "${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}",
+    ]);
+  });
+
+  it("keeps compiler cache reuse in CI checks and out of releases", () => {
+    const cache = "TRAYCER_REACT_COMPILER_CACHE_DIR";
+    expect(
+      workflows
+        .filter(({ workflow }) => JSON.stringify(workflow).includes(cache))
+        .map(({ file }) => file)
+        .sort(),
+    ).toEqual(["pre-commit.yml", "test.yml"]);
+    const { workflow } = workflows.find(({ file }) => file === "test.yml");
+    const restore = workflow.jobs["test-macos-packaging"].steps.find(
+      (step) => step.with?.path === ".nx/react-compiler-cache",
+    );
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      "Linux-nx-build-${{ hashFiles('bun.lock') }}-",
+      "Linux-nx-build-",
+    ]);
   });
 
   // A fresh checkout gives every file a new mtime, so an ESLint cache on the

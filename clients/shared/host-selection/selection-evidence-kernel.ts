@@ -230,7 +230,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * the snapshot fill in exactly the slices nothing newer has superseded.
    */
   private appliedSelectionRevision = -1;
-  private appliedLeasesRevision = -1;
+  private leasesHighWaterMark = -1;
   /**
    * Which attach attempt is current. A rotation (identity transition) starts a
    * new one while the previous claim may still be in flight; only the latest
@@ -299,6 +299,11 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     }
     this.subscriptions.length = 0;
     this.listeners.clear();
+  }
+
+  /** Selection and leases have independent high-water marks. */
+  get appliedLeasesRevision(): number {
+    return this.leasesHighWaterMark;
   }
 
   snapshot(): SelectionKernelSnapshot {
@@ -821,7 +826,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
             kind: result.kind,
           });
           this.appliedSelectionRevision = -1;
-          this.appliedLeasesRevision = -1;
+          this.leasesHighWaterMark = -1;
           this.publish(DETACHED_SNAPSHOT);
           return result;
         }
@@ -910,8 +915,8 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     revision: number,
     leases: readonly HostLeaseSnapshot[],
   ): void {
-    if (revision <= this.appliedLeasesRevision) return;
-    this.appliedLeasesRevision = revision;
+    if (revision <= this.leasesHighWaterMark) return;
+    this.leasesHighWaterMark = revision;
     this.publish({ ...this.current, leases });
   }
 
@@ -925,9 +930,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
   private installSnapshot(snapshot: SelectionAuthoritySnapshot): void {
     const selectionIsFresher =
       this.appliedSelectionRevision < snapshot.revision;
-    const leasesAreFresher = this.appliedLeasesRevision < snapshot.revision;
+    const leasesAreFresher = this.leasesHighWaterMark < snapshot.revision;
     if (selectionIsFresher) this.appliedSelectionRevision = snapshot.revision;
-    if (leasesAreFresher) this.appliedLeasesRevision = snapshot.revision;
+    if (leasesAreFresher) this.leasesHighWaterMark = snapshot.revision;
     const departedHostIds = selectionIsFresher
       ? snapshot.departedHostIds
       : this.current.departedHostIds;

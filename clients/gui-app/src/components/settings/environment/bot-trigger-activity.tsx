@@ -139,7 +139,7 @@ function scopeLevelsMap(
   const wanted = new Set(bindingIds);
   const byScope = new Map<string, ReadonlySet<string> | null>();
   for (const binding of bindings) {
-    if (!wanted.has(binding.id)) continue;
+    if (!wanted.delete(binding.id)) continue;
     const next = bindingLevels(binding);
     const current = byScope.get(binding.scopeKey);
     if (current === undefined) {
@@ -152,6 +152,7 @@ function scopeLevelsMap(
     }
     byScope.set(binding.scopeKey, new Set([...current, ...next]));
   }
+  if (wanted.size > 0) byScope.clear();
   return byScope;
 }
 

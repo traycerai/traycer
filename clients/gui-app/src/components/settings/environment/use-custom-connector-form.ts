@@ -46,9 +46,10 @@ import {
   connectorFailureLine,
   type ConnectorFailure,
 } from "@traycer/protocol/environment/connector-list";
-import type {
-  CustomConnectorCheckAnswer,
-  CustomConnectorCheckBody,
+import {
+  connectorKey,
+  type CustomConnectorCheckAnswer,
+  type CustomConnectorCheckBody,
 } from "@traycer/protocol/environment/custom-connector-requests";
 import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -76,6 +77,7 @@ import {
   useLiveFlag,
 } from "./configuration-source";
 import type { ReturnView } from "./connector-return-broker";
+import { availableConnectorName } from "./connector-list-model";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import { startsCommand, useCommandTrial } from "./use-command-trial";
 import { useConnectorReturn } from "./use-connector-return";
@@ -575,7 +577,20 @@ export function useCustomConnectorForm(
       const before = latest.current;
       const next = addressChecked(before, url, answer);
       if (!alive() || next === before) return;
-      commit(next);
+      const suggested = connectorKey(next.name).toLowerCase();
+      const hiddenName =
+        next.mode.kind === "add" &&
+        !next.nameTyped &&
+        listed.data?.some(
+          (server) =>
+            server.omittedFromComputers &&
+            connectorKey(server.name).toLowerCase() === suggested,
+        );
+      commit(
+        hiddenName
+          ? { ...next, name: availableConnectorName(suggested, taken) }
+          : next,
+      );
       const pressed = waitingPress.current;
       if (before.pressed && pressed !== null) pressOn(false, pressed);
     },

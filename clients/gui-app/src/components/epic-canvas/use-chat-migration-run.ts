@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useChatMigrationState } from "@/lib/epic-selectors";
+import { useChatMigrationState, useOpenEpicId } from "@/lib/epic-selectors";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatMigrationProgress } from "@/components/epic-canvas/chat-migration-row-state";
 
@@ -18,9 +18,10 @@ const runFirstSeenAt = new Map<string, number>();
 
 /**
  * The key of the run under way on the status lane's host, or `null`: none,
- * a quiet recheck of chats that could not be checked. Unique across host processes and runs.
+ * a quiet recheck of chats that could not be checked. Unique across tasks, host processes and runs.
  */
 export function chatMigrationRunKey(
+  epicId: string,
   laneHostId: string | null,
   slice: Pick<ChatMigrationSlice, "generation" | "running">,
 ): string | null {
@@ -29,7 +30,7 @@ export function chatMigrationRunKey(
     return null;
   }
   if (running.quiet) return null;
-  return `${laneHostId}\u0000${slice.generation}\u0000${String(running.runId)}`;
+  return `${epicId}\u0000${laneHostId}\u0000${slice.generation}\u0000${String(running.runId)}`;
 }
 
 /**
@@ -43,7 +44,7 @@ export function useChatMigrationRun(
 ): string | null {
   const slice = useChatMigrationState();
   const laneHostId = useEpicSessionHostId();
-  const key = chatMigrationRunKey(laneHostId, slice);
+  const key = chatMigrationRunKey(useOpenEpicId(), laneHostId, slice);
   const [shownKey, setShownKey] = useState<string | null>(null);
   useEffect(() => {
     if (key === null) return undefined;
@@ -98,6 +99,7 @@ const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
  * seen. The line says the task's count, as the running line does.
  */
 export function chatMigrationResultKey(
+  epicId: string,
   laneHostId: string | null,
   slice: Pick<
     ChatMigrationSlice,
@@ -112,7 +114,7 @@ export function chatMigrationResultKey(
   if (!(slice.seenRunning ?? NO_RUNS_SEEN).has(finished.runId)) return null;
   const doneWhenSeen = slice.doneWhenSeen?.get(finished.runId) ?? 0;
   if ((finished.progress?.done ?? 0) <= doneWhenSeen) return null;
-  return `${laneHostId}\u0000${slice.generation}\u0000${String(finished.runId)}`;
+  return `${epicId}\u0000${laneHostId}\u0000${slice.generation}\u0000${String(finished.runId)}`;
 }
 
 /**
@@ -123,7 +125,7 @@ export function chatMigrationResultKey(
 export function useChatMigrationResultShown(): ChatMigrationProgress | null {
   const slice = useChatMigrationState();
   const laneHostId = useEpicSessionHostId();
-  const key = chatMigrationResultKey(laneHostId, slice);
+  const key = chatMigrationResultKey(useOpenEpicId(), laneHostId, slice);
   const [, setSaidOver] = useState(0);
   const said =
     key !== null && CHAT_MIGRATION_RESULT_SHOWN_MS > 0 && resultStillSaid(key);

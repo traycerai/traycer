@@ -4269,6 +4269,34 @@ describe("DesktopStateService", () => {
       });
     });
 
+    it("keeps batched edits owed when the confirmed file survives a failed sync and rollback", async () => {
+      const dir = requireDirectory();
+      await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
+      const control = new FsControl();
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+      const value = themeRecord("edited");
+      const requestId = "batched";
+      await service.setItem({ requestId, id: layoutId, value });
+      const waiting = service.awaitDurable({ requestId });
+      let renames = 0;
+      control.renameError = (_from, to) =>
+        basename(to) === "layout.json" && ++renames === 2 ? errno("EIO") : null;
+      control.syncDirectoryError = () => (renames === 1 ? errno("EIO") : null);
+      const confirmed = pinnedOn(value, "new-pin");
+      const result = await service.saveConfirmed(
+        confirmPin("confirm", confirmed),
+      );
+      expect(result.saved).toBe(true);
+      await expect(waiting).resolves.toMatchObject({ outcome: "owed" });
+      await advanceSettled(clock, fs, 1_000);
+      await expect(service.awaitDurable({ requestId })).resolves.toMatchObject({
+        outcome: "durable",
+        record: { value: confirmed },
+      });
+      expect(await reopenedLayout(dir)).toEqual(confirmed);
+    });
+
     it("answers owed while a failed write is retried, then durable once the retry lands", async () => {
       const dir = requireDirectory();
       await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));

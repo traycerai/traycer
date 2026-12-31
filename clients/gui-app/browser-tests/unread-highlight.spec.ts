@@ -69,14 +69,12 @@ function tab(page: Page, name: string): Locator {
 
 /** The weights a tab draws its title in: the sizing copy and the one on show. */
 function tabWeights(page: Page, name: string): Promise<string[]> {
-  return (
-    tab(page, name)
-      // Each label also has a hidden copy for distinguishing long endings.
-      .locator(`.truncate[data-title="${name}"]`)
-      .evaluateAll((titles) =>
-        titles.map((title) => getComputedStyle(title).fontWeight),
-      )
-  );
+  return tab(page, name)
+    // Each label also has a hidden copy for distinguishing long endings.
+    .locator(`.truncate[data-title="${name}"]`)
+    .evaluateAll((titles) =>
+      titles.map((title) => getComputedStyle(title).fontWeight),
+    );
 }
 
 async function expectNames(

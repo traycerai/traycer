@@ -268,7 +268,11 @@ export function useHostEnvironmentBindings(
         if (index >= hostIdList.length) return;
         const hostId = hostIdList[index];
         const status = statusAnswers[index];
-        if (fromPool && result.data !== undefined) {
+        if (
+          fromPool &&
+          result.status !== "error" &&
+          result.data !== undefined
+        ) {
           accountByHostId.set(hostId, result.data);
         } else if (fromPool && result.isLoading) {
           accountByHostId.set(hostId, null);
@@ -281,8 +285,6 @@ export function useHostEnvironmentBindings(
           failedHostIds.push(hostId);
           redialHostIds.add(hostId);
           failedRetries.push(() => refetchStatus(hostId));
-        } else if (result.data !== undefined) {
-          byHostId.set(hostId, result.data);
         } else if (result.status === "error") {
           // The status that let the binding be asked is re-read FIRST, so a
           // binding cannot answer for a host the fresh status names Local.
@@ -291,6 +293,8 @@ export function useHostEnvironmentBindings(
           failedRetries.push(() =>
             refetchStatus(hostId).then(() => result.refetch()),
           );
+        } else if (result.data !== undefined) {
+          byHostId.set(hostId, result.data);
         }
       });
       return {

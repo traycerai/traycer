@@ -336,6 +336,7 @@ jobs:
           key: ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-
+            ${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}
       - name: Install dependencies
         id: ci_acquisition_1
         run: |

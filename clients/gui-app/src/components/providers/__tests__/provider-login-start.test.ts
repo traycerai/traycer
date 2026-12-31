@@ -261,6 +261,27 @@ describe("startProviderLoginUntilSettled", () => {
     expect(calls).toEqual(["ensurePack", "startLogin"]);
   });
 
+  it("does not start sign-in after leaving during a pack retry", async () => {
+    const pack = Promise.withResolvers<void>();
+    const startLogin = vi.fn(() => Promise.resolve(STARTED_ANSWER));
+    const onProgress = vi.fn();
+    let stopped = false;
+    const result = startProviderLoginUntilSettled(
+      baseInput({
+        ensurePack: () => pack.promise,
+        retryPackFirst: true,
+        shouldStop: () => stopped,
+        startLogin,
+        onProgress,
+      }),
+    );
+    stopped = true;
+    pack.resolve();
+    await expect(result).resolves.toBeNull();
+    expect(startLogin).not.toHaveBeenCalled();
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
   it("still proceeds to startLogin when a retried ensurePack rejects", async () => {
     const ensurePack = vi.fn(() =>
       Promise.reject(new Error("ensurePack failed")),

@@ -1571,6 +1571,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
           ...(input.deadlineOwnsOutcome
@@ -1614,12 +1615,6 @@ export function useLandingComposerActions(
             }
             return response;
           }
-          // Re-assert the seed after success to overwrite a racing first fetch
-          // that returned `[]` before the host's warm-slot create seed landed
-          // (no flicker). `useEpicCreateForClient`'s invalidation then
-          // reconciles to the host's truth, including later removals, so the
-          // chip can't get stuck showing removed folders.
-          seedBindings();
           // UNHELD ONLY. A held entry has to survive its own response: the hold
           // was established at submit and `onSuccess` armed its timer before
           // this arm runs, so an unconditional delete here would leave nothing

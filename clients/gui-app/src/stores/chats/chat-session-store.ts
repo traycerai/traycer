@@ -3706,7 +3706,16 @@ interface StreamNotificationAttempt {
   mayNotify: boolean;
 }
 
+/** Scalar history only. A tile may keep this after the store is disposed. */
+export interface PrimaryChatSend {
+  generation: number;
+  lane: "legacy" | "mux" | "unknown";
+  writtenAt: number | null;
+  disposal: string;
+}
+
 export interface ChatSessionStoreHandle {
+  primarySend?: PrimaryChatSend;
   readonly sendChecks?: Pick<
     UnsentMessageChecks,
     "checkRows" | "beginPress" | "supported"

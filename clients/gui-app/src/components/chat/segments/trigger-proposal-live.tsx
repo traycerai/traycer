@@ -117,7 +117,7 @@ export function TriggerProposalLive(props: CardProps) {
   if (props.proposal.dismissed || session === null || !canEdit) {
     return (
       <ProposalCard
-        bot={session?.bot ?? null}
+        bot={session?.threadBot?.key ?? session?.bot ?? null}
         installKey={soleInstallKey(props.proposal)}
         replaced={replacedWhenAsked(props.proposal)}
         blockId={props.blockId}

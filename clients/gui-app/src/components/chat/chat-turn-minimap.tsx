@@ -413,7 +413,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
 
   useEffect(() => {
     const region = regionRef.current;
-    if (region === null || !visible) return;
+    if (region === null || !drawsTurns) return;
     const handleMouseEnter = (): void => {
       if (isInert) return;
       setCursorIndex(resolvedCurrentIndex);
@@ -446,7 +446,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       region.removeEventListener("focusout", handleFocusOut);
       region.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isInert, resolvedCurrentIndex, visible]);
+  }, [drawsTurns, isInert, resolvedCurrentIndex]);
 
   const openAtCurrent = useCallback((): void => {
     if (isInert) return;

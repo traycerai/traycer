@@ -10,6 +10,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import {
   answerHostList,
   expectedSurfaces,
+  listNoPersonalEnvironment,
   refusalReport,
   registerSweepHarness,
   settle,
@@ -76,6 +77,20 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
       );
     });
   }
+
+  it("shows no hosts yet on the Hosts page when the account has never used Personal", async () => {
+    listNoPersonalEnvironment();
+    useSettingsEnvironmentPickStore.setState({
+      pick: PERSONAL_PICK,
+      defaultPick: PERSONAL_PICK,
+    });
+    const { HostsPage } =
+      await import("@/components/settings/hosts/hosts-page");
+    render(sweepTree(createElement(HostsPage)));
+    await settle();
+
+    expect(screen.getByText("in Personal · no hosts yet")).toBeTruthy();
+  });
 
   it("the Providers panel on the computer source draws one Connect a computer button and neither Start a sandbox nor the rail", async () => {
     useSettingsEnvironmentPickStore.setState({

@@ -402,7 +402,10 @@ function RulesEditor(props: {
     saving: setPolicy.isPending,
   });
   if (editor !== editorState) setEditorState(editor);
-  const openingRead = useOpeningRead(props.active, query.refetch);
+  const openingRead = useOpeningRead(
+    props.active && query.isEnabled,
+    query.refetch,
+  );
   const [resetConfirm, setResetConfirm] = useState(false);
 
   const appliedDraftId = editor?.appliedDraftId ?? 0;
@@ -646,7 +649,7 @@ function useOpeningRead(
   }
   const generation = round.generation;
   useEffect(() => {
-    if (generation === 0) return;
+    if (!active || generation === 0) return;
     let cancelled = false;
     const settle = (state: AutoPolicyOpeningRead): void => {
       if (cancelled) return;
@@ -664,8 +667,8 @@ function useOpeningRead(
     return () => {
       cancelled = true;
     };
-  }, [generation, refetch]);
-  return round.state;
+  }, [active, generation, refetch]);
+  return active ? round.state : "pending";
 }
 
 const BANNER_CLASSNAME =
