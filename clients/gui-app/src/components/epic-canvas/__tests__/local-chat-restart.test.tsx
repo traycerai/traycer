@@ -1,7 +1,7 @@
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { uiQueryKeys } from "@/lib/query-keys";
 import { setAppLogLevel } from "@/lib/logger";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   initLogger,
   log,
@@ -16,6 +16,7 @@ import {
   MOCK_HOST_ENTRY,
   placeFreshPoolTile,
   chatHarness,
+  advanceElapsedTimeWithListClock,
   cloudChatListTestState,
   installChatTileSuiteHooks,
   installCompletePoolTaskWorker,
@@ -27,12 +28,16 @@ import {
   publishPoolDirectoryChange,
   chatTileTestTree,
 } from "./chat-tile-test-support";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
+import {
+  tagRecordedChatTile,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import * as transcript from "@/lib/chats/transcript-index-to-open";
 import { SelectionAuthorityChannels } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import {
-  localAttachmentMode,
+  localAttachmentEligible,
   useLocalChatAttachmentLog,
 } from "../renderers/use-local-chat-attachment-log";
 import { act, render, renderHook } from "@testing-library/react";
@@ -60,6 +65,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import * as registry from "@/lib/registries/chat-session-registry";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import {
   NegotiatingChatClient,
   type WireOpen,
@@ -429,6 +435,11 @@ describe("open local chat through a host replacement", () => {
     ["mux", "idle-exhausted"],
     ["legacy", "log-toggle"],
     ["legacy", "pid-hook"],
+    ["legacy", "sleep"],
+    ["legacy", "no-work"],
+    ["legacy", "same-turn"],
+    ["legacy", "throwing-write"],
+    ["legacy", "scope-change"],
     ["legacy", "live-owner"],
     ["legacy", "reenter"],
     ["legacy", "reenter-clear"],
@@ -470,38 +481,9 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "warm"],
     ["legacy", "late-signout"],
   ] as const)("%s, %s", async (lane, label) => {
+    advanceElapsedTimeWithListClock();
     const scenario = label.replace(/-(quiet|url|exhausted)$/, "");
     const cachedList = label !== scenario;
-    const listeners = new Set<() => void>();
-    const instances = new Set<() => void>();
-    const subscribe = processReleasedHosts.subscribeInstanceChange;
-    vi.spyOn(
-      processReleasedHosts,
-      "subscribeInstanceChange",
-    ).mockImplementation((host, fn) => {
-      instances.add(fn);
-      const off = subscribe(host, fn);
-      return () => {
-        instances.delete(fn);
-        off();
-      };
-    });
-    const retired = new Set<() => void>();
-    onTestFinished(() => {
-      for (const fn of retired) expect(instances.has(fn)).toBe(false);
-    });
-    const listen = runtime.subscribeHostBindingSnapshot;
-    vi.spyOn(runtime, "subscribeHostBindingSnapshot").mockImplementation(
-      (fn) => {
-        listeners.add(fn);
-        const stop = listen(fn);
-        return () => {
-          retired.add(fn);
-          listeners.delete(fn);
-          stop();
-        };
-      },
-    );
     const {
       missing,
       booting,
@@ -541,8 +523,7 @@ describe("open local chat through a host replacement", () => {
           : [];
       });
     const waits = () => messages("not attached");
-    const ended = () => messages("wait ended");
-    const baselines = () => ended().filter((l) => l.reason === "baseline");
+    const baselines = () => messages("baseline");
     // Exercise the production sanitizer and real electron-log pipeline.
     // Keep file output disabled and collect the console transport in memory.
     const sink = vi.spyOn(log.transports.console, "writeFn");
@@ -1037,15 +1018,22 @@ describe("open local chat through a host replacement", () => {
       return tree;
     }
     const realTree = await prepareTree();
+    const lines = { waits, baselines };
     function checkWaitHook() {
-      if (scenario === "live-owner")
-        return checkIdentity(waits, ended, listeners);
       if (scenario === "pid-hook")
-        return checkCancellations(waits, ended, listeners, {
-          replace: () => runnerHost.setLocalHost({ ...snapshot, pid: ++pid }),
+        return checkCadence(lines, {
+          update: () => runnerHost.setLocalHost({ ...snapshot, pid: ++pid }),
+          replay: () => runnerHost.setLocalHost({ ...snapshot, pid }),
           lose: () => runnerHost.setLocalHost(null),
-          directory,
+          move: () => runnerHost.setLocalHost({ ...snapshot, hostId: other }),
         });
+      if (scenario === "no-work") {
+        checkNoWork(directory);
+        return Promise.resolve();
+      }
+      if (scenario === "sleep") return checkSleep(lines);
+      if (scenario === "same-turn" || scenario === "throwing-write")
+        return checkFifo(lines, scenario === "throwing-write");
       return null;
     }
     const probe = checkWaitHook();
@@ -1106,15 +1094,36 @@ describe("open local chat through a host replacement", () => {
         }),
       );
     }
+    async function checkReplacement() {
+      swapEndpoint();
+      await advanceLegendListTime(2000);
+      if (scenario === "pid") {
+        await advanceLegendListTime(3000);
+        expect(waits()[1]).toMatchObject({
+          tile: waits()[0]?.tile,
+          wait: waits()[0]?.wait,
+          elapsedMs: 10000,
+          endpointSeq: Number(waits()[0]?.endpointSeq) + 1,
+          endpointAgeMs: 4800,
+        });
+        expect(baselines()).toEqual([]);
+        return;
+      }
+      expect(writes).toHaveLength(2);
+      expect(waits()).toHaveLength(1);
+      expect(baselines()).toMatchObject([
+        { tile: waits()[0]?.tile, wait: waits()[0]?.wait },
+      ]);
+      return;
+    }
     async function checkFirstOpen() {
       await advanceLegendListTime(5200);
       if (scenario === "log-toggle") {
-        expect(listeners.size).toBe(1);
         setAppLogLevel("info");
         await advanceLegendListTime(2000);
         expect(waits()).toEqual([]);
-        expect(ended()).toEqual([]);
-        expect(listeners.size).toBe(0);
+        expect(baselines()).toEqual([]);
+
         return;
       }
       expect(waits()).toMatchObject([
@@ -1128,17 +1137,10 @@ describe("open local chat through a host replacement", () => {
         },
       ]);
       expect(baselines()).toEqual([]);
-      if (replacing) {
-        swapEndpoint();
-        await advanceLegendListTime(2000);
-        if (scenario !== "pid") expect(writes).toHaveLength(2);
-        expect(ended()).toMatchObject([
-          { tile: waits()[0]?.tile, reason: "endpoint-changed" },
-        ]);
-        return;
-      }
+      if (replacing) return checkReplacement();
       if (delayOpen) {
         expect(writes).toHaveLength(0);
+        expect(waits()[0]?.sendAgoMs).toBe("never");
         await advanceLegendListTime(1200);
       }
       const state = registry
@@ -1155,26 +1157,22 @@ describe("open local chat through a host replacement", () => {
       expect(baselines()).toMatchObject([
         {
           tile: waits()[0]?.tile,
-          lane: "legacy",
           elapsedMs: delayOpen ? 11500 : 6100,
-          reason: "baseline",
-          generation: waits()[0]?.generation,
-          sendAgoMs: 6100,
+          wait: waits()[0]?.wait,
+          committedGeneration: waits()[0]?.committedGeneration,
         },
       ]);
-      expect(listeners.size).toBe(0);
+
       // Keep this mount and endpoint. A later disconnect is distinguishable
       // from its slow initial open, even on the untagged route.
       loseReaders();
       await advanceLegendListTime(5100);
-      expect(waits()).toMatchObject([
-        { baselineSeenThisMount: false },
-        {
-          baselineSeenThisMount: true,
-          elapsedMs: 5000,
-        },
-      ]);
-      expect(waits()[1]?.tile).not.toBe(waits()[0]?.tile);
+      expect(waits().at(-1)).toMatchObject({
+        tile: waits()[0]?.tile,
+        wait: Number(waits()[0]?.wait) + 1,
+        baselineSeenThisMount: true,
+        elapsedMs: 5000,
+      });
       expect(baselines()).toHaveLength(1);
     }
     if (slow) return checkFirstOpen();
@@ -1218,9 +1216,17 @@ describe("open local chat through a host replacement", () => {
     const handle = registry
       .__getChatSessionRegistryForTests()
       .peek(EPIC_ID, CHAT_ARTIFACT.id, HOST_ID);
-    expect(listeners.size).toBe(0);
-    if (scenario === "cancel")
-      return checkCancellations(waits, ended, listeners, null);
+
+    function checkBoundHook() {
+      if (scenario === "cancel") return checkCancellations(lines);
+      if (scenario !== "live-owner" && scenario !== "scope-change") return null;
+      mounted.unmount();
+      return scenario === "live-owner"
+        ? checkIdentity(lines, required(handle))
+        : checkScope(lines, required(handle));
+    }
+    const boundProbe = checkBoundHook();
+    if (boundProbe) return boundProbe;
     if (scenario === "dropped") {
       // Live ownership overrides a dropped listing until the stream closes.
       losing = true;
@@ -1241,7 +1247,7 @@ describe("open local chat through a host replacement", () => {
       });
       await advanceLegendListTime(55500);
       expect(waits()).toEqual([]);
-      expect(ended()).toEqual([]);
+      expect(baselines()).toEqual([]);
       return;
     }
     if (scenario === "identity") {
@@ -1534,11 +1540,10 @@ describe("open local chat through a host replacement", () => {
     async function replaceWhileQuiet() {
       const old = required(waits().at(-1));
       const before = binding.mock.calls.length;
-      const oldListener = Array.from(listeners)[0];
-      expect(listeners.size).toBe(1);
+
       const url = label === "idle-url";
       // A changed URL normally invalidates the React row too. Hold that
-      // projection back so the real directory signal must suffice on its own.
+      // projection back to exercise sampling without a new commit.
       pauseTileDirectory = url;
       act(() =>
         runnerHost.setLocalHost({
@@ -1549,21 +1554,20 @@ describe("open local chat through a host replacement", () => {
       );
       await advanceLegendListTime(0);
       expect(binding.mock.calls.length - before).toBe(0);
-      expect(ended().at(-1)).toMatchObject({
-        tile: old.tile,
-        reason: "endpoint-changed",
-      });
-      expect(listeners.has(oldListener)).toBe(false);
       const count = waits().length;
+      const changedAt = Date.now();
       await step(61000);
-      expect(
-        waits()
-          .slice(count)
-          .map((line) => line.elapsedMs),
-      ).toEqual([5000, 20000, 60000]);
-      expect(waits().at(-1)?.tile).not.toBe(old.tile);
+      const next = required(waits()[count]);
+      expect(next).toMatchObject({
+        tile: old.tile,
+        wait: old.wait,
+        endpointSeq: Number(old.endpointSeq) + 1,
+        endpointAgeMs: Number(next.capturedAtMs) - changedAt,
+      });
+      expect(next.elapsedMs).toBe(
+        label === "idle-exhausted" ? 120000 : Number(old.elapsedMs) + 5000,
+      );
       mounted.unmount();
-      expect(listeners.size).toBe(0);
     }
     async function returnEndpoint() {
       if (booting) {
@@ -1697,12 +1701,7 @@ describe("open local chat through a host replacement", () => {
       }
       if (["unmount", "signout", "late-signout"].includes(scenario)) {
         expect(lines).toHaveLength(beforeCancel);
-        expect(listeners.size).toBe(0);
-        if (scenario === "late-signout")
-          expect(ended().at(-1)).toMatchObject({
-            tile: last.tile,
-            reason: "signed-out",
-          });
+
         expect(baselines()).toEqual([]);
         return;
       }
@@ -1721,16 +1720,16 @@ describe("open local chat through a host replacement", () => {
       }
       if (scenario === "mux-swap" || scenario === "mux-stall") {
         expect(writes).toHaveLength(2);
-        expect(ended().at(-1)).toMatchObject({
-          reason: "endpoint-changed",
-          tile: lines[3]?.tile,
-        });
-        expect(baselines()).toEqual([]);
+        expect(baselines()).toHaveLength(scenario === "mux-stall" ? 0 : 1);
         if (scenario === "mux-stall") {
-          expect(lines.slice(4).map((l) => l.elapsedMs)).toEqual([
-            5000, 20000, 60000,
-          ]);
-          expect(last.tile).not.toBe(lines[3]?.tile);
+          expect(last).toMatchObject({
+            tile: lines[0]?.tile,
+            wait: lines[0]?.wait,
+            elapsedMs: 120000,
+          });
+          expect(Number(last.endpointSeq)).toBeGreaterThan(
+            Number(lines[0]?.endpointSeq),
+          );
         }
         return;
       }
@@ -1786,11 +1785,10 @@ describe("open local chat through a host replacement", () => {
         }
         if (scenario === "mismatch") return checkDelivery();
         function checkIdle() {
-          expect(lines.map((l) => l.elapsedMs)).toEqual(
-            missing || booting
-              ? [5000, 20000, 60000]
-              : [5000, 5000, 20000, 60000],
-          );
+          expect(lines.map((l) => l.elapsedMs)).toEqual([
+            ...Array.from({ length: 12 }, (_, i) => (i + 1) * 5000),
+            120000,
+          ]);
           expect(clear).toMatchObject({ live: 0, ready: false });
           expect(last).toMatchObject({
             present: false,
@@ -1816,26 +1814,34 @@ describe("open local chat through a host replacement", () => {
         if (idle) return checkIdle();
         function checkUnanswered() {
           expect(writes).toEqual([{ lane: "mux", at: 1330 }]);
-          expect(lines[1]).toMatchObject({
-            elapsedMs: 5000,
+          const firstSend = required(lines.find((line) => line.lane === "mux"));
+          expect(firstSend).toMatchObject({
             lane: "mux",
             present: true,
-            sendAgoMs: 3670,
+            sendAgoMs: Number(firstSend.capturedAtMs) - start - 1330,
             priorGeneration: handle?.sessionGeneration,
             disposal: "warm-overflow",
             ownerProbeReady: true,
             ownerState: "ready",
             deferRelay: false,
           });
-          expect(Number(last.sendAgoMs)).toBeLessThan(60000);
+          expect(Number(last.sendAgoMs)).toBeLessThan(120000);
           expect(baselines()).toEqual([]);
           return;
         }
         if (scenario === "unanswered") return checkUnanswered();
         function checkStalled() {
           expect(baselines()).toEqual([]);
-          expect(last.generation).toBe(handle?.sessionGeneration);
-          expect(Number(last.sendAgoMs)).toBeGreaterThanOrEqual(60000);
+          expect(last.registryGeneration).toBe(handle?.sessionGeneration);
+          if (twin)
+            expect(Number(last.sendAgoMs)).toBeGreaterThanOrEqual(60000);
+          else
+            expect(last).toMatchObject({
+              committedGeneration: "unknown",
+              sendAgoMs: "unknown",
+              lane: "unknown",
+              registryBaseline: "unknown",
+            });
           if (scenario === "stalled")
             expect(lines).toContainEqual(
               expect.objectContaining({ present: true, demand: 0 }),
@@ -1845,8 +1851,9 @@ describe("open local chat through a host replacement", () => {
         }
         if (stalled) return checkStalled();
         expect(writes).toHaveLength(1);
-        // The missing endpoint's wait cannot claim the replacement's fast baseline.
-        expect(baselines()).toEqual([]);
+        expect(baselines()).toMatchObject([
+          { tile: last.tile, wait: last.wait },
+        ]);
         // The fixture remounts the tile when the last local reader leaves.
         // The new mount has never seen the original baseline.
         expect(last.baselineSeenThisMount).toBe(false);
@@ -1855,199 +1862,326 @@ describe("open local chat through a host replacement", () => {
   });
 });
 
-async function checkCancellations(
-  waits: () => AppLogFields[],
-  ended: () => AppLogFields[],
-  listeners: Set<() => void>,
+interface Lines {
+  waits: () => AppLogFields[];
+  baselines: () => AppLogFields[];
+}
+const host = {
+  servingKey: { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID },
+  viewer: owner,
+};
+const waitingView = {
+  tileVerdict: "unbound",
+  shown: undefined,
+  routed: "ready",
+  enabled: true,
+  sessionAllowed: true,
+  scope: true,
+  ownerProbeReady: true,
+  ownerState: "ready",
+  deferRelay: false,
+} as const;
+
+function checkNoWork(directory: HostDirectoryService) {
+  const timer = vi.spyOn(window, "setTimeout");
+  const token = vi.spyOn(crypto, "randomUUID");
+  const lookup = vi.spyOn(registry, "readChatOwnerEntry");
+  const scan = vi.spyOn(directory, "localChatFacts");
+  const instance = vi.spyOn(processReleasedHosts, "subscribeInstanceChange");
+  const listener = vi.spyOn(directory, "onChange");
+  const writes = vi.spyOn(globalThis, "queueMicrotask");
+  const hook = renderHook(() =>
+    useLocalChatAttachmentLog(host, owner, null, "baseline"),
+  );
+  hook.rerender();
+  hook.unmount();
+  for (const call of [timer, token, lookup, scan, instance, listener])
+    expect(call).not.toHaveBeenCalled();
+  expect(
+    writes.mock.calls.filter(([fn]) => fn.name === "writeChatSample"),
+  ).toHaveLength(0);
+}
+
+async function checkCadence(
+  { waits, baselines }: Lines,
   live: {
-    replace: () => void;
+    update: () => void;
     lose: () => void;
-    directory: HostDirectoryService;
-  } | null,
+    replay: () => void;
+    move: () => void;
+  },
 ) {
-  const key = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID };
+  let renders = 0;
+  const sub = vi.spyOn(runtime, "subscribeHostBindingSnapshot");
+  const hook = renderHook(() => {
+    renders++;
+    useLocalChatAttachmentLog(host, owner, null, waitingView);
+  });
+  await advanceLegendListTime(5200);
+  const first = required(waits()[0]);
+  const seq = Number(first.endpointSeq);
+  live.update();
+  await advanceLegendListTime(4800);
+  expect(waits()[1]).toMatchObject({
+    tile: first.tile,
+    wait: first.wait,
+    endpointSeq: seq + 1,
+    endpointAgeMs: 4800,
+  });
+  live.replay();
+  await advanceLegendListTime(5000);
+  expect(waits()[2]).toMatchObject({
+    endpointSeq: seq + 1,
+    endpointAgeMs: 9800,
+  });
+  live.lose();
+  await advanceLegendListTime(5000);
+  expect(waits()[3]).toMatchObject({
+    endpointSeq: seq + 2,
+    row: false,
+    endpointAgeMs: 5000,
+  });
+  live.update();
+  await advanceLegendListTime(5000);
+  expect(waits()[4]).toMatchObject({
+    endpointSeq: seq + 3,
+    row: true,
+    endpointAgeMs: 5000,
+  });
+  live.move();
+  await advanceLegendListTime(275000);
+  expect(waits().at(-1)).toMatchObject({
+    row: "unknown",
+    kernelLease: "unknown",
+    endpointSeq: "unknown",
+    present: "unknown",
+  });
+  live.update();
+  await advanceLegendListTime(301000);
+  expect(waits().map((l) => l.elapsedMs)).toEqual([
+    ...Array.from({ length: 12 }, (_, i) => (i + 1) * 5000),
+    120000,
+    300000,
+  ]);
+  expect(renders).toBe(1);
+  expect(sub).not.toHaveBeenCalled();
+  hook.unmount();
+  expect(baselines()).toEqual([]);
+}
+
+async function checkSleep({ waits }: Lines) {
+  const hook = renderHook(() =>
+    useLocalChatAttachmentLog(host, owner, null, waitingView),
+  );
+  vi.setSystemTime(Date.now() + 37400);
+  await advanceLegendListTime(5000);
+  expect(waits().map((l) => l.elapsedMs)).toEqual([42400]);
+  await advanceLegendListTime(2600);
+  expect(waits().map((l) => l.elapsedMs)).toEqual([42400, 45000]);
+  hook.unmount();
+}
+
+async function checkFifo({ waits, baselines }: Lines, fail: boolean) {
+  const hook = renderHook(
+    (baseline: boolean) =>
+      useLocalChatAttachmentLog(
+        host,
+        owner,
+        null,
+        baseline ? "baseline" : waitingView,
+      ),
+    { initialProps: false },
+  );
+  if (fail)
+    vi.mocked(console.warn).mockImplementationOnce(() => {
+      throw new Error("sink unavailable");
+    });
+  const start = Date.now();
+  if (!fail)
+    vi.mocked(console.warn).mockImplementationOnce(() =>
+      vi.setSystemTime(Date.now() + 100),
+    );
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  hook.rerender(true);
+  expect(Date.now() - start).toBe(5000);
+  expect(waits()).toHaveLength(0);
+  expect(baselines()).toHaveLength(0);
+  hook.rerender(false);
+  hook.rerender(true);
+  await Promise.resolve();
+  expect(Date.now() - start).toBe(fail ? 5000 : 5100);
+  expect(baselines()).toHaveLength(fail ? 0 : 1);
+  if (!fail)
+    expect(baselines()[0]).toEqual({
+      tile: waits()[0]?.tile,
+      wait: 1,
+      elapsedMs: 5000,
+      committedGeneration: "unknown",
+      capturedAtMs: waits()[0]?.capturedAtMs,
+    });
+  hook.unmount();
+}
+
+async function checkCancellations({ waits, baselines }: Lines) {
   const initial = {
     parked: false,
     refused: false,
     dropped: false,
     baseline: false,
-    owner: "first",
   };
-  for (const [reason, change] of [
-    ["parked", { parked: true }],
-    ["refused", { refused: true }],
-    ["dropped", { dropped: true }],
-    ["owner-changed", { owner: "second" }],
-    ["unmounted", {}],
-  ] as const) {
+  for (const change of [
+    { parked: true },
+    { refused: true },
+    { dropped: true },
+    null,
+  ]) {
     const count = waits().length;
-    const ends = ended().length;
-    let renders = 0;
     const hook = renderHook(
       (input) => {
-        renders++;
-        const row = useHostDirectoryEntry(HOST_ID);
-        const host = {
-          servingKey: key,
-          viewer: owner,
-          row,
-        };
-        const mode = localAttachmentMode(
+        const eligible = localAttachmentEligible(
           host,
           input.parked,
           input.refused,
           input.dropped,
         );
-        const settled =
-          mode === "eligible" && input.baseline ? "baseline" : mode;
-        useLocalChatAttachmentLog(
-          host,
-          input.owner,
-          null,
-          settled !== "eligible"
-            ? settled
-            : {
-                tileVerdict: "unbound",
-                shown: undefined,
-                routed: "ready",
-                enabled: true,
-                sessionAllowed: true,
-                scope: true,
-                ownerProbeReady: true,
-                ownerState: "ready",
-                deferRelay: false,
-              },
-        );
-        return row;
+        const value = input.baseline ? "baseline" : waitingView;
+        useLocalChatAttachmentLog(host, owner, null, eligible ? value : null);
       },
-      {
-        initialProps: initial,
-        wrapper: ({ children }) => (
-          <runtime.HostRuntimeContext.Provider
-            value={
-              { directory: live?.directory } as ContextType<
-                typeof runtime.HostRuntimeContext
-              >
-            }
-          >
-            {children}
-          </runtime.HostRuntimeContext.Provider>
-        ),
-      },
+      { initialProps: initial },
     );
     await advanceLegendListTime(5100);
-    expect(waits()).toHaveLength(count + 1);
-    expect(listeners.size).toBe(1);
-    if (live) {
-      const previous = hook.result.current;
-      expect(previous?.kind).toBe("local");
-      act(live.replace);
-      await advanceLegendListTime(16000);
-      expect(renders).toBe(1);
-      expect(hook.result.current).toBe(previous);
-      expect(ended()).toMatchObject([{ reason: "endpoint-changed" }]);
-      expect(waits()[1]?.tile).not.toBe(waits()[0]?.tile);
-      const second = required(waits()[1]);
-      const listener = Array.from(listeners)[0];
-      act(live.lose);
-      expect(ended().at(-1)).toMatchObject({
-        reason: "endpoint-lost",
-        tile: second.tile,
-      });
-      expect(listeners.has(listener)).toBe(false);
-      await advanceLegendListTime(5100);
-      expect(waits().at(-1)).toMatchObject({ row: false });
-      act(live.replace);
-      hook.rerender({ ...initial, baseline: true });
-      await advanceLegendListTime(61000);
-      expect(ended()).toHaveLength(3);
-      expect(waits()).toHaveLength(3);
-      hook.unmount();
-      expect(listeners.size).toBe(0);
-      return;
-    }
-    if (reason === "unmounted") hook.unmount();
-    else hook.rerender({ ...initial, ...change, baseline: true });
+    if (change) hook.rerender({ ...initial, ...change, baseline: true });
+    else hook.unmount();
     await advanceLegendListTime(61000);
-    expect(ended().slice(ends)).toMatchObject([
-      { reason, tile: waits()[count]?.tile },
-    ]);
     expect(waits()).toHaveLength(count + 1);
-    expect(listeners.size).toBe(0);
-    if (reason !== "unmounted") hook.unmount();
+    expect(baselines()).toEqual([]);
+    if (change) hook.unmount();
   }
 }
 
-// Drive the stores directly. No prop update can restart the hook's effect.
+async function checkScope({ waits }: Lines, handle: ChatSessionStoreHandle) {
+  const hook = renderHook(
+    (input) =>
+      useLocalChatAttachmentLog(input.host, input.owner, null, waitingView),
+    { initialProps: { host, owner } },
+  );
+  await advanceLegendListTime(5000);
+  act(() => {
+    expect(
+      registry
+        .__getChatSessionRegistryForTests()
+        .evictOldestEligibleForByteBudget(),
+    ).toBe(true);
+  });
+  expect(registry.readChatOwnerEntry(host.servingKey)).toBeNull();
+  hook.rerender({ host, owner: "another" });
+  await advanceLegendListTime(5000);
+  hook.rerender({ host: { ...host, viewer: "another" }, owner });
+  await advanceLegendListTime(5000);
+  hook.rerender({
+    host: { ...host, servingKey: { ...host.servingKey, chatId: "another" } },
+    owner,
+  });
+  await advanceLegendListTime(5000);
+  expect(waits()[0]).toMatchObject({
+    present: true,
+    registryGeneration: handle.sessionGeneration,
+    sendAgoMs: "unknown",
+    lane: "unknown",
+    registryBaseline: "unknown",
+  });
+  for (const line of waits().slice(1))
+    expect(line).toMatchObject({
+      wait: 1,
+      history: "unknown",
+      priorGeneration: "unknown",
+      disposal: "unknown",
+    });
+  hook.unmount();
+}
+
 async function checkIdentity(
-  waits: () => AppLogFields[],
-  ended: () => AppLogFields[],
-  listeners: Set<() => void>,
+  { waits, baselines }: Lines,
+  handle: ChatSessionStoreHandle,
 ) {
   const viewTabId = "attachment";
   const { address, node } = placeFreshPoolTile(viewTabId, owner);
   const instanceId = node.instanceId;
-  let renders = 0;
-  const hook = renderHook(() => {
-    renders++;
-    useLocalChatAttachmentLog(
-      { servingKey: address, viewer: owner },
-      owner,
-      null,
-      {
-        placement: { viewTabId, instanceId },
-        tileVerdict: "unbound",
-        shown: undefined,
-        routed: "ready",
-        enabled: true,
-        sessionAllowed: true,
-        scope: true,
-        ownerProbeReady: true,
-        ownerState: "ready",
-        deferRelay: false,
-      },
-    );
-  });
-  function updateOwner() {
-    const { canvasByTabId } = useEpicCanvasStore.getState();
-    const canvas = required(canvasByTabId[viewTabId]);
-    useEpicCanvasStore.setState({
-      canvasByTabId: {
-        ...canvasByTabId,
-        [viewTabId]: {
-          ...canvas,
-          tilesByInstanceId: {
-            ...canvas.tilesByInstanceId,
-            [instanceId]: { ...node, ownerUserId: "replacement" },
-          },
-        },
-      },
-    });
-  }
-  const edges = [
-    updateOwner,
-    () =>
-      useAuthStore.setState({
-        contextMetadata: { userId: "another-viewer", username: "Viewer" },
-      }),
-    // A placed instance cannot change address. Removing the tab retires it.
-    () => {
-      useEpicCanvasStore.getState().discardTabState(viewTabId);
+  __resetChatOpenExpectationsForTests();
+  const hook = renderHook(
+    (input) =>
+      useLocalChatAttachmentLog(
+        { servingKey: address, viewer: owner },
+        input.owner,
+        handle,
+        input.baseline ? "baseline" : waitingView,
+      ),
+    {
+      initialProps: { owner: undefined as string | undefined, baseline: false },
     },
-  ];
-  for (const [index, edge] of edges.entries()) {
-    await advanceLegendListTime(5100);
-    const before = required(waits()[index]);
-    const old = required(Array.from(listeners)[0]);
-    act(edge);
-    expect(listeners.has(old)).toBe(false);
-    expect(ended()[index]).toMatchObject({
-      tile: before.tile,
-      reason: index === 2 ? "unmounted" : "owner-changed",
-    });
-  }
-  expect(renders).toBe(1);
-  expect(listeners.size).toBe(0);
-  expect(new Set(waits().map((line) => line.tile)).size).toBe(3);
+  );
+  await advanceLegendListTime(5000);
+  const first = required(waits()[0]);
+  const calls: number[] = [];
+  const start = Date.now();
+  const sink = vi.mocked(console.warn);
+  sink.mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.includes("[stream] local chat "))
+      vi.setSystemTime(Date.now() + 100);
+  });
+  const off = useEpicCanvasStore.subscribe(() => calls.push(Date.now()));
+  act(() => {
+    expect(
+      tagRecordedChatTile({ address, instanceId, ownerUserId: "replacement" }),
+    ).toBe(true);
+  });
+  off();
+  expect(calls[0]).toBe(start);
+  expect(waits()).toHaveLength(1);
+  expect(baselines()).toHaveLength(0);
+  sink.mockImplementation(() => {});
+  expect(registry.ownerStreamVerdict(handle.store.getState(), owner)).toBe(
+    "snapshot",
+  );
+  // Replace the actual registry entry while the hook still holds A's commit.
+  // The held-session helper omits the serving peer on its synthetic handle.
+  const next = holdChatSession({
+    ...address,
+    connectionStatus: "connecting",
+    pendingApprovals: [],
+  });
+  Object.assign(next, { servingHostId: address.hostId });
+  expect(next.sessionGeneration).not.toBe(handle.sessionGeneration);
+  expect(registry.readChatOwnerEntry(address)?.session).toBe(next);
+  await advanceLegendListTime(5000);
+  expect(waits()[1]).toMatchObject({
+    tile: first.tile,
+    wait: first.wait,
+    committedGeneration: handle.sessionGeneration,
+    registryGeneration: next.sessionGeneration,
+    registryBaseline: "unknown",
+    sendAgoMs: "unknown",
+    lane: "unknown",
+  });
+  hook.rerender({ owner: "replacement", baseline: false });
+  await advanceLegendListTime(5000);
+  expect(waits()[2]).toMatchObject({
+    tile: first.tile,
+    wait: first.wait,
+    elapsedMs: 15000,
+  });
+  hook.rerender({ owner, baseline: true });
+  await Promise.resolve();
+  expect(baselines()).toEqual([
+    {
+      tile: first.tile,
+      wait: first.wait,
+      elapsedMs: 15000,
+      committedGeneration: handle.sessionGeneration,
+      capturedAtMs: Date.now(),
+    },
+  ]);
   hook.unmount();
 }

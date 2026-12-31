@@ -1,5 +1,5 @@
 import {
-  localAttachmentMode,
+  localAttachmentEligible,
   useLocalChatAttachmentLog,
 } from "./use-local-chat-attachment-log";
 import {
@@ -212,6 +212,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -1353,8 +1354,7 @@ function useReturningChatOwner(
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
   const returningOwner = useLiveEditorCanWait(previous);
-  const row = useHostDirectoryEntry(hostId);
-  const listed = row !== null;
+  const listed = useHostDirectoryEntry(hostId) !== null;
   const liveOwner =
     !parked &&
     returningOwner &&
@@ -1454,7 +1454,6 @@ function useChatTileTranscript(
   tile: {
     readonly parked: boolean;
     readonly composing: boolean;
-    readonly viewTabId: string;
     readonly arrival: SandboxArrival;
     readonly reachedBeforeOpening: boolean;
   },
@@ -1527,8 +1526,74 @@ function useChatTileTranscript(
   const handle = shown.binding?.handle ?? null;
   if (handle !== previous) setPrevious(handle);
   const address = shown.binding?.address ?? null;
+  function attachmentInput() {
+    const attachment = localAttachmentEligible(
+      returning,
+      tile.parked,
+      hostRefuses || hostCannotOpen,
+      ownerPoolState === "dropped" || routedPoolState === "dropped",
+    );
+    if (!attachment) return null;
+    const baseline =
+      routedPoolState === "legacy"
+        ? legacyOwnerBaseline(ownerHandle, ownerRead)
+        : ownerVerdict === "snapshot";
+    if (baseline === true) return "baseline" as const;
+    function tileVerdict() {
+      if (!ownerHandle) return "unbound";
+      if (baseline === "unknown") return "unknown";
+      if (typeof ownerVerdict === "object" || ownerVerdict === "failed")
+        return "failed";
+      return "unproven";
+    }
+    return {
+      tileVerdict: tileVerdict(),
+      shown: shown.binding?.servingHostId,
+      routed: routedPoolState,
+      enabled: ownerEnabled,
+      sessionAllowed: ownerSessionAllowed,
+      scope: ownerScope,
+      ownerProbeReady,
+      ownerState: ownerPoolState,
+      deferRelay,
+    };
+  }
+  const attachment = attachmentInput();
+  const history = useLocalChatAttachmentLog(
+    returning,
+    routingOwnerUserId,
+    ownerHandle,
+    attachment,
+  );
+  // Keep only the primary write record when this committed owner is released.
+  const captureOwner = useEffectEvent(() => {
+    const send = ownerHandle?.primarySend;
+    if (
+      !send ||
+      !attachment ||
+      ownerHandle !== handle ||
+      !sameChatOwner(handle, servingKey, returning.viewer)
+    )
+      return;
+    const record = {
+      ...servingKey,
+      viewer: returning.viewer,
+      owner: routingOwnerUserId,
+      send,
+    };
+    return () => {
+      history.current = record;
+    };
+  });
   // The selected live binding alone can adopt an open recovery attempt.
-  useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useLayoutEffect(() => {
+    const release = handle?.retainLiveView?.();
+    const remember = captureOwner();
+    return () => {
+      remember?.();
+      release?.();
+    };
+  }, [handle]);
   useChatTileLiveSurface({
     epicId: servingKey.epicId,
     chatId,
@@ -1549,45 +1614,6 @@ function useChatTileTranscript(
   });
   const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
-  function attachmentInput() {
-    const attachment = localAttachmentMode(
-      returning,
-      tile.parked,
-      hostRefuses || hostCannotOpen,
-      ownerPoolState === "dropped" || routedPoolState === "dropped",
-    );
-    if (attachment !== "eligible") return attachment;
-    const baseline =
-      routedPoolState === "legacy"
-        ? legacyOwnerBaseline(ownerHandle, ownerRead)
-        : ownerVerdict === "snapshot";
-    if (baseline === true) return "baseline" as const;
-    function tileVerdict() {
-      if (!ownerHandle) return "unbound";
-      if (baseline === "unknown") return "unknown";
-      if (typeof ownerVerdict === "object" || ownerVerdict === "failed")
-        return "failed";
-      return "unproven";
-    }
-    return {
-      placement: { viewTabId: tile.viewTabId, instanceId: node.instanceId },
-      tileVerdict: tileVerdict(),
-      shown: shown.binding?.servingHostId,
-      routed: routedPoolState,
-      enabled: ownerEnabled,
-      sessionAllowed: ownerSessionAllowed,
-      scope: ownerScope,
-      ownerProbeReady,
-      ownerState: ownerPoolState,
-      deferRelay,
-    };
-  }
-  useLocalChatAttachmentLog(
-    returning,
-    routingOwnerUserId,
-    ownerHandle,
-    attachmentInput(),
-  );
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
       beginWait();
@@ -2475,7 +2501,6 @@ function LiveChatTile(props: ChatTileProps) {
     fatalClose,
   } = useChatTileTranscript(node, servingKey, evidence, {
     parked,
-    viewTabId,
     composing: useComposedWordHolds(composition.composing),
     arrival,
     reachedBeforeOpening,

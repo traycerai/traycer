@@ -1005,22 +1005,15 @@ export function useAdmittedChatOpenMember(
   address: ChatOpenAddress,
   instanceId: string | undefined,
 ): ChatOpenExpectationEntry | null {
-  return useSyncExternalStore(subscribeChatOpenExpectations, () =>
-    readAdmittedChatOpenMember(address, instanceId),
-  );
-}
-
-export function readAdmittedChatOpenMember(
-  address: ChatOpenAddress,
-  instanceId: string | undefined,
-): ChatOpenExpectationEntry | null {
   const key = keyOf(address);
-  const entry = entries.get(key);
-  return entry !== undefined &&
-    instanceId !== undefined &&
-    instancesUnder.get(key)?.has(instanceId) === true
-    ? entry
-    : null;
+  return useSyncExternalStore(subscribeChatOpenExpectations, () => {
+    const entry = entries.get(key);
+    return entry !== undefined &&
+      instanceId !== undefined &&
+      instancesUnder.get(key)?.has(instanceId) === true
+      ? entry
+      : null;
+  });
 }
 
 /** Whether this entry's own placement created the instance. */
