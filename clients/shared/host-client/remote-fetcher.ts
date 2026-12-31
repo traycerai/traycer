@@ -23,9 +23,15 @@ import {
   type HostStatusDTO,
 } from "@traycer/protocol/host/host-status";
 import type { CloudBearerSource } from "../auth/bearer-source";
-import { composeRequestAbort } from "../auth/request-abort";
+import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
+import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-registration";
 import { applyHostKeyPins, applyHostKeyPinsDeferred } from "./host-key-pin";
+import {
+  DirectoryIssue,
+  type DirectoryRead as OrderedDirectoryRead,
+  type DirectoryResult,
+} from "./ordered-directory";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -91,29 +97,21 @@ export type HostListFetchResult =
  * And into `owner`: the row's owner principal, a team named, so the host list
  * groups a team's hosts under it. An authn that does not know the token ignores
  * it (`parseHostListIncludes` reads only the tokens it knows) and the rows
- * carry no `owner`, which the list reads as the person's own.
+ * carry no `owner`. Ordered admission requires an explicit owner.
  */
 const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
 
-function hostsApiUrl(authnBaseUrl: string): string {
-  const url = new URL(
+export function hostRegistryUrl(authnBaseUrl: string): string {
+  return new URL(
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-  );
-  url.searchParams.set("include", HOSTS_INCLUDE);
-  return url.toString();
+  ).href;
 }
 
-/**
- * Fetches the caller's host registry + live status from authn-v3 with the user
- * bearer. Never throws — every failure collapses into the discriminated result
- * so callers branch on `kind` instead of `try`/`catch`.
- */
-export async function fetchRegisteredHostsViaHttp(
-  authnBaseUrl: string,
-  bearerToken: string,
-): Promise<HostListFetchResult> {
-  return fetchRegisteredHostsViaHttpWithSignal(authnBaseUrl, bearerToken, null);
+function hostsApiUrl(authnBaseUrl: string, include: string): string {
+  const url = new URL(hostRegistryUrl(authnBaseUrl));
+  url.searchParams.set("include", include);
+  return url.toString();
 }
 
 export async function fetchRegisteredHostsViaHttpWithSignal(
@@ -131,6 +129,150 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   pinned.notify();
   listVolume.note("hosts", "accepted");
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
+}
+
+const ORDERED_INCLUDE = HOSTS_INCLUDE + "," + HOST_REGISTRATION_INCLUDE;
+
+export interface OrderedHostRead extends OrderedDirectoryRead {
+  readonly budgetMs?: number;
+  /** The base belongs to this caller, authority generation, credential and include set. */
+  readonly check?: HostRegistryCheck;
+  /** Same-login replacement aborts just the retired transport. */
+  credential?(): { bearer: string; signal: AbortSignal };
+}
+
+export function fetchRegisteredHostsViaHttp(
+  service: string,
+  bearerToken: string,
+  read: OrderedHostRead,
+): Promise<DirectoryResult>;
+export function fetchRegisteredHostsViaHttp(
+  service: string,
+  bearerToken: string,
+  read: void,
+): Promise<HostListFetchResult>;
+export function fetchRegisteredHostsViaHttp(
+  service: string,
+  bearerToken: string,
+  read: OrderedHostRead | void,
+): Promise<HostListFetchResult | DirectoryResult> {
+  return read
+    ? orderedHosts(service, bearerToken, read, false)
+    : fetchRegisteredHostsViaHttpWithSignal(service, bearerToken, null);
+}
+
+async function orderedHosts(
+  service: string,
+  bearer: string,
+  read: OrderedHostRead,
+  correction: boolean,
+): Promise<DirectoryResult> {
+  const { authority } = read;
+  if (authority.signal.aborted || !read.current()) return { kind: "discarded" };
+  let registry: string;
+  try {
+    registry = hostRegistryUrl(service);
+  } catch (cause) {
+    return { kind: "failed", cause };
+  }
+  const deadline = composeRequestAbort(
+    authority.signal,
+    correction
+      ? HOST_LIST_FETCH_TIMEOUT_MS
+      : Math.min(
+          read.budgetMs ?? HOST_LIST_FETCH_TIMEOUT_MS,
+          HOST_LIST_FETCH_TIMEOUT_MS,
+        ),
+  );
+  const issue = new DirectoryIssue(registry, read, correction);
+  const failure = (cause: unknown): DirectoryResult =>
+    !issue.current()
+      ? { kind: "discarded" }
+      : { kind: "failed", cause: deadline.signal.aborted ? "timeout" : cause };
+  const label = correction
+    ? retryListRead("shared-client:user-action")
+    : "shared-client:user-action";
+  let check = issue.corrective ? undefined : read.check;
+  try {
+    for (;;) {
+      const credential = read.credential?.();
+      const token = credential?.bearer ?? bearer;
+      if (credential?.signal.aborted || !issue.current())
+        return { kind: "discarded" };
+      const attempt = new AbortController();
+      issue.useTransport(attempt.signal);
+      const stop = () => attempt.abort();
+      deadline.signal.addEventListener("abort", stop, { once: true });
+      credential?.signal.addEventListener("abort", stop, { once: true });
+      let candidate: ListCheckCandidate<HostListResponse> | undefined;
+      try {
+        const answer: HostRegistryResult = await untilAborted(
+          check
+            ? readRegistry(
+                service,
+                token,
+                label,
+                check,
+                ORDERED_INCLUDE,
+                attempt.signal,
+              )
+            : fetchRegisteredHostsWithSignal(
+                service,
+                token,
+                attempt.signal,
+                label,
+                ORDERED_INCLUDE,
+              ),
+          attempt.signal,
+        );
+        candidate = answer.candidate;
+        if (deadline.signal.aborted) return failure("timeout");
+        if (credential?.signal.aborted) continue;
+        if (answer.kind !== "ok") return failure(answer);
+        const result = await untilAborted(
+          issue.accept(answer.response.hosts),
+          attempt.signal,
+        );
+        if (deadline.signal.aborted) return failure("timeout");
+        if (credential?.signal.aborted) continue;
+        if (!issue.current()) return { kind: "discarded" };
+        if (
+          result.kind === "complete" &&
+          result.enumerate() &&
+          check?.current()
+        )
+          candidate?.commit();
+        if (result.kind === "partial" || result.kind === "complete")
+          listVolume.note("hosts", "accepted");
+        return issue.current() ? result : { kind: "discarded" };
+      } catch (cause) {
+        if (
+          credential?.signal.aborted &&
+          !deadline.signal.aborted &&
+          issue.current()
+        )
+          continue;
+        return failure(cause);
+      } finally {
+        if (credential?.signal.aborted) check = undefined;
+        candidate?.discard();
+        deadline.signal.removeEventListener("abort", stop);
+        credential?.signal.removeEventListener("abort", stop);
+      }
+    }
+  } finally {
+    deadline.clear();
+    const demand = issue.finish();
+    const live = demand?.live;
+    if (demand && live?.current() && !authority.signal.aborted) {
+      void orderedHosts(
+        service,
+        live.bearer(),
+        { ...demand, current: () => live.current() },
+        true,
+      );
+    }
+  }
 }
 
 export interface HostRegistryCheck {
@@ -165,7 +307,25 @@ export async function fetchRegisteredHostsUnpinned(
       read,
     );
 
-  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  return readRegistry(
+    authnBaseUrl,
+    bearerToken,
+    read,
+    check,
+    HOSTS_INCLUDE,
+    null,
+  );
+}
+
+async function readRegistry(
+  authnBaseUrl: string,
+  bearerToken: string,
+  read: ListRead | void,
+  check: HostRegistryCheck,
+  include: string,
+  signal: AbortSignal | null,
+): Promise<HostRegistryResult> {
+  const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
   const service = authnBaseUrl.endsWith("/")
     ? authnBaseUrl
     : `${authnBaseUrl}/`;
@@ -182,7 +342,7 @@ export async function fetchRegisteredHostsUnpinned(
         operation: "hosts",
         service,
         authority: check.authority,
-        query: { include: HOSTS_INCLUDE },
+        query: { include },
       },
       ...(check.order === undefined ? {} : { order: check.order }),
       current: () => !abort.signal.aborted && check.current(),
@@ -204,6 +364,7 @@ export async function fetchRegisteredHostsUnpinned(
           abort.signal,
           attribution,
           attempt,
+          include,
         );
         if (response.ok) {
           const answer = await readListCheckResponse(response);
@@ -270,6 +431,7 @@ export async function fetchRegisteredHostsUnpinned(
         bearerToken,
         abort.signal,
         retryListRead(label),
+        include,
       );
     }
     return candidate
@@ -299,6 +461,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       bearerToken,
       abort.signal,
       read ?? "shared-client:user-action",
+      HOSTS_INCLUDE,
     );
   } finally {
     abort.clear();
@@ -311,11 +474,12 @@ function sendRegistryRequest(
   signal: AbortSignal,
   read: ListRead,
   attempt: ListCheckAttempt,
+  include: string,
 ): Promise<Response> {
   const conditional = attempt.kind === "conditional";
   const url = conditional
     ? new URL(attempt.path.slice(1), service).href
-    : hostsApiUrl(service);
+    : hostsApiUrl(service, include);
   const header = listVolume.header(read, true);
   return listVolume.dispatch(header, () =>
     fetch(url, {
@@ -345,6 +509,7 @@ async function fetchRegisteredHostsWithSignal(
   bearerToken: string,
   signal: AbortSignal,
   read: ListRead,
+  include: string,
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
@@ -354,6 +519,7 @@ async function fetchRegisteredHostsWithSignal(
       signal,
       read,
       { kind: "ordinary", recovery: false },
+      include,
     );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
@@ -373,6 +539,7 @@ async function fetchRegisteredHostsWithSignal(
 
   const parsed = hostListResponseSchema.safeParse(body);
   if (!parsed.success) {
+    if (include === ORDERED_INCLUDE) throw new SyntaxError("Invalid host list");
     // A 2xx that does not match the contract (proxy HTML, a server-side shape
     // drift) is treated as transient rather than mis-rendered — the mirror
     // fails closed (see `host-status.ts`).
@@ -397,6 +564,7 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly remoteStatus: HostStatusDTO;
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
+  readonly registrationRevision?: string;
   /**
    * The fuse-vs-lease RECOVERY-DIAL window (F7, narrowed by the cold review's
    * P1): `true` when the cloud says `offline` but the host was seen recently
@@ -790,6 +958,9 @@ export function hostListItemToDirectoryEntry(
     owner: item.owner ?? null,
     publicKey: item.publicKey,
     pqPublicKey: item.pqPublicKey ?? null,
+    ...(item.registrationRevision === undefined
+      ? {}
+      : { registrationRevision: item.registrationRevision }),
     // Reconciled once here (fetch time, not render) so the render-time
     // dialability/death gates stay pure - see isWithinRelayFuseGrace.
     relayFuseGrace: isWithinRelayFuseGrace(item.status, nowMs),
