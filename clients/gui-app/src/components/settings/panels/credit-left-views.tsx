@@ -1,0 +1,275 @@
+/**
+ * What an account has left. `CreditLeftView` is the full version, on
+ * Settings ▸ Credits and the Traycer provider card; `CreditLeftSummary` is the
+ * small one, in the header popover's account cards. The server computes the
+ * amounts and `@traycer/protocol/auth/credit-left` holds the words, so the app
+ * and the web dashboard say the same.
+ *
+ * The installed mobile app shows no `$` (see `formatCreditsPlain`): a figure
+ * names its unit there, and a sentence beside a figure gives the bare number.
+ */
+import type {
+  AuthenticatedUserCreditLeft,
+  AuthenticatedUserTeamCreditLeft,
+} from "@traycer/protocol/auth";
+import {
+  CREDIT_FOR_ANYTHING_USES,
+  CREDIT_LEFT_LINE_TITLES,
+  TEAM_CREDIT_TITLES,
+  budgetText,
+  creditLeftAt,
+  creditLeftNotes,
+  creditPartText,
+  seatCreditText,
+  teamCreditLeftNotes,
+  type CreditLeftLine,
+} from "@traycer/protocol/auth/credit-left";
+import type { ReactNode } from "react";
+import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
+import {
+  formatCreditAmount,
+  formatCredits,
+  formatCreditsPlain,
+  type AccountCreditLeft,
+} from "@/lib/auth/traycer-subscription-content";
+import { isMobileApp } from "@/lib/mobile-app";
+import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
+
+// The usage charts' colours, which `usage-chart-root` defines: the theme's own
+// chart colours are greys, and a grey part of the bar reads as an empty one.
+const LINE_COLORS: Record<CreditLeftLine["pays"], string> = {
+  model: "bg-(--usage-series-1)",
+  sandbox: "bg-(--usage-series-3)",
+  any: "bg-foreground",
+};
+
+export function CreditLeftView({
+  account,
+}: {
+  readonly account: AccountCreditLeft;
+}): ReactNode {
+  return account.kind === "personal" ? (
+    <AccountCreditLeftView creditLeft={account.creditLeft} />
+  ) : (
+    <MemberCreditLeftView
+      teamName={account.teamName}
+      creditLeft={account.creditLeft}
+    />
+  );
+}
+
+/** One number, and a line under it only when some of it is low or about to end. */
+export function CreditLeftSummary({
+  account,
+}: {
+  readonly account: AccountCreditLeft;
+}): ReactNode {
+  const now = useSampledNow();
+  const installedApp = isMobileApp();
+  const amountInText = installedApp ? formatCreditsPlain : formatCredits;
+  let total: number;
+  let notes: readonly string[];
+  if (account.kind === "personal") {
+    const creditLeft = creditLeftAt(account.creditLeft, now);
+    total = creditLeft.total;
+    notes = creditLeftNotes(creditLeft, now, amountInText);
+  } else {
+    total = account.creditLeft.total;
+    notes = teamCreditLeftNotes(account.creditLeft, amountInText);
+  }
+  return (
+    <div className="flex flex-col gap-0.5" data-testid="credit-left-summary">
+      <span className="text-ui-sm font-semibold tabular-nums text-foreground">
+        {CREDITS_PAGE.remaining(formatCreditAmount(total, installedApp))}
+      </span>
+      {notes.map((note) => (
+        <span key={note} className="text-ui-xs text-warning-foreground">
+          {note}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A line for each kind of use whose credit adds up to the total; none for a
+ * kind with nothing left. A single line is the total, so it repeats neither
+ * the amount nor the bar.
+ */
+function AccountCreditLeftView({
+  creditLeft,
+}: {
+  readonly creditLeft: AuthenticatedUserCreditLeft;
+}): ReactNode {
+  const now = useSampledNow();
+  const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
+  const { total, lines } = creditLeftAt(creditLeft, now);
+  const shown = lines.filter((line) => line.left > 0);
+  const split = shown.length > 1;
+  return (
+    <div
+      className="usage-chart-root flex w-full flex-col gap-3"
+      data-testid="credit-left"
+    >
+      <CreditLeftHeadline title="Credit left" credits={total} unit="in total" />
+      {split ? (
+        // Decoration for the lines below, which already say it.
+        <div aria-hidden="true" className="flex h-1.5 w-full gap-0.5">
+          {shown.map((line) => (
+            <div
+              key={line.pays}
+              className={cn(
+                "h-full min-w-1 basis-0 first:rounded-l-full last:rounded-r-full",
+                LINE_COLORS[line.pays],
+              )}
+              style={{ flexGrow: line.left }}
+            />
+          ))}
+        </div>
+      ) : null}
+      {shown.length === 0 ? null : (
+        <ul className="flex flex-col gap-3">
+          {shown.map((line) => (
+            <CreditLeftRow
+              key={line.pays}
+              title={CREDIT_LEFT_LINE_TITLES[line.pays]}
+              color={split ? LINE_COLORS[line.pays] : null}
+              credits={split ? line.left : null}
+            >
+              {line.pays === "any" ? <p>{CREDIT_FOR_ANYTHING_USES}</p> : null}
+              <p>
+                {line.parts
+                  .map((part) => `${creditPartText(part, now, amountInText)}.`)
+                  .join(" ")}
+              </p>
+            </CreditLeftRow>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** What the reader can still use on a team's account, as one number in two parts. */
+function MemberCreditLeftView({
+  teamName,
+  creditLeft,
+}: {
+  readonly teamName: string;
+  readonly creditLeft: AuthenticatedUserTeamCreditLeft;
+}): ReactNode {
+  const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
+  const { total, seat, budget } = creditLeft;
+  const seatText = seatCreditText(seat);
+  return (
+    <div className="flex w-full flex-col gap-3" data-testid="credit-left">
+      <CreditLeftHeadline
+        title={`Your credit in ${teamName}`}
+        credits={total}
+        unit="left"
+      />
+      {seat.left > 0 || budget.of > 0 ? (
+        <ul className="flex flex-col gap-3">
+          {seat.left > 0 ? (
+            <CreditLeftRow
+              title={TEAM_CREDIT_TITLES.seat}
+              color={null}
+              credits={seat.left}
+            >
+              {seatText === null ? null : <p>{seatText}</p>}
+            </CreditLeftRow>
+          ) : null}
+          {budget.of > 0 ? (
+            <CreditLeftRow
+              title={TEAM_CREDIT_TITLES.budget}
+              color={null}
+              credits={budget.left}
+            >
+              <p>{budgetText(budget, amountInText)}</p>
+              {/* Decoration for the two figures above, which already say it. */}
+              <div
+                aria-hidden="true"
+                className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-foreground/15"
+              >
+                <div
+                  className="h-full rounded-full bg-primary"
+                  style={{
+                    width: `${String(Math.min(100, (budget.left / budget.of) * 100))}%`,
+                  }}
+                />
+              </div>
+            </CreditLeftRow>
+          ) : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function CreditLeftHeadline({
+  title,
+  credits,
+  unit,
+}: {
+  readonly title: string;
+  readonly credits: number;
+  readonly unit: string;
+}): ReactNode {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+      <p className="min-w-0 text-ui-sm font-medium text-foreground wrap-anywhere">
+        {title}
+      </p>
+      <p className="text-ui-xs text-muted-foreground">
+        <span className="text-title-md font-semibold tabular-nums text-foreground">
+          {formatCreditAmount(credits, isMobileApp())}
+        </span>{" "}
+        {unit}
+      </p>
+    </div>
+  );
+}
+
+function CreditLeftRow({
+  title,
+  color,
+  credits,
+  children,
+}: {
+  readonly title: string;
+  /** The line's colour in the bar above; null when it is not in one. */
+  readonly color: string | null;
+  /** Null when the headline above already is this line's amount. */
+  readonly credits: number | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <li>
+      <div className="flex items-baseline justify-between gap-3 text-ui-sm font-medium text-foreground">
+        <span className="flex min-w-0 items-center gap-2">
+          {color === null ? null : (
+            <span
+              aria-hidden="true"
+              className={cn("size-2 shrink-0 rounded-full", color)}
+            />
+          )}
+          {title}
+        </span>
+        {credits === null ? null : (
+          <span className="shrink-0 tabular-nums">
+            {formatCreditAmount(credits, isMobileApp())}
+          </span>
+        )}
+      </div>
+      <div
+        className={cn(
+          "mt-0.5 text-ui-xs text-muted-foreground",
+          color !== null && "pl-4",
+        )}
+      >
+        {children}
+      </div>
+    </li>
+  );
+}

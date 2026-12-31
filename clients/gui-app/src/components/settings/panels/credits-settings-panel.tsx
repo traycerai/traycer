@@ -1,10 +1,10 @@
 /**
- * Account ▸ Credits. E4 mounts this under the `credits` row. The balance is
- * the signed-in user's remaining credits, $0.00 included (a user with no
- * subscription has none); `Add credits ↗` opens the dashboard billing page.
- * In the personal account context, credit offers are listed under it, never
- * added into it: the claimed ones the user record carries, then the ones still
- * open to claim.
+ * Account ▸ Credits. E4 mounts this under the `credits` row. It shows what the
+ * selected account has left (`CreditLeftView`), or, when the server does not
+ * say, the signed-in user's own remaining credits, $0.00 included (a user with
+ * no subscription has none); `Add credits ↗` opens the dashboard billing page.
+ * In the personal account context, credit offers are listed under it: the
+ * claimed ones the user record carries, then the ones still open to claim.
  */
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
@@ -13,10 +13,12 @@ import { formatDistanceStrict } from "date-fns";
 import { ExternalLink, Info, Timer } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { CreditLeftView } from "@/components/settings/panels/credit-left-views";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -30,8 +32,9 @@ import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
-  formatCredits,
-  formatCreditsPlain,
+  formatCreditAmount,
+  selectCreditLeft,
+  type AccountCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
@@ -59,6 +62,8 @@ type OfferRow =
   | {
       readonly kind: "claimed";
       readonly offer: AuthenticatedUserCampaignCredit;
+      /** What is left of it is in the lines above, so the row does not repeat it. */
+      readonly amountShownAbove: boolean;
     }
   | { readonly kind: "claimable"; readonly offer: CreditOffer };
 
@@ -71,14 +76,20 @@ type OfferRow =
 function offerRows(
   claimed: ReadonlyArray<AuthenticatedUserCampaignCredit>,
   listed: ReadonlyArray<CreditOffer>,
+  linesShown: boolean,
 ): ReadonlyArray<OfferRow> {
   const claimedIds = new Set(claimed.map((offer) => offer.campaignId));
-  const rows: OfferRow[] = claimed.map((offer) => ({ kind: "claimed", offer }));
+  const rows: OfferRow[] = claimed.map((offer) => ({
+    kind: "claimed",
+    offer,
+    amountShownAbove: linesShown,
+  }));
   for (const offer of listed) {
     if (claimedIds.has(offer.id)) continue;
     if (offer.claim === "active") {
       rows.push({
         kind: "claimed",
+        amountShownAbove: false,
         offer: {
           campaignId: offer.id,
           name: offer.name,
@@ -101,13 +112,6 @@ const offerEndFormat = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
-/** Dollars on desktop; bare credits in the installed app, as the balance. */
-function formatAmount(credits: number, installedApp: boolean): string {
-  return installedApp
-    ? `${formatCreditsPlain(credits)} credits`
-    : formatCredits(credits);
-}
-
 export function CreditsSettingsPanel(): ReactNode {
   const query = useAuthUser();
   useRefreshCreditsOnTraycerTurn();
@@ -122,12 +126,12 @@ export function CreditsSettingsPanel(): ReactNode {
   // nor shows them. Resolved against the loaded user's teams, as the subscription card
   // resolves it, so a stale stored team cannot read as personal before then.
   const storedContext = useAccountContextStore((s) => s.accountContext);
-  const personal =
-    user !== null &&
-    resolveAccountContext(
-      storedContext,
-      new Set(user.teamSubscriptions.map((t) => t.team.id)),
-    ).type === "PERSONAL";
+  const accountContext = resolveAccountContext(
+    storedContext,
+    new Set(user?.teamSubscriptions.map((t) => t.team.id)),
+  );
+  const personal = user !== null && accountContext.type === "PERSONAL";
+  const creditLeft = selectCreditLeft(user, accountContext);
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
   // A failed read keeps the last list cached; the claimable rows hide instead.
@@ -158,10 +162,15 @@ export function CreditsSettingsPanel(): ReactNode {
         pending={query.isPending}
         error={query.isError}
         onRetry={() => void query.refetch()}
+        creditLeft={creditLeft}
         remainingMc={remainingMc}
         offers={
           personal
-            ? offerRows(user.campaignCredits ?? NO_OFFERS, listed)
+            ? offerRows(
+                user.campaignCredits ?? NO_OFFERS,
+                listed,
+                creditLeft !== null,
+              )
             : NO_OFFER_ROWS
         }
         claimingId={claim.isPending ? claim.variables : null}
@@ -178,6 +187,7 @@ function CreditsBody(props: {
   readonly pending: boolean;
   readonly error: boolean;
   readonly onRetry: () => void;
+  readonly creditLeft: AccountCreditLeft | null;
   readonly remainingMc: number | null;
   readonly offers: ReadonlyArray<OfferRow>;
   /** The offer a claim is in flight for; every Claim waits on it. */
@@ -223,22 +233,27 @@ function CreditsBody(props: {
       </div>
     );
   }
-  const remainingCredits = (props.remainingMc ?? 0) / MC_PER_CREDIT;
-  const remainingLabel = CREDITS_PAGE.remaining(
-    formatAmount(remainingCredits, props.installedApp),
-  );
   return (
     <div className="flex flex-col gap-6">
       <div
         className="flex flex-col items-start gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
         data-testid="credits-ready"
       >
-        <p
-          className="text-title-md font-semibold tabular-nums text-foreground"
-          data-testid="credits-remaining"
-        >
-          {remainingLabel}
-        </p>
+        {props.creditLeft === null ? (
+          <p
+            className="text-title-md font-semibold tabular-nums text-foreground"
+            data-testid="credits-remaining"
+          >
+            {CREDITS_PAGE.remaining(
+              formatCreditAmount(
+                (props.remainingMc ?? 0) / MC_PER_CREDIT,
+                props.installedApp,
+              ),
+            )}
+          </p>
+        ) : (
+          <CreditLeftView account={props.creditLeft} />
+        )}
         {props.installedApp ? null : (
           <AddCreditsButton
             billingUrl={props.billingUrl}
@@ -257,9 +272,8 @@ function CreditsBody(props: {
 }
 
 /**
- * Offers that have not ended, each spendable only on its own models, so none
- * of them is part of the balance above: the claimed ones with what is left,
- * then the ones still open to claim.
+ * Offers that have not ended: the claimed ones, with what is left unless the
+ * lines above already say it, then the ones still open to claim.
  */
 function CreditOffers(props: {
   readonly offers: ReadonlyArray<OfferRow>;
@@ -315,6 +329,7 @@ function CreditOffers(props: {
             <CreditOfferRow
               key={row.offer.campaignId}
               offer={row.offer}
+              amountShownAbove={row.amountShownAbove}
               installedApp={props.installedApp}
             />
           ) : (
@@ -357,7 +372,7 @@ function ClaimableOfferRow(props: {
           )}
           data-testid="credits-offer-remaining"
         >
-          {formatAmount(offer.grantCredits, installedApp)}
+          {formatCreditAmount(offer.grantCredits, installedApp)}
         </p>
       </div>
       <div className="min-w-0 space-y-0.5">
@@ -388,9 +403,10 @@ function ClaimableOfferRow(props: {
 
 function CreditOfferRow(props: {
   readonly offer: AuthenticatedUserCampaignCredit;
+  readonly amountShownAbove: boolean;
   readonly installedApp: boolean;
 }): ReactNode {
-  const { offer, installedApp } = props;
+  const { offer, amountShownAbove, installedApp } = props;
   const leftPercent =
     offer.grantCredits > 0
       ? Math.max(
@@ -404,20 +420,26 @@ function CreditOfferRow(props: {
       data-testid="credits-offer-row"
     >
       <div className="row-span-2 self-start @md:row-span-1 @md:self-center">
-        <p
-          className="text-title-sm font-semibold tabular-nums text-foreground"
-          data-testid="credits-offer-remaining"
-        >
-          {formatAmount(offer.remainingCredits, installedApp)}
-        </p>
-        <p
-          className="text-ui-xs tabular-nums text-muted-foreground"
-          data-testid="credits-offer-grant"
-        >
-          {CREDITS_PAGE.offerGrant(
-            formatAmount(offer.grantCredits, installedApp),
-          )}
-        </p>
+        {amountShownAbove ? (
+          <Badge variant="success">{CREDITS_PAGE.offerClaimed}</Badge>
+        ) : (
+          <>
+            <p
+              className="text-title-sm font-semibold tabular-nums text-foreground"
+              data-testid="credits-offer-remaining"
+            >
+              {formatCreditAmount(offer.remainingCredits, installedApp)}
+            </p>
+            <p
+              className="text-ui-xs tabular-nums text-muted-foreground"
+              data-testid="credits-offer-grant"
+            >
+              {CREDITS_PAGE.offerGrant(
+                formatCreditAmount(offer.grantCredits, installedApp),
+              )}
+            </p>
+          </>
+        )}
       </div>
       <div className="min-w-0 space-y-0.5">
         <p className="text-ui-sm font-medium text-foreground">{offer.name}</p>
@@ -430,16 +452,18 @@ function CreditOfferRow(props: {
       <div className="col-start-2 @md:col-start-3 @md:justify-self-end">
         <CreditOfferTimeLeft endsAt={offer.endsAt} />
       </div>
-      {/* Decoration for the two figures above, which already say it. */}
-      <div
-        aria-hidden="true"
-        className="col-span-full h-1.5 w-full overflow-hidden rounded-full bg-foreground/8"
-      >
+      {amountShownAbove ? null : (
+        // Decoration for the two figures above, which already say it.
         <div
-          className="h-full rounded-full bg-primary"
-          style={{ width: `${String(leftPercent)}%` }}
-        />
-      </div>
+          aria-hidden="true"
+          className="col-span-full h-1.5 w-full overflow-hidden rounded-full bg-foreground/8"
+        >
+          <div
+            className="h-full rounded-full bg-primary"
+            style={{ width: `${String(leftPercent)}%` }}
+          />
+        </div>
+      )}
     </li>
   );
 }

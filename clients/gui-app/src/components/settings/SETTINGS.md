@@ -3864,17 +3864,25 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **Credit breakdown**: a consumed/total bar per bucket -
-    **Plan**, **Bonus**, **Bundle** - matching the VS Code
-    extension's wording (`getCreditBreakdown`; "Bundle" is what older copy called
-    pay-as-you-go). There is no tier badge and no Trial badge (feedback: "badge
-    is not needed, just show plan, bonus and credits"); the tier chip lives on
-    the header popover's account cards instead. Each bar is shown only when that
-    bucket's total > 0; amounts
+    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
+    Credits): one total and up to three lines that add up to it - **Only for
+    model use**, **Only for sandboxes**, **For anything** - each with what it is
+    made of and when that ends or starts again. A line with nothing left is not
+    shown. On a team account it is the reader's own share: **With your seat**
+    and **Your budget**. authn computes the amounts (`creditLeft` and
+    `teamCreditLeft` on the user record) and
+    `@traycer/protocol/auth/credit-left` holds the words, shared with the web
+    dashboard. The header popover's account cards show the small version
+    (`CreditLeftSummary`): one number, and a line under it only when a kind of
+    use is low or trial credit is about to end. When the record carries neither
+    field, both show a consumed/total bar per bucket instead - **Plan**,
+    **Bonus**, **Bundle**, each only when that bucket's total > 0. There is no
+    tier badge and no Trial badge (feedback: "badge is not needed"); the tier
+    chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by
     `usesCreditView`: a credit-based status (`isCreditBasedPricing` - FREE and
     the V3 plans), or any plan whose
-    server payload carries `totalPlanCredits > 0`, shows the credit breakdown. No
+    server payload carries `totalPlanCredits > 0`, shows the credit left. No
     client clock is involved, so legacy plans switch when the server grants them
     plan credits. **Legacy / v2 (usage-limit) plans without plan credits** instead render a **Usage limit** section with the
     recharge rate ("New artifact every N minutes", from `rechargeRateSeconds`)
@@ -3899,15 +3907,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       nothing to buy. The heading is **Usage**, the "Manage subscription" link
       is gone (Refresh stays, labelled "Refresh usage"), and the card's own
       state lines say "usage" rather than "subscription". The account picker,
-      the Plan/Bonus/Bundle bars and the legacy rate-limit view are all
-      unchanged except for denomination: `creditMeterDetail`
-      (`traycer-subscription-views.tsx`) drops the `$` there and states the
-      same reading as `C / T credits` (no spelled-out percent - the bar
+      the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
+      view are all unchanged except for denomination: `formatCreditAmount`
+      names the unit there instead of the `$`, and `creditMeterDetail`
+      (`traycer-subscription-views.tsx`) states a bar's reading as
+      `C / T credits` (no spelled-out percent - the bar
       directly below is already the ratio). Artifact rows are untouched -
       they were never money. The branch is the BUILD flag, never the viewport
       hook: a narrow desktop window is still a desktop and keeps its billing.
-      The shared body is what the header popover's Traycer tab renders too, so
-      the phone's popover gets the currency-free amounts for free; that
+      The header popover's Traycer tab follows the same rule; that
       popover's own plan-tier chip is hidden on the same flag
       (`rate-limit-popover.tsx`).
   - **Traycer OpenCode binary selection.** Traycer's built-in harness runs

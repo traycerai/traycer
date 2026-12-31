@@ -1,3 +1,7 @@
+import {
+  fundedUser,
+  legacyUser,
+} from "@/lib/auth/__tests__/credit-left-fixture";
 import type {
   AuthenticatedUser,
   TraycerTeamSubscription,
@@ -224,10 +228,29 @@ describe("TraycerSubscriptionSection", () => {
     );
   });
 
-  it("renders the personal subscription by default", () => {
+  it("keeps plan, bonus and bundle meters without the new balances", () => {
+    mocks.data = legacyUser;
     render(<TraycerSubscriptionSection />);
-    // Plan bucket: 30 consumed of 100 total (extension's consumed/total wording).
-    expect(screen.getByText("$30.00 / $100.00")).toBeDefined();
+    expect(screen.getByText("$30.00 / $100.00")).toBeTruthy();
+    expect(screen.getByText("$3.00 / $10.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $9.00")).toBeTruthy();
+  });
+
+  it("renders full credit details for the selected account in place of meters", () => {
+    mocks.data = fundedUser;
+    render(<TraycerSubscriptionSection />);
+    expect(screen.getByText("Only for model use")).toBeTruthy();
+    expect(screen.getByText(/\$9\.00 bundle, never ends/)).toBeTruthy();
+    expect(screen.queryByText("Plan")).toBeNull();
+    act(() =>
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
+    );
+    expect(screen.getByText("Your credit in acme")).toBeTruthy();
+    expect(screen.getByText("With your seat")).toBeTruthy();
+    expect(screen.getByText("Of your $15.00 budget.")).toBeTruthy();
+    expect(screen.queryByText("For anything")).toBeNull();
   });
 
   it("renders the selected team's subscription", () => {

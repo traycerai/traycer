@@ -1,3 +1,4 @@
+import { fundedUser } from "@/lib/auth/__tests__/credit-left-fixture";
 import type {
   AuthenticatedUser,
   AuthenticatedUserCampaignCredit,
@@ -135,6 +136,46 @@ describe("CreditsSettingsPanel", () => {
     setMobileApp(false);
   });
 
+  it("switches from the personal lines to the selected team's seat and budget", () => {
+    mocks.data = fundedUser;
+    renderPanel();
+    expect(screen.getByText("$88.00")).toBeTruthy();
+    expect(screen.getByText("Only for model use")).toBeTruthy();
+    expect(screen.getByText("For anything")).toBeTruthy();
+    expect(screen.queryByTestId("credits-remaining")).toBeNull();
+
+    act(() =>
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
+    );
+    expect(screen.getByText("Your credit in acme")).toBeTruthy();
+    expect(screen.getByText("$23.00")).toBeTruthy();
+    expect(screen.getByText("With your seat")).toBeTruthy();
+    expect(screen.getByText("Of your $15.00 budget.")).toBeTruthy();
+    expect(screen.queryByText("Only for model use")).toBeNull();
+  });
+
+  it("keeps both the amounts and their explanations currency-free on installed mobile", () => {
+    setMobileApp(true);
+    mocks.data = fundedUser;
+    renderPanel();
+    const personal = screen.getByTestId("credit-left");
+    expect(personal.textContent).toContain("88.00 credits");
+    expect(personal.textContent).toContain("2.00 trial");
+    expect(personal.textContent).not.toContain("$");
+
+    act(() =>
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
+    );
+    const member = screen.getByTestId("credit-left");
+    expect(member.textContent).toContain("23.00 credits");
+    expect(member.textContent).toContain("Of your 15.00 budget.");
+    expect(member.textContent).not.toContain("$");
+  });
+
   it("shows only $0.00 left and Add credits at a zero balance, with the subtitle once", () => {
     mocks.data = userWith(
       userSubscription({
@@ -152,9 +193,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.getByTestId("credits-ready").textContent).toBe(
       "$0.00 leftAdd credits",
     );
-    expect(screen.getAllByText("Credits pay for your sandboxes.")).toHaveLength(
-      1,
-    );
+    expect(screen.getAllByText(CREDITS_PAGE.description)).toHaveLength(1);
   });
 
   it("counts credits, not dollars, in the installed app, with no Add credits", () => {
@@ -404,8 +443,8 @@ describe("CreditsSettingsPanel credit offers", () => {
     );
   });
 
-  it("keeps offer credit out of the balance", () => {
-    mocks.data = userWithOffers([offer({ remainingCredits: 12.5 })]);
+  it("shows offer credit separately on a record without credit lines", () => {
+    mocks.data = userWithOffers([offer({})]);
 
     renderPanel();
 
@@ -425,11 +464,7 @@ describe("CreditsSettingsPanel credit offers", () => {
       screen.getByRole("button", { name: "About credit offers" }),
     );
 
-    expect(
-      screen.getByText(
-        "Separate from your total credits, and only for each offer's models. Unused credit expires when the offer ends.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(CREDITS_PAGE.offersTerms)).toBeTruthy();
   });
 });
 
@@ -529,34 +564,73 @@ describe("CreditsSettingsPanel claiming offers", () => {
     expect(screen.queryByText("Ended offer")).toBeNull();
   });
 
-  it("lists an offer the user record already carries once", async () => {
-    mocks.data = userRecord(
-      [
-        {
-          campaignId: "c1",
-          name: "Launch offer",
-          description: null,
-          grantCredits: GRANT,
-          remainingCredits: 12.5,
-          endsAt: new Date(Date.now() + 5 * DAY_MS).toISOString(),
-        },
-      ],
-      [],
-    );
+  it("labels a recorded claim once and keeps the amount for a claim only the offers list knows", async () => {
+    const launch = listed({});
+    mocks.data = {
+      ...userRecord(
+        [
+          {
+            campaignId: launch.id,
+            name: launch.name,
+            description: launch.description,
+            grantCredits: GRANT,
+            remainingCredits: 12.5,
+            endsAt: launch.endsAt,
+          },
+        ],
+        [],
+      ),
+      creditLeft: {
+        total: 82.5,
+        lines: [
+          {
+            pays: "model",
+            left: 12.5,
+            low: false,
+            parts: [
+              {
+                source: "offer",
+                name: launch.name,
+                left: 12.5,
+                endsAt: launch.endsAt,
+                renewsAt: null,
+              },
+            ],
+          },
+          {
+            pays: "any",
+            left: 70,
+            low: false,
+            parts: [
+              {
+                source: "plan",
+                name: null,
+                left: 70,
+                endsAt: null,
+                renewsAt: null,
+              },
+            ],
+          },
+        ],
+      },
+    };
     mocks.auth.listCreditOffers.mockResolvedValue({
       kind: "ok",
-      offers: [
-        listed({ id: "c1", name: "Launch offer" }),
-        listed({ id: "c2", name: "Second offer" }),
-      ],
+      offers: [launch, claimed(listed({ id: "c2", name: "Second offer" }))],
     });
-
     renderPanel();
-
-    // The second offer only appears once the list has landed.
     await screen.findByText("Second offer");
-    expect(screen.getAllByText("Launch offer")).toHaveLength(1);
     expect(screen.getAllByTestId("credits-offer-row")).toHaveLength(2);
+    const recorded = rowNamed(launch.name);
+    expect(within(recorded).getByText("Claimed")).toBeTruthy();
+    expect(recorded.textContent).not.toContain("$");
+    expect(screen.getByTestId("credit-left").textContent).toContain(
+      "$12.50 Launch offer",
+    );
+    expect(
+      within(rowNamed("Second offer")).getByTestId("credits-offer-remaining")
+        .textContent,
+    ).toBe("$25.00");
   });
 
   it("claims an offer: the button waits while pending, then the row reads as claimed and the list is refetched", async () => {

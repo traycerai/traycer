@@ -29,6 +29,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
+import { CreditLeftView } from "@/components/settings/panels/credit-left-views";
 import {
   TraycerAccountSelect,
   TraycerSubscriptionView,
@@ -39,6 +40,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   accountContextValue,
   parseAccountContextValue,
+  selectCreditLeft,
   selectSubscription,
   type TraycerSubscription,
 } from "@/lib/auth/traycer-subscription-content";
@@ -185,10 +187,14 @@ function SubscriptionBody({
       </div>
     );
   }
+  const creditLeft = selectCreditLeft(query.data, accountContext);
   return (
     <TraycerSubscriptionView
       subscription={subscription}
       accountContext={accountContext}
+      creditLeft={
+        creditLeft === null ? null : <CreditLeftView account={creditLeft} />
+      }
     />
   );
 }
