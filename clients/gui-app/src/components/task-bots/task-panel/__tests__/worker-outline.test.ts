@@ -147,6 +147,30 @@ describe("workerOutline", () => {
     ).toEqual(["thread:thread", "worker:thread-worker", "worker:bot-worker"]);
   });
 
+  it("starts the workers of a thread closed while the bot starts open", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("thread", "bot", 2),
+        worker("thread-worker", "thread", 3, null),
+        worker("bot-worker", "bot", 4, null),
+      ],
+      [],
+    );
+    const result = workerOutline(
+      "bot",
+      [{ kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } }],
+      { ...projection(index, false), pages: new Map() },
+    );
+
+    expect(lineIds(result.lines)).toEqual([
+      "thread:thread",
+      "worker:bot-worker",
+    ]);
+    expect(result.folds.get("bot")?.open).toBe(true);
+    expect(result.folds.get("thread")?.open).toBe(false);
+  });
+
   it("leaves a closed row's thread visible while omitting its workers", () => {
     const index = indexWorkers(
       [bot(), thread("thread", "bot", 2), worker("bot-worker", "bot", 3, null)],
@@ -224,6 +248,27 @@ describe("workerOutline", () => {
     ]);
   });
 
+  it("does not change a stored row state when archived workers are shown", () => {
+    const index = indexWorkers(
+      [bot(), worker("live", "bot", 1, null), worker("archived", "bot", 2, 10)],
+      [],
+    );
+    const pages = new Map([["bot", { open: false, limit: 50, extra: null }]]);
+    const hidden = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages,
+    });
+    const shown = workerOutline("bot", [], {
+      ...projection(index, true),
+      pages,
+    });
+
+    expect(hidden.folds.get("bot")?.open).toBe(false);
+    expect(shown.folds.get("bot")?.open).toBe(false);
+    expect(hidden.lines).toEqual([]);
+    expect(shown.lines).toEqual([]);
+  });
+
   it("holds a far worker and its parent chain open without opening the bot's other workers", () => {
     const index = indexWorkers(
       [
@@ -262,6 +307,45 @@ describe("workerOutline", () => {
       "worker:B",
       "worker:C",
     ]);
+  });
+
+  it("keeps a collapsed held path for the front chat and closes it after another chat comes forward", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("thread", "bot", 1),
+        worker("held-worker", "thread", 2, null),
+        worker("other-worker", "bot", 3, null),
+      ],
+      [],
+    );
+    const threads: ThreadEntry<{ id: string }>[] = [
+      { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
+    ];
+    const collapsedPages = new Map([
+      ["bot", { open: false, limit: 50, extra: null }],
+      ["thread", { open: false, limit: 50, extra: null }],
+    ]);
+    const front = index.workers.get("held-worker");
+    if (!front) throw new Error("missing held worker");
+    const held = workerOutline("bot", threads, {
+      ...projection(index, false),
+      pages: collapsedPages,
+      held: heldWorkers(index, front, false),
+    });
+    expect(lineIds(held.lines)).toEqual([
+      "thread:thread",
+      "worker:held-worker",
+    ]);
+    expect(held.folds.get("thread")?.held).toBe(true);
+
+    const released = workerOutline("bot", threads, {
+      ...projection(index, false),
+      pages: collapsedPages,
+      held: heldWorkers(index, undefined, false),
+    });
+    expect(lineIds(released.lines)).toEqual(["thread:thread"]);
+    expect(released.folds.get("thread")?.open).toBe(false);
   });
 
   it("shows 50 workers, then the exact remainder, and returns to the first page after closing", () => {
@@ -361,6 +445,87 @@ describe("workerOutline", () => {
     expect(ids).toHaveLength(101);
     expect(new Set(ids).size).toBe(101);
     expect(ids).toContain("w26");
+  });
+
+  it("keeps a bot open when its 51st worker starts after the 50-row start state", () => {
+    const before = indexWorkers(
+      [
+        bot(),
+        ...Array.from({ length: 50 }, (_, at) =>
+          worker(`w${at}`, "bot", at + 2, null),
+        ),
+      ],
+      [],
+    );
+    const initial = workerOutline("bot", [], {
+      ...projection(before, false),
+      pages: new Map(),
+    });
+    const initialFold = initial.folds.get("bot");
+    if (!initialFold) throw new Error("missing bot fold");
+    const saved = new Map([
+      ["bot", { open: initialFold.open, limit: 50, extra: null }],
+    ]);
+    expect(initial.lines.filter((line) => line.kind === "worker")).toHaveLength(
+      50,
+    );
+    expect(saved.get("bot")?.open).toBe(true);
+
+    const after = indexWorkers(
+      [
+        bot(),
+        ...Array.from({ length: 51 }, (_, at) =>
+          worker(`w${at}`, "bot", at + 2, null),
+        ),
+      ],
+      [],
+    );
+    const updated = workerOutline("bot", [], {
+      ...projection(after, false),
+      pages: saved,
+    });
+
+    expect(updated.folds.get("bot")?.open).toBe(true);
+    expect(updated.lines.filter((line) => line.kind === "worker")).toHaveLength(
+      50,
+    );
+    expect(lineIds(updated.lines).at(-1)).toBe("more:bot:1");
+  });
+
+  it("keeps a held worker whose parent is beyond that parent's first page", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        ...Array.from({ length: 51 }, (_, at) =>
+          worker(
+            `parent-${String(at).padStart(2, "0")}`,
+            "bot",
+            100 - at,
+            null,
+          ),
+        ),
+        worker("child-of-last-parent", "parent-50", 101, null),
+      ],
+      [],
+    );
+    const front = index.workers.get("child-of-last-parent");
+    if (!front) throw new Error("missing held child worker");
+    const result = workerOutline("bot", [], {
+      index,
+      order: orderWorkers(index, new Map(), new Map(), null),
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+      held: heldWorkers(index, front, false),
+      showArchived: false,
+    });
+    const ids = result.lines
+      .filter((line) => line.kind === "worker")
+      .map((line) => line.worker.chat.id);
+
+    expect(ids.filter((id) => id === "parent-50")).toHaveLength(1);
+    expect(ids.filter((id) => id === "child-of-last-parent")).toHaveLength(1);
+    expect(ids.indexOf("child-of-last-parent")).toBeGreaterThan(
+      ids.indexOf("parent-50"),
+    );
   });
 
   it("visits only emitted workers in warm closed, 50-row and held projections", () => {

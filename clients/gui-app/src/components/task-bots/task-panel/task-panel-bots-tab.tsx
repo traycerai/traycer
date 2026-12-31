@@ -329,10 +329,12 @@ export function WaitingBots(props: {
 }
 
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
-  const [query, setQuery] = useSearchText(props.epicId);
-  useReportSearching(query.trim().length > 0);
-  const activePanel = useBotsPanelReveal(props.tabId, setQuery);
+  const { query, setQuery, activePanel } = useBotsPanelSearch(
+    props.epicId,
+    props.tabId,
+  );
   const searching = query.trim().length > 0;
+  useReportSearching(searching);
   const bots = use(BotsAheadContext) ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const total =
@@ -434,6 +436,30 @@ function useSearchText(
     return () => draft.write(epicId, "");
   }, [draft, epicId, sessionOpen, text]);
   return [text, setText];
+}
+
+function useBotsPanelSearch(epicId: string, panelTabId: string) {
+  const [query, setQuery] = useSearchText(epicId);
+  // A reveal lands on a list row, so it clears any query hiding that row.
+  const tabId = useEpicViewTabId() ?? "";
+  const activePanel = useActiveLeftPanelId(tabId);
+  const pendingReveal = useSidebarNodeRevealRequest(tabId);
+  const reveal = activePanel === "bots" ? pendingReveal : null;
+  const [seenReveal, setSeenReveal] = useState(reveal);
+  if (reveal !== seenReveal) {
+    setSeenReveal(reveal);
+    if (reveal !== null) setQuery("");
+  }
+  // So does a control that opens the list itself (`clearSearch`).
+  const searchClears = useTaskPanelStore(
+    (state) => state.searchClearsByTabId[panelTabId] ?? 0,
+  );
+  const [seenClears, setSeenClears] = useState(searchClears);
+  if (searchClears !== seenClears) {
+    setSeenClears(searchClears);
+    setQuery("");
+  }
+  return { query, setQuery, activePanel };
 }
 
 /** Reports whether search results replace the list in the column header. */
@@ -1947,12 +1973,7 @@ function TaskBotRow(props: {
   readonly revealed: boolean;
 }): ReactNode {
   const preview = use(AttentionPreviewContext);
-  const nameTone = props.unread
-    ? UNREAD_NAME_CLASS
-    : cn(
-        READ_NAME_TONE_CLASS,
-        "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
-      );
+  const nameTone = botNameToneClass(props.unread);
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
     epicId,
@@ -1960,6 +1981,12 @@ function TaskBotRow(props: {
     props.sessionHostId,
   );
   const title = displayTitle(bot.chat.title, "bot");
+  const name = (
+    <>
+      {title}
+      {props.unread ? <UnreadWord /> : null}
+    </>
+  );
   const holdAnchor = use(OverlayAnchorHoldContext);
   const openSkills = use(OpenBotSkillsContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -2080,8 +2107,7 @@ function TaskBotRow(props: {
                       nameTone,
                     )}
                   >
-                    {title}
-                    {props.unread ? <UnreadWord /> : null}
+                    {name}
                   </span>
                   {arrow}
                 </>
@@ -2115,8 +2141,7 @@ function TaskBotRow(props: {
                           );
                       }}
                     >
-                      {title}
-                      {props.unread ? <UnreadWord /> : null}
+                      {name}
                     </button>
                   </ChatRowTooltip>
                   {arrow}
@@ -2150,6 +2175,15 @@ function TaskBotRow(props: {
       {privacy.confirm}
     </>
   );
+}
+
+function botNameToneClass(unread: boolean): string {
+  return unread
+    ? UNREAD_NAME_CLASS
+    : cn(
+        READ_NAME_TONE_CLASS,
+        "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
+      );
 }
 
 /**
@@ -2334,6 +2368,15 @@ function TaskThreadRow(props: {
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
   const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const externalMark = <ThreadProviderMark chat={thread.chat} />;
+  const marks = (
+    <ThreadRowStateMarks
+      fold={props.fold}
+      thread={thread}
+      swapsWithMenu={swapsWithMenu}
+      movingLabel={move?.activity.word ?? null}
+      powers={powers}
+    />
+  );
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -2378,15 +2421,7 @@ function TaskThreadRow(props: {
           shown={inDrawer}
         />
         {props.unread ? <UnreadWord /> : null}
-        {props.fold ? (
-          <HiddenWorkerMark
-            fold={props.fold}
-            failed={false}
-            asking={false}
-            working={false}
-          />
-        ) : null}
-        {move ? <ThreadWorkingMark label={move.activity.word} /> : null}
+        {marks}
         <span
           className="contents"
           onPointerDown={stopRowDrag}
@@ -2463,13 +2498,7 @@ function TaskThreadRow(props: {
             chatId={thread.chat.id}
             hostId={thread.chat.hostId}
           />
-          <ThreadRowStateMarks
-            fold={props.fold}
-            thread={thread}
-            swapsWithMenu={swapsWithMenu}
-            movingLabel={move?.activity.word ?? null}
-            powers={powers}
-          />
+          {marks}
         </Press>
       </ChatRowTooltip>
     </ManagedThreadRow>
@@ -2496,11 +2525,7 @@ function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
   );
 }
 
-/**
- * A thread row's own marks (including its worker subtree): working dots or
- * waiting ring, needs-you dot or failed icon. An unread reply is the row's
- * bold name, not a mark.
- */
+/** A closed branch adds only the state the thread isn't already showing. */
 function ThreadRowStateMarks(props: {
   readonly fold: WorkerFold | undefined;
   readonly movingLabel: string | null;
@@ -2510,36 +2535,48 @@ function ThreadRowStateMarks(props: {
 }): ReactNode {
   const { thread } = props;
   const full = props.powers === "full" && props.movingLabel === null;
-  const hidden = props.fold ? (
-    <HiddenWorkerMark
-      fold={props.fold}
-      failed={full ? thread.failed : false}
-      asking={full ? thread.needsYou !== null : false}
-      working={
-        props.movingLabel !== null || (full && thread.activity === "working")
-      }
-    />
-  ) : null;
+  return (
+    <>
+      {props.fold ? (
+        <HiddenWorkerMark
+          fold={props.fold}
+          failed={full ? thread.failed : false}
+          asking={full ? thread.needsYou !== null : false}
+          working={
+            props.movingLabel !== null ||
+            (full && thread.activity === "working")
+          }
+        />
+      ) : null}
+      <ThreadActivityMarks
+        thread={thread}
+        movingLabel={props.movingLabel}
+        powers={props.powers}
+        swapsWithMenu={props.swapsWithMenu}
+      />
+    </>
+  );
+}
+
+function ThreadActivityMarks(props: {
+  readonly movingLabel: string | null;
+  readonly powers: ChatPowers;
+  readonly thread: TaskThreadSummary;
+  readonly swapsWithMenu: boolean;
+}): ReactNode {
+  const { thread } = props;
   if (props.movingLabel !== null)
-    return (
-      <>
-        {hidden}
-        <ThreadWorkingMark label={props.movingLabel} />
-      </>
-    );
+    return <ThreadWorkingMark label={props.movingLabel} />;
+  if (props.powers === "set-aside") return null;
   if (props.powers !== "full")
     return (
-      <>
-        {hidden}
-        <ThreadRowIdleTime
-          updatedAt={thread.chat.updatedAt}
-          swapsWithMenu={props.swapsWithMenu}
-        />
-      </>
+      <ThreadRowIdleTime
+        updatedAt={thread.chat.updatedAt}
+        swapsWithMenu={props.swapsWithMenu}
+      />
     );
   return (
     <>
-      {hidden}
       {thread.activity === "working" ? (
         <ThreadWorkingMark label="Working" />
       ) : null}
@@ -3027,32 +3064,6 @@ function ChatPowersLine(props: {
       <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
     </span>
   );
-}
-
-function useBotsPanelReveal(
-  panelTabId: string,
-  setQuery: (value: string) => void,
-) {
-  // A reveal lands on a list row, so it clears any query hiding that row.
-  const tabId = useEpicViewTabId() ?? "";
-  const activePanel = useActiveLeftPanelId(tabId);
-  const pendingReveal = useSidebarNodeRevealRequest(tabId);
-  const reveal = activePanel === "bots" ? pendingReveal : null;
-  const [seenReveal, setSeenReveal] = useState(reveal);
-  if (reveal !== seenReveal) {
-    setSeenReveal(reveal);
-    if (reveal !== null) setQuery("");
-  }
-  // So does a control that opens the list itself (`clearSearch`).
-  const searchClears = useTaskPanelStore(
-    (state) => state.searchClearsByTabId[panelTabId] ?? 0,
-  );
-  const [seenClears, setSeenClears] = useState(searchClears);
-  if (searchClears !== seenClears) {
-    setSeenClears(searchClears);
-    setQuery("");
-  }
-  return activePanel;
 }
 
 function ThreadProviderMark({ chat }: { chat: TaskChatRow }) {

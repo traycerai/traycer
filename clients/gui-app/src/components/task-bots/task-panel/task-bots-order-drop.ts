@@ -22,11 +22,11 @@ export interface MeasuredListRow {
  * `blocks`, in list order, and whose rows, theirs and those around them (a
  * bot still opening above, the Archived group below), are `rowKeys`.
  *
- * The bot under `y` decides: over the upper half of its own row the drop goes
- * before it, anywhere else on it or on what is listed under it the drop goes
- * after it. A row above the bots goes before the first, a row or space below
- * them after the last. A mounted row counts by its key even when its bot's
- * own row has scrolled away.
+ * The upper half of a bot row places the drop before it. Its lower half and
+ * its thread rows place it after the block. Worker rows and paging controls
+ * extend the block but refuse drops. A row above the bots goes before the
+ * first, a row or space below them after the last. A mounted row counts by
+ * its key even when its bot's own row has scrolled away.
  *
  * The line is drawn on the top of the next bot's own row, or on the bottom of
  * the last bot's last row, and the drop counts only where that edge is in
