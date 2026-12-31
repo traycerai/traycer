@@ -272,7 +272,7 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       # Playwright's CLI and the Vite server it starts both run under Node.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -352,7 +352,7 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
       - name: CDP client regression
         working-directory: clients/gui-app
         run: bun scripts/cdp-client-browser.mjs
