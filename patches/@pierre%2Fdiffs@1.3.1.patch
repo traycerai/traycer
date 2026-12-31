@@ -603,3 +603,29 @@ diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
  		}));
 -		if (chunked && expandIndex != null) contentChildren.push(createHastElement({
 +		if (chunked && expandIndex != null && !collapseOnly) contentChildren.push(createHastElement({
+diff --git a/dist/utils/createTransformerWithState.js b/dist/utils/createTransformerWithState.js
+--- a/dist/utils/createTransformerWithState.js
++++ b/dist/utils/createTransformerWithState.js
+@@ -28,6 +28,9 @@
+ 		...useTokenTransformer ? {
+ 			tokens(lines) {
+ 				for (const line of lines) {
++					// Plain text supplies an empty token. Let the line transformer emit
++					// the same <br> as for code so native copy keeps blank rows.
++					if (line.length === 1 && line[0].content === "") line.length = 0;
+ 					let col = 0;
+ 					for (const token of line) {
+ 						const tokenWithOriginalRange = token;
+diff --git a/dist/worker/worker.js b/dist/worker/worker.js
+--- a/dist/worker/worker.js
++++ b/dist/worker/worker.js
+@@ -596,6 +596,9 @@
+ 		...useTokenTransformer ? {
+ 			tokens(lines) {
+ 				for (const line of lines) {
++					// Plain text supplies an empty token. Let the line transformer emit
++					// the same <br> as for code so native copy keeps blank rows.
++					if (line.length === 1 && line[0].content === "") line.length = 0;
+ 					let col = 0;
+ 					for (const token of line) {
+ 						const tokenWithOriginalRange = token;
