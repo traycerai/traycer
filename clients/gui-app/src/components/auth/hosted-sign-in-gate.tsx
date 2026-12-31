@@ -53,9 +53,7 @@ function GoingToSignIn(): ReactNode {
 
 function WaitingForTraycer(): ReactNode {
   const auth = useAuthService();
-  const unreachable = useAuthStore(
-    (state) => state.cloudVerdictLoss === "unreachable",
-  );
+  const loss = useAuthStore((state) => state.cloudVerdictLoss);
   const signIn = useAuthSignInMutation();
   const deadEnd = useSyncExternalStore(subscribeWebSession, deadEndMessage);
   if (deadEnd !== null) {
@@ -65,14 +63,18 @@ function WaitingForTraycer(): ReactNode {
       </p>
     );
   }
+  const signInAdvice =
+    loss === "account-unavailable"
+      ? "This account is unavailable. Sign in with another account."
+      : "Sign in again to continue.";
   return (
     <div className="flex flex-col items-center gap-4 text-center">
       <p role="status" className="text-ui-sm text-balance">
-        {unreachable
+        {loss === "unreachable"
           ? "Can't reach Traycer. Trying again."
-          : "Sign in again to continue."}
+          : signInAdvice}
       </p>
-      {unreachable ? (
+      {loss === "unreachable" ? (
         <Button
           type="button"
           disabled={signIn.isPending}

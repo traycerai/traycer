@@ -375,6 +375,21 @@ describe("a stored sign-in that cannot be checked", () => {
     await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
   }, 45_000);
 
+  it("asks for another account when the original account is unavailable", async () => {
+    authn = unreachable;
+    fillSlot("token-1", 1);
+    open(new WebTokenStore(AUTHN));
+    await screen.findByRole("button", { name: "Try again" }, SLOW);
+
+    act(() =>
+      useAuthStore.getState().setCloudVerdictLoss("account-unavailable"),
+    );
+    expect(screen.getByText(/sign in with another account/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+  }, 45_000);
+
   it("keeps the sign-in when cancelled and retries on the same task", async () => {
     bridges = <AuthProbe />;
     onTestFinished(() => {

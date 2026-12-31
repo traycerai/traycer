@@ -331,6 +331,7 @@ describe("<ClientUpdateRequiredAction /> update check on mount", () => {
       />,
       null,
     );
+    expect(screen.getByText(/7 days.*even after you sign out/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
     expect(assign).toHaveBeenCalledWith(
       "https://app.example.test/task/a?release=rc&keep=1#part",

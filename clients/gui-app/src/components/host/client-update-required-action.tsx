@@ -392,7 +392,8 @@ function BrowserReloadButton({
     return (
       <div className="flex flex-col items-start gap-2">
         <p className="text-ui-sm">
-          This browser will use preview releases when available.
+          For 7 days, this browser will use available previews even after you
+          sign out.
         </p>
         <Button
           type="button"
