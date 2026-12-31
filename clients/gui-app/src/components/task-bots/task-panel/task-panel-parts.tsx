@@ -107,7 +107,7 @@ export function PanelIconButton(props: {
   );
 }
 
-/** A thread row's needs-you dot, naming what it asks on hover. */
+/** Names the request on hover. */
 export function PanelNeedsYouDot(props: {
   readonly reason: NeedsYouReason;
 }): ReactNode {
