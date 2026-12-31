@@ -131,29 +131,36 @@ function findAnchors(
   return { before, after, nearest };
 }
 
-// A commented copy can contain the whole statement, and a new sibling can
-// have the old initializer. Prefer the same leading token, then the next
-// word (often a declaration name), before comparing both lines' shared ends.
-const leadingTokens = /^([\p{ID_Continue}$]+|\S)(?:\s+([\p{ID_Continue}$]+))?/u;
+// A modifier or initializer may change while the name survives. A new
+// sibling can share both, so compare the name before the rest of the line.
+interface Line {
+  readonly text: string;
+  readonly name: string | undefined;
+  readonly tail: string;
+}
 
-function similarity(left: string, right: string): number {
+function lineParts(raw: string): Line {
+  const line = raw.trim();
+  const head = line.split(/[:=(]/, 1)[0];
+  const name =
+    head === line ? undefined : head.match(/[\p{ID_Continue}$-]+/gu)?.at(-1);
+  return { text: line, name, tail: line.slice(head.length) };
+}
+
+const commentStart = /^(?:\/\/|\/\*|#)/;
+
+function similarity(a: Line, b: Line): number {
+  const left = a.text;
+  const right = b.text;
   if (left === right) return 4;
+  if (commentStart.test(left) !== commentStart.test(right)) return 0;
+  if (a.name !== b.name) return a.tail.length > 1 && a.tail === b.tail ? 1 : 0;
   const limit = Math.min(left.length, right.length);
   let prefix = 0;
   while (prefix < limit && left[prefix] === right[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix < limit - prefix &&
-    left.at(-suffix - 1) === right.at(-suffix - 1)
-  )
-    suffix++;
-  const shared = prefix + suffix;
-  if (shared < 6 || shared * 2 < limit) return 0;
-  const fraction = (2 * shared) / (left.length + right.length);
-  const a = leadingTokens.exec(left);
-  const b = leadingTokens.exec(right);
-  if (a?.[1] !== b?.[1]) return fraction;
-  return fraction + (a?.[2] !== undefined && a[2] === b?.[2] ? 2 : 1);
+  if (a.name !== undefined)
+    return 2 + (2 * prefix) / (left.length + right.length);
+  return prefix >= 6 ? prefix / limit : 0;
 }
 
 interface Alignment {
@@ -170,8 +177,8 @@ function better(a: Alignment, b: Alignment): Alignment {
 // Weighted ordered alignment. Each prefix can skip either final row or
 // pair them. Keep only two rows of scores and the pair nearest the click.
 function align(
-  original: readonly string[],
-  lines: readonly string[],
+  original: readonly Line[],
+  lines: readonly Line[],
   clicked: number,
 ): Anchor | undefined {
   const empty: Alignment = { score: 0, distance: 0, nearest: undefined };
@@ -202,27 +209,6 @@ function align(
   return prev[lines.length].nearest;
 }
 
-// An alignment can skip a repeated line. In that case (or above the
-// alignment budget) use the nearest exact copy within the same interval.
-function unpairedRow(
-  lines: readonly string[],
-  clicked: string,
-  { start, end }: { start: number; end: number },
-  offset: number,
-): number {
-  const target = Math.max(start, Math.min(start + offset, end - 1));
-  let best = target;
-  for (let i = start; i < end; i++) {
-    if (
-      lines[i] === clicked &&
-      (lines[best] !== clicked ||
-        Math.abs(i - target) < Math.abs(best - target))
-    )
-      best = i;
-  }
-  return best;
-}
-
 function replacementRow(
   rows: DisplayedRows,
   lines: readonly string[],
@@ -246,20 +232,30 @@ function replacementRow(
   const pair =
     m * n <= 4096
       ? align(
-          rows.lines.slice(first, last).map((line) => line.trim()),
-          lines.slice(start, end).map((line) => line.trim()),
+          rows.lines.slice(first, last).map(lineParts),
+          lines.slice(start, end).map(lineParts),
           index,
         )
       : undefined;
   if (pair?.index === index) return start + pair.match;
+  // Skipped rows may still have an exact copy inside the interval.
   const boundaryShift = before ? 0 : n - m;
   const shift = pair ? pair.match - pair.index : boundaryShift;
-  return unpairedRow(
-    lines,
-    clicked,
-    { start, end },
-    index + (m === n ? 0 : shift),
-  );
+  const offset = index + (m === n ? 0 : shift);
+  const target = Math.max(start, Math.min(start + offset, end - 1));
+  return nearestCopy(lines, clicked, { start, end }, target);
+}
+
+function nearestCopy(
+  lines: readonly string[],
+  clicked: string,
+  { start, end }: { start: number; end: number },
+  target: number,
+): number {
+  const left = lines.lastIndexOf(clicked, target);
+  const right = lines.indexOf(clicked, target);
+  if (right < 0 || right >= end) return left >= start ? left : target;
+  return left >= start && target - left <= right - target ? left : right;
 }
 
 function mapClickedRow(
@@ -270,26 +266,25 @@ function mapClickedRow(
   // Git numbers the displayed patch by LF. Pierre's document also starts
   // a new row on a lone CR, including in a file with mixed line endings.
   const lines = text.split(/\r\n|\r|\n/);
-  const original = rows.lines.map((line) => line.replace(/\r?\n$/, ""));
+  const original = rows.lines.map((line) => line.replace(/\r\n?$|\n$/, ""));
   const positions = indexMatches(original, lines, lineNumber - 1);
-  const clicked = original[rows.index];
-  const direct = positions.get(clicked);
+  const direct = positions.get(original[rows.index]);
   if (direct?.unique && direct.closest !== undefined) return direct.closest + 1;
   const anchors = findAnchors(original, rows.index, positions);
   const { before, after, nearest } = anchors;
   if (nearest === undefined) return Math.min(lineNumber, lines.length);
-  const anchor = before ?? after;
-  if (anchor === undefined || (before && after && before.match >= after.match))
-    return nearest.match + 1;
+  if (!before && !after) return nearest.match + 1;
+  if (before && after && before.match > after.match) {
+    // Keep the click between neighbors that exchanged places.
+    const origin = lineNumber - 1 - rows.index;
+    return before.match === origin + after.index &&
+      after.match === origin + before.index
+      ? lineNumber
+      : nearest.match + 1;
+  }
 
-  return (
-    replacementRow(
-      { lines: original, index: rows.index },
-      lines,
-      anchors,
-      lineNumber,
-    ) + 1
-  );
+  const displayed = { lines: original, index: rows.index };
+  return replacementRow(displayed, lines, anchors, lineNumber) + 1;
 }
 
 export function focusDiffEditor(

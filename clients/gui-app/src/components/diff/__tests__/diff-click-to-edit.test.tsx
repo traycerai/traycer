@@ -40,8 +40,8 @@ type Activate = (
   request: DiffEditActivationRequest,
 ) => Promise<DiffEditActivationResult>;
 
-// Every generated declaration is 16 characters. Updating its value retains
-// 15 and both leading words. A different name retains 11 and only "const".
+// Each declaration has 16 characters. A retained name shares the first
+// 14, while the inserted F and G declarations share only the initializer.
 // Enumerate every ordered subset of pairs, including gaps.
 function bestPairings(before: string[], after: string[]): number[][] {
   let bestScore = -1;
@@ -68,7 +68,9 @@ function bestPairings(before: string[], after: string[]): number[][] {
     }
     visit(j, [...rows, -1], score, distance);
     for (let k = j; k < after.length; k++) {
-      const weight = before[i] === after[k] ? 2 + 15 / 16 : 1 + 11 / 16;
+      const inserted = after[k] === "F" || after[k] === "G";
+      if (!inserted && before[i] !== after[k]) continue;
+      const weight = inserted ? 1 : 2 + 14 / 16;
       visit(k + 1, [...rows, k], score + weight, distance + Math.abs(i - k));
     }
   };
@@ -479,39 +481,197 @@ describe("click-to-edit adapter", () => {
     }
   });
 
-  it.each([
-    {
-      before: ["const min = 0;", "const max = 10;"],
-      after: ["let min = 0;", "const max = 20;"],
-    },
-    {
-      before: ["const count = 1;", "const offset = 0;"],
-      after: ["const count = users.length;", "const offset = 1;"],
-    },
-    {
-      before: ["const count = 1;"],
-      after: ["const count = users.length;", "const limit = 1;"],
-    },
-  ])(
-    "keeps adjacent declarations in order when changing $before",
-    ({ before, after }) => {
-      const editor = new Editor("file-diff", {});
-      vi.spyOn(editor, "getText").mockReturnValue(
-        ["{", ...after, "}"].join("\n"),
-      );
-      const focus = vi
-        .spyOn(editor, "focus")
-        .mockImplementation(() => undefined);
-      for (let i = 0; i < before.length; i++) {
+  it("follows edits on either side of an inserted sibling or a removed row", () => {
+    // Each row gives the displayed line, its replacement, and a competing insertion.
+    const edits = [
+      ["const count = 100;", "let count = 100;", "const limit = 200;"],
+      ["const count = 100;", "let count = 100;", "const limit = 100;"],
+      ["let count = 100;", "const count = 100;", "let limit = 200;"],
+      ["var count = 100;", "let count = 100;", "var limit = 100;"],
+      ["const i = 0;", "let i = 0;", "const j = 0;"],
+      [
+        "const count: number = 0;",
+        "let count: number = items.length;",
+        "const limit: number = 0;",
+      ],
+      [
+        "export const count = 0;",
+        "export let count = 0;",
+        "export const limit = 0;",
+      ],
+      [
+        "const { count } = src;",
+        "let { count } = src;",
+        "const { limit } = src;",
+      ],
+      ["const count = 0;", "let count = 1;", "// const count = 0;"],
+      ["obj.count = 0;", "obj.count = items.length;", "obj.limit = 0;"],
+      ["count: 100,", "count: users.length,", "limit: 100,"],
+      ["function load() {", "async function load() {", "function save() {}"],
+      ["const count = 0;", "const count: number = 0;", "const limit = 0;"],
+      ["const count = 100;", "const total = 100;", "const limit = 200;"],
+      ['"count": 100,', '"count": 200,', '"limit": 100,'],
+      ["margin-left: 10px;", "margin-left: 1rem;", "margin-right: 10px;"],
+      ["- Update the count", "- Update the count daily", "- Update the limit"],
+      ["count = 0", "count = len(items)", "limit = 0"],
+      ["def load():", "async def load():", "def save():"],
+      ["color: red;", "color: blue;", "/* color: red; */"],
+      [
+        "// Update the count",
+        "// Update the count daily",
+        "// Update the limit",
+      ],
+      ["count = 0", "count: int = 1", "# count = 0"],
+    ];
+    const editor = new Editor("file-diff", {});
+    const getText = vi.spyOn(editor, "getText");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const check = (before: string[], after: string[], targets: number[]) => {
+      getText.mockReturnValue(["start", ...after, "end"].join("\n"));
+      const lines = ["start", ...before, "end"];
+      for (const [index, target] of targets.entries()) {
+        if (target < 0) continue;
         focusDiffEditor(editor, {
-          lineNumber: i + 2,
-          character: 9,
-          rows: { lines: ["{", ...before, "}"], index: i + 1 },
+          lineNumber: index + 2,
+          character: 1,
+          rows: { lines, index: index + 1 },
         });
-        expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(i + 2);
+        expect(
+          focus.mock.lastCall?.[0]?.lineNumber,
+          JSON.stringify({ before, after, index }),
+        ).toBe(target + 2);
       }
-    },
-  );
+    };
+    for (const [shown, edited, sibling] of edits) {
+      check([shown], [shown], [0]);
+      for (const position of [0, 1]) {
+        const after = position === 0 ? [edited, sibling] : [sibling, edited];
+        check([shown], after, [position]);
+        check(["obsolete", shown], after, [-1, position]);
+      }
+    }
+    check(
+      ["const count = 100;"],
+      ["const total = 100;", "const limit = 100;"],
+      [0],
+    );
+    check(["a", "target", "b"], ["b", "replacement", "a"], [2, 1, 0]);
+    check(
+      ["const min = 0;", "const max = 10;"],
+      ["let min = 0;", "const max = 20;"],
+      [0, 1],
+    );
+    check(
+      ["const count = 1;", "const offset = 0;"],
+      ["const count = users.length;", "const offset = 1;"],
+      [0, 1],
+    );
+    check(
+      ["const count = 1;"],
+      ["const count = users.length;", "const limit = 1;"],
+      [0],
+    );
+    check(["count = 1"], ["if ready:", "    count = 2"], [1]);
+    check(['"items": [1, 2]'], ['"items": [', "  1, 2", "]"], [0]);
+    check(
+      ["color: red;", "width: 1em;"],
+      ["width: 1em;", "color: red;"],
+      [1, 0],
+    );
+
+    // Click both original lines around each insertion, including when
+    // a deletion above them compensates for the added line.
+    for (const [a, b, editA, editB, sibling, rename, wrapped, split] of [
+      [
+        "const count = 100;",
+        "const cost = 1;",
+        "let count = items.length;",
+        "let cost = 2;",
+        "const limit = 200;",
+        "const total = 100;",
+        "if (ready) {\n  let count = 5;\n}",
+        "const count =\n  items.length;",
+      ],
+      [
+        '"count": 100,',
+        '"cost": 1,',
+        '"count": 300,',
+        '"cost": 2,',
+        '"limit": 200,',
+        '"total": 100,',
+        '"data": {\n  "count": 5\n},',
+        '"count":\n  5,',
+      ],
+      [
+        "width: 100px;",
+        "height: 1px;",
+        "width: 1em;",
+        "height: 2px;",
+        "padding: 200px;",
+        "margin: 100px;",
+        ".card {\n  width: auto;\n}",
+        "width:\n  5%;",
+      ],
+      [
+        "- Count: 100",
+        "- Cost: 1",
+        "- Count: 300",
+        "- Cost: 2",
+        "- Limit: 200",
+        "- Total: 100",
+        "## Metrics\n- Count: 5\n",
+        "- Count:\n  5",
+      ],
+      [
+        "count = 100",
+        "cost = 1",
+        "count: int = len(items)",
+        "cost = 2",
+        "limit = 200",
+        "total = 100",
+        "if ready:\n    count = 5",
+        "count = (\n    5\n)",
+      ],
+    ]) {
+      const before = [a, b];
+      check(before, before, [0, 1]);
+      check(before, [b, a], [1, 0]);
+      check(before, [editA, editB], [0, 1]);
+      for (const [text, target] of [
+        [wrapped, 1],
+        [split, 0],
+      ] as const) {
+        const lines = text.split("\n");
+        check(before, [...lines, editB], [target, lines.length]);
+      }
+      for (const pair of [
+        [editA, editB],
+        [rename, editB],
+        [a, editB],
+        [editA, b],
+      ]) {
+        for (const index of [0, 1, 2]) {
+          const next = [...pair];
+          next.splice(index, 0, sibling);
+          const targets = [index === 0 ? 1 : 0, index < 2 ? 2 : 1];
+          check(before, next, targets);
+          check(["obsolete", ...before], next, [-1, ...targets]);
+        }
+      }
+    }
+  });
+
+  it("follows a final bare CR line even without surrounding rows", () => {
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue("insert\nfoo\r");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    focusDiffEditor(editor, {
+      lineNumber: 1,
+      character: 1,
+      rows: { lines: ["foo\r"], index: 0 },
+    });
+    expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(2);
+  });
 
   it("agrees with exhaustive ordered pairings of short edited blocks", () => {
     const random = mulberry32(956104);
@@ -530,9 +690,14 @@ describe("click-to-edit adapter", () => {
         "}",
       ];
       getText.mockReturnValue(
-        ["{", ...after.map((name) => "const item" + name + " = 1;"), "}"].join(
-          "\n",
-        ),
+        [
+          "{",
+          ...after.map(
+            (name) =>
+              "const item" + name + (before.includes(name) ? " = 1;" : " = 0;"),
+          ),
+          "}",
+        ].join("\n"),
       );
       const optimal = bestPairings(before, after);
       for (let index = 0; index < before.length; index++) {
