@@ -58,6 +58,8 @@ import {
   seatRequests,
 } from "@/stores/chats/__tests__/request-test-support";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
+import * as botTasks from "@/lib/bots-in-tasks";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
@@ -69,6 +71,7 @@ import {
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import * as taskPanelOpen from "../task-panel-open";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
@@ -1208,18 +1211,7 @@ describe("TaskPanelBotsTab task search", () => {
         null,
       );
     });
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", {
-          name: /Quartz background/,
-        }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", {
-          name: /Quartz context/,
-        }),
-      ).toBeNull();
-    });
+    await screen.findByTestId("task-panel-bots-search-empty");
     expect(indexSpy).toHaveBeenCalledTimes(indexed);
     expect(searchIndexSpy).toHaveBeenCalledTimes(searchIndexed);
   });
@@ -1416,49 +1408,75 @@ describe("TaskPanelBotsTab task search", () => {
     });
   });
 
-  it("does not open a set-aside bot's result", async () => {
-    const user = userEvent.setup();
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "done",
-            reason: null,
-            kindlessAreUpdating: false,
-            chatCreateReadiness: "ready",
-            uncheckedChatIds: [],
-            setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
-            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+  it.each([false, true])(
+    "does not open a set-aside bot's result (archived=%s)",
+    async (archived) => {
+      const user = userEvent.setup();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      if (archived) {
+        const { chats } = handle.store.getState();
+        const bot = chats.byId[BOT_ID];
+        act(() => {
+          handle.store.setState({
+            chats: {
+              ...chats,
+              byId: { ...chats.byId, [BOT_ID]: { ...bot, archivedAt: 9 } },
+            },
+          });
+          useLeftPanelStore
+            .getState()
+            .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+        });
+        onTestFinished(() => {
+          useLeftPanelStore
+            .getState()
+            .setChatArchiveVisibility(
+              EPIC_ID,
+              CHAT_ARCHIVE_VISIBILITY.Unarchived,
+            );
+        });
+      }
+      act(() => {
+        handle.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "done",
+              reason: null,
+              kindlessAreUpdating: false,
+              chatCreateReadiness: "ready",
+              uncheckedChatIds: [],
+              setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+              counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+            },
+            lastFinished: null,
           },
-          lastFinished: null,
-        },
+        });
       });
-    });
-    render(<SearchPanel />);
-    await user.type(searchInput(), "Needle");
-    const row = resultNamed(/Needle helper/);
-    expect((row as HTMLButtonElement).disabled).toBe(true);
-    expect(within(row).getByText("Couldn't be updated")).toBeTruthy();
-    moveRow(EPIC_ID, BOT_ID);
-    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
-      "Moving",
-    );
-    expect(within(row).queryByText("Couldn't be updated")).toBeNull();
-    expect((row as HTMLButtonElement).disabled).toBe(true);
-    await user.click(row);
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    expect(
-      Object.values(canvas?.tilesByInstanceId ?? {}).some(
-        (tile) => tile?.id === BOT_ID,
-      ),
-    ).toBe(false);
-  });
+      render(<SearchPanel />);
+      await user.type(searchInput(), "Needle");
+      const row = resultNamed(/Needle helper/);
+      expect((row as HTMLButtonElement).disabled).toBe(true);
+      expect(within(row).getByText("Couldn't be updated")).toBeTruthy();
+      moveRow(EPIC_ID, BOT_ID);
+      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+        "Moving",
+      );
+      expect(within(row).queryByText("Couldn't be updated")).toBeNull();
+      expect((row as HTMLButtonElement).disabled).toBe(true);
+      await user.click(row);
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      expect(
+        Object.values(canvas?.tilesByInstanceId ?? {}).some(
+          (tile) => tile?.id === BOT_ID,
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("keeps the newer query's answer when an older one resolves later", async () => {
     const user = userEvent.setup();
@@ -1618,6 +1636,113 @@ describe("TaskPanelBotsTab task search", () => {
     expect(thread.querySelector(".lucide-thread-spool")).not.toBeNull();
     expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
   });
+
+  it.each([
+    { kind: "bot" as const, showArchived: false },
+    { kind: "bot" as const, showArchived: true },
+    { kind: "thread" as const, showArchived: false },
+    { kind: "thread" as const, showArchived: true },
+  ])(
+    "opens an archived $kind title on its host with Show archived=$showArchived",
+    async ({ kind, showArchived }) => {
+      const user = userEvent.setup();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const { chats } = handle.store.getState();
+      const root = chatProjection(`search-open-${kind}`, {
+        title: `Saffron archived ${kind}`,
+        userId: OWNER_ID,
+        hostId: OTHER_HOST_ID,
+        chatKind: kind,
+        ...(kind === "thread" ? { threadOf: BOT_ID, firstMessageAt: 1 } : {}),
+        archivedAt: 9,
+      });
+      const worker = chatProjection(`search-open-worker-${kind}`, {
+        title: "Saffron active worker",
+        userId: OWNER_ID,
+        hostId: OTHER_HOST_ID,
+        parentId: root.id,
+        chatKind: "agent",
+      });
+      const mobileTarget = { tabId, slot: "secondary" } as const;
+      const openBot = vi
+        .spyOn(taskPanelOpen, "openBotTab")
+        .mockReturnValue(null);
+      const openThread = vi.spyOn(botTasks, "openThread").mockReturnValue(null);
+      onTestFinished(() => {
+        openBot.mockRestore();
+        openThread.mockRestore();
+        useTaskPanelStore.getState().setShowWorkers(tabId, false);
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(
+            EPIC_ID,
+            CHAT_ARCHIVE_VISIBILITY.Unarchived,
+          );
+        __resetAgentActivityStoreForTests();
+      });
+      act(() => {
+        handle.store.setState({
+          chats: {
+            byId: {
+              ...chats.byId,
+              [root.id]: root,
+              [worker.id]: worker,
+            },
+            allIds: [...chats.allIds, root.id, worker.id],
+          },
+        });
+        useTaskPanelStore.getState().setShowWorkers(tabId, !showArchived);
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(
+            EPIC_ID,
+            showArchived
+              ? CHAT_ARCHIVE_VISIBILITY.All
+              : CHAT_ARCHIVE_VISIBILITY.Unarchived,
+          );
+        __setHostAgentActivityStateForTests(
+          OTHER_HOST_ID,
+          {
+            [EPIC_ID]: {
+              working: [worker.id],
+              turn: [worker.id],
+              awaitingReplies: [],
+            },
+          },
+          "local",
+          null,
+        );
+      });
+
+      render(
+        <MobileTileOpenTargetContext.Provider value={mobileTarget}>
+          <SearchPanel />
+        </MobileTileOpenTargetContext.Provider>,
+      );
+      await user.type(searchInput(), root.title);
+      await user.click(
+        resultNamed(
+          new RegExp(`${kind === "bot" ? "Bot" : "Thread"}:\\s*${root.title}`),
+        ),
+      );
+
+      if (kind === "bot") {
+        expect(openBot).toHaveBeenCalledWith(
+          EPIC_ID,
+          expect.objectContaining({
+            id: root.id,
+            hostId: OTHER_HOST_ID,
+            userId: OWNER_ID,
+          }),
+          HOST_ID,
+          mobileTarget,
+        );
+      } else {
+        expect(openThread).toHaveBeenCalledWith(EPIC_ID, root.id, mobileTarget);
+      }
+    },
+  );
 
   describe("the other chats' region", () => {
     const LONE_BOT = "task-search-lone-bot";
