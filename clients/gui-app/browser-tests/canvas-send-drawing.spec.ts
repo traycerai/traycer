@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -9,18 +7,48 @@ import {
   lineSays,
 } from "./support/comment-line.ts";
 import {
+  ACROSS_EDGE,
+  asPhotographed,
+  boardFrame,
+  COMMENT,
+  commentBox,
+  cardPicture,
+  commentOn,
+  countDrawings,
+  DRAWN,
+  drawingsAsked,
+  elementOnScreen,
+  expectSent,
+  expectSentDrawn,
+  expectSentPhotographed,
+  expectSentWithoutPicture,
+  expectSentWithPictureDropped,
+  onScreen,
+  outlines,
+  panBy,
+  pixelsOf,
+  pick,
+  press,
+  PROFILES,
+  selected,
+  send,
+  sendFixture,
+  sendPicked,
+  sent,
+  serveSendFixture,
+  TO_LOOKALIKE,
+  UNDER_PANEL,
+  writeComment,
+  zoomTo,
+  type ProbeWindow,
+} from "./support/canvas-send.ts";
+import {
   boxOf,
-  fixture,
   waitForFiniteAnimations,
   waitForRepaint,
-  wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
-import {
-  serveArtifactFiles,
-  type ServedFile,
-} from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, gives the card
 // a picture of the selected element. Where the window shows it well, it is
@@ -40,59 +68,6 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 /** Ways a page stops drawing an element that keeps its place. */
 const HIDING = ["display: none", "visibility: hidden", "opacity: 0"];
-
-const PAN_STEP = 80;
-/** Puts the second board where the first opened, and the first out of sight. */
-const TO_LOOKALIKE = -1200;
-/** Takes the first board's element wholly under the right panel. */
-const UNDER_PANEL = 640;
-/** Takes it across the pane's right edge. */
-const ACROSS_EDGE = 480;
-const COMMENT = "This looks like a profile.";
-/**
- * The drawing of the first board's element with 20px of page around it, at two
- * picture pixels for each of the page's, whatever the canvas's zoom. Colours
- * are read along the line through its middle, across its left border: one white
- * page pixel, so two sharp ones in the picture.
- */
-const DRAWN = {
-  size: [(583 + 2 * 20) * 2, (200 + 2 * 20) * 2],
-  around: "#111111",
-  edge: ["#ffffff", "#ffffff"],
-  inside: "#00aa77",
-  middle: "#00aa77",
-};
-
-interface ProbeWindow extends Window {
-  __sendProbe?: {
-    readonly serve: (url: string) => Promise<ServedFile>;
-    readonly raiseToast: () => void;
-    readonly saveByAnother: (page: "lower") => void;
-    readonly captures: () => readonly {
-      readonly rect: Box;
-      readonly base64: string;
-    }[];
-    readonly cards: () => readonly {
-      readonly imageHash: string | null;
-      readonly board: string | null;
-    }[];
-  };
-}
-
-const commentBox = (page: Page) =>
-  page.getByRole("dialog", { name: "New comment" });
-
-const boardFrame = (page: Page, board: string) =>
-  page.locator(`iframe[title="${board}"]`);
-
-/** The outlines a board shows: under the pointer, and on the selected element. */
-const outlines = (page: Page, board: string) =>
-  page
-    .locator(`.react-flow__node[data-id="board:boards/${board}.html"]`)
-    .locator("[data-canvas-selection-outline]");
-
-const selected = (page: Page, board: string) =>
-  outlines(page, board).and(page.locator(".ring-1"));
 
 /** What the fixture is opened with. */
 type Query =
@@ -128,21 +103,9 @@ const ALSO_HELD: Partial<Record<Query, string>> = {
 };
 
 async function open(page: Page, query: Query): Promise<void> {
-  // The window capture the fixture's bridge asks for: the real pixels.
-  await page.exposeFunction("__photograph", async (rect: Box) =>
-    (await page.screenshot({ clip: rect })).toString("base64"),
-  );
-  await serveArtifactFiles(page, async (url) => {
-    const served = await page.evaluate(
-      (requested) => (window as ProbeWindow).__sendProbe?.serve(requested),
-      url,
-    );
+  await serveSendFixture(page, (served, url) => {
     const held = ALSO_HELD[query];
-    if (
-      served === undefined ||
-      held === undefined ||
-      !new URL(url).pathname.endsWith("/first.html")
-    )
+    if (held === undefined || !new URL(url).pathname.endsWith("/first.html"))
       return served;
     const html = Buffer.from(served.base64, "base64")
       .toString()
@@ -161,14 +124,12 @@ async function open(page: Page, query: Query): Promise<void> {
         body: photo(1_200_000),
       }),
   );
-  await page.goto(`${fixture("canvas-send-picture")}${query}`);
+  await page.goto(sendFixture(query));
   await expect(
     page.frameLocator('iframe[title="first"]').locator("section"),
   ).toBeVisible();
 }
 
-/** A board's element, in its page's pixels. */
-const PROFILES: Box = { x: 238, y: 256, width: 583, height: 200 };
 /** With `?stacked`, the first board's elements under another board and a note. */
 const UNDER_BOARD: Box = { x: 600, y: 600, width: 300, height: 100 };
 const UNDER_NOTE: Box = { x: 238, y: 600, width: 300, height: 100 };
@@ -178,69 +139,8 @@ const RIGHT_CARD: Box = { x: 538, y: 600, width: 280, height: 200 };
 const LEFT_COLOUR = "#225588";
 const RIGHT_COLOUR = "#885522";
 
-/** A part of a board's page on screen: the board is drawn scaled. */
-async function onScreen(page: Page, board: string, part: Box): Promise<Box> {
-  const drawn = await boxOf(boardFrame(page, board));
-  const scale = drawn.width / 960;
-  return {
-    x: drawn.x + part.x * scale,
-    y: drawn.y + part.y * scale,
-    width: part.width * scale,
-    height: part.height * scale,
-  };
-}
-
-const elementOnScreen = (page: Page, board: string): Promise<Box> =>
-  onScreen(page, board, PROFILES);
-
-async function press(page: Page, board: string, part: Box): Promise<void> {
-  const element = await onScreen(page, board, part);
-  await page.mouse.click(
-    element.x + element.width / 2,
-    element.y + element.height / 2,
-  );
-}
-
 const commentOnElement = (page: Page): Promise<void> =>
   commentOn(page, PROFILES);
-
-/** Turns Comment on, presses an element of the first board and writes about it. */
-async function commentOn(page: Page, part: Box): Promise<void> {
-  await page
-    .getByRole("toolbar", { name: "Canvas view" })
-    .getByRole("button", { name: /comment/i })
-    .click();
-  // A board's page is drawn a moment before its frame answers a press. A press
-  // that is only slow must not be repeated: its late answer would reopen the
-  // box under the typing.
-  await expect(async () => {
-    await press(page, "first", part);
-    await expect(commentBox(page)).toBeVisible({ timeout: 3000 });
-  }).toPass();
-  await writeComment(page);
-}
-
-/** Writes about what the comment box, just opened, is on. */
-async function writeComment(page: Page): Promise<void> {
-  const field = commentBox(page).getByRole("textbox");
-  await expect(field).toBeFocused();
-  await page.keyboard.insertText(COMMENT);
-  await expect(field).toHaveText(COMMENT);
-}
-
-/**
- * Picks an element with the Select tool, which keeps to the one pressed: a
- * comment on what a script made goes to an element of the page's own around it.
- */
-async function pick(page: Page, part: Box): Promise<void> {
-  await expect(async () => {
-    await press(page, "first", part);
-    await expect(selected(page, "first")).toBeVisible({ timeout: 3000 });
-  }).toPass();
-}
-
-const sendPicked = (page: Page): Promise<void> =>
-  page.getByRole("button", { name: /^Send to/ }).click();
 
 /** The first board's page, to be read or changed as its own script could. */
 const firstPage = (page: Page) =>
@@ -268,35 +168,6 @@ async function stepInAtDrawing(page: Page): Promise<void> {
         delete asked.__whenAsked;
       },
     );
-  });
-}
-
-/** Runs `change` as the window is asked for a photograph, before it takes it. */
-async function asPhotographed(
-  page: Page,
-  change: () => Promise<unknown>,
-): Promise<void> {
-  await page.exposeFunction("__beforePhotograph", async () => {
-    await change();
-  });
-  await page.evaluate(() => {
-    const desktop = window as Window & {
-      readonly runnerHost?: {
-        readonly platform: {
-          readonly window: {
-            captureRegion: (rect: Box) => Promise<ArrayBuffer>;
-          };
-        };
-      };
-      __beforePhotograph?: () => Promise<void>;
-    };
-    if (desktop.runnerHost === undefined) throw new Error("no bridge");
-    const bridge = desktop.runnerHost.platform.window;
-    const photograph = bridge.captureRegion;
-    bridge.captureRegion = async (rect) => {
-      await desktop.__beforePhotograph?.();
-      return photograph(rect);
-    };
   });
 }
 
@@ -410,154 +281,6 @@ async function flattenCards(page: Page): Promise<void> {
     });
 }
 
-/** Moves the canvas's content right and down by these many pixels. */
-async function panBy(page: Page, right: number, down: number): Promise<void> {
-  const content = () =>
-    page.locator(".react-flow__viewport").evaluate((element) => {
-      const moved = new DOMMatrix(getComputedStyle(element).transform);
-      return { x: moved.e, y: moved.f };
-    });
-  const before = await content();
-  // A page is handed a wheel's distance divided by the screen's pixels for each
-  // of its own.
-  const ratio = await page.evaluate(() => window.devicePixelRatio);
-  const events = Math.ceil(
-    Math.max(Math.abs(right), Math.abs(down)) / PAN_STEP,
-  );
-  // Over the canvas, above the boards.
-  await page.mouse.move(600, 100);
-  await wheelsDelivered(
-    page,
-    Array.from({ length: events }, () => ({
-      deltaX: (-right * ratio) / events,
-      deltaY: (-down * ratio) / events,
-    })),
-    0,
-  );
-  await expect
-    .poll(async () => {
-      const after = await content();
-      return Math.max(
-        Math.abs(after.x - before.x - right),
-        Math.abs(after.y - before.y - down),
-      );
-    })
-    .toBeLessThan(1);
-}
-
-async function send(page: Page): Promise<void> {
-  await commentBox(page)
-    .getByRole("button", { name: /^Send to/ })
-    .click();
-}
-
-/** What has reached the window's capture and the bot's message box. */
-function sent(page: Page) {
-  return page.evaluate(() => {
-    const probe = (window as ProbeWindow).__sendProbe;
-    if (probe === undefined) throw new Error("the fixture has no probe");
-    return { captures: probe.captures(), cards: probe.cards() };
-  });
-}
-
-/** The box closes, which it does only on a send that worked. */
-async function expectSent(page: Page): Promise<void> {
-  await expect(commentBox(page)).toBeHidden();
-  await expect(page.getByTestId("browser-annotation-card")).toHaveCount(1);
-}
-
-/** The size of the card's picture, and its colours along that middle line. */
-function cardPicture(page: Page) {
-  return page
-    .getByTestId("browser-annotation-card")
-    .locator("img")
-    .evaluate(async (image: HTMLImageElement) => {
-      await image.decode();
-      const context = new OffscreenCanvas(
-        image.naturalWidth,
-        image.naturalHeight,
-      ).getContext("2d");
-      if (context === null) throw new Error("no 2d context");
-      context.drawImage(image, 0, 0);
-      const colourAt = (x: number): string => {
-        const { data } = context.getImageData(x, image.naturalHeight / 2, 1, 1);
-        return `#${Array.from(data.slice(0, 3))
-          .map((part) => part.toString(16).padStart(2, "0"))
-          .join("")}`;
-      };
-      return {
-        size: [image.naturalWidth, image.naturalHeight],
-        around: colourAt(39),
-        edge: [colourAt(40), colourAt(41)],
-        inside: colourAt(42),
-        middle: colourAt(image.naturalWidth / 2),
-      };
-    });
-}
-
-/**
- * One card about the first board went, with the drawing of its element, and the
- * window was not photographed.
- */
-async function expectSentDrawn(page: Page): Promise<void> {
-  await expectSent(page);
-  expect(await cardPicture(page)).toEqual(DRAWN);
-  const { captures, cards } = await sent(page);
-  expect({ captures, boards: cards.map((card) => card.board) }).toEqual({
-    captures: [],
-    boards: ["boards/first.html"],
-  });
-}
-
-/** One card went, with the window's photograph for its picture. */
-async function expectSentPhotographed(page: Page): Promise<void> {
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect(captures).toHaveLength(1);
-  const photograph = Buffer.from(captures[0].base64, "base64");
-  expect(cards.map((card) => card.imageHash)).toEqual([
-    createHash("sha256").update(photograph).digest("hex"),
-  ]);
-}
-
-/** One card about the first board went, and no picture was asked for. */
-async function expectSentWithoutPicture(page: Page): Promise<void> {
-  await expectSent(page);
-  expect(await sent(page)).toEqual({
-    captures: [],
-    cards: [{ imageHash: null, board: "boards/first.html" }],
-  });
-}
-
-interface CountingWindow extends Window {
-  __drawingsAsked?: number;
-}
-
-/** Counts, in each framed page, the drawings it is asked for. */
-async function countDrawings(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.addEventListener(
-      "message",
-      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
-        if (event.data?.method !== "traycer/canvas/draw-element") return;
-        const counting: CountingWindow = window;
-        counting.__drawingsAsked = (counting.__drawingsAsked ?? 0) + 1;
-      },
-    );
-  });
-}
-
-async function drawingsAsked(page: Page): Promise<number> {
-  const counts = await Promise.all(
-    page
-      .frames()
-      .map((frame) =>
-        frame.evaluate(() => (window as CountingWindow).__drawingsAsked ?? 0),
-      ),
-  );
-  return counts.reduce((total, count) => total + count, 0);
-}
-
 /** Pans the element under a toolbar of the canvas, still inside the pane. */
 async function panUnderToolbar(page: Page): Promise<void> {
   const bar = await boxOf(page.getByRole("toolbar", { name: "Canvas view" }));
@@ -598,16 +321,6 @@ async function panUnderToast(page: Page): Promise<void> {
   expect(element.y).toBeLessThan(over.y + over.height);
   expect(element.x + element.width).toBeGreaterThan(over.x);
   expect(element.x + element.width).toBeLessThan(bar.x);
-}
-
-/** Zooms out until a screen of two pixels has less than one for a page's one. */
-async function zoomFarOut(page: Page): Promise<void> {
-  const zoom = page
-    .getByRole("toolbar", { name: "Canvas view" })
-    .getByRole("button", { name: /, zoom$/ });
-  await zoom.click();
-  await page.getByRole("menuitem", { name: "25%", exact: true }).click();
-  await expect(zoom).toHaveText("25%");
 }
 
 /** The size of the card's picture, and a digest of its pixels. */
@@ -652,32 +365,6 @@ function pixelColour(
         .join("")}`;
     },
     { png: base64, ...at },
-  );
-}
-
-/** How many pixels of a picture have a colour, given as `#rrggbb`. */
-function pixelsOf(page: Page, base64: string, colour: string): Promise<number> {
-  return page.evaluate(
-    async ({ png, wanted }) => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${png}`;
-      await image.decode();
-      const context = new OffscreenCanvas(image.width, image.height).getContext(
-        "2d",
-      );
-      if (context === null) throw new Error("no 2d context");
-      context.drawImage(image, 0, 0);
-      const { data } = context.getImageData(0, 0, image.width, image.height);
-      const [red, green, blue] = [1, 3, 5].map((at) =>
-        Number.parseInt(wanted.slice(at, at + 2), 16),
-      );
-      let count = 0;
-      for (let at = 0; at < data.length; at += 4)
-        if (data[at] === red && data[at + 1] === green && data[at + 2] === blue)
-          count += 1;
-      return count;
-    },
-    { png: base64, wanted: colour },
   );
 }
 
@@ -803,7 +490,7 @@ test("an element that cannot be drawn, wholly under the side panel, is sent with
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentWithoutPicture(page, "boards/first.html");
 });
 
 // Panned to where the first board was, the second shows its element in the same
@@ -980,7 +667,8 @@ test.describe("on a screen of two pixels for one", () => {
     },
     "under the canvas's toolbar": panUnderToolbar,
     "under a toast": panUnderToast,
-    "zoomed out to less than a pixel for each of its page's": zoomFarOut,
+    "zoomed out to less than a pixel for each of its page's": (page) =>
+      zoomTo(page, "25%"),
   };
 
   for (const [where, hide] of Object.entries(HIDDEN_IN_PART))
@@ -1057,7 +745,8 @@ test.describe("on a screen of two pixels for one", () => {
       .locator("section")
       .evaluate((element, css) => element.setAttribute("style", css), style);
 
-  for (const style of HIDING) {
+  // It keeps its box, so the photograph of its place is kept.
+  for (const style of ["visibility: hidden", "opacity: 0"]) {
     test(`an element given ${style} before Send to is photographed where it was`, async ({
       page,
     }) => {
@@ -1072,7 +761,25 @@ test.describe("on a screen of two pixels for one", () => {
       await expectPhotographedAt(page, picked);
       expect(await drawingsAsked(page)).toBe(0);
     });
+  }
 
+  test("an element given display: none before Send to gets no picture", async ({
+    page,
+  }) => {
+    await countDrawings(page);
+    await open(page, "");
+    await commentOnElement(page);
+    await hide(page, "display: none");
+
+    await send(page);
+
+    // It has no box left, so the photograph of its place is dropped, and its
+    // page, asked then, has nothing to draw.
+    await expectSentWithPictureDropped(page, "boards/first.html");
+    expect(await drawingsAsked(page)).toBe(1);
+  });
+
+  for (const style of HIDING) {
     test(`an element given ${style} before Send to, panned out of view, gets no picture`, async ({
       page,
     }) => {
@@ -1084,18 +791,17 @@ test.describe("on a screen of two pixels for one", () => {
 
       await send(page);
 
-      await expectSentWithoutPicture(page);
+      await expectSentWithoutPicture(page, "boards/first.html");
       expect(await drawingsAsked(page)).toBe(1);
     });
   }
 
-  test("an element that moved away and settled back as the window is photographed is in its picture", async ({
+  test("an element that moved away and settled back as the window is photographed is drawn", async ({
     page,
   }) => {
     await open(page, "");
     await commentOnElement(page);
     const section = firstPage(page).locator("section");
-    const picked = await photographOf(page, PROFILES);
     await asPhotographed(page, () =>
       section.evaluate(async (element) => {
         element.style.transform = "";
@@ -1127,8 +833,10 @@ test.describe("on a screen of two pixels for one", () => {
 
     await send(page);
 
-    await expectPhotographedAt(page, picked);
-    expect(await cardPicture(page)).toMatchObject({ middle: "#00aa77" });
+    // It was off its place as its page was asked, with the photograph.
+    await expectSent(page);
+    expect((await sent(page)).captures).toHaveLength(1);
+    expect(await cardPicture(page)).toEqual(DRAWN);
   });
 
   for (const [how, why] of [
@@ -1286,7 +994,7 @@ test.describe("on a screen of two pixels for one", () => {
   }) => {
     await open(page, "?alike");
     await pickThenSwap(page);
-    await zoomFarOut(page);
+    await zoomTo(page, "25%");
 
     await sendPicked(page);
 
@@ -1300,7 +1008,7 @@ test.describe("on a screen of two pixels for one", () => {
     await open(page, "?alike");
     await flattenCards(page);
     await pick(page, RIGHT_CARD);
-    await zoomFarOut(page);
+    await zoomTo(page, "25%");
     // Put there as the drawing is asked, or the selection would follow first.
     await firstPage(page).evaluate((body) => {
       (window as AskedWindow).__whenAsked = () => {
@@ -1322,7 +1030,7 @@ test.describe("on a screen of two pixels for one", () => {
     await open(page, "?alike");
     await flattenCards(page);
     await pick(page, LEFT_CARD);
-    await zoomFarOut(page);
+    await zoomTo(page, "25%");
     await firstPage(page).evaluate(() => {
       (window as AskedWindow).__whenAsked = () =>
         document.querySelector('[data-card="Ana"]')?.remove();
@@ -1374,7 +1082,7 @@ test.describe("on a screen of two pixels for one", () => {
 
     await send(page);
 
-    await expectSentWithoutPicture(page);
+    await expectSentWithoutPicture(page, "boards/first.html");
   });
 
   test("a board kept from another page, later in the order and over the element's place, does not stop the photograph", async ({
@@ -1411,13 +1119,12 @@ test("an element that cannot be drawn, and whose photograph fails, is not sent: 
   expect(await drawingsAsked(page)).toBe(1);
 });
 
-test("an element hidden before Send to, too small on screen to photograph well, gets no drawing: the window is photographed", async ({
+test("an element hidden before Send to, too small on screen to photograph well, gets no picture", async ({
   page,
 }) => {
   await countDrawings(page);
   await open(page, "");
   await commentOnElement(page);
-  const picked = await photographOf(page, PROFILES);
   await firstPage(page)
     .locator("section")
     .evaluate((element) => {
@@ -1426,7 +1133,8 @@ test("an element hidden before Send to, too small on screen to photograph well, 
 
   await send(page);
 
-  await expectPhotographedAt(page, picked);
+  // Refused at the press, and the photograph of its empty place dropped.
+  await expectSentWithPictureDropped(page, "boards/first.html");
   expect(await drawingsAsked(page)).toBe(1);
 });
 
@@ -1448,18 +1156,17 @@ test("a board saved by someone else: an element with an id is drawn, as it is no
   expect((await sent(page)).captures).toEqual([]);
 });
 
-test("a board saved by someone else: an element with only a place in the old file is photographed where it was picked, and not drawn", async ({
+test("a board saved by someone else: an element with only a place in the old file gets no picture", async ({
   page,
 }) => {
   await countDrawings(page);
   await open(page, "");
   await commentOnElement(page);
-  const picked = await photographOf(page, PROFILES);
   await saveByAnother(page);
 
   await send(page);
 
-  await expectPhotographedAt(page, picked);
+  await expectSentWithPictureDropped(page, "boards/first.html");
   // Asked for, as it does not show well, and refused.
   expect(await drawingsAsked(page)).toBe(1);
 });

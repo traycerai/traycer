@@ -7,6 +7,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  canvasNoteSchema,
+  type CanvasNote,
+} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -25,7 +29,11 @@ import {
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { isPictureMarked } from "@/components/canvas-artifact/canvas-marks";
+import { noteFrame } from "@/components/canvas-artifact/canvas-model";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
+import { pageView } from "@/components/canvas-artifact/test-support/page-view";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -52,7 +60,7 @@ import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetch
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { CANVAS_PICTURE, type CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -170,8 +178,17 @@ const BOARDS = [
 ];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
+/**
+ * With `?undrawable`, the element of the first board, and of the page, holds a
+ * video or has one beside it, which no drawing of a page can show: its picture
+ * can only be a photograph.
+ */
+const isUndrawable = query.has("undrawable");
+const VIDEO = isUndrawable ? "<video></video>" : "";
+
 const SHOWS_PAGE = query.has("page");
-const PAGE_STYLE = `html,body{margin:0}body{height:2000px;font:14px sans-serif;background:#111111;color:#eee}section{background:#00aa77}aside{background:#885522}`;
+/** A ring in the element says that a scrolling page is one saved later. */
+const PAGE_STYLE = `html,body{margin:0}body{height:2000px;font:14px sans-serif;background:#111111;color:#eee}section{background:#00aa77}body[data-revision="2"] section{box-shadow:inset 0 0 0 2px #5500aa}aside{background:#885522}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}`;
 const NAMED = query.has("named") ? ' data-tid="profiles"' : "";
 /** A page that scrolls, its element one plain colour and a block of another. */
 const scrollingPage = (
@@ -179,18 +196,13 @@ const scrollingPage = (
   blockTop: number,
   revision: number,
 ): string =>
-  `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section,aside{position:absolute;left:100px;width:583px;height:200px}section{top:${String(elementTop)}px}aside{top:${String(blockTop)}px}</style></head><body data-revision="${String(revision)}"><section aria-label="Profiles"${NAMED}>Profiles</section><aside aria-label="Billing">Billing</aside></body></html>`;
+  `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section,aside{position:absolute;left:100px;width:583px;height:200px}section{top:${String(elementTop)}px}aside{top:${String(blockTop)}px}</style></head><body data-revision="${String(revision)}"><section aria-label="Profiles"${NAMED}>Profiles${VIDEO}</section><aside aria-label="Billing">Billing</aside></body></html>`;
 /** A scroll by 220px brings the block to where the element was. */
 const SCROLLING_PAGE = scrollingPage(256, 476, 1);
 const SCROLLING_PAGE_SHA = "4".repeat(64);
 /** An outline with nothing in it, wider and taller than a board. */
-const HOLLOW_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{width:3000px;height:3000px;background:#111111}svg{position:absolute;left:100px;top:256px}</style></head><body><svg width="2000" height="2000"><rect data-tid="profiles" x="10" y="10" width="1980" height="1980" fill="none" stroke="#00aa77" stroke-width="20"/></svg></body></html>`;
+const HOLLOW_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{width:3000px;height:3000px;background:#111111}svg{position:absolute;left:100px;top:256px}</style></head><body><svg width="2000" height="2000"><rect data-tid="profiles" x="10" y="10" width="1980" height="1980" fill="none" stroke="#00aa77" stroke-width="20"/></svg>${isUndrawable ? `<video style="position:absolute;left:300px;top:400px;width:40px;height:30px"></video>` : ""}</body></html>`;
 
-/**
- * With `?undrawable`, the first board's element holds a video, which no drawing
- * of a page can show: its picture can only be a photograph.
- */
-const isUndrawable = query.has("undrawable");
 /** With `?whole`, the boards have round corners, as some devices' do. */
 function roundness(): number {
   if (query.has("whole")) return 24;
@@ -213,7 +225,7 @@ function boardHtml(board: (typeof BOARDS)[number]): string {
   const { name, colour } = board;
   if (name === "first" && query.has("scrolls")) return SCROLLING_PAGE;
   if (name === "first" && query.has("hollow")) return HOLLOW_PAGE;
-  const video = isUndrawable && name === "first" ? "<video></video>" : "";
+  const video = name === "first" ? VIDEO : "";
   const covered =
     isStacked && name === "first"
       ? `<aside style="position:absolute;left:600px;top:600px;width:300px;height:100px;margin:0;background:#884400">Under a board</aside><article style="position:absolute;left:238px;top:600px;width:300px;height:100px;background:#440088">Under a note</article>`
@@ -246,6 +258,13 @@ interface SendProbe {
   readonly capturesOwed: () => number;
   /** Someone else saves the first board, with one of `SAVED_PAGES`. */
   readonly saveByAnother: (page: keyof typeof SAVED_PAGES) => void;
+  /** The gallery's marks, their kinds, and the kinds the canvas can hold. */
+  readonly gallery: () => {
+    readonly ids: readonly string[];
+    readonly shownKinds: readonly string[];
+    readonly kinds: readonly string[];
+  };
+  readonly isCountedIn: (id: string, area: CanvasBox) => boolean;
   /** The cards in the bot's message box, and the board each is about. */
   readonly cards: () => readonly {
     readonly imageHash: string | null;
@@ -350,6 +369,263 @@ const CIRCLE = {
   pos: "9",
 } as const;
 
+/** A pen stroke once around an ellipse, as the points of a note of its size. */
+const ring = (width: number, height: number): string =>
+  JSON.stringify(
+    Array.from({ length: 121 }, (_, step) => {
+      const angle = (step / 120) * 2 * Math.PI;
+      return [
+        (width / 2) * (1 + Math.cos(angle)),
+        (height / 2) * (1 + Math.sin(angle)),
+        0.5,
+      ];
+    }),
+  );
+const sticky = (x: number, y: number, w: number, h: number): CanvasNote => ({
+  type: "sticky",
+  x,
+  y,
+  w,
+  h,
+  text: "A note",
+  color: "#ffee00",
+});
+/**
+ * Marks that a reader could have put by the first board's element, which its
+ * picture, 20px of page around it, has from 218 to 841 across and from 236 to
+ * 476 down. With `?marked=<name>`, the canvas has that one.
+ */
+const MARKS: Readonly<Record<string, CanvasNote>> = {
+  "note-across": sticky(100, 200, 130, 60),
+  "pen-across": {
+    type: "pen",
+    x: 200,
+    y: 206,
+    w: 660,
+    h: 300,
+    size: 8,
+    color: "#ff8800",
+    points: ring(660, 300),
+  },
+  "frame-across": {
+    type: "rect",
+    x: 150,
+    y: 300,
+    w: 82,
+    h: 60,
+    size: 4,
+    color: "#ff8800",
+  },
+  "frame-around": {
+    type: "rect",
+    x: 190,
+    y: 190,
+    w: 680,
+    h: 310,
+    color: "#ff8800",
+  },
+  "pen-around": {
+    type: "pen",
+    x: 80,
+    y: 156,
+    w: 900,
+    h: 400,
+    size: 8,
+    color: "#ff8800",
+    points: ring(900, 400),
+  },
+  // Its line ends above the picture, and only its head's tip is in it.
+  "arrow-head-in": {
+    type: "arrow",
+    x: 400,
+    y: 100,
+    x2: 400,
+    y2: 230,
+    w: 12,
+    h: 130,
+    size: 14,
+    color: "#ff8800",
+  },
+  // It ends 3px left of the picture: only its shadow can be in it.
+  "note-shadow-in": sticky(85, 300, 130, 60),
+  // Below the picture, to be dragged onto the element.
+  "note-below": sticky(300, 520, 130, 60),
+  // Where the element of the scrolling page is after its page scrolls 220px.
+  "note-over-scrolled": sticky(100, 0, 200, 140),
+  // Their boxes end above the picture, and their words hang down into it.
+  "note-words-hang": {
+    ...sticky(500, 175, 160, 52),
+    text: "One\nTwo\nThree\nFour\nFive",
+  },
+  "title-words-hang": {
+    type: "title",
+    x: 400,
+    y: 210,
+    w: 200,
+    h: 12,
+    size: 60,
+    text: "Mark",
+  },
+  // It ends 6px above the picture, and its words are well within it.
+  "note-words-fit": { ...sticky(400, 150, 200, 80), text: "Fits" },
+};
+const marked = query.get("marked");
+
+type NoteKind = NonNullable<CanvasNote["type"]>;
+/** A line or an arrow that goes so far from where it starts. */
+const segment = (
+  type: "line" | "arrow",
+  across: number,
+  down: number,
+  size: number,
+): CanvasNote => {
+  const x = across < 0 ? -across : 0;
+  const y = down < 0 ? -down : 0;
+  return { type, x, y, x2: x + across, y2: y + down, size };
+};
+const PEN = JSON.stringify(
+  Array.from({ length: 40 }, (_, step) => [
+    step * 3,
+    40 + 38 * Math.sin(step / 5),
+    0.2 + (step % 10) / 12,
+  ]),
+);
+const penStroke = (w: number, h: number, size: number): CanvasNote => ({
+  type: "pen",
+  points: PEN,
+  w,
+  h,
+  size,
+});
+const LONG_TEXT =
+  "Many words that need far more room than this small note has to give them all";
+/**
+ * With `?gallery`, the canvas has marks of every kind it can show, all at one
+ * spot, and its boards far off. A kind that is added needs marks here.
+ */
+const GALLERY: Readonly<
+  Record<NoteKind, Readonly<Record<string, CanvasNote>>>
+> = {
+  sticky: {
+    sticky: sticky(0, 0, 120, 90),
+    stickyPlain: { type: "sticky", w: 120.4, h: 90.7, text: "x" },
+    stickyLong: { type: "sticky", w: 100, h: 40, text: LONG_TEXT },
+    stickyOfNoKind: { w: 120, h: 90, text: "A note" },
+    stickyTransparent: {
+      type: "sticky",
+      w: 120,
+      h: 90,
+      text: "A note",
+      color: "transparent",
+    },
+    stickyOfNoSize: { type: "sticky", w: 120, h: 90, text: "x", size: 0 },
+    // Words that leave their box, on a canvas where it does not grow.
+    shortNote: {
+      type: "sticky",
+      w: 160,
+      h: 52,
+      text: "First line\nSecond line\nThird line\nFourth line, below the box",
+    },
+    narrowNote: { type: "sticky", w: 12, h: 12, text: "Wg", size: 40 },
+    // Smaller than what a Note has around its words, which is painted anyway.
+    tinyNote: { type: "sticky", w: 12, h: 12, text: "i", size: 2 },
+    longWord: {
+      type: "sticky",
+      w: 80,
+      h: 30,
+      text: "Donaudampfschifffahrtsgesellschaft",
+    },
+    largeNote: { type: "sticky", w: 150, h: 20, text: "ÅÉẤgjy", size: 44 },
+    arabicNote: {
+      type: "sticky",
+      w: 100,
+      h: 20,
+      text: "مَرْحَبًا بالعالم",
+      size: 30,
+    },
+  },
+  title: {
+    title: { type: "title", w: 150, h: 64, text: "A title" },
+    titleLong: { type: "title", w: 60, h: 30, text: LONG_TEXT, size: 40 },
+    titleTransparent: {
+      type: "title",
+      w: 150,
+      h: 64,
+      text: "A title",
+      color: "transparent",
+    },
+    // A line far taller than its box, in letters that reach high and low.
+    shortTitle: { type: "title", w: 160, h: 12, text: "Mark", size: 60 },
+    thaiTitle: { type: "title", w: 160, h: 12, text: "ที่นี่ ปั๊ม", size: 50 },
+    arabicTitle: { type: "title", w: 160, h: 12, text: "مَرْحَبًا", size: 50 },
+    emojiTitle: { type: "title", w: 160, h: 12, text: "🎉Ấy👩‍👩‍👧", size: 50 },
+  },
+  image: { image: { type: "image", w: 120, h: 80, text: "Gone" } },
+  rect: {
+    rect: { type: "rect", w: 130, h: 90 },
+    rectThick: { type: "rect", w: 120, h: 80, size: 14, color: "#ff8800" },
+    rectTiny: { type: "rect", w: 12, h: 12, size: 1 },
+    rectFlat: { type: "rect", w: 120.5, h: 13.25, size: 9 },
+  },
+  oval: {
+    oval: { type: "oval", w: 130, h: 90 },
+    ovalThick: { type: "oval", w: 110, h: 70, size: 16 },
+    ovalTiny: { type: "oval", w: 12, h: 12, size: 6 },
+  },
+  line: {
+    line: segment("line", 130, 80, 2),
+    lineUp: segment("line", 130, -80, 7),
+    lineFlat: segment("line", 130, 0, 11),
+    lineSteep: segment("line", 3, 100, 1),
+  },
+  arrow: {
+    arrow: segment("arrow", 130, 80, 2),
+    arrowBack: segment("arrow", -120, -70, 5),
+    arrowUp: segment("arrow", 0, -100, 8),
+    arrowShort: segment("arrow", 9, 6, 6),
+    arrowOfNoLength: segment("arrow", 0, 0, 6),
+  },
+  pen: {
+    pen: penStroke(120, 80, 4),
+    penThick: penStroke(120, 80, 14),
+    penStretched: penStroke(160, 40, 8),
+    penDot: { type: "pen", points: "[[5,5,0.9]]", w: 12, h: 12, size: 12 },
+  },
+};
+const INK: readonly CanvasNote[] = [
+  { type: "rect", w: 130, h: 90 },
+  { type: "oval", w: 130, h: 90 },
+  segment("line", 130, 80, 2),
+  segment("arrow", 130, 80, 2),
+  penStroke(120, 80, 8),
+];
+/** Ink that paints nothing: clear, or of no width. */
+const UNPAINTED = INK.flatMap((ink): CanvasNote[] => [
+  { ...ink, color: "transparent" },
+  { ...ink, size: 0 },
+]);
+/** Where the gallery's marks are, on the canvas. */
+const GALLERY_AT = 200;
+const inGallery = (note: CanvasNote): CanvasNote => ({
+  ...note,
+  x: GALLERY_AT + (note.x ?? 0),
+  y: GALLERY_AT + (note.y ?? 0),
+  ...(note.x2 === undefined ? {} : { x2: GALLERY_AT + note.x2 }),
+  ...(note.y2 === undefined ? {} : { y2: GALLERY_AT + note.y2 }),
+});
+const unpainted = UNPAINTED.map(
+  (note, index) =>
+    [`unpainted-${String(note.type)}-${String(index % 2)}`, note] as const,
+);
+const gallery = query.has("gallery")
+  ? [
+      ...Object.values(GALLERY).flatMap((marks) => Object.entries(marks)),
+      ...unpainted,
+    ]
+  : [];
+/** Far enough that the boards are off the gallery. */
+const boardsAway = query.has("gallery") ? 20_000 : 0;
+
 const canvasStore = openProofCanvas(ARTIFACT_ID, {
   v: 1,
   title: "Sign-ins",
@@ -361,8 +637,8 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
     BOARDS.map((board, index) => [
       pathOf(board.name),
       {
-        x: board.x,
-        y: board.y,
+        x: board.x + boardsAway,
+        y: board.y + boardsAway,
         w: 960,
         h: 860,
         radius: boardRadius,
@@ -376,6 +652,15 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
   notes: {
     ...(isStacked ? { sticky: STICKY_NOTE } : {}),
     ...(isCircled ? { circle: CIRCLE } : {}),
+    ...(marked === null
+      ? {}
+      : { [marked]: { ...MARKS[marked], page: "page", pos: "9" } }),
+    ...Object.fromEntries(
+      gallery.map(([id, note]) => [
+        id,
+        { ...inGallery(note), page: "page", pos: id },
+      ]),
+    ),
   },
   order: BOARDS.map((board) => pathOf(board.name)),
   extra: {},
@@ -610,6 +895,30 @@ function saveByAnother(page: keyof typeof SAVED_PAGES): void {
   });
 }
 
+/** Whether the marks' rule has this note in an area of its canvas. */
+function isCountedIn(id: string, area: CanvasBox): boolean {
+  const note = canvasStore.getLatestLayout().notes[id];
+  const notes = new Map([[id, { note, frame: noteFrame(note) }]]);
+  const frame = { x: 0, y: 0, w: 5_000, h: 5_000 };
+  const boards = new Map([["board", { page: "page", frame }]]);
+  const registry = new CanvasFrameRegistry();
+  registry.setView(
+    pageView({
+      page: "page",
+      placedBoards: boards,
+      placedOn: () => ({ notes, boards }),
+    }),
+  );
+  // The rule takes an element's box, and adds the margin of its picture.
+  const { margin } = CANVAS_PICTURE;
+  return isPictureMarked(registry, "board", {
+    x: area.x + margin,
+    y: area.y + margin,
+    width: area.width - 2 * margin,
+    height: area.height - 2 * margin,
+  });
+}
+
 probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
   saveByAnother,
@@ -618,6 +927,12 @@ probeWindow.__sendProbe = {
   },
   captures: () => captures,
   capturesOwed: () => capturesAsked - captures.length,
+  gallery: () => ({
+    ids: gallery.map(([id]) => id),
+    shownKinds: Object.keys(GALLERY),
+    kinds: canvasNoteSchema.shape.type.unwrap().options,
+  }),
+  isCountedIn,
   cards: () =>
     (
       useComposerDraftStore.getState().drafts[
@@ -689,6 +1004,8 @@ function Canvas(): ReactNode {
         epicId={EPIC_ID}
         artifactId={ARTIFACT_ID}
         artifact={shown}
+        // With `?viewed`, the canvas is one that can only be looked at.
+        viewOnly={query.has("viewed")}
       />
     </CanvasSelectionProvider>
   );

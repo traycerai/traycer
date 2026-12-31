@@ -3802,6 +3802,7 @@ test("an element that a script made is drawn by the page it was picked in, and b
     y: 200,
     width: 200,
     height: 120,
+    isCutOff: false,
   });
   expect(await again.send(picked)).toBeNull();
   // The page does not go by a selector that it is handed either.
@@ -3827,6 +3828,7 @@ test("a comment's place follows its selector, and the drawing of a pick stays wi
     y: 40,
     width: 200,
     height: 120,
+    isCutOff: false,
   });
   expect(await drawingOfCard()).toEqual(card);
 
@@ -3843,6 +3845,7 @@ test("a comment's place follows its selector, and the drawing of a pick stays wi
     y: 40,
     width: 100,
     height: 60,
+    isCutOff: false,
   });
   expect(await drawingOfCard()).toEqual(card);
 });
