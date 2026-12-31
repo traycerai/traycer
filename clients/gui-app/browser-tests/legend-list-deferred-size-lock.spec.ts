@@ -1631,38 +1631,43 @@ test.describe("reports the lock's release reads", () => {
     await checkEndLanding(page, true);
   });
 
-  async function checkEndLanding(page: Page, layoutFirst: boolean): Promise<void> {
+  async function checkEndLanding(
+    page: Page,
+    layoutFirst: boolean,
+  ): Promise<void> {
     await open(page);
     await writeScrollTop(page, "end");
     await viewSettled(page);
     expect(await scrollTop(page)).toBe(5600);
-    const issued = await page.locator(SCROLLER).evaluate(async (node, plain) => {
-      const {
-        __structuralPrepend: prepend,
-        __structural: append,
-        __scrollToIndex: scroll,
-        __measureRowNow: measure,
-      } = window;
-      if (!prepend || !append || !scroll || !measure)
-        throw new Error("missing end fixture");
-      prepend();
-      const done = scroll(60);
-      const before = {
-        active: window.__commandInFlight?.(),
-        lock: window.__listView?.()?.lock?.id,
-        scroll: node.scrollTop,
-      };
-      measure(58, 150);
-      // The setup scroll's projection timer can lay out the taller row
-      // before the frame that compensates for it.
-      if (plain) {
-        if (!window.__plainListLayout) throw new Error("missing layout");
-        window.__plainListLayout();
-      }
-      await done;
-      append();
-      return before;
-    }, layoutFirst);
+    const issued = await page
+      .locator(SCROLLER)
+      .evaluate(async (node, plain) => {
+        const {
+          __structuralPrepend: prepend,
+          __structural: append,
+          __scrollToIndex: scroll,
+          __measureRowNow: measure,
+        } = window;
+        if (!prepend || !append || !scroll || !measure)
+          throw new Error("missing end fixture");
+        prepend();
+        const done = scroll(60);
+        const before = {
+          active: window.__commandInFlight?.(),
+          lock: window.__listView?.()?.lock?.id,
+          scroll: node.scrollTop,
+        };
+        measure(58, 150);
+        // The setup scroll's projection timer can lay out the taller row
+        // before the frame that compensates for it.
+        if (plain) {
+          if (!window.__plainListLayout) throw new Error("missing layout");
+          window.__plainListLayout();
+        }
+        await done;
+        append();
+        return before;
+      }, layoutFirst);
     expect(issued).toEqual({ active: true, lock: "row-56", scroll: 5700 });
     await viewSettled(page);
     await expectRowTopAt(page, "row-59", 300);
