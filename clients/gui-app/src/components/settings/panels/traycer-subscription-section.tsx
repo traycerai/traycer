@@ -193,7 +193,9 @@ function SubscriptionBody({
       subscription={subscription}
       accountContext={accountContext}
       creditLeft={
-        creditLeft === null ? null : <CreditLeftView account={creditLeft} />
+        creditLeft === null ? null : (
+          <CreditLeftView account={creditLeft} updating={false} />
+        )
       }
     />
   );

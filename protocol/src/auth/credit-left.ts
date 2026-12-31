@@ -1,5 +1,10 @@
-/** The words the web dashboard and the apps share to draw "credit left". */
+/**
+ * What the web dashboard and the apps share to draw "credit left": the words,
+ * and when to read it from the server again.
+ */
+import type { CreditOffer } from "./credit-offers";
 import type {
+  AuthenticatedUserCampaignCredit,
   AuthenticatedUserCreditLeft,
   AuthenticatedUserTeamCreditLeft,
 } from "./registry";
@@ -213,4 +218,60 @@ export function teamCreditLeftWarnings(
           ]
         : [],
   };
+}
+
+/** A balance beside the claimed offers it counts, as the server sends the two. */
+export interface BalanceWithOffers {
+  readonly creditLeft?: AuthenticatedUserCreditLeft;
+  readonly campaignCredits?: readonly AuthenticatedUserCampaignCredit[];
+}
+
+/** Whether what is left of this offer is in the balance. */
+export function countsOffer(
+  balance: BalanceWithOffers | undefined,
+  offerId: string,
+): boolean {
+  return (
+    balance?.creditLeft !== undefined &&
+    (balance.campaignCredits ?? []).some(
+      (credit) => credit.campaignId === offerId,
+    )
+  );
+}
+
+/**
+ * Whether the balance does not count an offer listed as claimed yet: the list
+ * shows a claim at once, and its credit exists a moment later.
+ */
+export function missesClaimedOffer(
+  balance: BalanceWithOffers | undefined,
+  offers: readonly Pick<CreditOffer, "id" | "claim" | "endsAt">[],
+  now: number,
+): boolean {
+  return (
+    balance?.creditLeft !== undefined &&
+    offers.some(
+      (offer) =>
+        offer.claim === "active" &&
+        Date.parse(offer.endsAt) > now &&
+        !countsOffer(balance, offer.id),
+    )
+  );
+}
+
+/** The waits before each read of `readBalanceUntil`: about 10 seconds together. */
+const BALANCE_READ_WAITS_MS = [0, 1_000, 2_000, 3_000, 4_000];
+
+/**
+ * Reads the balance again until `settled` accepts it, a few times at most: a
+ * claim or a payment is in it only once the server has added it.
+ */
+export async function readBalanceUntil<T>(
+  read: () => Promise<T>,
+  settled: (balance: T) => boolean,
+): Promise<void> {
+  for (const wait of BALANCE_READ_WAITS_MS) {
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (settled(await read())) return;
+  }
 }

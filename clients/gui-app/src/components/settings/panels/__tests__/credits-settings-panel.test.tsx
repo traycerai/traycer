@@ -628,38 +628,37 @@ describe("CreditsSettingsPanel claiming offers", () => {
     expect(screen.queryByText("Ended offer")).toBeNull();
   });
 
-  it("labels a recorded claim once and keeps the amount for a claim only the offers list knows", async () => {
-    const launch = listed({});
-    mocks.data = {
-      ...userRecord(
-        [
-          {
-            campaignId: launch.id,
-            name: launch.name,
-            description: launch.description,
-            grantCredits: GRANT,
-            remainingCredits: 12.5,
-            endsAt: launch.endsAt,
-          },
-        ],
-        [],
-      ),
+  function balanceWith(offers: CreditOffer[]): AuthenticatedUser {
+    const credits = offers.map(
+      ({ id, name, description, grantCredits, remainingCredits, endsAt }) => ({
+        campaignId: id,
+        name,
+        description,
+        grantCredits,
+        remainingCredits: remainingCredits ?? grantCredits,
+        endsAt,
+      }),
+    );
+    const left = credits.reduce(
+      (sum, credit) => sum + credit.remainingCredits,
+      0,
+    );
+    return {
+      ...userRecord(credits, []),
       creditLeft: {
-        total: 82.5,
+        total: 70 + left,
         lines: [
           {
             pays: "model",
-            left: 12.5,
+            left,
             low: false,
-            parts: [
-              {
-                source: "offer",
-                name: launch.name,
-                left: 12.5,
-                endsAt: launch.endsAt,
-                renewsAt: null,
-              },
-            ],
+            parts: credits.map((credit) => ({
+              source: "offer",
+              name: credit.name,
+              left: credit.remainingCredits,
+              endsAt: credit.endsAt,
+              renewsAt: null,
+            })),
           },
           {
             pays: "any",
@@ -678,22 +677,47 @@ describe("CreditsSettingsPanel claiming offers", () => {
         ],
       },
     };
-    mocks.auth.listCreditOffers.mockResolvedValue({
-      kind: "ok",
-      offers: [launch, claimed(listed({ id: "c2", name: "Second offer" }))],
-    });
-    renderPanel();
-    await screen.findByText("Second offer");
-    expect(screen.getAllByTestId("credits-offer-row")).toHaveLength(2);
-    const recorded = rowNamed(launch.name);
-    expect(within(recorded).getByText("Claimed")).toBeTruthy();
-    expect(recorded.textContent).not.toContain("$");
-    expect(screen.getByTestId("credit-left").textContent).toContain("$12.50");
-    expect(
-      within(rowNamed("Second offer")).getByTestId("credits-offer-remaining")
-        .textContent,
-    ).toBe("$25.00");
-  });
+  }
+
+  it.each([true, false])(
+    "withholds the total until the claimed offer arrives or reads run out (arrives: %s)",
+    async (arrives) => {
+      vi.useFakeTimers();
+      const launch = listed({ claim: "active", remainingCredits: 12.5 });
+      const second = claimed(listed({ id: "c2", name: "Second offer" }));
+      mocks.data = balanceWith([launch]);
+      queryClient.setDefaultOptions({ queries: { staleTime: Infinity } });
+      queryClient.setQueryData(authQueryKeys.creditOffers(mocks.auth, "u1"), [
+        launch,
+        second,
+      ]);
+      mocks.refetch
+        .mockResolvedValueOnce({ data: mocks.data })
+        .mockImplementation(() => {
+          if (arrives) mocks.data = balanceWith([launch, second]);
+          return Promise.resolve({ data: mocks.data });
+        });
+      renderPanel();
+      expect(screen.getByText("Updating…")).toBeTruthy();
+      expect(screen.queryByText("$82.50")).toBeNull();
+      const recorded = rowNamed(launch.name);
+      expect(within(recorded).getByText("Claimed")).toBeTruthy();
+      expect(recorded.textContent).not.toContain("$");
+      expect(screen.getByTestId("credit-left").textContent).toContain("$12.50");
+      expect(
+        within(rowNamed(second.name)).getByTestId("credits-offer-remaining")
+          .textContent,
+      ).toBe("$25.00");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(screen.queryByText("Updating…")).toBeNull();
+      expect(screen.getByText(arrives ? "$107.50" : "$82.50")).toBeTruthy();
+      expect(rowNamed(second.name).textContent).toContain(
+        arrives ? "Claimed" : "$25.00",
+      );
+    },
+  );
 
   it("claims an offer: the button waits while pending, then the row reads as claimed and the list is refetched", async () => {
     const offer = listed({});

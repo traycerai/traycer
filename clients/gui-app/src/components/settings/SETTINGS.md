@@ -3875,7 +3875,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     dashboard. The header popover's account cards show the small version
     (`CreditLeftSummary`): one number, highlighted when it runs low as a whole,
     and a line under it only when one kind of use is low or trial credit is
-    about to end. When the record carries neither
+    about to end.
+    Account ▸ Credits also reads it again with the offers, and shows
+    "Updating…" for the total until a claimed offer is counted in it, about 10
+    seconds at most (`useCreditsWithOffers`). When the record carries neither
     field, the two cards show a consumed/total bar per bucket instead -
     **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
     and Account ▸ Credits shows the same bars for a team, and for the personal

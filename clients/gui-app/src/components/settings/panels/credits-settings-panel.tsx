@@ -11,6 +11,7 @@ import type {
   AuthenticatedUser,
   AuthenticatedUserCampaignCredit,
 } from "@traycer/protocol/auth";
+import { countsOffer } from "@traycer/protocol/auth/credit-left";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { formatDistanceStrict } from "date-fns";
@@ -34,6 +35,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
+import { useCreditsWithOffers } from "@/hooks/auth/use-credits-with-offers";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
@@ -78,15 +80,15 @@ type OfferRow =
  * it shows as claimed rather than back as "Claim". A revoked one never shows.
  */
 function offerRows(
-  claimed: ReadonlyArray<AuthenticatedUserCampaignCredit>,
+  user: AuthenticatedUser,
   listed: ReadonlyArray<CreditOffer>,
-  linesShown: boolean,
 ): ReadonlyArray<OfferRow> {
+  const claimed = user.campaignCredits ?? NO_OFFERS;
   const claimedIds = new Set(claimed.map((offer) => offer.campaignId));
   const rows: OfferRow[] = claimed.map((offer) => ({
     kind: "claimed",
     offer,
-    amountShownAbove: linesShown,
+    amountShownAbove: countsOffer(user, offer.campaignId),
   }));
   for (const offer of listed) {
     if (claimedIds.has(offer.id)) continue;
@@ -141,6 +143,12 @@ export function CreditsSettingsPanel(): ReactNode {
     personal && !offersQuery.isError
       ? (offersQuery.data ?? NO_LISTED_OFFERS)
       : NO_LISTED_OFFERS;
+  const updating = useCreditsWithOffers({
+    user,
+    offers: listed,
+    offersReadAt: personal ? offersQuery.dataUpdatedAt : 0,
+    refetchUser: query.refetch,
+  });
 
   return (
     <SettingsPanelShell
@@ -168,18 +176,11 @@ export function CreditsSettingsPanel(): ReactNode {
           <CreditsBalance
             user={user}
             accountContext={accountContext}
+            updating={updating}
             installedApp={installedApp}
           />
         }
-        offers={
-          personal
-            ? offerRows(
-                user.campaignCredits ?? NO_OFFERS,
-                listed,
-                user.creditLeft !== undefined,
-              )
-            : NO_OFFER_ROWS
-        }
+        offers={personal ? offerRows(user, listed) : NO_OFFER_ROWS}
         claimingId={claim.isPending ? claim.variables : null}
         onClaim={(campaignId) => claim.mutate(campaignId)}
         installedApp={installedApp}
@@ -271,12 +272,13 @@ function CreditsBody(props: {
 function CreditsBalance(props: {
   readonly user: AuthenticatedUser | null;
   readonly accountContext: AccountContext;
+  readonly updating: boolean;
   readonly installedApp: boolean;
 }): ReactNode {
   const { user, accountContext } = props;
   const creditLeft = selectCreditLeft(user, accountContext);
   if (creditLeft !== null) {
-    return <CreditLeftView account={creditLeft} />;
+    return <CreditLeftView account={creditLeft} updating={props.updating} />;
   }
   const team =
     accountContext.type === "TEAM"

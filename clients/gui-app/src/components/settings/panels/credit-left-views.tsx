@@ -47,11 +47,17 @@ const LINE_COLORS: Record<CreditLeftLine["pays"], string> = {
 
 export function CreditLeftView({
   account,
+  updating,
 }: {
   readonly account: AccountCreditLeft;
+  /** A claimed offer is missing from the lines, so there is no total yet. */
+  readonly updating: boolean;
 }): ReactNode {
   return account.kind === "personal" ? (
-    <AccountCreditLeftView creditLeft={account.creditLeft} />
+    <AccountCreditLeftView
+      creditLeft={account.creditLeft}
+      updating={updating}
+    />
   ) : (
     <MemberCreditLeftView
       teamName={account.teamName}
@@ -105,8 +111,10 @@ export function CreditLeftSummary({
  */
 function AccountCreditLeftView({
   creditLeft,
+  updating,
 }: {
   readonly creditLeft: AuthenticatedUserCreditLeft;
+  readonly updating: boolean;
 }): ReactNode {
   const now = useSampledNow();
   const installedApp = isMobileApp();
@@ -118,7 +126,11 @@ function AccountCreditLeftView({
       className="usage-chart-root flex w-full flex-col gap-3"
       data-testid="credit-left"
     >
-      <CreditLeftHeadline title="Credit left" credits={total} unit="in total" />
+      <CreditLeftHeadline
+        title="Credit left"
+        credits={updating ? null : total}
+        unit="in total"
+      />
       {split ? (
         // Decoration for the lines below, which already say it.
         <div aria-hidden="true" className="flex h-1.5 w-full gap-0.5">
@@ -141,7 +153,7 @@ function AccountCreditLeftView({
               key={line.pays}
               title={CREDIT_LEFT_LINE_TITLES[line.pays]}
               color={split ? LINE_COLORS[line.pays] : null}
-              credits={split ? line.left : null}
+              credits={split || updating ? line.left : null}
             >
               {line.pays === "any" ? <p>{CREDIT_FOR_ANYTHING_USES}</p> : null}
               <p>
@@ -225,7 +237,8 @@ function CreditLeftHeadline({
   unit,
 }: {
   readonly title: string;
-  readonly credits: number;
+  /** Null while the total is not known yet. */
+  readonly credits: number | null;
   readonly unit: string;
 }): ReactNode {
   return (
@@ -233,12 +246,16 @@ function CreditLeftHeadline({
       <p className="min-w-0 text-ui-sm font-medium text-foreground wrap-anywhere">
         {title}
       </p>
-      <p className="text-ui-xs text-muted-foreground">
-        <span className="text-title-md font-semibold tabular-nums text-foreground">
-          {formatCreditAmount(credits, isMobileApp())}
-        </span>{" "}
-        {unit}
-      </p>
+      {credits === null ? (
+        <p className="text-ui-xs text-muted-foreground">Updating…</p>
+      ) : (
+        <p className="text-ui-xs text-muted-foreground">
+          <span className="text-title-md font-semibold tabular-nums text-foreground">
+            {formatCreditAmount(credits, isMobileApp())}
+          </span>{" "}
+          {unit}
+        </p>
+      )}
     </div>
   );
 }

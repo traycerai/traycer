@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   creditLeftAt,
   creditLeftWarnings,
   creditPartsText,
   teamCreditLeftWarnings,
+  missesClaimedOffer,
+  readBalanceUntil,
   type CreditLeftLine,
 } from "../credit-left";
 import {
@@ -185,4 +187,60 @@ it("uses the member's low flag and avoids repeating the total when the seat is s
       dollars,
     ),
   ).toEqual({ totalLow: true, notes: [] });
+});
+
+it("waits only for an active, unexpired claim missing from an available balance", () => {
+  const offer = { id: "c1", claim: "active" as const, endsAt: trial.endsAt };
+  const balance = {
+    creditLeft,
+    campaignCredits: [
+      {
+        campaignId: "c2",
+        name: "Trial",
+        description: null,
+        grantCredits: 2,
+        remainingCredits: 2,
+        endsAt: trial.endsAt,
+      },
+    ],
+  };
+  expect(missesClaimedOffer(balance, [offer], now)).toBe(true);
+  expect(missesClaimedOffer(balance, [{ ...offer, id: "c2" }], now)).toBe(
+    false,
+  );
+  expect(missesClaimedOffer(balance, [offer], end)).toBe(false);
+  expect(
+    missesClaimedOffer(balance, [{ ...offer, claim: "revoked" }], now),
+  ).toBe(false);
+  expect(missesClaimedOffer({}, [offer], now)).toBe(false);
+});
+
+describe("readBalanceUntil", () => {
+  it("stops on the first settled read", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const read = vi.fn(async () => 75).mockResolvedValueOnce(25);
+    const done = readBalanceUntil(read, (total) => total === 75);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up after five attempts over ten seconds", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const read = vi.fn(async () => 25);
+    const start = Date.now();
+    const done = readBalanceUntil(read, (total) => total === 75);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(Date.now() - start).toBe(10000);
+  });
 });
