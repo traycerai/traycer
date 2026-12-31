@@ -40,6 +40,56 @@ type Activate = (
   request: DiffEditActivationRequest,
 ) => Promise<DiffEditActivationResult>;
 
+// Every generated declaration is 16 characters. Updating its value retains
+// 15 and both leading words. A different name retains 11 and only "const".
+// Enumerate every ordered subset of pairs, including gaps.
+function bestPairings(before: string[], after: string[]): number[][] {
+  let bestScore = -1;
+  let bestDistance = Infinity;
+  let best: number[][] = [];
+  const visit = (
+    j: number,
+    rows: number[],
+    score: number,
+    distance: number,
+  ) => {
+    const i = rows.length;
+    if (i === before.length) {
+      if (
+        score > bestScore ||
+        (score === bestScore && distance < bestDistance)
+      ) {
+        bestScore = score;
+        bestDistance = distance;
+        best = [];
+      }
+      if (score === bestScore && distance === bestDistance) best.push(rows);
+      return;
+    }
+    visit(j, [...rows, -1], score, distance);
+    for (let k = j; k < after.length; k++) {
+      const weight = before[i] === after[k] ? 2 + 15 / 16 : 1 + 11 / 16;
+      visit(k + 1, [...rows, k], score + weight, distance + Math.abs(i - k));
+    }
+  };
+  visit(0, [], 0, 0);
+  return best.map((rows) =>
+    rows.map((row, i) => {
+      if (row !== -1) return row;
+      if (before.length === after.length) return i;
+      const nearest = rows.reduce(
+        (prev, n, k) =>
+          n >= 0 && Math.abs(i - k) <= Math.abs(i - prev) ? k : prev,
+        Infinity,
+      );
+      return Math.max(
+        0,
+        Math.min(after.length - 1, rows[nearest] + i - nearest),
+      );
+    }),
+  );
+}
+
 describe("click-to-edit adapter", () => {
   beforeEach(() => {
     preloadState.preload.mockReset();
@@ -426,6 +476,75 @@ describe("click-to-edit adapter", () => {
       if (typeof actual !== "number") throw new Error("Missing caret");
       expect(after[actual - 1].text).toBe(after[expected].text);
       if (trial % 2 === 1) expect(actual).toBe(expected + 1);
+    }
+  });
+
+  it.each([
+    {
+      before: ["const min = 0;", "const max = 10;"],
+      after: ["let min = 0;", "const max = 20;"],
+    },
+    {
+      before: ["const count = 1;", "const offset = 0;"],
+      after: ["const count = users.length;", "const offset = 1;"],
+    },
+    {
+      before: ["const count = 1;"],
+      after: ["const count = users.length;", "const limit = 1;"],
+    },
+  ])(
+    "keeps adjacent declarations in order when changing $before",
+    ({ before, after }) => {
+      const editor = new Editor("file-diff", {});
+      vi.spyOn(editor, "getText").mockReturnValue(
+        ["{", ...after, "}"].join("\n"),
+      );
+      const focus = vi
+        .spyOn(editor, "focus")
+        .mockImplementation(() => undefined);
+      for (let i = 0; i < before.length; i++) {
+        focusDiffEditor(editor, {
+          lineNumber: i + 2,
+          character: 9,
+          rows: { lines: ["{", ...before, "}"], index: i + 1 },
+        });
+        expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(i + 2);
+      }
+    },
+  );
+
+  it("agrees with exhaustive ordered pairings of short edited blocks", () => {
+    const random = mulberry32(956104);
+    const editor = new Editor("file-diff", {});
+    const getText = vi.spyOn(editor, "getText");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    for (let trial = 0; trial < 200; trial++) {
+      const count = () => 2 + Math.floor(random() * 4);
+      const before = Array.from({ length: count() }, (_, i) => "ABCDE"[i]);
+      const after = before.filter(() => random() > 0.25);
+      after.splice(Math.floor(random() * (after.length + 1)), 0, "F");
+      if (random() < 0.5) after.splice(0, 0, "G");
+      const lines = [
+        "{",
+        ...before.map((name) => "const item" + name + " = 0;"),
+        "}",
+      ];
+      getText.mockReturnValue(
+        ["{", ...after.map((name) => "const item" + name + " = 1;"), "}"].join(
+          "\n",
+        ),
+      );
+      const optimal = bestPairings(before, after);
+      for (let index = 0; index < before.length; index++) {
+        focusDiffEditor(editor, {
+          lineNumber: index + 2,
+          character: 9,
+          rows: { lines, index: index + 1 },
+        });
+        expect(optimal.map((pairs) => pairs[index] + 2)).toContain(
+          focus.mock.lastCall?.[0]?.lineNumber,
+        );
+      }
     }
   });
 

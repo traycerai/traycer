@@ -102,38 +102,6 @@ function indexMatches(
   return positions;
 }
 
-// The row may have a copy elsewhere in the file. Count occurrences only
-// inside the matching interval, keeping their order for runs of equal lines.
-function exactRow(
-  { lines: original, index }: DisplayedRows,
-  lineNumber: number,
-  lines: readonly string[],
-  { before, after }: Anchors,
-): number | undefined {
-  const clicked = original[index];
-  const end = after?.match ?? lines.length;
-  // With no lower bound a partial hunk omits an unknown number of earlier
-  // copies. Keep a matching row in place before counting from the top.
-  if (
-    !before &&
-    index < lineNumber - 1 &&
-    lineNumber <= end &&
-    lines[lineNumber - 1] === clicked
-  )
-    return lineNumber - 1;
-  let occurrence = 1;
-  for (let i = (before?.index ?? -1) + 1; i < index; i++) {
-    if (original[i] === clicked) occurrence++;
-  }
-  let last: number | undefined;
-  for (let i = (before?.match ?? -1) + 1; i < end; i++) {
-    if (lines[i] !== clicked) continue;
-    last = i;
-    if (--occurrence === 0) break;
-  }
-  return last;
-}
-
 function findAnchors(
   original: readonly string[],
   clicked: number,
@@ -163,56 +131,135 @@ function findAnchors(
   return { before, after, nearest };
 }
 
-// A commented copy can contain the entire old statement. Prefer candidates
-// starting with the same word or punctuation, then compare the fraction of
-// both lines that survived without counting overlapping ends twice.
-const firstToken = /^(?:[\p{ID_Continue}$]+|\S)/u;
+// A commented copy can contain the whole statement, and a new sibling can
+// have the old initializer. Prefer the same leading token, then the next
+// word (often a declaration name), before comparing both lines' shared ends.
+const leadingTokens = /^([\p{ID_Continue}$]+|\S)(?:\s+([\p{ID_Continue}$]+))?/u;
 
-function sharedEnds(clicked: string, candidate: string): number {
-  const limit = Math.min(clicked.length, candidate.length);
+function similarity(left: string, right: string): number {
+  if (left === right) return 4;
+  const limit = Math.min(left.length, right.length);
   let prefix = 0;
-  while (prefix < limit && clicked[prefix] === candidate[prefix]) prefix++;
+  while (prefix < limit && left[prefix] === right[prefix]) prefix++;
   let suffix = 0;
   while (
     suffix < limit - prefix &&
-    clicked.at(-suffix - 1) === candidate.at(-suffix - 1)
+    left.at(-suffix - 1) === right.at(-suffix - 1)
   )
     suffix++;
   const shared = prefix + suffix;
   if (shared < 6 || shared * 2 < limit) return 0;
-  const similarity = (2 * shared) / (clicked.length + candidate.length);
-  const sameStart =
-    firstToken.exec(clicked)?.[0] === firstToken.exec(candidate)?.[0];
-  return sameStart ? 1 + similarity : similarity;
+  const fraction = (2 * shared) / (left.length + right.length);
+  const a = leadingTokens.exec(left);
+  const b = leadingTokens.exec(right);
+  if (a?.[1] !== b?.[1]) return fraction;
+  return fraction + (a?.[2] !== undefined && a[2] === b?.[2] ? 2 : 1);
+}
+
+interface Alignment {
+  readonly score: number;
+  readonly distance: number;
+  readonly nearest: Anchor | undefined;
+}
+
+function better(a: Alignment, b: Alignment): Alignment {
+  if (a.score !== b.score) return a.score > b.score ? a : b;
+  return a.distance <= b.distance ? a : b;
+}
+
+// Weighted ordered alignment. Each prefix can skip either final row or
+// pair them. Keep only two rows of scores and the pair nearest the click.
+function align(
+  original: readonly string[],
+  lines: readonly string[],
+  clicked: number,
+): Anchor | undefined {
+  const empty: Alignment = { score: 0, distance: 0, nearest: undefined };
+  let prev = Array.from({ length: lines.length + 1 }, () => empty);
+  for (const [i, left] of original.entries()) {
+    const next = [empty];
+    for (const [j, right] of lines.entries()) {
+      const skip = better(prev[j + 1], next[j]);
+      const score = similarity(left, right);
+      const prior = prev[j];
+      const nearest = prior.nearest;
+      next.push(
+        score === 0
+          ? skip
+          : better(skip, {
+              score: prior.score + score,
+              distance: prior.distance + Math.abs(i - j),
+              nearest:
+                nearest === undefined ||
+                Math.abs(i - clicked) <= Math.abs(nearest.index - clicked)
+                  ? { index: i, match: j }
+                  : nearest,
+            }),
+      );
+    }
+    prev = next;
+  }
+  return prev[lines.length].nearest;
+}
+
+// An alignment can skip a repeated line. In that case (or above the
+// alignment budget) use the nearest exact copy within the same interval.
+function unpairedRow(
+  lines: readonly string[],
+  clicked: string,
+  { start, end }: { start: number; end: number },
+  offset: number,
+): number {
+  const target = Math.max(start, Math.min(start + offset, end - 1));
+  let best = target;
+  for (let i = start; i < end; i++) {
+    if (
+      lines[i] === clicked &&
+      (lines[best] !== clicked ||
+        Math.abs(i - target) < Math.abs(best - target))
+    )
+      best = i;
+  }
+  return best;
 }
 
 function replacementRow(
+  rows: DisplayedRows,
   lines: readonly string[],
-  { start, end }: { start: number; end: number },
-  original: string,
-  offset: number,
+  { before, after }: Anchors,
+  lineNumber: number,
 ): number {
-  // Only an empty interval represents a deletion. Otherwise even a stale
-  // offset beyond the interval must land inside it, never on a boundary.
+  const start = before ? before.match + 1 : 0;
+  const end = after ? after.match : lines.length;
   if (start === end) return Math.min(end, lines.length - 1);
-  let best = Math.max(start, Math.min(offset, end - 1));
-  // A wide replacement has little reliable local context. Bound the work
-  // even for a very long clicked line or a completely rewritten file.
-  if (end - start > 64) return best;
-  const clicked = original.trim();
-
-  let score = 0;
-  for (let i = start; i < end; i++) {
-    const shared = sharedEnds(clicked, lines[i].trim());
-    if (
-      shared > score ||
-      (shared === score && Math.abs(i - offset) < Math.abs(best - offset))
-    ) {
-      best = i;
-      score = shared;
-    }
-  }
-  return best;
+  const first = before ? before.index + 1 : 0;
+  const last = after ? after.index : rows.lines.length;
+  const index = rows.index - first;
+  const m = last - first;
+  const n = end - start;
+  const clicked = rows.lines[rows.index];
+  // A partial hunk can hide earlier copies. Don't count from the top when
+  // there's no preceding boundary and the original row still matches.
+  if (!before && lineNumber <= end && lines[lineNumber - 1] === clicked)
+    return lineNumber - 1;
+  // Cap the entire matrix, including long, narrow changes.
+  const pair =
+    m * n <= 4096
+      ? align(
+          rows.lines.slice(first, last).map((line) => line.trim()),
+          lines.slice(start, end).map((line) => line.trim()),
+          index,
+        )
+      : undefined;
+  if (pair?.index === index) return start + pair.match;
+  const boundaryShift = before ? 0 : n - m;
+  const shift = pair ? pair.match - pair.index : boundaryShift;
+  return unpairedRow(
+    lines,
+    clicked,
+    { start, end },
+    index + (m === n ? 0 : shift),
+  );
 }
 
 function mapClickedRow(
@@ -235,18 +282,14 @@ function mapClickedRow(
   if (anchor === undefined || (before && after && before.match >= after.match))
     return nearest.match + 1;
 
-  const exact = exactRow(
-    { lines: original, index: rows.index },
-    lineNumber,
-    lines,
-    anchors,
+  return (
+    replacementRow(
+      { lines: original, index: rows.index },
+      lines,
+      anchors,
+      lineNumber,
+    ) + 1
   );
-  if (exact !== undefined) return exact + 1;
-
-  const end = after?.match ?? lines.length;
-  const start = (before?.match ?? -1) + 1;
-  const offset = anchor.match + rows.index - anchor.index;
-  return replacementRow(lines, { start, end }, clicked, offset) + 1;
 }
 
 export function focusDiffEditor(

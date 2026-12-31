@@ -801,6 +801,7 @@ for (const [layout, rewrite] of [
   ["split", "shifted and duplicated"],
   ["unified", "edited below a comment"],
   ["split", "edited after a removal"],
+  ["unified", "edited alongside its neighbor"],
 ]) {
   test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
     page,
@@ -835,6 +836,10 @@ for (const [layout, rewrite] of [
     }
     if (rewrite === "edited below a comment")
       lines.splice(23, 1, "// added here", "const editedValue = 12;");
+    if (rewrite === "edited alongside its neighbor") {
+      lines[23] = clicked.replace("const", "let");
+      lines[24] = "const value25 = 'new value';";
+    }
     if (rewrite === "edited after a removal") {
       lines.splice(22, 2, "const editedValue = 12;");
       lines.unshift("// new header");
@@ -860,9 +865,9 @@ for (const [layout, rewrite] of [
     if (!saved) throw new Error("Missing saved file");
     expect(saved.replace("#", "")).toBe(disk);
     const target = lines.findLastIndex((text) =>
-      text.includes("const editedValue"),
+      text.includes("editedValue ="),
     );
-    expect(lines[target]).toContain("const editedValue");
+    expect(lines[target]).toContain("editedValue =");
     expect(saved.split("\n")[target]).toContain("#");
     if (rewrite === "restored") {
       // The first save makes this a changed file again.
