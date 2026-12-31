@@ -428,8 +428,9 @@ function useHostsPageInventory(
     isLocalPick,
     personalEmptyAnswered,
     membershipAnswered:
-      personalEmptyAnswered ||
-      (listedHosts !== undefined && !membership.thisComputerUnread),
+      listedHosts === undefined
+        ? personalEmptyAnswered
+        : !membership.thisComputerUnread,
     canEdit,
     resolvedEnvironmentId,
     envName,
