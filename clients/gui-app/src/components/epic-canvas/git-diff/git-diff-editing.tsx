@@ -277,18 +277,14 @@ export function useGitDiffEditing(
       }
       const contents = validated.contents;
       const content = contents.worktreeFile.contents;
-      // Use disk releases ownership but keeps the attachment. Refresh it
-      // before hydration freezes the editor text and activation takes ownership.
+      // Use disk keeps the attachment. Another tile may close during the
+      // read, so let refreshCleanDisk check live ownership before hydration.
       const { runtime, state } = fileSession;
-      if (
-        state?.status === "clean" &&
-        state.ownerSurfaceId === null &&
-        state.baselineContent !== content
-      ) {
+      if (runtime && state && state.baselineContent !== content) {
         const revision = await fileContentRevision(content);
         if (!request.isCurrent()) return { kind: "rejected" };
         if (
-          runtime?.store.getState().contentRevision === state.contentRevision
+          runtime.store.getState().contentRevision === state.contentRevision
         ) {
           runtime.refreshCleanDisk({ content, revision }, null);
         }
