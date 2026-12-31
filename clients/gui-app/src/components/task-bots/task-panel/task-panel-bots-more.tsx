@@ -46,9 +46,17 @@ export function BotsMore(props: {
   const phone = useIsMobileViewport();
   const close = useTaskPanelDrawerClose();
   const { openTile } = useEpicTileNavigation();
-  if (!shown) return null;
   const { epicId, tabId, rail } = props;
   const drawerSize = phone ? "icon-sm-touch" : "icon-xs";
+  const size = rail ? "icon-sm" : drawerSize;
+  // Keep the neighbouring controls still while the task opens or recovers.
+  if (!shown) {
+    return (
+      <Button asChild size={size} className="invisible">
+        <span aria-hidden="true" />
+      </Button>
+    );
+  }
   const open = (
     makeRef: typeof makeBotsDepthTileRef | typeof makeCommGraphTileRef,
   ) => {
@@ -70,7 +78,7 @@ export function BotsMore(props: {
           <Button
             type="button"
             variant={rail ? "muted" : "ghost"}
-            size={rail ? "icon-sm" : drawerSize}
+            size={size}
             aria-label="More for bots"
             data-testid="task-panel-bots-more"
           >
