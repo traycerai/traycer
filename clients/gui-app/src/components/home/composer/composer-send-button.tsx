@@ -403,6 +403,7 @@ function StopButton(props: StopButtonProps) {
           {...press}
           disabled={disabled}
           aria-label={label}
+          data-stop-turn={onPress === null ? undefined : ""}
           data-testid="chat-stop-button"
           className={cn(
             BUTTON_CLASS_NAME,

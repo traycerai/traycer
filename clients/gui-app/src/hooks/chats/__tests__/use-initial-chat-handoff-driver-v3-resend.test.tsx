@@ -382,6 +382,13 @@ function findImageAttrs(
 }
 
 function registerWaitingChatHandoff(content: JsonContent): void {
+  registerWaitingHandoff(content, false);
+}
+
+function registerWaitingHandoff(
+  content: JsonContent,
+  opensNewTask: boolean,
+): void {
   const store = useInitialChatHandoffStore.getState();
   store.register({
     ...SCOPE,
@@ -390,7 +397,7 @@ function registerWaitingChatHandoff(content: JsonContent): void {
     settings: SETTINGS,
     worktreeIntent: null,
     placement: null,
-    opensNewTask: false,
+    opensNewTask,
     messageId: "msg-1",
     clientActionId: "cai-1",
     createdAt: 1,
@@ -2836,7 +2843,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       uploading.resolve();
       return upload.promise;
     });
-    registerWaitingChatHandoff(textWithFile("first message", file));
+    registerWaitingHandoff(textWithFile("first message", file), true);
     const handle = actableHandle();
     mountSending(handle, CHAT_ID, computer.supply);
     await uploading.promise;

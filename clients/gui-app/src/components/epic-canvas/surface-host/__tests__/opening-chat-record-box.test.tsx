@@ -171,7 +171,7 @@ describe("a new task's opening box", () => {
       const task = await pendingTask("", 1);
       await showTask(task);
       const stop = screen.getByRole("button", { name: "Stop" });
-      await waitFor(() => expect(stop.closest("[inert]")).toBeNull());
+      expect(stop.closest("[inert]")).toBeNull();
       if (phone.active) {
         act(() => {
           vi.advanceTimersByTime(299);
@@ -189,7 +189,15 @@ describe("a new task's opening box", () => {
       fireEvent.click(stop);
       if (phone.active) {
         const dialog = await screen.findByRole("dialog");
-        fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        expect(
+          screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+        ).toBe(false);
+        fireEvent.click(stop);
+        const confirmed = await screen.findByRole("dialog");
+        fireEvent.click(
+          within(confirmed).getByRole("button", { name: "Stop" }),
+        );
       }
       const { useInitialChatHandoffStore } =
         await import("@/stores/epics/initial-chat-handoff-store");

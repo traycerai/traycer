@@ -748,6 +748,8 @@ describe("useLandingComposerActions durable create intent", () => {
     });
 
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const { follow } = stopReservedTask(draftId);
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(1);
     submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
 
     await waitFor(() => {
@@ -762,6 +764,8 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(runtime.store.getState().isSubmitting).toBe(false);
     });
 
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+    expect(follow).not.toHaveBeenCalled();
     const firstIds = sentIdsAt(0);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
