@@ -136,6 +136,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
             buildCommit: shippedBuildCommit(sentryUpload !== null),
           },
           iap.audience,
+          process.env.TRAYCER_MOBILE_WEB_APP_BASE_URL,
         );
 
   // The dev server (and its pid.json endpoint) exist only for the loopback

@@ -206,6 +206,9 @@ describe("readClientTargetStamp", () => {
   it.each([
     ["an empty string", ""],
     ["not https", "http://app.example"],
+    ["missing a host", "https://"],
+    ["a path", "https://app.example/tasks"],
+    ["a query", "https://app.example?tab=1"],
   ])("refuses cloud.webAppBaseUrl when it is %s", (_label, webAppBaseUrl) => {
     const stamp = desktopStamp();
     (stamp.cloud as Stamp).webAppBaseUrl = webAppBaseUrl;

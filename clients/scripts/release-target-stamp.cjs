@@ -480,9 +480,14 @@ function readClientTargetStamp(inputPath, expectedTarget, component) {
       stamp.cloud.webAppBaseUrl,
       "client target stamp.cloud.webAppBaseUrl",
     );
-    if (!stamp.cloud.webAppBaseUrl.startsWith("https://")) {
+    const origin = stamp.cloud.webAppBaseUrl;
+    if (
+      !origin.startsWith("https://") ||
+      !URL.canParse(origin) ||
+      new URL(origin).origin !== origin
+    ) {
       throw new ClientTargetStampError(
-        `client target stamp.cloud.webAppBaseUrl ${JSON.stringify(stamp.cloud.webAppBaseUrl)} is not an https: URL`,
+        "client target stamp.cloud.webAppBaseUrl must be a bare HTTPS origin",
       );
     }
   }

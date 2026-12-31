@@ -30,17 +30,24 @@ export function shippedConfig(
     "sentryDsn" | "sentryRelease" | "buildCommit"
   >,
   iapAudience: string,
+  webAppBaseUrl: string | undefined,
 ): TraycerMobileBakedConfig {
   const backends = SHIPPED_BACKENDS[environment];
+  // Only a release job that checked the live site supplies a task link origin.
+  if (webAppBaseUrl !== undefined && webAppBaseUrl !== backends.webAppBaseUrl) {
+    throw new Error(
+      `TRAYCER_MOBILE_WEB_APP_BASE_URL must match the ${environment} website origin`,
+    );
+  }
   return {
     environment,
     authnBaseUrl: backends.authnBaseUrl,
     serverBaseUrl: backends.serverBaseUrl,
     iapAudience,
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
-    webAppBaseUrl: backends.webAppBaseUrl,
+    webAppBaseUrl: webAppBaseUrl ?? null,
     relayBaseUrl: backends.relayBaseUrl,
-    poolBaseUrl: backends.poolBaseUrl,
+    poolBaseUrl: environment === "staging" ? backends.poolBaseUrl : "",
     // Authn shows this on the device-flow approval page as who is asking.
     hostLabel: "Traycer Mobile",
     returnScheme: SHIPPED_RETURN_SCHEMES[environment],

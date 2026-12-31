@@ -58,11 +58,6 @@ try {
       target === "staging",
       "desktop",
     );
-    if (targetInput !== null && targetInput.cloud.webAppBaseUrl === undefined) {
-      throw new ClientTargetStampError(
-        "A desktop release target must supply cloud.webAppBaseUrl",
-      );
-    }
   }
 } catch (error) {
   console.error(
@@ -153,7 +148,6 @@ const production = {
     traycerServerBaseUrl: "https://server.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
     webAppBaseUrl: "https://app.traycer.ai",
-    poolUrl: "wss://pool.sandbox.traycer.ai/v1/session",
     relayAttachUrl: "wss://relay.traycer.ai/attach",
   },
   appId: "ai.traycer.desktop",
@@ -164,7 +158,11 @@ const production = {
 
 // An explicit stamp owns its destinations. Only a standalone production
 // build without a stamp uses the built-in production addresses.
-const cloud = targetInput?.cloud ?? production.cloud;
+const webAppBaseUrl =
+  targetInput === null
+    ? production.cloud.webAppBaseUrl
+    : (targetInput.cloud.webAppBaseUrl ?? "");
+const poolBaseUrl = targetInput?.cloud.poolUrl ?? "";
 
 runConfigTargetCli({
   sourcePath: path.resolve(__dirname, "..", "src", "config.ts"),
@@ -216,13 +214,13 @@ runConfigTargetCli({
     },
     poolBaseUrl: {
       dev: "",
-      staging: cloud.poolUrl ?? "",
-      production: cloud.poolUrl ?? "",
+      staging: poolBaseUrl,
+      production: poolBaseUrl,
     },
     webAppBaseUrl: {
       dev: "",
-      staging: cloud.webAppBaseUrl,
-      production: cloud.webAppBaseUrl,
+      staging: webAppBaseUrl,
+      production: webAppBaseUrl,
     },
     releaseRepo: {
       dev: "traycerai/traycer",

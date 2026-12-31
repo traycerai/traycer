@@ -463,25 +463,54 @@ describe("set-deploy-target scripts", () => {
 });
 
 describe("set-deploy-target website defaults", () => {
-  it("uses the live app and pool in a standalone production build", () => {
+  it("uses the live app without a pool in a standalone production build", () => {
     const fixture = createFixture("desktop");
     const result = runWithoutReleaseRepo(fixture, ["--target=production"]);
     expect(result.status, result.stderr).toBe(0);
     const source = readFileSync(fixture.configPath, "utf8");
     expect(source).toContain('webAppBaseUrl: "https://app.traycer.ai"');
-    expect(source).toContain(
-      'poolBaseUrl: "wss://pool.sandbox.traycer.ai/v1/session"',
-    );
+    expect(source).toContain('poolBaseUrl: ""');
   });
 
   it.each(["staging", "production"] as const)(
-    "refuses a %s release stamp without its task destination before writing",
+    "accepts a %s stamp from before task links without adding a website",
+    (target) => {
+      const fixture = createFixture("desktop");
+      const input = desktopStamp(target);
+      const poolUrl = `wss://pool.${target}.example/v1/session`;
+      writeFileSync(
+        fixture.targetInputPath,
+        JSON.stringify({
+          ...input,
+          cloud: { ...input.cloud, poolUrl },
+        }),
+      );
+      const result = run(fixture, [
+        `--target=${target}`,
+        `--target-input=${fixture.targetInputPath}`,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      const source = readFileSync(fixture.configPath, "utf8");
+      expect(source).toContain('webAppBaseUrl: ""');
+      expect(source).toContain(`poolBaseUrl: "${poolUrl}"`);
+    },
+  );
+
+  it.each(["staging", "production"] as const)(
+    "refuses an invalid %s task destination before writing",
     (target) => {
       const fixture = createFixture("desktop");
       const original = readFileSync(fixture.configPath, "utf8");
+      const input = desktopStamp(target);
       writeFileSync(
         fixture.targetInputPath,
-        JSON.stringify(desktopStamp(target)),
+        JSON.stringify({
+          ...input,
+          cloud: {
+            ...input.cloud,
+            webAppBaseUrl: "https://tasks.example/path",
+          },
+        }),
       );
       const result = run(fixture, [
         `--target=${target}`,

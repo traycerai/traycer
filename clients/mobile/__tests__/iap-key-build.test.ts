@@ -67,7 +67,12 @@ async function buildFixture(
     logLevel: "silent",
     define: {
       __TRAYCER_MOBILE_CONFIG__: JSON.stringify(
-        shippedConfig(environment, CRASH_OFF, iap.audience),
+        shippedConfig(
+          environment,
+          CRASH_OFF,
+          iap.audience,
+          env.TRAYCER_MOBILE_WEB_APP_BASE_URL,
+        ),
       ),
     },
     plugins: iap.key === null ? [] : [iapKeyAsset(iap.key)],
