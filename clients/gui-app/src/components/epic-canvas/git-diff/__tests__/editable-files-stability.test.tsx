@@ -658,7 +658,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
     );
   });
 
-  it("keeps a conflicting retained draft out of the structural diff model, and restores it on keepMine", async () => {
+  it("shows a conflicting retained draft, and keeps it on keepMine", async () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
@@ -667,8 +667,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
     // it held an unsaved draft - e.g. a recovered draft whose disk baseline
     // no longer matches (`FileEditRuntime.restore` sets `status: "conflict"`
     // in exactly this case). The draft has trailing lines the FRESH patch's
-    // hunks know nothing about, matching the real "trailing context
-    // mismatch" crash this seed-capture bug produced.
+    // hunks know nothing about; `DiffContentPrimitive` rebuilds for those.
     const identity = {
       userId: null,
       hostId: "host-A",
@@ -741,20 +740,16 @@ describe("useGitDiffEditing editableFiles stability", () => {
       expect(result.current.editableFiles).not.toBeNull();
     });
 
-    // The structural diff model must use the FRESH content (matching
-    // `hydration.pinnedDiff`'s hunks), never the conflicting retained draft -
-    // pairing fresh hunks with the draft's extra trailing lines is exactly
-    // what crashed the Diffs renderer.
-    expect(result.current.editableFiles?.newFile.contents).toBe(
-      state.worktreeContent,
-    );
+    // The editor starts from the draft, so the next key edits it instead of
+    // replacing it with the disk content.
+    const shown = result.current.editableFiles;
+    expect(shown?.newFile.contents).toBe(conflictingDraft);
     // The draft itself must survive untouched in the runtime, not be
     // silently discarded.
     expect(result.current.state?.status).toBe("conflict");
     expect(result.current.state?.draftContent).toBe(conflictingDraft);
 
-    // Resolving "keep mine" must restore the preserved draft into the
-    // editable model, not leave it stuck on the fresh content.
+    // Resolving "keep mine" must leave the attached editor's files alone.
     await act(async () => {
       result.current.keepMine();
       await Promise.resolve();
@@ -765,8 +760,6 @@ describe("useGitDiffEditing editableFiles stability", () => {
     await waitFor(() => {
       expect(result.current.state?.status).not.toBe("conflict");
     });
-    expect(result.current.editableFiles?.newFile.contents).toBe(
-      conflictingDraft,
-    );
+    expect(result.current.editableFiles).toBe(shown);
   });
 });

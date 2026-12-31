@@ -62,8 +62,6 @@ interface GitDiffHydration {
 
 interface EditSeed {
   readonly hydration: GitDiffHydration;
-  /** Whether this seed was captured while the runtime reported `"conflict"`. */
-  readonly conflicted: boolean;
   readonly content: string;
 }
 
@@ -71,38 +69,25 @@ interface EditSeed {
  * Pure decision for the render-phase `editSeed` state adjustment: whether
  * `editRuntime`'s current draft should be captured as the frozen seed for
  * this `hydration` cycle. `null` means no capture is due yet (already
- * captured for this cycle/conflict state, or the runtime hasn't attached
- * yet).
+ * captured for this cycle, or the runtime isn't ready).
  *
- * A `"conflict"` runtime (recovered draft built on a disk baseline this
- * hydration cycle's fresh content no longer matches - e.g. an external
- * reset) must NOT have its draft fed into the structural diff model: the
- * hunks in `hydration.pinnedDiff` were parsed against the FRESH content, so
- * pairing them with stale draft text produces an internally inconsistent
- * model that crashes the Diffs renderer (a "trailing context mismatch").
- * Seed from the fresh content instead in that case - the draft itself is
- * untouched in `editRuntime.store`, so `keepMine`/`useDisk` can still act on
- * it, and re-capturing whenever `conflicted` flips (not just when
- * `hydration` changes) picks the resolved draft back up afterward instead of
- * leaving the editor stuck showing the fresh content post-resolution.
+ * Not before `active`: activation claims ownership only after journal
+ * recovery, and an earlier snapshot can still hold the disk content. An
+ * editor seeded with that replaces the recovered draft on the next key.
+ *
+ * A draft in conflict is captured too, so the next key edits it instead of
+ * replacing it. It can have other lines than `hydration.pinnedDiff`:
+ * `DiffContentPrimitive` rebuilds the comparison when they don't match.
  */
 function computeEditSeedCapture(
   hydration: GitDiffHydration | null,
   editRuntime: FileEditRuntime | null,
   editSeed: EditSeed | null,
+  active: boolean,
 ): EditSeed | null {
-  if (hydration === null || editRuntime === null) return null;
-  const state = editRuntime.store.getState();
-  const conflicted = state.status === "conflict";
-  if (
-    editSeed !== null &&
-    editSeed.hydration === hydration &&
-    editSeed.conflicted === conflicted
-  ) {
-    return null;
-  }
-  const content = conflicted ? hydration.newFile.contents : state.draftContent;
-  return { hydration, conflicted, content };
+  if (!active || hydration === null || editRuntime === null) return null;
+  if (editSeed?.hydration === hydration) return null;
+  return { hydration, content: editRuntime.store.getState().draftContent };
 }
 
 /** Exponential backoff for the drift-comparison retry, capped at 30s. */
@@ -472,10 +457,11 @@ export function useGitDiffEditing(
     hydration,
     editRuntime,
     editSeed,
+    active,
   );
   if (capturedEditSeed !== null) setEditSeed(capturedEditSeed);
-  // A write conflict recaptures the seed. Replacing identical files would
-  // reattach the editor and steal focus from the conflict menu in another tile.
+  // Compare the text, not the seed: replacing identical files would reattach
+  // the editor and steal focus from the conflict menu in another tile.
   const seedContent =
     editSeed?.hydration === hydration ? editSeed.content : undefined;
   const editableFiles = useMemo<EditableDiffFiles | null>(() => {
