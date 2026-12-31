@@ -1,0 +1,448 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  bot as taskBot,
+  thread as taskThread,
+  worker as taskWorker,
+} from "@/components/task-bots/task-panel/__tests__/task-chat-row-fixture";
+import { indexWorkers, orderWorkers } from "../worker-index";
+import {
+  heldWorkers,
+  workerOutline,
+  type OutlineLine,
+  type ThreadEntry,
+  type WorkerProjection,
+} from "../worker-outline";
+import type { WorkerIndex } from "../worker-index";
+import * as classify from "@/lib/bots-in-tasks/classify-task-chat";
+import type { TaskChatRow } from "../task-bots-model";
+
+const HOST = "host-outline";
+
+afterEach(() => vi.restoreAllMocks());
+
+function bot() {
+  return taskBot("bot", {
+    hostId: HOST,
+    createdAt: 1,
+  });
+}
+
+function thread(id: string, parentId: string, createdAt: number) {
+  return taskThread(id, parentId, {
+    hostId: HOST,
+    createdAt,
+    starterUserId: "viewer",
+  });
+}
+
+function worker(
+  id: string,
+  parentId: string,
+  createdAt: number,
+  archivedAt: number | null,
+) {
+  return taskWorker(id, parentId, {
+    hostId: HOST,
+    createdAt,
+    archivedAt,
+  });
+}
+
+function projection(
+  rows: WorkerIndex,
+  showArchived: boolean,
+): WorkerProjection {
+  return {
+    index: rows,
+    order: orderWorkers(rows, new Map(), new Map(), null),
+    pages: new Map([
+      ["bot", { open: true, limit: 50, extra: null }],
+      ["thread", { open: true, limit: 50, extra: null }],
+    ]),
+    held: new Map(),
+    showArchived,
+  };
+}
+
+function lineIds<T>(lines: readonly OutlineLine<T>[]) {
+  return lines.map((line) => {
+    switch (line.kind) {
+      case "worker":
+        return `worker:${line.worker.chat.id}`;
+      case "thread":
+        return `thread:${line.id}`;
+      case "divider":
+        return "divider";
+      case "more":
+        return `more:${line.parentId}:${line.count}`;
+    }
+  });
+}
+
+describe("workerOutline", () => {
+  it("keeps live threads, the archived divider, archived and appended threads before the bot's workers", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("live-thread", "bot", 2),
+        { ...thread("archived-thread", "bot", 3), archivedAt: 10 },
+        worker("bot-worker", "bot", 4, null),
+      ],
+      [],
+    );
+    const entries: ThreadEntry<{ id: string }>[] = [
+      {
+        kind: "thread",
+        depth: 1,
+        id: "live-thread",
+        thread: { id: "live-thread" },
+      },
+      { kind: "divider", depth: 1 },
+      {
+        kind: "thread",
+        depth: 1,
+        id: "archived-thread",
+        thread: { id: "archived-thread" },
+      },
+      {
+        kind: "thread",
+        depth: 1,
+        id: "cloud-thread",
+        thread: { id: "cloud-thread" },
+      },
+    ];
+    const result = workerOutline("bot", entries, {
+      ...projection(index, true),
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+    });
+
+    expect(lineIds(result.lines)).toEqual([
+      "thread:live-thread",
+      "divider",
+      "thread:archived-thread",
+      "thread:cloud-thread",
+      "worker:bot-worker",
+    ]);
+    expect(result.lines.find((line) => line.kind === "divider")?.rails).toEqual(
+      [1],
+    );
+  });
+
+  it("keeps a thread before the bot's workers and its own workers below the thread", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("thread", "bot", 2),
+        worker("bot-worker", "bot", 3, null),
+        worker("thread-worker", "thread", 4, null),
+      ],
+      [],
+    );
+    const threads: ThreadEntry<{ id: string }>[] = [
+      { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
+    ];
+
+    expect(
+      lineIds(workerOutline("bot", threads, projection(index, false)).lines),
+    ).toEqual(["thread:thread", "worker:thread-worker", "worker:bot-worker"]);
+  });
+
+  it("leaves a closed row's thread visible while omitting its workers", () => {
+    const index = indexWorkers(
+      [bot(), thread("thread", "bot", 2), worker("bot-worker", "bot", 3, null)],
+      [],
+    );
+    const closed = {
+      ...projection(index, false),
+      pages: new Map([["bot", { open: false, limit: 50, extra: null }]]),
+    };
+
+    expect(
+      lineIds(
+        workerOutline(
+          "bot",
+          [
+            {
+              kind: "thread",
+              depth: 1,
+              id: "thread",
+              thread: { id: "thread" },
+            },
+          ],
+          closed,
+        ).lines,
+      ),
+    ).toEqual(["thread:thread"]);
+  });
+
+  it("keeps a worker's own workers closed until that worker's arrow is opened", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        worker("parent-worker", "bot", 2, null),
+        worker("child-worker", "parent-worker", 3, null),
+      ],
+      [],
+    );
+    const threads: ThreadEntry<{ id: string }>[] = [];
+    const closed = workerOutline("bot", threads, {
+      ...projection(index, false),
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+    });
+    expect(lineIds(closed.lines)).toEqual(["worker:parent-worker"]);
+
+    const open = workerOutline("bot", threads, {
+      ...projection(index, false),
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["parent-worker", { open: true, limit: 50, extra: null }],
+      ]),
+    });
+    expect(lineIds(open.lines)).toEqual([
+      "worker:parent-worker",
+      "worker:child-worker",
+    ]);
+  });
+
+  it("shows archived workers after live workers only when archived rows are included", () => {
+    const index = indexWorkers(
+      [bot(), worker("live", "bot", 1, null), worker("archived", "bot", 2, 10)],
+      [],
+    );
+    const liveOnly = projection(index, false);
+    const withArchived = {
+      ...projection(index, true),
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+    };
+
+    expect(lineIds(workerOutline("bot", [], liveOnly).lines)).toEqual([
+      "worker:live",
+    ]);
+    expect(lineIds(workerOutline("bot", [], withArchived).lines)).toEqual([
+      "worker:live",
+      "worker:archived",
+    ]);
+  });
+
+  it("holds a far worker and its parent chain open without opening the bot's other workers", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("thread", "bot", 1),
+        worker("A", "thread", 2, null),
+        worker("B", "A", 3, null),
+        worker("C", "B", 4, null),
+        worker("other", "bot", 5, null),
+      ],
+      [],
+    );
+    const front = index.workers.get("C");
+    if (!front) throw new Error("missing worker C");
+    const input = {
+      ...projection(index, false),
+      pages: new Map([["bot", { open: false, limit: 50, extra: null }]]),
+      held: heldWorkers(index, front, false),
+    };
+    const threadEntries: ThreadEntry<{ id: string }>[] = [
+      { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
+    ];
+    const result = workerOutline("bot", threadEntries, input);
+
+    expect(
+      [...result.folds.values()].map((fold) => [fold.id, fold.open, fold.held]),
+    ).toEqual([
+      ["bot", false, false],
+      ["thread", true, true],
+      ["A", true, true],
+      ["B", true, true],
+    ]);
+    expect(lineIds(result.lines)).toEqual([
+      "thread:thread",
+      "worker:A",
+      "worker:B",
+      "worker:C",
+    ]);
+  });
+
+  it("shows 50 workers, then the exact remainder, and returns to the first page after closing", () => {
+    const fifty = indexWorkers(
+      [
+        bot(),
+        ...Array.from({ length: 50 }, (_, at) =>
+          worker(`f${at}`, "bot", at + 2, null),
+        ),
+      ],
+      [],
+    );
+    const startsOpen = workerOutline("bot", [], {
+      ...projection(fifty, false),
+      pages: new Map(),
+    });
+    expect(
+      startsOpen.lines.filter((line) => line.kind === "worker"),
+    ).toHaveLength(50);
+    expect(startsOpen.lines.some((line) => line.kind === "more")).toBe(false);
+
+    const chats = [
+      bot(),
+      ...Array.from({ length: 51 }, (_, at) =>
+        worker(`w${at}`, "bot", at + 2, null),
+      ),
+    ];
+    const index = indexWorkers(chats, []);
+    const closed = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages: new Map(),
+    });
+    expect(closed.lines).toEqual([]);
+
+    const first = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+    });
+    expect(first.lines.filter((line) => line.kind === "worker")).toHaveLength(
+      50,
+    );
+    expect(lineIds(first.lines).at(-1)).toBe("more:bot:1");
+
+    const more = first.lines.find((line) => line.kind === "more");
+    if (!more) throw new Error("missing show-more line");
+    expect(more.count).toBe(1);
+    expect(more.added()).toHaveLength(1);
+    const expanded = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages: new Map([["bot", more.page]]),
+    });
+    expect(
+      expanded.lines.filter((line) => line.kind === "worker"),
+    ).toHaveLength(51);
+    expect(expanded.lines.some((line) => line.kind === "more")).toBe(false);
+
+    const reopened = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages: new Map([["bot", { open: false, limit: 50, extra: null }]]),
+    });
+    expect(reopened.lines).toEqual([]);
+  });
+
+  it("adds 50 from 101 workers while preserving the held 75th worker once", () => {
+    const chats = [
+      bot(),
+      ...Array.from({ length: 101 }, (_, at) =>
+        worker(`w${at}`, "bot", at + 2, null),
+      ),
+    ];
+    const index = indexWorkers(chats, []);
+    const order = orderWorkers(index, new Map(), new Map(), null);
+    const front = index.workers.get("w26");
+    if (!front) throw new Error("missing 75th worker");
+    const first = workerOutline("bot", [], {
+      index,
+      order,
+      pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
+      held: heldWorkers(index, front, false),
+      showArchived: false,
+    });
+    const more = first.lines.find((line) => line.kind === "more");
+    if (!more) throw new Error("missing show-more line");
+
+    expect(more.count).toBe(50);
+    expect(more.added()).toHaveLength(50);
+    const expanded = workerOutline("bot", [], {
+      index,
+      order,
+      pages: new Map([["bot", more.page]]),
+      held: heldWorkers(index, front, false),
+      showArchived: false,
+    });
+    const ids = expanded.lines
+      .filter((line) => line.kind === "worker")
+      .map((line) => line.worker.chat.id);
+    expect(ids).toHaveLength(101);
+    expect(new Set(ids).size).toBe(101);
+    expect(ids).toContain("w26");
+  });
+
+  it("visits only emitted workers in warm closed, 50-row and held projections", () => {
+    let rowReads = 0;
+    const chats: TaskChatRow[] = [bot(), thread("thread", "bot", 1)];
+    for (let at = 0; at < 2000; at += 1) {
+      const row = taskWorker(`w${at}`, "bot", {
+        createdAt: at + 2,
+        hostId: HOST,
+      });
+      chats.push({
+        ...row,
+        get id() {
+          rowReads += 1;
+          return row.id;
+        },
+      });
+    }
+    chats.push(
+      taskWorker("thread-worker", "thread", { createdAt: 5000, hostId: HOST }),
+    );
+    const classifySpy = vi.spyOn(classify, "classifyTaskChat");
+    const index = indexWorkers(chats, []);
+    expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+    const order = orderWorkers(index, new Map(), new Map(), null);
+    rowReads = 0;
+    const threadEntries: ThreadEntry<{ id: string }>[] = [
+      { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
+    ];
+    const closed = workerOutline("bot", threadEntries, {
+      index,
+      order,
+      pages: new Map([["thread", { open: true, limit: 50, extra: null }]]),
+      held: new Map(),
+      showArchived: false,
+    });
+    expect(closed.lines.map((line) => line.kind)).toEqual(["thread", "worker"]);
+    expect(rowReads).toBeLessThanOrEqual(
+      closed.lines.length + closed.folds.size,
+    );
+    expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+
+    rowReads = 0;
+    const firstPage = workerOutline("bot", threadEntries, {
+      index,
+      order,
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["thread", { open: true, limit: 50, extra: null }],
+      ]),
+      held: new Map(),
+      showArchived: false,
+    });
+    expect(
+      firstPage.lines.filter((line) => line.kind === "worker"),
+    ).toHaveLength(51);
+    expect(rowReads).toBeLessThanOrEqual(
+      firstPage.lines.length + firstPage.folds.size,
+    );
+    expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+
+    const front = index.workers.get("w0");
+    if (!front) throw new Error("missing far worker");
+    rowReads = 0;
+    const held = heldWorkers(index, front, false);
+    const result = workerOutline("bot", threadEntries, {
+      index,
+      order,
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["thread", { open: true, limit: 50, extra: null }],
+      ]),
+      held,
+      showArchived: false,
+    });
+    expect(held.size).toBeGreaterThan(0);
+    expect(result.lines.filter((line) => line.kind === "worker")).toHaveLength(
+      52,
+    );
+    expect(rowReads).toBeLessThanOrEqual(
+      result.lines.length + result.folds.size,
+    );
+    expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+  });
+});

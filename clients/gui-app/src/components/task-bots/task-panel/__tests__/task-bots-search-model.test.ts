@@ -76,6 +76,7 @@ function cloudChat(input: {
   readonly title: string | null;
   readonly kind: CloudChatSummaryV13["chatKind"];
   readonly threadOf?: string;
+  readonly parentChatId?: string;
   readonly ownedByViewer?: boolean;
 }): CloudChatSummaryV13 {
   return {
@@ -89,7 +90,7 @@ function cloudChat(input: {
     visibility: "task",
     title: input.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: input.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 2,
@@ -184,6 +185,15 @@ function setup(
   teammates: TeammateTaskBot[],
   threadsOfOwnBots: ThreadsOfOwnBots | null,
 ) {
+  return setupWithCloud(chats, teammates, threadsOfOwnBots, []);
+}
+
+function setupWithCloud(
+  chats: TaskChatRow[],
+  teammates: TeammateTaskBot[],
+  threadsOfOwnBots: ThreadsOfOwnBots | null,
+  cloudChats: ReadonlyArray<CloudChatSummaryV13>,
+) {
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
     census: censusOf({
@@ -204,7 +214,7 @@ function setup(
   ) =>
     taskSearchResults(
       taskSearchIndex({
-        cloudChats: [],
+        cloudChats,
         epicId: EPIC_ID,
         viewer: "user-1",
         sessionHostId: HOST,
@@ -314,6 +324,101 @@ describe("taskSearchResults", () => {
     expect(ids("nested after archive", false)).toEqual([]);
     expect(ids("archived branch", true)).toEqual(["B"]);
     expect(ids("nested after archive", true)).toEqual(["C"]);
+  });
+
+  it("finds a worker of an archived bot only while archived chats are shown", () => {
+    const search = setup(
+      [
+        bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
+        chat("archived-worker", {
+          chatKind: "agent",
+          parentId: "archived-bot",
+          title: "Retired worker",
+        }),
+      ],
+      [],
+      null,
+    );
+
+    expect(
+      search("retired", { ...titlesOnly(false), showWorkers: true }).inBots,
+    ).toEqual([]);
+    expect(
+      search("retired", { ...titlesOnly(true), showWorkers: true }).inBots.map(
+        ({ key }) => key,
+      ),
+    ).toEqual(["archived-worker"]);
+  });
+
+  it("does not title-search cloud-only workers under own or teammate bots", () => {
+    const search = setupWithCloud(
+      [bot("own-bot", { title: "Own helper" })],
+      [teammateBot()],
+      null,
+      [
+        cloudChat({
+          chatId: "own-cloud-worker",
+          title: "Cloudorbit worker",
+          kind: "agent",
+          parentChatId: "own-bot",
+          ownedByViewer: true,
+        }),
+        cloudChat({
+          chatId: "teammate-cloud-worker",
+          title: "Teamorbit worker",
+          kind: "agent",
+          parentChatId: "teammate-bot",
+        }),
+      ],
+    );
+
+    for (const showWorkers of [false, true]) {
+      expect(
+        search("cloudorbit", {
+          ...titlesOnly(false),
+          showWorkers,
+        }),
+      ).toMatchObject({ inBots: [], other: [] });
+      expect(
+        search("teamorbit", {
+          ...titlesOnly(false),
+          showWorkers,
+        }),
+      ).toMatchObject({ inBots: [], other: [] });
+    }
+  });
+
+  it("does not title-search a recorded worker owned by a teammate", () => {
+    const search = setup(
+      [
+        bot("own-bot", { title: "Own helper" }),
+        bot("teammate-bot", {
+          title: "Teammate helper",
+          userId: "teammate",
+          hostId: "their-host",
+          ownedByViewer: false,
+        }),
+        chat("recorded-teammate-worker", {
+          chatKind: "agent",
+          parentId: "teammate-bot",
+          title: "Outsider worker",
+          userId: "teammate",
+          hostId: "their-host",
+          ownedByViewer: false,
+        }),
+      ],
+      [],
+      null,
+    );
+
+    for (const showWorkers of [false, true]) {
+      expect(
+        search("outsider", {
+          ...titlesOnly(false),
+          showWorkers,
+        }),
+      ).toMatchObject({ inBots: [], other: [] });
+    }
   });
 
   it("finds a nested chat whose kind nobody stated, which has no row to open it from", () => {

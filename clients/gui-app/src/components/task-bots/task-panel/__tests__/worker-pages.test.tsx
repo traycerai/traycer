@@ -85,4 +85,29 @@ describe("worker page state", () => {
     expect(first.result.current.open).toBe(0);
     expect(second.result.current.open).toBe(0);
   });
+
+  it("shares Collapse all across two rendered lists in the same tab", () => {
+    const tabId = "worker-pages-shared-tab";
+    const first = renderHook(() => useWorkerPages(tabId));
+    const second = renderHook(() => useWorkerPages(tabId));
+    act(() => rememberBotPages(tabId, [{ fold: fold("bot", true) }]));
+    act(() =>
+      setWorkerPage(tabId, "bot", "thread", {
+        open: true,
+        limit: 100,
+        extra: null,
+      }),
+    );
+
+    act(() => collapseWorkers(tabId));
+
+    expect(first.result.current.open).toBe(0);
+    expect(second.result.current).toBe(first.result.current);
+    expect(first.result.current.byBot.get("bot")).toEqual(
+      new Map([
+        ["bot", { open: false, limit: 50, extra: null }],
+        ["thread", { open: false, limit: 50, extra: null }],
+      ]),
+    );
+  });
 });
