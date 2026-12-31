@@ -1353,7 +1353,7 @@ describe("desktop registration settlement", () => {
           expect(
             (reserved?.pending ?? reserved?.accepted)?.registrationRevision,
           ).toBe(revision);
-          continue;
+          break;
         }
         case "settle":
           if (barrier?.request === step.request) {
@@ -1407,17 +1407,21 @@ describe("desktop registration settlement", () => {
       }
       if (check.nextDial === "hybrid")
         expect(held?.row.pqPublicKey).toBe(pqKeyWire("K1"));
-      if (check.diskN)
-        expect(saved().registrations.X[registry].registrationRevision).toBe(
-          check.diskN,
-        );
-      if (
-        step.op === "read" &&
-        !step.save &&
-        check.x === "present" &&
-        step.rows[0].k
-      )
-        expect(saved().pqPins.X?.pqPublicKey).toBe(pqKeyWire(step.rows[0].k));
+      const diskK =
+        check.diskK ??
+        (step.op === "read" && !step.save && check.x === "present"
+          ? step.rows[0].k
+          : null);
+      if (check.diskN || diskK) {
+        const disk = saved();
+        if (check.diskN)
+          expect(disk.registrations.X[registry].registrationRevision).toBe(
+            check.diskN,
+          );
+        if (diskK) expect(disk.pqPins.X?.pqPublicKey).toBe(pqKeyWire(diskK));
+        // The following null offer must meet the on-disk key after restart.
+        if (check.diskK) reopen();
+      }
       if (check.info !== undefined) expect(changes()).toHaveLength(check.info);
     }
   });
