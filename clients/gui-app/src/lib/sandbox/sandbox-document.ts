@@ -315,12 +315,13 @@ function bootstrapMain(config: BootstrapConfig): void {
   // the cancel took and which way the page could still scroll, which is what
   // lets the app's back/forward swipe treat this page like its own content.
   const canScrollInside = (
-    target: EventTarget | null,
+    // The event's whole path: its target names only a shadow root's host.
+    path: readonly EventTarget[],
     vertical: boolean,
     delta: number,
   ): boolean => {
-    let element = target instanceof Element ? target : null;
-    while (element !== null) {
+    for (const element of path) {
+      if (!(element instanceof Element)) continue;
       const style = window.getComputedStyle(element);
       const overflow = vertical ? style.overflowY : style.overflowX;
       if (
@@ -333,7 +334,6 @@ function bootstrapMain(config: BootstrapConfig): void {
           : element.scrollWidth - element.clientWidth;
         if (delta < 0 ? position > 0 : position < room - 1) return true;
       }
-      element = element.parentElement;
     }
     return false;
   };
@@ -347,7 +347,8 @@ function bootstrapMain(config: BootstrapConfig): void {
       if (event.defaultPrevented || event.ctrlKey) return;
       const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
       const delta = vertical ? event.deltaY : event.deltaX;
-      if (delta === 0 || canScrollInside(event.target, vertical, delta)) {
+      const path = event.composedPath();
+      if (delta === 0 || canScrollInside(path, vertical, delta)) {
         return;
       }
       event.preventDefault();
@@ -356,8 +357,8 @@ function bootstrapMain(config: BootstrapConfig): void {
         deltaY: event.deltaY,
         deltaMode: event.deltaMode,
         cancelable: event.cancelable,
-        ownsBack: canScrollInside(event.target, false, -1),
-        ownsForward: canScrollInside(event.target, false, 1),
+        ownsBack: canScrollInside(path, false, -1),
+        ownsForward: canScrollInside(path, false, 1),
       });
     },
     { passive: false },
@@ -385,7 +386,11 @@ function bootstrapMain(config: BootstrapConfig): void {
       if (clientY === undefined || previous === null) return;
       touchY = clientY;
       if (clientY === previous) return;
-      swipeChains ??= !canScrollInside(event.target, true, previous - clientY);
+      swipeChains ??= !canScrollInside(
+        event.composedPath(),
+        true,
+        previous - clientY,
+      );
       if (!swipeChains) return;
       notify("traycer/notifications/scroll-gesture", {
         direction: clientY < previous ? "toward-end" : "away-from-end",

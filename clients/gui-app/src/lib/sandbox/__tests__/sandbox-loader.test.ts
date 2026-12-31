@@ -162,6 +162,38 @@ describe("sandbox loader wheel", () => {
   });
 });
 
+describe("sandbox loader wheel in a shadow root", () => {
+  it("leaves a wheel to a scroller there until that scroller is at its end", async () => {
+    await inBootstrapWindow((page, posted) => {
+      const { document } = page;
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = host.attachShadow({ mode: "open" });
+      const panel = root.appendChild(document.createElement("div"));
+      panel.style.overflowY = "auto";
+      Object.defineProperty(panel, "scrollHeight", { value: 900 });
+      Object.defineProperty(panel, "clientHeight", { value: 300 });
+      const inPanel = panel.appendChild(document.createElement("span"));
+      const wheel = (): WheelEvent => {
+        const event = new page.WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          deltaY: 40,
+        });
+        inPanel.dispatchEvent(event);
+        return event;
+      };
+
+      expect(wheel().defaultPrevented).toBe(false);
+      expect(posted).toEqual([]);
+
+      panel.scrollTop = 600;
+      expect(wheel().defaultPrevented).toBe(true);
+      expect(posted).toHaveLength(1);
+    });
+  });
+});
+
 describe("sandbox loader swipe ownership", () => {
   function wheelParams(posted: unknown[]): unknown {
     const [[message]] = posted as [[{ params: unknown }, string]];
