@@ -284,6 +284,7 @@ export function scene(
     heightCap: null,
     courierSkin: true,
     teamChat: false,
+    teammateChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
