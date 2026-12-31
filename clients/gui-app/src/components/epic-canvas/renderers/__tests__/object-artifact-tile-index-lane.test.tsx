@@ -205,7 +205,8 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
   HtmlArtifactDownloadMenuItem: () => null,
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: NO_ARTIFACTS }),
@@ -1459,7 +1460,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     rig.lane.upsert([notesEntry(textObject())]);
     mountTile(FILE_NODE);
     await held.received;
-    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.queryByText("Loading file…")).toBeNull();
     const download = screen.getByRole("button", { name: "Download" });
     computer.report("needs-reauth", false);
     expect(screen.getByText("notes.txt")).toBeTruthy();
@@ -1481,19 +1482,31 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(mocks.tabHostReads).toEqual([]);
   });
 
-  it("says a local file with missing bytes can't load, through the session's requester", async () => {
+  it("asks the session again for a local file whose publication is unknown", async () => {
     refused.set(FILE_SHA, "missing");
     rig.lane.upsert([notesEntry(null)]);
     rig.lane.setLocalContent("doc", {
       refs: "object",
       object: objectRef(FILE_SHA, "text/plain", "unknown"),
     });
-    mountTile(FILE_NODE);
-
-    expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
-    expect(screen.queryByText("Artifact unavailable.")).toBeNull();
-    expect(sessionReads.length).toBeGreaterThan(0);
-    expect(mocks.tabHostReads).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      mountTile(FILE_NODE);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(sessionReads).toHaveLength(1);
+      expect(screen.queryByText("Couldn't load this file.")).toBeNull();
+      refused.delete(FILE_SHA);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1001);
+      });
+      expect(screen.getByText(/hello file/)).toBeTruthy();
+      expect(sessionReads).toHaveLength(2);
+      expect(mocks.tabHostReads).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads a file again when the authority changes with the same object", async () => {

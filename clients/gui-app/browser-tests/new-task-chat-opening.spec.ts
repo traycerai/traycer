@@ -872,7 +872,7 @@ test("a message queued before the create is answered stays a queue row beside a 
   expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
 });
 
-test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out in order after the record", async ({
+test("Stop pressed in a chat that is idle suppresses the fallback send before the task and bot record arrive", async ({
   page,
 }) => {
   await sendAndGrant(page, "ack=held&pending=1&holdBot=1");
@@ -886,24 +886,23 @@ test("Stop pressed in a chat that is idle before the task's snapshot and bot rec
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
   await expectFollowUpQueued(page);
 
-  const stops = async (): Promise<number> =>
-    (await chatTransport(page)).filter((line) => line === "chat.stop").length;
   const stop = page.getByTestId("chat-stop-button").filter({ visible: true });
-  await expect(stop).toHaveCount(1);
   const { x, y } = await centreOf(stop);
   await page.mouse.click(x, y);
-  await nextFrames(page, 5);
-  expect(await stops()).toBe(0);
-  expect(await sentMessages(page)).toEqual([]);
-
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
   await nextFrames(page, 5);
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
-  expect(await stops()).toBe(0);
-  await expectFollowUpQueued(page);
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  expect(await chatTransport(page)).toEqual([
+    "stream:chat.subscribe",
+    "chat.snapshot",
+    `chat.send ${FOLLOW_UP}`,
+  ]);
 });
 
 const QUEUE_PANEL = '[data-testid="queued-message-rows"]';

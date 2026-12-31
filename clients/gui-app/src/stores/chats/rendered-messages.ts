@@ -325,8 +325,9 @@ export interface RenderedMessagesInput extends RecordProjection {
   readonly unansweredSendIds?: ReadonlySet<string>;
   /**
    * The queued items the transcript draws rather than the queue panel
-   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation its
-   * waiting service messages. Absent: none.
+   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation what
+   * people sent into the running turn and its waiting service messages.
+   * Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**

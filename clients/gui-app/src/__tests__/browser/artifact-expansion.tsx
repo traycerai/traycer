@@ -129,10 +129,7 @@ export function ArtifactExpansionFixture(): ReactElement {
               resolveOutsideReference: () => null,
             }}
             title="Report"
-            className="h-full w-full"
-            height={null}
             commenting={false}
-            onSize={() => undefined}
             onStatus={() => undefined}
             onBridge={null}
             onTextSelection={null}

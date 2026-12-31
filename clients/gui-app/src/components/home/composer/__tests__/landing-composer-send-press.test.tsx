@@ -1,4 +1,9 @@
 import {
+  sendingBeginInput,
+  sendingAttempt,
+} from "@/stores/home/__tests__/sending-draft-fixture";
+import * as viewport from "@/hooks/ui/use-mobile-viewport";
+import {
   host,
   TYPED,
   composer,
@@ -49,6 +54,83 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       editor.destroy();
     }
   }
+
+  it("keeps the original phone Send deadline through an account wait", async ({
+    signal,
+  }) => {
+    const phone = vi
+      .spyOn(viewport, "useIsMobileViewport")
+      .mockReturnValue(true);
+    onTestFinished(() => phone.mockRestore());
+    const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+    const begun = Promise.withResolvers<LandingTaskBeginArgs>();
+    const begin = vi.fn((input: LandingTaskBeginArgs) => {
+      begun.resolve(input);
+      return true;
+    });
+    host.realBeginTask = begin;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const pressTime = Date.now();
+    pressSend();
+    vi.setSystemTime(pressTime + 200);
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    const started = await begun.promise;
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(started.stopDeadline).toBe(pressTime + 500);
+  });
+
+  it.for([true, false])(
+    "takes a fresh Stop deadline on Retry only on phones (mobile %s)",
+    async (mobile, { signal }) => {
+      const phone = vi
+        .spyOn(viewport, "useIsMobileViewport")
+        .mockReturnValue(mobile);
+      onTestFinished(() => phone.mockRestore());
+      const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+      const failed = Promise.withResolvers<void>();
+      host.realBeginTask = ({ runtime, hostId, content }) => {
+        const task = runtime.pendingTask;
+        const attempt = sendingAttempt(runtime.draftId, content);
+        expect(
+          task.begin({
+            ...sendingBeginInput(content),
+            hostId,
+            userId: "user-a",
+            saveHandoff: () => true,
+          }),
+        ).toBe(true);
+        task.attach(attempt, hostId);
+        task.filesStopped(attempt, "Missing file");
+        task.finish(attempt);
+        failed.resolve();
+        return false;
+      };
+      pressSend();
+      answerProviders("company");
+      host.companyModels = "luna";
+      redraw();
+      await act(() => failed.promise);
+      const retried = Promise.withResolvers<LandingTaskBeginArgs>();
+      host.realBeginTask = (args) => {
+        retried.resolve(args);
+        return false;
+      };
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const now = Date.now();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect((await retried.promise).stopDeadline).toBe(
+        mobile ? now + 500 : null,
+      );
+    },
+  );
 
   describe.for(["click", "Enter"] as const)("%s after handoff", (press) => {
     it.for(["providers first", "models first"] as const)(

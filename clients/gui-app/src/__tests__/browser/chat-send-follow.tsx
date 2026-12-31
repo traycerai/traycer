@@ -105,6 +105,7 @@ import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -1297,6 +1298,9 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+// The composer reads the bot's Focused view from these, not from the skin the
+// transcript is drawn under, and steers a send into a running turn by it.
+if (COURIER && BOT_NAME !== null) setCourierDetailedView(CHAT_ID, false);
 if (BOT_NAME !== null) {
   EPIC_SESSION.store.setState({
     chats: {
@@ -1581,7 +1585,7 @@ export function Fixture(): ReactElement {
                         onSettingsChange={null}
                         activeTurnStatus={composerStatus}
                         steerCapable={false}
-                        steerProtocolSupported={false}
+                        steerProtocolSupported
                         autoPermissionModeProtocolSupported={null}
                         ultracodeProtocolSupported={false}
                         supplyFiles={() => null}
