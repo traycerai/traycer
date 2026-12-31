@@ -17,8 +17,7 @@ import { threadDisplayRows } from "../thread-display-rows";
 import { orderWorkers } from "../worker-index";
 import { workerOutline } from "../worker-outline";
 
-// In Custom's order. "alpha" and "Alpha twin" differ in name only past the
-// tie; the two tied rows of each field are named in its expectation.
+// In Custom's order.
 const ROWS: ReadonlyArray<OrderingKeys> = [
   { title: "delta", createdAt: 2, updatedAt: 3 },
   { title: "bravo", createdAt: 4, updatedAt: 1 },
@@ -196,13 +195,13 @@ const WORKERS = [
     title: "aardvark",
     createdAt: 9,
     updatedAt: 90,
-    archivedAt: 50,
+    archivedAt: 40,
   }),
   worker("gone-late", {
     title: "zebra",
     createdAt: 8,
     updatedAt: 80,
-    archivedAt: 40,
+    archivedAt: 50,
   }),
 ];
 
@@ -215,13 +214,14 @@ describe("a bot's workers under a sort", () => {
         needsYou: ["old"],
         limit: 50,
       }),
-    ).toEqual(["old", "new", "middle", "gone-early", "gone-late"]);
+    ).toEqual(["old", "new", "middle", "gone-late", "gone-early"]);
   });
 
-  // "old" asks for the person and takes its sorted place.
+  // "old" asks for the person and takes its sorted place. An archived worker's
+  // "Last updated" is the stamp its row's time label reads.
   it.each([
-    ["updated", "desc", ["old", "new", "middle", "gone-early", "gone-late"]],
-    ["updated", "asc", ["middle", "new", "old", "gone-late", "gone-early"]],
+    ["updated", "desc", ["old", "new", "middle", "gone-late", "gone-early"]],
+    ["updated", "asc", ["middle", "new", "old", "gone-early", "gone-late"]],
     ["created", "desc", ["new", "middle", "old", "gone-early", "gone-late"]],
     ["created", "asc", ["old", "middle", "new", "gone-late", "gone-early"]],
     ["name", "asc", ["middle", "new", "old", "gone-early", "gone-late"]],
