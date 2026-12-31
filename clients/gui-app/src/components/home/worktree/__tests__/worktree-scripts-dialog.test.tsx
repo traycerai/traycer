@@ -15,6 +15,8 @@ import type {
   WorktreeIntent,
   WorktreeWorkspaceSummaryV14,
 } from "@traycer/protocol/host/worktree-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createTwoPeerHostClient } from "@/lib/host/test-support/two-peer-host-client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   useWorktreeIntentStagingStore,
@@ -22,11 +24,16 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 
-// Isolate the dialog's prefill + save-target logic: mock the set-repo-scripts
-// mutation and the listAllForHost query so no QueryClient/host client is
-// needed, and exercise the real staging store + the real shared modal.
+// Keep the real staging store and modal. Record writes at the mutation
+// boundary so a host switch can check both the payload and the client.
 const mocks = vi.hoisted(() => ({
-  setRepoScriptsMutate: vi.fn<(variables: unknown, options: unknown) => void>(),
+  setRepoScriptsMutate:
+    vi.fn<
+      (
+        variables: unknown,
+        client: WorktreeScriptsContext["hostClient"],
+      ) => Promise<{ updated: boolean }> | undefined
+    >(),
   setRepoBranchPrefixMutate:
     vi.fn<(variables: unknown, options: unknown) => void>(),
   // Flips a test's `mutateAsync` to reject, exercising the dialog's failed-save
@@ -77,12 +84,15 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
-  useWorktreeSetRepoScriptsFor: () => ({
+  useWorktreeSetRepoScriptsFor: (
+    client: WorktreeScriptsContext["hostClient"],
+  ) => ({
     mutate: mocks.setRepoScriptsMutate,
     // The dialog now drives its success state off `mutateAsync`'s promise; route
     // it through the same spy so the per-target call assertions still hold.
     mutateAsync: (variables: unknown) => {
-      mocks.setRepoScriptsMutate(variables, undefined);
+      const pending = mocks.setRepoScriptsMutate(variables, client);
+      if (pending) return pending;
       return mocks.rejectSave.current
         ? Promise.reject(new Error("save failed"))
         : Promise.resolve({ updated: mocks.scriptsUpdated.current });
@@ -333,23 +343,48 @@ const IN_EPIC_CONTEXT: WorktreeScriptsContext = {
   regenerateBranchNameForWorkspace: () => null,
 };
 
+function onComputer(hostId: string): WorktreeScriptsContext {
+  const computer = { ...mockLocalHostEntry, hostId };
+  const { spine } = createTwoPeerHostClient({
+    queryClient: new QueryClient(),
+    computer,
+    computerHandlers: {},
+    poolHandlers: {},
+  });
+  return {
+    ...IN_EPIC_CONTEXT,
+    stagingKey: {
+      surface: "owner",
+      hostId,
+      epicId: IN_EPIC_CONTEXT.epicId,
+      ownerId: "chat-1",
+      ownerKind: "chat",
+    },
+    hostClient: spine.createRequester(computer),
+  };
+}
+
 function renderDialog(
   context: WorktreeScriptsContext,
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  const dialog = () => (
+  const dialog = (current: WorktreeScriptsContext) => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
         onOpenChange={onOpenChange}
         target={{ workspacePath: WORKSPACE, summary }}
-        context={context}
+        context={current}
       />
     </TooltipProvider>
   );
-  const { rerender } = render(dialog());
-  return { onOpenChange, rerender: () => rerender(dialog()) };
+  const { rerender } = render(dialog(context));
+  return {
+    onOpenChange,
+    rerender: () => rerender(dialog(context)),
+    moveTo: (next: WorktreeScriptsContext) => rerender(dialog(next)),
+  };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -400,6 +435,86 @@ describe("<WorktreeScriptsDialog />", () => {
   afterEach(() => {
     cleanup();
   });
+
+  it.each(["pending", "cached"])(
+    "never saves the other computer's draft at the same path with a %s list",
+    (state) => {
+      answerListing(initialWorktreeScripts);
+      const { moveTo } = renderDialog(onComputer("host-a"), summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "private to A" },
+      });
+      const next = onComputer("host-b");
+      if (state === "pending") {
+        mocks.listAllForHost.mockReturnValue({
+          data: undefined,
+          isSuccess: false,
+          error: null,
+        });
+        moveTo(next);
+        expect(setupDefaultField().value).toBe("");
+      }
+      answerListing({ setup: osScript("setup B"), teardown: osScript("") });
+      moveTo(next);
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate).not.toHaveBeenCalled();
+      expect(setupDefaultField().value).toBe("setup B");
+      fireEvent.change(setupDefaultField(), { target: { value: "edit B" } });
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][1]).toBe(next.hostClient);
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        setup: { default: "edit B" },
+      });
+    },
+  );
+
+  it("keeps a pending save on the first computer without confirming it on the next", async () => {
+    const save = Promise.withResolvers<{ updated: boolean }>();
+    mocks.setRepoScriptsMutate.mockReturnValueOnce(save.promise);
+    const first = onComputer("host-a");
+    answerListing(initialWorktreeScripts);
+    const { moveTo, onOpenChange } = renderDialog(first, summaryWith(null));
+    fireEvent.change(setupDefaultField(), {
+      target: { value: "private to A" },
+    });
+    fireEvent.click(saveScriptsButton());
+    answerListing({ setup: osScript("setup B"), teardown: osScript("") });
+    moveTo(onComputer("host-b"));
+    await act(async () => {
+      save.resolve({ updated: true });
+      await save.promise;
+    });
+    expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][1]).toBe(first.hostClient);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(setupDefaultField().value).toBe("setup B");
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
+
+  it.each([
+    { kind: "new branch", intent: stagedWorktreeIntent(null) },
+    { kind: "checkout", intent: stagedCheckoutIntent() },
+  ])(
+    "does not carry staged $kind edits to another computer at the same path",
+    ({ intent }) => {
+      const next = { ...STAGING_KEY, hostId: "host-b" };
+      const store = useWorktreeIntentStagingStore.getState();
+      store.setIntent(STAGING_KEY, intent);
+      store.setIntent(next, intent);
+      const { moveTo } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "private to A" },
+      });
+      moveTo({ ...PRE_CREATE_CONTEXT, stagingKey: next });
+      expect(setupDefaultField().value).toBe("");
+      fireEvent.click(saveScriptsButton());
+      expect(
+        useWorktreeIntentStagingStore.getState().intentByKey[
+          worktreeStagingKeyString(next)
+        ],
+      ).toEqual(intent);
+    },
+  );
 
   it("stages onto the worktree intent (no setRepoScripts) for a staged new worktree", () => {
     useWorktreeIntentStagingStore

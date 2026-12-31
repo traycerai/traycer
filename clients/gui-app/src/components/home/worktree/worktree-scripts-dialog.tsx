@@ -78,7 +78,10 @@ export function WorktreeScriptsDialog(props: {
 }) {
   if (!props.open || props.target === null) return null;
   return (
+    // The same path can belong to another computer. Reset the held intent,
+    // save mutation and editor together, but keep them across draft ID changes.
     <WorktreeScriptsDialogBody
+      key={props.context.stagingKey.hostId}
       workspacePath={props.target.workspacePath}
       summary={props.target.summary}
       context={props.context}
