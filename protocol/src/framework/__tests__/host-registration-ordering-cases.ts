@@ -796,3 +796,455 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
     ],
   })),
 ];
+
+/**
+ * One coherent population. Inventory requests share ONE cache and listener.
+ * Independent actions have distinct caller identities. "check" consumes the
+ * inventory's already dispatched correction. Label each row by request and
+ * give each answer a distinct observation time. An inspection of a callback
+ * checks the saved publication, and cache inspects the latest live view.
+ * Count absence samples only for genuine decisions on X. "unusable" permits
+ * neither a present admission nor actionable absence. Reenter at the first
+ * listener, before returning, with the named nested inventory read. For the
+ * conditional traces seed a reusable base and offer it to D only. Run with X and Y exchanged
+ * too. The adapters bind HTTP, clocks, writer pauses and frozen decoders.
+ */
+type Demand = "inventory" | "action" | "check";
+type Observation = {
+  x?:
+    | "present"
+    | "absent"
+    | "withdrawn"
+    | "withheld"
+    | "unusable"
+    | "excluded"
+    | "unknown-coverage";
+  y?: "present" | "unknown-coverage";
+  /** Request that supplied the label, owner AND original time. */
+  xFrom?: string;
+  yFrom?: string;
+  owner?: "team" | "personal";
+  n?: string;
+  m?: string;
+  yRevision?: string;
+  complete?: boolean;
+  absenceSamples?: number;
+  ownerChanges?: number;
+  corrections?: number;
+  info?: number;
+};
+type RuleEvent =
+  | {
+      op: "issue";
+      request: string;
+      demand: Demand;
+      budgetMs?: number;
+      method?: "GET" | "POST";
+    }
+  | {
+      op: "answer";
+      request: string;
+      rows: readonly Row[];
+      expect?: Observation;
+    }
+  | { op: "fail" | "expire"; request: string }
+  | {
+      op: "inspect";
+      source: "receipt" | "callback";
+      request: string;
+      expect: Observation;
+    }
+  | { op: "inspect"; source: "cache"; expect: Observation }
+  | { op: "withdraw" }
+  | { op: "reenter"; request: string; rows: readonly Row[] };
+type Schedule = { name: string; events: readonly RuleEvent[] };
+const y7: Row = { ...x7, id: "Y" };
+const y8: Row = { ...y7, revision: "8" };
+const team7: Row = { ...x7, owner: "team" };
+const startA: RuleEvent = { op: "issue", request: "A", demand: "action" };
+const refreshA: RuleEvent = { ...startA, demand: "inventory" };
+const startB: RuleEvent = { ...refreshA, request: "B" };
+const checkC: RuleEvent = {
+  op: "issue",
+  request: "C",
+  demand: "check",
+  method: "GET",
+};
+const startD: RuleEvent = { ...refreshA, request: "D" };
+const beginSeed: RuleEvent = { ...refreshA, request: "seed" };
+const seedBoth: RuleEvent[] = [
+  beginSeed,
+  { op: "answer", request: "seed", rows: [x7, y7] },
+];
+// B omits X during overlap. C reserves X, but has no special rights over Y.
+const reserveX: RuleEvent[] = [
+  ...seedBoth,
+  startA,
+  { ...startB, demand: "action" },
+  {
+    op: "answer",
+    request: "B",
+    rows: [y8],
+    expect: { x: "unknown-coverage", complete: false },
+  },
+  { ...checkC, demand: "inventory", budgetMs: 500 },
+];
+const neighbour: Observation = {
+  y: "present",
+  yFrom: "D",
+  yRevision: "11",
+  complete: false,
+};
+const excluded: Observation = { ...neighbour, x: "excluded" };
+const return10: RuleEvent[] = [
+  { ...refreshA, request: "return" },
+  { op: "answer", request: "return", rows: [x10, y7] },
+];
+const lossCases: Schedule[] = (
+  ["continuous", "removed", "regranted", "round trip", "unseen"] as const
+).flatMap((loss) =>
+  [false, true].map((refresh): Schedule => {
+    const gone = loss === "removed";
+    const uninterrupted = loss === "continuous";
+    const floor = gone ? "7" : uninterrupted && !refresh ? "19" : "10";
+    const live: Observation = {
+      m: floor,
+      n: floor,
+      info: floor === "19" ? 1 : 0,
+      corrections: refresh && uninterrupted ? 1 : 0,
+    };
+    return {
+      name:
+        loss +
+        (refresh
+          ? " before a late refresh hint"
+          : " before an independent answer"),
+      events: [
+        beginSeed,
+        {
+          op: "answer",
+          request: "seed",
+          rows: loss === "unseen" ? [y7] : [x7, y7],
+        },
+        refresh ? refreshA : startA,
+        startB,
+        { op: "fail", request: "B" },
+        ...(!uninterrupted
+          ? ([
+              { ...refreshA, request: "break" },
+              {
+                op: "answer",
+                request: "break",
+                rows: loss === "round trip" ? [team7, y7] : [y7],
+              },
+            ] satisfies RuleEvent[])
+          : []),
+        ...(!gone ? return10 : []),
+        // Only X can generate a hint in the superseded trace.
+        {
+          op: "answer",
+          request: "A",
+          rows: [x19, refresh ? y7 : y11],
+          ...(!refresh
+            ? {
+                expect: {
+                  x: uninterrupted ? "present" : "unusable",
+                  y: "present",
+                  yRevision: "11",
+                } as const,
+              }
+            : {}),
+        },
+        { op: "inspect", source: "cache", expect: live },
+        ...(refresh && uninterrupted
+          ? [checkC, { op: "fail", request: "C" } satisfies RuleEvent]
+          : []),
+      ],
+    };
+  }),
+);
+const partitionCases: Schedule[] = ["C first", "D first"].flatMap((order) => {
+  const disjoint = (c: RuleEvent, d: RuleEvent) =>
+    order === "C first" ? [c, d] : [d, c];
+  const cases: Schedule[] = [];
+  for (const x of [x15, undefined]) {
+    for (const y of [undefined, { ...y8, s: "invalid" } as const, y8]) {
+      for (const other of [undefined, x7, x19]) {
+        const decision: Observation = x
+          ? { x: "present", xFrom: "C", m: "15", n: "15", absenceSamples: 0 }
+          : { x: "absent", m: "7", n: "7", absenceSamples: 1 };
+        cases.push({
+          name: [
+            order,
+            x ? "replace" : "remove",
+            y?.s ?? "omit Y",
+            other?.revision ?? "omit X",
+          ].join(" / "),
+          events: [
+            ...reserveX,
+            startD,
+            ...disjoint(
+              {
+                op: "answer",
+                request: "C",
+                rows: [...(x ? [x] : []), ...(y ? [y] : [])],
+                expect: { ...decision, complete: false },
+              },
+              {
+                op: "answer",
+                request: "D",
+                rows: [...(other ? [other] : []), y11],
+                expect: excluded,
+              },
+            ),
+            {
+              op: "inspect",
+              source: "receipt",
+              request: "D",
+              expect: excluded,
+            },
+            {
+              op: "inspect",
+              source: "callback",
+              request: "C",
+              expect: { complete: false },
+            },
+            {
+              op: "inspect",
+              source: "cache",
+              expect: { ...decision, ...neighbour },
+            },
+            { op: "answer", request: "A", rows: [x19, y7] },
+            {
+              op: "inspect",
+              source: "cache",
+              expect: { ...decision, ...neighbour },
+            },
+          ],
+        });
+      }
+    }
+  }
+  const transfer: Observation = {
+    x: "present",
+    xFrom: "C",
+    owner: "team",
+    m: "7",
+    n: "7",
+    ownerChanges: 1,
+    absenceSamples: 0,
+  };
+  cases.push({
+    name: "equal registration changes owner / " + order,
+    events: [
+      ...reserveX,
+      startD,
+      ...disjoint(
+        { op: "answer", request: "C", rows: [team7], expect: transfer },
+        { op: "answer", request: "D", rows: [x7, y11], expect: excluded },
+      ),
+      {
+        op: "inspect",
+        source: "receipt",
+        request: "seed",
+        expect: { x: "withdrawn" },
+      },
+      { op: "inspect", source: "cache", expect: { ...transfer, ...neighbour } },
+      { op: "fail", request: "A" },
+    ],
+  });
+  return cases;
+});
+
+export const hostDirectoryRuleCases: readonly Schedule[] = [
+  ...lossCases,
+  ...partitionCases,
+  {
+    name: "a designated read can still raise an independent neighbour's floor",
+    events: [
+      ...reserveX,
+      startD,
+      { op: "answer", request: "D", rows: [x19, y11], expect: excluded },
+      {
+        op: "answer",
+        request: "C",
+        rows: [x15, { ...y11, revision: "12" }],
+        expect: {
+          x: "present",
+          y: "present",
+          yRevision: "12",
+          complete: false,
+        },
+      },
+      {
+        op: "inspect",
+        source: "cache",
+        expect: { xFrom: "C", yFrom: "C", yRevision: "12", complete: false },
+      },
+      { op: "fail", request: "A" },
+    ],
+  },
+  ...(["fail", "expire"] as const).map((op): Schedule => ({
+    name: op + " C then settle only reserved X with D pending",
+    events: [
+      ...reserveX,
+      { ...startD, demand: "action" },
+      { op, request: "C" },
+      { ...refreshA, request: "E", method: "GET" },
+      {
+        op: "answer",
+        request: "E",
+        rows: [x15],
+        expect: {
+          x: "present",
+          y: "unknown-coverage",
+          complete: false,
+          absenceSamples: 0,
+        },
+      },
+      { op: "answer", request: "D", rows: [y11], expect: excluded },
+      {
+        op: "inspect",
+        source: "receipt",
+        request: "E",
+        expect: { y: "unknown-coverage", complete: false },
+      },
+      { op: "fail", request: "A" },
+    ],
+  })),
+  ...[keyed, { ...x7, revision: "9" }].map((weak): Schedule => {
+    const held: Observation = { x: "withheld", xFrom: "seed", complete: false };
+    return {
+      name:
+        "held display at " +
+        (weak.revision ?? "legacy") +
+        " never learns a later observation",
+      events: [
+        beginSeed,
+        { op: "answer", request: "seed", rows: [x10] },
+        refreshA,
+        { op: "answer", request: "A", rows: [weak], expect: held },
+        { op: "inspect", source: "cache", expect: held },
+        {
+          op: "inspect",
+          source: "receipt",
+          request: "seed",
+          expect: { x: "present", xFrom: "seed" },
+        },
+        startB,
+        { op: "answer", request: "B", rows: [{ ...x10, revision: "11" }] },
+        { op: "inspect", source: "callback", request: "A", expect: held },
+        { op: "inspect", source: "receipt", request: "A", expect: held },
+        startD,
+        { op: "answer", request: "D", rows: [] },
+        { ...refreshA, request: "again" },
+        { op: "answer", request: "again", rows: [{ ...x10, revision: "11" }] },
+        {
+          op: "inspect",
+          source: "callback",
+          request: "A",
+          expect: { x: "withdrawn" },
+        },
+        {
+          op: "inspect",
+          source: "receipt",
+          request: "A",
+          expect: { x: "withdrawn" },
+        },
+      ],
+    };
+  }),
+  {
+    name: "a reserved negative expires and an unknown never becomes proof",
+    events: [
+      ...reserveX,
+      { op: "answer", request: "C", rows: [y8], expect: { x: "absent" } },
+      {
+        op: "inspect",
+        source: "receipt",
+        request: "B",
+        expect: { x: "unusable" },
+      },
+      ...return10,
+      {
+        op: "inspect",
+        source: "receipt",
+        request: "C",
+        expect: { x: "unusable" },
+      },
+      {
+        op: "inspect",
+        source: "callback",
+        request: "C",
+        expect: { x: "unusable" },
+      },
+      { op: "fail", request: "A" },
+    ],
+  },
+  {
+    name: "reentry cannot extend a published observation",
+    events: [
+      ...seedBoth,
+      refreshA,
+      { op: "reenter", request: "nested", rows: [x15, y11] },
+      { op: "answer", request: "A", rows: [x10, y8] },
+      {
+        op: "inspect",
+        source: "callback",
+        request: "A",
+        expect: { x: "withheld", xFrom: "A" },
+      },
+      {
+        op: "inspect",
+        source: "cache",
+        expect: { x: "present", xFrom: "nested", yRevision: "11" },
+      },
+    ],
+  },
+  // The matched control must prove that D can use the base before
+  // the two unbased dispatches are evidence for the hint rule.
+  ...(["during", "after", "control"] as const).map((when): Schedule => {
+    const late: RuleEvent = {
+      op: "answer",
+      request: "A",
+      rows: [when === "control" ? x15 : x19],
+    };
+    const checked: RuleEvent = { op: "answer", request: "C", rows: [x15] };
+    return {
+      name: "conditional base and late hint / " + when,
+      events: [
+        beginSeed,
+        { op: "answer", request: "seed", rows: [x15] },
+        refreshA,
+        startB,
+        { op: "answer", request: "B", rows: [{ ...x15, s: "S1" }] },
+        checkC,
+        ...(when === "during" ? [late, checked] : [checked, late]),
+        { ...startD, method: when === "control" ? "POST" : "GET" },
+        { op: "fail", request: "D" },
+        { op: "inspect", source: "cache", expect: { corrections: 1, m: "15" } },
+        { op: "withdraw" },
+      ],
+    };
+  }),
+  {
+    name: "the older action expires on its own deadline",
+    events: [
+      ...seedBoth,
+      { ...startA, budgetMs: 50 },
+      startB,
+      {
+        op: "answer",
+        request: "B",
+        rows: [x10, y11],
+        expect: { x: "present", yRevision: "11" },
+      },
+      { op: "expire", request: "A" },
+      {
+        op: "inspect",
+        source: "cache",
+        expect: { xFrom: "B", yFrom: "B", corrections: 0 },
+      },
+    ],
+  },
+];
