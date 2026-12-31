@@ -24,7 +24,7 @@ import {
   debouncedSearch,
 } from "./task-panel-bots-search-fixture";
 import { SearchPanel, Providers } from "./task-panel-bots-search-harness";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import {
   act,
   fireEvent,
@@ -85,6 +85,10 @@ import {
   __resetAgentActivityStoreForTests,
   __setHostAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { create } from "zustand";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import * as taskBots from "../use-task-bots";
 
 afterEach(() => {
   act(() => deferredSearch.setHeldQuery(null));
@@ -2274,4 +2278,248 @@ describe("TaskPanelBotsTab a working bot's state line", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("one-view search refreshes", () => {
+  it("keeps the focused worker title and archived root section through every unrelated rename commit", async () => {
+    const user = userEvent.setup();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const root = handle.store.getState().chats.byId[BOT_ID];
+    const unrelated = chatProjection("unrelated-search-chat", {
+      title: "Unrelated chat",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+    });
+    const observations: boolean[] = [];
+    let held: HTMLElement | null = null;
+    onTestFinished(() => {
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __resetAgentActivityStoreForTests();
+    });
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT_ID]: {
+              ...root,
+              title: "Omega archived helper",
+              archivedAt: 9,
+            },
+            [unrelated.id]: unrelated,
+          },
+          allIds: [...state.chats.allIds, unrelated.id],
+        },
+      }));
+      useTaskPanelStore.getState().setShowWorkers(tabId, true);
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [AGENT_ID],
+            turn: [AGENT_ID],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    render(
+      <Profiler
+        id="worker-search-refresh"
+        onRender={() => {
+          if (held === null) return;
+          const results = screen.queryByRole("region", { name: "Results" });
+          const rootInResults =
+            results === null
+              ? null
+              : within(results).queryByRole("button", {
+                  name: /^Bot:\s*Omega archived helper$/,
+                });
+          observations.push(
+            held.isConnected &&
+              document.activeElement === held &&
+              screen.queryByRole("button", {
+                name: /^Worker of Omega archived helper:\s*Omega runner$/,
+              }) === held &&
+              rootInResults !== null,
+          );
+        }}
+      >
+        <SearchPanel />
+      </Profiler>,
+    );
+    await user.type(searchInput(), "Omega");
+    await within(screen.getByRole("region", { name: "Results" })).findByRole(
+      "button",
+      { name: /^Bot:\s*Omega archived helper$/ },
+    );
+    held = resultNamed(/^Worker of Omega archived helper:\s*Omega runner$/);
+    held.focus();
+    expect(document.activeElement).toBe(held);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [unrelated.id]: {
+              ...state.chats.byId[unrelated.id],
+              title: "Renamed",
+            },
+          },
+        },
+      }));
+    });
+
+    expect(observations.length).toBeGreaterThan(0);
+    expect(observations.every(Boolean)).toBe(true);
+  });
+
+  it("builds a fresh worker index across list and viewer scopes", async () => {
+    const user = userEvent.setup();
+    const indexWorkers = vi.spyOn(workerIndexModule, "indexWorkers");
+    onTestFinished(() => {
+      indexWorkers.mockRestore();
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      __resetAgentActivityStoreForTests();
+    });
+    act(() => {
+      useTaskPanelStore.getState().setShowWorkers(tabId, true);
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [AGENT_ID],
+            turn: [AGENT_ID],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    render(<SearchPanel />);
+
+    const beforeSearch = indexWorkers.mock.calls.length;
+    await user.type(searchInput(), "Omega");
+    expect(
+      await screen.findByRole("button", {
+        name: /^Worker of Needle helper:\s*Omega runner$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      indexWorkers.mock.calls
+        .slice(beforeSearch)
+        .some(([, , previous]) => previous === null),
+    ).toBe(true);
+
+    const beforeViewer = indexWorkers.mock.calls.length;
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "other-viewer", username: "other-viewer" },
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        indexWorkers.mock.calls
+          .slice(beforeViewer)
+          .some(([, , previous]) => previous === null),
+      ).toBe(true);
+    });
+  });
+
+  async function queueArchivedTitle(showArchived: boolean) {
+    const user = userEvent.setup();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const root = handle.store.getState().chats.byId[BOT_ID];
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: { ...state.chats.byId, [BOT_ID]: { ...root, archivedAt: 9 } },
+        },
+      }));
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(
+          EPIC_ID,
+          showArchived
+            ? CHAT_ARCHIVE_VISIBILITY.All
+            : CHAT_ARCHIVE_VISIBILITY.Unarchived,
+        );
+    });
+    setMessageMatches([]);
+    onTestFinished(() => {
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+    });
+    render(<SearchPanel />);
+    fireEvent.change(searchInput(), { target: { value: "Needle" } });
+    await screen.findByRole("button", { name: /^Bot:\s*Needle helper$/ });
+    await answeredQuery("Needle");
+    const oldResult = resultNamed(/^Bot:\s*Needle helper$/);
+    oldResult.focus();
+    act(() => deferredSearch.setHeldQuery("Needle"));
+    act(() => debouncedSearch.setHeldQuery("Needle"));
+
+    fireEvent.change(searchInput(), { target: { value: "Needle helper" } });
+    await user.keyboard("{Enter}");
+    expect(openedBots()).toHaveLength(0);
+  }
+
+  function openedBots() {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    return Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+      (tile) => tile?.id === BOT_ID,
+    );
+  }
+
+  function releaseTitle() {
+    deferredSearch.setHeldQuery("Needle helper");
+    debouncedSearch.setHeldQuery("Needle helper");
+  }
+
+  it("replays Enter for an archived title after enabling workers", async () => {
+    await queueArchivedTitle(true);
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    act(releaseTitle);
+    await answeredQuery("Needle helper");
+    await waitFor(() => expect(openedBots()).toHaveLength(1));
+  });
+
+  it("drops a held Enter when the last failure keeping the title clears with the query release", async () => {
+    const failures = create(
+      () => new Map([[chatFailureKey(HOST_ID, AGENT_ID), true]]),
+    );
+    const reader = vi
+      .spyOn(taskBots, "useTaskChatFailures")
+      .mockImplementation(() => failures());
+    onTestFinished(() => {
+      reader.mockRestore();
+    });
+    useTaskPanelStore.getState().setShowWorkers(tabId, true);
+    await queueArchivedTitle(false);
+
+    act(() => {
+      releaseTitle();
+      failures.setState(new Map(), true);
+    });
+
+    await answeredQuery("Needle helper");
+    await screen.findByTestId("task-panel-bots-search-empty");
+    expect(openedBots()).toHaveLength(0);
+  });
 });

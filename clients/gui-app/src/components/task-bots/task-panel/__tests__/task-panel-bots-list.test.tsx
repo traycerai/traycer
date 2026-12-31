@@ -4914,4 +4914,63 @@ describe("the chats that came ahead of the task's own list of them", () => {
     expect(tiles.map((tile) => tile?.id)).toEqual(["botB"]);
     expect(JSON.stringify(tiles)).not.toContain("Bot botB");
   });
+
+  it("opens a bot from ahead rows when workers are on before the answer", async () => {
+    mountBotsListAhead(ROWS);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    await userEvent
+      .setup()
+      .click(within(botRow("botB")).getByRole("button", { name: "Bot botB" }));
+
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+        ?.tilesByInstanceId ?? {},
+    );
+    expect(tiles.map((tile) => tile?.id)).toEqual(["botB"]);
+  });
+});
+
+describe("a first worker view", () => {
+  it("does not pass hidden removed bots to the archived section", () => {
+    setShowArchived(false);
+    let visits = 0;
+    const useInventory = taskBotsHooks.useArchivedTaskBots;
+    const wrappedInventories = new WeakMap<
+      ReadonlyArray<ArchivedTaskBot>,
+      ReadonlyArray<ArchivedTaskBot>
+    >();
+    const inventory = vi
+      .spyOn(taskBotsHooks, "useArchivedTaskBots")
+      .mockImplementation((enabled) => {
+        const removed = useInventory(enabled);
+        if (!enabled) return removed;
+        const previous = wrappedInventories.get(removed);
+        if (previous !== undefined) return previous;
+        const wrapped = removed.map((entry) => ({
+          get chat() {
+            return entry.chat;
+          },
+          get threads() {
+            visits += 1;
+            return entry.threads;
+          },
+        }));
+        wrappedInventories.set(removed, wrapped);
+        return wrapped;
+      });
+    onTestFinished(() => inventory.mockRestore());
+    mountBotsList([
+      bot("pending-live", 900),
+      archived(bot("pending-removed", 800)),
+    ]);
+
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+
+    expect(visits).toBe(0);
+    expect(screen.queryByTestId("task-panel-archived-bot-row")).toBeNull();
+  });
 });

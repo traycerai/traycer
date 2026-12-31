@@ -388,7 +388,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const openCloud = useOpenCloudTaskChat(epicId, mobileTarget);
   const closeDrawer = useTaskPanelDrawerClose();
   const isSetAside = usePanelSetAside();
-  const canOpen = usePanelCanOpen();
+  const canOpen = usePanelCanOpen("record");
   const showWorkers = use(ShowWorkersContext);
   const open = ({
     peer,
@@ -490,7 +490,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     (subject: TaskSearchSubject, hit: ChatSearchMessageHit | null) => {
       if (showWorkers) {
         const record = activationRecord(subject, search.chats);
-        if (record && !canOpen(record)) return;
+        if (record && !canOpen(record, undefined)) return;
       }
       placeSubject(subject, hit);
       closeDrawer?.();
