@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,10 +36,12 @@ const writeFault = vi.hoisted(() => ({
   completedSyncs: 0,
   syncGate: null as Promise<void> | null,
   onSyncEntered: null as (() => void) | null,
+  onSyncCompleted: null as ((count: number) => void) | null,
 }));
 const strictReadControl = vi.hoisted(() => ({
   reads: 0,
   nextGate: null as { entered: () => void; wait: Promise<void> } | null,
+  failNext: null as Error | null,
 }));
 const installedStore = vi.hoisted(() => ({
   current: null as
@@ -71,6 +79,9 @@ vi.mock("../../app/json-file-store", async (importOriginal) => {
         ...file,
         loadStrict: async () => {
           strictReadControl.reads += 1;
+          const failure = strictReadControl.failNext;
+          strictReadControl.failNext = null;
+          if (failure !== null) throw failure;
           const value = await file.loadStrict();
           const gate = strictReadControl.nextGate;
           if (gate !== null) {
@@ -128,6 +139,7 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
       }
       await original.syncDirectory(path);
       writeFault.completedSyncs += 1;
+      writeFault.onSyncCompleted?.(writeFault.completedSyncs);
     },
   };
 });
@@ -168,8 +180,10 @@ beforeEach(() => {
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
   writeFault.onSyncEntered = null;
+  writeFault.onSyncCompleted = null;
   strictReadControl.reads = 0;
   strictReadControl.nextGate = null;
+  strictReadControl.failNext = null;
   installDesktopHostKeyPins();
 });
 
@@ -673,13 +687,18 @@ describe("desktop host key pins with the real JSON file store", () => {
     const surfaced: HostKeyPinMismatch[] = [];
     setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
+    const twoSyncsCompleted = new Promise<void>((resolve) => {
+      writeFault.onSyncCompleted = (count) => {
+        if (count === 2) resolve();
+      };
+    });
     const first = await applyHostKeyPins([row]);
     expect(first.map((row) => row.pqPublicKey)).toEqual([key]);
 
     const filePath = join(directoryPath, "host-key-pins.json");
     // S and K are separate saves; the second completes only after the real
     // parent-directory sync, not merely after the renamed file is visible.
-    await vi.waitFor(() => expect(logger.info).toHaveBeenCalledTimes(2));
+    await twoSyncsCompleted;
     expect(writeFault.completedSyncs).toBe(2);
     const saved = JSON.parse(readFileSync(filePath, "utf8")) as {
       pins: Record<string, string>;
@@ -748,5 +767,498 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(surfaced).toEqual([]);
     expect(readFileSync(filePath, "utf8")).toBe(malformedFile);
     expect(readFileSync(filePath, "utf8")).toContain(row.publicKey);
+  });
+
+  it("persists equal-revision first K, same-S K rotation, explicit surviving K, and a never-keyed rebind", async () => {
+    const registry = "https://ordered-registry.test";
+    const owner = { kind: "user", id: "alice" } as const;
+    const access = { allowed: true };
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => access.allowed,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const first = {
+      ...hostRow(null),
+      registrationRevision: "7",
+    };
+    const firstK = pqKeyWire("equal-revision-first-k");
+    const rotatedK = pqKeyWire("same-static-rotated-k");
+    const nextS = staticKeyHex("ordered-next-s");
+    const path = join(directoryPath, "host-key-pins.json");
+    const saved = (): unknown => JSON.parse(readFileSync(path, "utf8"));
+
+    expect(await list(first)).toEqual([{ ...first, owner }]);
+    expect(await list({ ...first, pqPublicKey: firstK })).toEqual([
+      { ...first, pqPublicKey: firstK, owner },
+    ]);
+    expect(
+      await list({
+        ...first,
+        pqPublicKey: rotatedK,
+        registrationRevision: "9",
+      }),
+    ).toEqual([
+      { ...first, pqPublicKey: rotatedK, registrationRevision: "9", owner },
+    ]);
+    const changedS = {
+      ...first,
+      publicKey: nextS,
+      pqPublicKey: rotatedK,
+      registrationRevision: "10",
+    };
+    expect(await list(changedS)).toEqual([{ ...changedS, owner }]);
+
+    const neverKeyed = {
+      ...hostRow(null),
+      hostId: "never-keyed",
+      registrationRevision: "2",
+    };
+    expect(await list(neverKeyed)).toEqual([{ ...neverKeyed, owner }]);
+    const rebound = {
+      ...neverKeyed,
+      publicKey: staticKeyHex("never-keyed-rebound"),
+      registrationRevision: "3",
+    };
+    expect(await list(rebound)).toEqual([{ ...rebound, owner }]);
+    expect(saved()).toEqual({
+      registrations: {
+        [first.hostId]: { [registry]: { registrationRevision: "10" } },
+        [neverKeyed.hostId]: { [registry]: { registrationRevision: "3" } },
+      },
+      pins: {
+        [first.hostId]: nextS,
+        [neverKeyed.hostId]: rebound.publicKey,
+      },
+      pqPins: {
+        [first.hostId]: { publicKey: nextS, pqPublicKey: rotatedK },
+      },
+    });
+  });
+
+  it("keeps unnumbered and zero baselines distinct, advances metadata for identical bytes, and rejects an old unnumbered answer after numbering", async () => {
+    const registry = "https://baseline-registry.test";
+    const owner = { kind: "user", id: "alice" } as const;
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const unnumbered = hostRow(null);
+    const numberedZero = { ...unnumbered, registrationRevision: "0" };
+    const higher = { ...unnumbered, registrationRevision: "5" };
+    const path = join(directoryPath, "host-key-pins.json");
+
+    expect(await list(unnumbered)).toEqual([{ ...unnumbered, owner }]);
+    expect(await list(numberedZero)).toEqual([{ ...numberedZero, owner }]);
+    logger.info.mockClear();
+    const writesBeforeHigher = writeFault.writes;
+    expect(await list(higher)).toEqual([{ ...higher, owner }]);
+    expect(writeFault.writes).toBe(writesBeforeHigher + 1);
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(await list(unnumbered)).toEqual([]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      registrations: {
+        [unnumbered.hostId]: { [registry]: { registrationRevision: "5" } },
+      },
+      pins: { [unnumbered.hostId]: unnumbered.publicKey },
+      pqPins: {},
+    });
+  });
+
+  it.each([
+    ["missing file", "missing"],
+    ["EIO strict read", "eio"],
+    ["invalid JSON", "json"],
+    ["malformed PQ section", "pq"],
+    ["thrown S read", "static-read"],
+  ] as const)(
+    "control: preserves usable first sight or unreadable bytes after %s",
+    async (_, fault) => {
+      const row = hostRow(pqKeyWire(`fault-${fault}`));
+      const path = join(directoryPath, "host-key-pins.json");
+      const original = JSON.stringify({
+        pins: { [row.hostId]: row.publicKey },
+        pqPins: {
+          [row.hostId]: {
+            publicKey: row.publicKey,
+            pqPublicKey: row.pqPublicKey,
+          },
+        },
+      });
+      if (fault !== "missing") writeFileSync(path, original);
+      clearHostKeyPinStore();
+      installDesktopHostKeyPins();
+      const firstFill =
+        fault === "missing"
+          ? new Promise<void>((resolve) => {
+              writeFault.onSyncCompleted = (count) => {
+                if (count === 2) resolve();
+              };
+            })
+          : null;
+      if (fault === "eio" || fault === "static-read")
+        strictReadControl.failNext = Object.assign(
+          new Error("injected read fault"),
+          {
+            code: "EIO",
+          },
+        );
+      if (fault === "json") writeFileSync(path, "{broken");
+      if (fault === "pq") {
+        writeFileSync(
+          path,
+          JSON.stringify({
+            pins: { [row.hostId]: row.publicKey },
+            pqPins: {
+              [row.hostId]: { publicKey: row.publicKey, pqPublicKey: 17 },
+            },
+          }),
+        );
+      }
+      const before = fault === "missing" ? null : readFileSync(path, "utf8");
+
+      expect(await applyHostKeyPins([row])).toEqual([row]);
+      if (fault === "missing") {
+        if (firstFill === null) throw new Error("first fill was not observed");
+        await firstFill;
+        expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+          pins: { [row.hostId]: row.publicKey },
+          pqPins: {
+            [row.hostId]: {
+              publicKey: row.publicKey,
+              pqPublicKey: row.pqPublicKey,
+            },
+          },
+        });
+      } else {
+        expect(readFileSync(path, "utf8")).toBe(before);
+      }
+    },
+  );
+
+  it.each([
+    ["before rename", "write"],
+    ["before parent sync", "sync"],
+  ] as const)(
+    "does not expose a replacement when persistence fails %s and retries the exact candidate",
+    async (_, failurePoint) => {
+      const registry = "https://retry-registry.test";
+      const owner = { kind: "user", id: "alice" } as const;
+      const read = {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: logger.info,
+      };
+      const list = async (row: HostListItem) =>
+        (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+          .hosts;
+      const incumbent = {
+        ...hostRow(pqKeyWire("retry-old-k")),
+        registrationRevision: "7",
+      };
+      const candidate = {
+        ...incumbent,
+        publicKey: staticKeyHex("retry-new-s"),
+        pqPublicKey: pqKeyWire("retry-new-k"),
+        registrationRevision: "15",
+      };
+      const path = join(directoryPath, "host-key-pins.json");
+      await list(incumbent);
+      const before = readFileSync(path, "utf8");
+      logger.info.mockClear();
+      if (failurePoint === "write") writeFault.failOnce = true;
+      else writeFault.failSync = true;
+
+      expect(await list(candidate)).toEqual([]);
+      if (failurePoint === "write")
+        expect(readFileSync(path, "utf8")).toBe(before);
+      expect(logger.info).not.toHaveBeenCalled();
+      const logs = JSON.stringify([
+        ...logger.info.mock.calls,
+        ...logger.warn.mock.calls,
+        ...logger.error.mock.calls,
+      ]);
+      expect(logs).not.toContain(candidate.publicKey);
+      expect(logs).not.toContain(candidate.pqPublicKey);
+      writeFault.failSync = false;
+      expect(await list(candidate)).toEqual([{ ...candidate, owner }]);
+      const writesAfterCommit = writeFault.writes;
+      expect(await list(candidate)).toEqual([{ ...candidate, owner }]);
+      expect(writeFault.writes).toBe(writesAfterCommit);
+      expect(
+        logger.info.mock.calls.filter(
+          ([message]) =>
+            message === "[host-key-pin] accepted changed key host=durable-host",
+        ),
+      ).toHaveLength(1);
+      const saved = JSON.parse(readFileSync(path, "utf8")) as {
+        pins: Record<string, string>;
+        pqPins: Record<string, { publicKey: string; pqPublicKey: string }>;
+      };
+      expect(saved.pins[incumbent.hostId]).toBe(candidate.publicKey);
+      expect(saved.pqPins[incumbent.hostId]).toEqual({
+        publicKey: candidate.publicKey,
+        pqPublicKey: candidate.pqPublicKey,
+      });
+    },
+  );
+
+  it("does not restore an older candidate after supersession or an access change, and leaves another registry isolated", async () => {
+    const owner = { kind: "user", id: "alice" } as const;
+    const authority = { allowed: true };
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => authority.allowed,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (registry: string, row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const initial = {
+      ...hostRow(pqKeyWire("race-k1")),
+      registrationRevision: "7",
+    };
+    const stale = {
+      ...initial,
+      publicKey: staticKeyHex("race-s2"),
+      pqPublicKey: null,
+      registrationRevision: "11",
+    };
+    const current = {
+      ...initial,
+      publicKey: staticKeyHex("race-s3"),
+      pqPublicKey: pqKeyWire("race-k3"),
+      registrationRevision: "15",
+    };
+    const registryA = "https://registry-a.test";
+    const registryB = "https://registry-b.test";
+    expect(await list(registryA, initial)).toHaveLength(1);
+    expect(await list(registryA, stale)).toEqual([]);
+    expect(await list(registryA, current)).toHaveLength(1);
+    expect(await list(registryA, stale)).toEqual([]);
+    expect(
+      await list(registryA, {
+        ...current,
+        pqPublicKey: pqKeyWire("equal-revision-conflict"),
+      }),
+    ).toEqual([]);
+    expect(await list(registryB, initial)).toHaveLength(1);
+    authority.allowed = false;
+    expect(await list(registryA, current)).toEqual([]);
+    const saved = JSON.parse(
+      readFileSync(join(directoryPath, "host-key-pins.json"), "utf8"),
+    ) as { pins: Record<string, string> };
+    expect(saved.pins[initial.hostId]).toBe(current.publicKey);
+  });
+
+  it("keeps the incumbent when the higher missing-K refusal cannot be saved, then durably refuses old retries", async () => {
+    const registry = "https://refusal-registry.test";
+    const owner = { kind: "user", id: "alice" } as const;
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const initial = {
+      ...hostRow(pqKeyWire("refusal-old-k")),
+      registrationRevision: "7",
+    };
+    const refused = {
+      ...initial,
+      publicKey: staticKeyHex("refusal-new-s"),
+      pqPublicKey: null,
+      registrationRevision: "15",
+    };
+    const path = join(directoryPath, "host-key-pins.json");
+    await list(initial);
+    const before = readFileSync(path, "utf8");
+    writeFault.failOnce = true;
+
+    expect(await list(refused)).toEqual([]);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(await list(refused)).toEqual([]);
+    const pending = JSON.parse(readFileSync(path, "utf8")) as {
+      registrations: Record<
+        string,
+        Record<string, { registrationRevision: string; pending: unknown }>
+      >;
+    };
+    expect(pending.registrations[initial.hostId]?.[registry]).toMatchObject({
+      registrationRevision: "7",
+      pending: { registrationRevision: "15", publicKey: refused.publicKey },
+    });
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await list({ ...initial, registrationRevision: "11" })).toEqual([]);
+  });
+
+  it("control: keeps two profile stores isolated across restart", async () => {
+    const profileA = hostRow(pqKeyWire("profile-a-k"));
+    const profileB = {
+      ...hostRow(pqKeyWire("profile-b-k")),
+      publicKey: staticKeyHex("profile-b-s"),
+    };
+    await applyHostKeyPins([profileA]);
+    const firstPath = join(directoryPath, "host-key-pins.json");
+    const secondProfilePath = join(directoryPath, "second-profile");
+    mkdirSync(secondProfilePath);
+    electronState.userDataPath = secondProfilePath;
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await applyHostKeyPins([profileB])).toEqual([profileB]);
+    expect(await applyHostKeyPins([profileA])).toEqual([]);
+    const secondPath = join(secondProfilePath, "host-key-pins.json");
+    expect(JSON.parse(readFileSync(firstPath, "utf8"))).toMatchObject({
+      pins: { [profileA.hostId]: profileA.publicKey },
+    });
+    expect(JSON.parse(readFileSync(secondPath, "utf8"))).toMatchObject({
+      pins: { [profileB.hostId]: profileB.publicKey },
+    });
+  });
+
+  it("preserves released pin pairs, survives a 2.0.0 rewrite without metadata, and records a fresh baseline", async () => {
+    const registry = "https://released-reader.test";
+    const owner = { kind: "user", id: "alice" } as const;
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const row = hostRow(pqKeyWire("released-reader-k"));
+    const neighbor = {
+      ...hostRow(pqKeyWire("released-neighbor-k")),
+      hostId: "released-neighbor",
+      publicKey: staticKeyHex("released-neighbor-s"),
+    };
+    const path = join(directoryPath, "host-key-pins.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        pins: {
+          [row.hostId]: row.publicKey,
+          [neighbor.hostId]: neighbor.publicKey,
+        },
+        pqPins: {
+          [row.hostId]: {
+            publicKey: row.publicKey,
+            pqPublicKey: row.pqPublicKey,
+          },
+          [neighbor.hostId]: {
+            publicKey: neighbor.publicKey,
+            pqPublicKey: neighbor.pqPublicKey,
+          },
+        },
+      }),
+    );
+    const numbered = { ...row, registrationRevision: "7" };
+    expect(await list(numbered)).toEqual([{ ...numbered, owner }]);
+    const upgraded = JSON.parse(readFileSync(path, "utf8")) as {
+      pins: Record<string, string>;
+      pqPins: Record<string, { publicKey: string; pqPublicKey: string }>;
+      registrations: Record<string, unknown>;
+    };
+    expect(upgraded.registrations[row.hostId]).toBeDefined();
+    expect(upgraded.pins).toEqual({
+      [row.hostId]: row.publicKey,
+      [neighbor.hostId]: neighbor.publicKey,
+    });
+    expect(upgraded.pqPins).toEqual({
+      [row.hostId]: { publicKey: row.publicKey, pqPublicKey: row.pqPublicKey },
+      [neighbor.hostId]: {
+        publicKey: neighbor.publicKey,
+        pqPublicKey: neighbor.pqPublicKey,
+      },
+    });
+
+    const releasedReader = {
+      pins: upgraded.pins,
+      pqPins: upgraded.pqPins,
+    };
+    writeFileSync(path, JSON.stringify(releasedReader));
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await list(numbered)).toEqual([{ ...numbered, owner }]);
+    const fresh = {
+      ...numbered,
+      publicKey: staticKeyHex("fresh-after-released-reader"),
+      pqPublicKey: pqKeyWire("fresh-after-released-reader-k"),
+      registrationRevision: "8",
+    };
+    expect(await list(fresh)).toEqual([{ ...fresh, owner }]);
+    const final = JSON.parse(readFileSync(path, "utf8")) as {
+      pins: Record<string, string>;
+      pqPins: Record<string, { publicKey: string; pqPublicKey: string }>;
+    };
+    expect(final.pins[neighbor.hostId]).toBe(neighbor.publicKey);
+    expect(final.pqPins[neighbor.hostId]).toEqual({
+      publicKey: neighbor.publicKey,
+      pqPublicKey: neighbor.pqPublicKey,
+    });
+    expect(final.pqPins[row.hostId]).toEqual({
+      publicKey: fresh.publicKey,
+      pqPublicKey: fresh.pqPublicKey,
+    });
+  });
+
+  it("control: records the 1.5.4 rewrite limit when an older pins-only writer drops PQ history", async () => {
+    const row = hostRow(pqKeyWire("legacy-pq-loss"));
+    await applyHostKeyPins([row]);
+    const path = join(directoryPath, "host-key-pins.json");
+    const before = JSON.parse(readFileSync(path, "utf8")) as {
+      pins: Record<string, string>;
+    };
+
+    writeFileSync(path, JSON.stringify({ pins: before.pins }));
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await applyHostKeyPins([{ ...row, pqPublicKey: null }])).toEqual([
+      { ...row, pqPublicKey: null },
+    ]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+      pins: { [row.hostId]: row.publicKey },
+    });
+    expect(
+      Reflect.has(
+        JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>,
+        "pqPins",
+      ),
+    ).toBe(false);
   });
 });

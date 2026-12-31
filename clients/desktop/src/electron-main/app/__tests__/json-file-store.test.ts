@@ -14,6 +14,7 @@ import { createJsonFileStore } from "../json-file-store";
 const durableControl = vi.hoisted(() => ({
   failSync: false,
   failDurableWrite: false,
+  writeErrorCode: "EIO",
 }));
 
 vi.mock("../durable-file-write", async (importOriginal) => {
@@ -27,8 +28,10 @@ vi.mock("../durable-file-write", async (importOriginal) => {
     ): Promise<void> => {
       await actual.writeFileDurably(path, data, mode);
       if (durableControl.failDurableWrite) {
-        const error: NodeJS.ErrnoException = new Error("EIO");
-        error.code = "EIO";
+        const error: NodeJS.ErrnoException = new Error(
+          durableControl.writeErrorCode,
+        );
+        error.code = durableControl.writeErrorCode;
         throw error;
       }
     },
@@ -48,6 +51,7 @@ let directoryPath: string;
 beforeEach(() => {
   durableControl.failSync = false;
   durableControl.failDurableWrite = false;
+  durableControl.writeErrorCode = "EIO";
   directoryPath = mkdtempSync(join(tmpdir(), "traycer-json-file-store-"));
 });
 
@@ -181,6 +185,37 @@ describe("JsonFileStore", () => {
       readdirSync(directoryPath).some((name) => name.endsWith(".tmp")),
     ).toBe(false);
   });
+
+  it.each(["EIO", "ENOSPC"] as const)(
+    "control: preserves the complete old JSON and removes the temp file after a strict %s write failure",
+    async (code) => {
+      const path = join(directoryPath, "preserved.json");
+      const before = JSON.stringify({ marker: "incumbent", value: 7 });
+      writeFileSync(path, before);
+      durableControl.failDurableWrite = true;
+      durableControl.writeErrorCode = code;
+      const store = createJsonFileStore(
+        path,
+        { marker: "fallback", value: 0 },
+        (value) => {
+          if (value !== null && typeof value === "object")
+            return {
+              marker: String(Reflect.get(value, "marker")),
+              value: Number(Reflect.get(value, "value")),
+            };
+          throw new Error("invalid JSON store payload");
+        },
+      );
+
+      await expect(
+        store.saveStrict({ marker: "replacement", value: 15 }),
+      ).rejects.toMatchObject({ code });
+      expect(readFileSync(path, "utf8")).toBe(before);
+      expect(
+        readdirSync(directoryPath).some((name) => name.endsWith(".tmp")),
+      ).toBe(false);
+    },
+  );
 
   it("rejects a strict save when the folder sync fails and still resolves a best-effort save", async () => {
     durableControl.failSync = true;
