@@ -33,7 +33,6 @@ export function chatChipLabel(input: {
   readonly lookedUp: TitledChat | null | undefined;
 }): string | null {
   const { taskId, chatId, live, lookedUp } = input;
-  // Named as the task's panel names it, the task being mounted here.
   if (live !== null)
     return titleOrUntitled(live.title, drawnChatTitleKind(taskId, chatId));
   return lookedUp === null || lookedUp === undefined

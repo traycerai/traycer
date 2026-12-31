@@ -24,8 +24,7 @@ import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-sto
  * (`SelectContentFragment`), and `SelectItemText` portals the SELECTED item's
  * text out of it into the trigger's value node. Unmounting the content
  * therefore blanks the trigger's label - and the placeholder cannot cover for
- * it, because Radix suppresses the placeholder whenever `value` is set. That
- * shipped as a background pane losing its host name from the composer.
+ * it, because Radix hides the placeholder for a nonempty value.
  *
  * Closing instead drops exactly what the guard is for: the focus trap,
  * `hideOthers` and scroll lock all live in `SelectContentImpl`, which Radix
@@ -104,8 +103,7 @@ function SelectTrigger({
    * of `quiet` and `field` can take two lines.
    */
   variant?: "outline" | "quiet" | "word" | "field";
-  // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
-  // back on a `sm` trigger to get it.
+  // `xs` matches toolbar chips.
   size?: "xs" | "sm" | "default";
   /**
    * Use the same closed control when a searchable picker opens a popover

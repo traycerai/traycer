@@ -401,8 +401,6 @@ describe("installHostDowngrade", () => {
   it("re-derives the install record under its lock: the requested version already installed by another actor is a no-op - no commit, no busy gate, no onBeforeCommit, the owned staged tree discarded", async () => {
     // The caller decided "requested below installed" before this lock. An
     // explicit `host update 1.2.0` of another actor landed meanwhile.
-    // Falsification: drop the under-lock version check and identical bytes
-    // are committed over the install with a lifecycle stop/start.
     await writeInstalled("1.2.0", "old");
     configureRegistry("1.2.0", "new");
     mocks.busy = true;
@@ -439,10 +437,7 @@ describe("installHostDowngrade", () => {
     // (`onWillStopHost`, fired before the stop under its authority check -
     // mocked here, so the identity is what this half pins) and to the
     // commit (`onWillSwap`, fired after the pre-swap verify - real here,
-    // so the ORDER is what that half pins: the record read inside the
-    // callback is still the old install). Falsification: drop either
-    // forward in `installHostDowngrade` - the identity assertion or the
-    // call count below goes red.
+    // so the callback must still read the old installed bytes).
     await writeInstalled("1.3.0-rc.1", "old");
     configureRegistry("1.2.0", "new");
     // The hook is synchronous, so what it can observe is read synchronously:
@@ -569,9 +564,6 @@ describe("installHostDowngrade", () => {
   });
 
   it("is NOT called when the busy gate throws - a parked run never seizes the marker for work it then does not do", async () => {
-    // Falsification: move the `onBeforeCommit()` call in
-    // `installHostDowngrade` to before `assertHostNotBusy` and
-    // `beforeCommitCalls` below goes to 1 even though the run is busy.
     await writeInstalled("1.3.0-rc.1", "old");
     configureRegistry("1.2.0", "new");
     mocks.busy = true;
@@ -638,15 +630,9 @@ describe("installHostDowngrade", () => {
     expect(readFileSync(join(installDir(), "traycer-host"), "utf8")).toBe(
       "new",
     );
-    // Falsification: drop the `beforeSwapCommit` forwarding from
-    // `createServiceInstallLifecycle` and `barrierCalls` stays 0; move it
-    // after the swap and `installedVersionAtCallTime` becomes "1.2.0".
   });
 
   it("never reaches hooks.beforeSwapCommit when the busy gate throws", async () => {
-    // Falsification: move the busy gate in `installHostDowngradeInSegment`
-    // to after `commitHostInstallSourceWithAttempt` and `barrierCalls` below
-    // goes to 1 even though the run is busy.
     await writeInstalled("1.3.0-rc.1", "old");
     configureRegistry("1.2.0", "new");
     mocks.busy = true;
@@ -712,9 +698,6 @@ describe("installHostDowngrade", () => {
       "beforeSwapCommit",
       "afterSwap",
     ]);
-    // Falsification: stop forwarding `beforeExtract` into
-    // `stageHostInstallSource` and it drops out of `order` entirely; hand it
-    // to the lifecycle instead and it moves behind `onBeforeCommit`.
   });
 
   it("consults the store-format floor before staging, and refuses without ever reaching the registry when the floor refuses", async () => {
@@ -750,12 +733,8 @@ describe("installHostDowngrade", () => {
     expect(mocks.createDefaultRegistryClientMock).not.toHaveBeenCalled();
   });
 
-  // Final hold model: the downgrade write now happens INSIDE
-  // `installHostDowngradeInSegment` itself, at the committed-swap boundary
-  // under `withCliAttemptMutation` - not in `downgradeArm`'s `afterSwap` hook
-  // (which no longer touches the hold at all). Exercised against the real
-  // `holdVersionIfDowngrade`/`readHostHeldVersion`, not a mock, since the
-  // point is the record on disk.
+  // `installHostDowngradeInSegment` writes the hold at the committed swap
+  // under `withCliAttemptMutation`. Verify the resulting record on disk.
   describe("version hold", () => {
     // `ensureHostHomeDir` is overridden above to this suite's own
     // `mocks.sandboxHome/host/<env>` tree, but the hold record's actual path

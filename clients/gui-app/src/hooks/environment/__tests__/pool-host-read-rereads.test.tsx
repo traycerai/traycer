@@ -323,9 +323,6 @@ describe("a Personal host on a build with a server pool", () => {
       for (const method of SECRET_READS) {
         expect(harness.paramsOf(method)).not.toHaveLength(0);
       }
-      for (const method of ["providers.list", "config.env.list"]) {
-        expect(hostIdsOf(harness, method)).not.toHaveLength(0);
-      }
       expect(hostIdsOf(harness, "providers.list")).toContain(REMOTE_HOST_ID);
       expect(hostIdsOf(harness, "config.env.list")).toContain(REMOTE_HOST_ID);
     });

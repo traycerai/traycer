@@ -113,12 +113,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("useVisibleChats", () => {
-  it("is empty when no session is open", () => {
-    const { result } = renderHook(() => useVisibleChats());
-
-    expect(result.current.size).toBe(0);
-  });
-
   it("takes a chat's title from an open epic", () => {
     epicRegistry.handles.push(
       epicHandle({

@@ -5,8 +5,7 @@ import {
 import type { FactoryWidgetV2 } from "@traycer/protocol/host/factory-dashboard/widgets-v2";
 
 /**
- * The three tabs every task starts with, `d-overview`, `d-work` and
- * `d-usage`. They are data like any other tab: a person or an agent can
+ * Tasks start with `overview`, `work` and `usage`. A person or agent can
  * rename, move, change or remove them. Their ids are reserved, so a tab
  * an agent adds is never mistaken for one of them, and "Reset this tab to
  * default" exists only for them.

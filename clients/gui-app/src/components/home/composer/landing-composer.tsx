@@ -1636,9 +1636,8 @@ function ComputerLandingComposer(
   const runtimeStore = runtime?.store ?? unboundRuntime;
   const runtimeState = useStore(runtimeStore);
   const [initialContent] = useState<JsonContent>(() => runtimeState.content);
-  // Restore the caret to where it was when the draft was last persisted (decision
-  // A3). Read once at mount; the composer is keyed by draft id, so each draft
-  // mounts fresh and `composer-prompt-editor` applies `initialSelection` once.
+  // Each keyed draft mounts fresh, so read the persisted caret once for the
+  // editor's initial selection.
   const [initialSelection] = useState<DraftSelection | null>(
     () => runtimeState.selection,
   );
@@ -1665,7 +1664,7 @@ function ComputerLandingComposer(
     };
   }, [runtime]);
 
-  // [B2] The landing surface is gated on windows-bridge hydration, so its mount
+  // The landing surface is gated on windows-bridge hydration, so its mount
   // means the authoritative draft snapshot is in and the live-editor + draft
   // roots are trustworthy. This unblocks the landing image GC's deleting sweep,
   // which is otherwise deferred so a cold-start reconcile (empty session cache,
@@ -1689,13 +1688,9 @@ function ComputerLandingComposer(
   const setDraftSettings = useLandingDraftStore(
     (state) => state.setDraftSettings,
   );
-  // Hoisted above the toolbar wiring so the settings handler can reach it:
-  // every control that mutates the persisted draft - the editor, the
-  // run-settings toolbar - notes its edit, and the first edit
-  // of a draft this host does not own FORKS it underneath: the content moves
-  // into a fresh draft of the placement host's own, the tab re-keys onto it
-  // and the composer remounts under the new id with the same content and
-  // caret. Nothing is held; the user never meets the ownership mechanism.
+  // Keep noteEdit available to the editor and run-settings toolbar. A
+  // substantive edit to a foreign draft forks it onto the placement host,
+  // preserving the content and caret across the remount.
   // Foreignness is read at the edit (`landingRowIsForeign` against the
   // placement), never from a render.
   const isForeignDraft = useCallback((): boolean => {
@@ -1908,14 +1903,9 @@ function ComputerLandingComposer(
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
 
-  // Hoisted from below so `isSubmitting` can read it. The create observers
-  // live in here, which is what actually mutates. This surface used to build a
-  // SECOND pair of them locally and read their `isPending` - two observers
-  // nobody ever called `.mutate()` on, so both booleans were permanently false
-  // and the OR below had exactly one live term. Deleted rather than
-  // re-pointed: they also cost two live mutation subscriptions for an answer
-  // they could not give.
   const stagedOwnerId = draftId ?? props.pendingCreateId;
+  // Read pending state from the actions that run the create. A separate
+  // mutation observer would never see their submission.
   const actions = useLandingComposerActions(
     useActionsTarget(stagedOwnerId, submitTarget),
   );
@@ -2017,11 +2007,7 @@ function ComputerLandingComposer(
     );
   });
   const runWorkingDirectory = useLandingRunWorkingDirectory(draftId);
-  // Rate-limit switch prompt for the landing composer's own toolbar
-  // selection, scoped to this composer's RESOLVED host (landing has no tab of
-  // its own) - the same shared hook the chat composer uses, mirroring its
-  // wiring in `chat-composer.tsx`. Purely informational: it never blocks
-  // epic creation.
+  // The rate-limit prompt is informational and never blocks creation.
   const rateLimitPrompt = useProfileRateLimitSwitchPrompt({
     harnessId,
     profileId,
@@ -2031,12 +2017,8 @@ function ComputerLandingComposer(
     hostId: resolvedHostId,
     client: hostClient,
   });
-  // Keeps the banner's `providers.list` read converging with a turn's
-  // passive rate-limit capture from ANY running epic on this host -
-  // mirrors `useRefreshProvidersListOnTurn` in `chat-composer.tsx`, scoped to
-  // the composer's resolved host. (It used the app-wide default before the redesign;
-  // a pinned composer would then invalidate a cache entry keyed to a host it
-  // never reads, and never the one whose banner it feeds.)
+  // Invalidate the resolved host's providers.list on matching turns, subject to
+  // the cooldown. A pinned composer may never read the default host's cache.
   useRefreshProvidersListOnTurn(harnessId, resolvedHostId);
   const onSwitchRateLimitedProfile = useCallback(
     (nextProfileId: string | null) => {
@@ -2111,16 +2093,6 @@ function ComputerLandingComposer(
     fileRoute,
     pathsReachTarget,
   });
-  // The SHARED pending-image ingest, the same one the chat composer, the inline
-  // edit and the new-conversation modal use. This surface grew the logic first
-  // and kept a private copy through the epic that extracted it, because it was
-  // the control the three new callers were compared against. The copy has now
-  // been retired: it had drifted behind on five fixes the shared hook received
-  // during that review - a deadline on the store write, a reconcile for a write
-  // that lands after the deadline, the format verdict running before budget
-  // admission, reservations keyed by image index rather than a running counter,
-  // and leaving a format the host refuses INLINE instead of hashing it.
-  //
   // `draftId` names the budget toast's wording, and is non-null only here: this
   // is the one composer whose draft a user could close to free capacity.
   const { ingestPastedComposerImages, reingestPendingImages } =
@@ -2219,12 +2191,8 @@ function ComputerLandingComposer(
     paste,
     containsPendingFileAttachment(runtimeState.content),
   );
-  // Send-time gate for the selected provider's managed binary pack. Folded
-  // into `canSubmit` rather than checked separately at submit, so the button
-  // and its hint can never disagree - the user is told why BEFORE pressing,
-  // which is the whole point of gating the affordance instead of accepting the
-  // turn and failing it. Fails open while `providers.list` is loading; the
-  // host resolver is the authoritative backstop either way.
+  // Keep the button and hint in sync. Missing `providers.list` data alone
+  // does not block a send because the host resolver enforces readiness.
   // On the composer's own host, the one the turn runs on, never the app-wide
   // one: a placement on another machine is gated by that machine's pack.
   const packGate = useComposerPackGate(
@@ -2312,9 +2280,8 @@ function ComputerLandingComposer(
   });
   const pressAllowed = canSubmitCaptured && !submitBlocked;
 
-  // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
-  // draft's workspace to the new host's, which starts empty, then resubmits it
-  // there. The latest resubmit, which is declared below and reads this hook.
+  // The staged send hook needs the latest resubmit callback, which in turn
+  // reads the hook's result.
   const stagedSubmitRef = useRef<
     (
       retry: StagedRetryAuthority | null,
@@ -2454,9 +2421,6 @@ function ComputerLandingComposer(
     chooseAnotherHostLabel,
     onChooseModel: startPage.onChooseModel,
   });
-  // Submit-time refusal copy. The G4 re-point used to
-  // share this slot; it narrates as a toast now, and only when it actually
-  // reset staged intent — see the effect below.
   const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
   const {
     raise: raiseHostNotice,
@@ -2544,9 +2508,7 @@ function ComputerLandingComposer(
    * so pressing the button and then typing does not create two drafts.
    */
   const ensureBoundDraftId = useCallback((): string => {
-    // An already-bound page mints nothing. `handleDocumentChange` reaches this
-    // only while unbound (a bound composer returns on its own runtime first),
-    // but the sign-in button calls it from both states.
+    // The sign-in button can call this with or without a bound draft.
     if (draftId !== null) return draftId;
     const existingDraftId = createdUnboundDraftIdRef.current;
     if (existingDraftId !== null) return existingDraftId;
@@ -3873,6 +3835,10 @@ function ComputerLandingComposer(
     [mutationsDisabled],
   );
 
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
+
   const notices = (
     <>
       <NewBotNotice
@@ -3985,8 +3951,7 @@ function ComputerLandingComposer(
                 hostId={resolvedHostId}
                 pickerStore={pickerStore}
                 editorRef={editorRef}
-                // The rail is no longer chat-mode-only, so the Cmd+S owner is
-                // the surface being edited, whichever composer mode it is in.
+                // The active editing surface owns Cmd+S in either mode.
                 active={startPage.composerActive}
               />
             }
@@ -3994,6 +3959,8 @@ function ComputerLandingComposer(
               <LandingComposerAttachmentStrip
                 content={runtimeState.content}
                 onRemoveImage={handleRemoveImage}
+                onReplaceContent={replaceContent}
+                locked={mutationsDisabled}
                 hostId={resolvedHostId}
               />
             }
@@ -4078,18 +4045,9 @@ function LandingReauthBanner(props: {
 }
 
 /**
- * Whether submit is blocked by a gate that owes the user copy, and that copy.
- * Returned as a pair for the same reason `resolveSendBlock` does it in
- * `chat-composer.tsx`: a reason that kills the button without supplying its
- * hint leaves a grey button that reads as broken.
- *
- * Priority matches the chat composer's, and mirrors severity: the workspace
- * gate first (nothing can run, and the user has to fix it), then the profile
- * and sign-in gates (the user acts, and the banner above says how), then the
- * managed-pack gate (self-resolving, and it says so). Ordered the other way, a
- * user with an unusable workspace would sit through `Preparing… 40%` and find
- * the button still dead once the download finished, with the real reason only
- * appearing then.
+ * Pair actionable blockers with hints so the disabled button explains why.
+ * For ordinary sends after startup, show workspace issues first, then profile
+ * or sign-in issues, ahead of pack progress so users can act during download.
  *
  * A staged sandbox ahead of its handoff drops the profile, sign-in and pack
  * gates: they are this host's, and the send runs again on the sandbox under
@@ -4189,20 +4147,17 @@ function landingDraftSetupFields(
  * exists to catch.
  */
 export function LandingComposerAttachmentStrip(props: {
+  readonly locked: boolean;
   readonly content: JsonContent;
   readonly onRemoveImage: (id: string) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
   readonly hostId: string | null;
 }): ReactNode {
   const { visible } = useTabSurfaceActivity();
-  // Draft-first, over the local-only landing fetcher rather than instead of it.
-  // A restored draft's chip used to have exactly one source - this window's
-  // partition - and the blob cache retries a failed fetch four times inside
-  // about 1.75 s before resting on `unavailable` until a remount. Bytes that a
-  // cloud recovery landed at three seconds therefore sat in the store with
-  // nothing to make the mounted chip look again. Resolving through the draft
-  // legs means the chip's OWN fetch performs the cloud read, so it renders on
-  // the first attempt instead of racing that ladder. The landing fetcher stays
-  // underneath as the fallback whose throw keeps the poisoned-entry retry.
+  // Local reads alone can exhaust four attempts (1.75 s of backoff) before
+  // cloud recovery finishes, leaving the image unavailable until remount.
+  // Fetch through the draft so the chip itself can request cloud bytes.
+  // Keep the local fallback's throw so poisoned entries still retry.
   const fetcher = useDraftFirstImageFetcher(
     useLandingImageFetcher(),
     props.hostId,
@@ -4214,13 +4169,15 @@ export function LandingComposerAttachmentStrip(props: {
     <AttachmentStrip
       content={props.content}
       onRemoveImage={props.onRemoveImage}
+      onReplaceContent={props.onReplaceContent}
+      locked={props.locked}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
+      comments={null}
     />
   );
 }
 
-/** `intro`, as an optional field: absent for a draft with no marker. */
 function markerField(intro: LandingDraftIntro | null): {
   readonly intro?: LandingDraftIntro;
 } {

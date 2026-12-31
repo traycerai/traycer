@@ -135,10 +135,8 @@ describe("useLayoutStore", () => {
   afterEach(reset);
 
   /**
-   * The delta is what a person PICKED, and "changed" is measured against
-   * whichever base is current (L-133). The two were the same thing while the
-   * store re-minimized on every write - and keeping them the same cost a
-   * preset click every pick the incoming preset happened to agree with.
+   * Keep explicit picks even when a new preset happens to match them.
+   * Measure changes against the current base.
    */
   describe("the delta is the user's picks", () => {
     it("writes only the key the caller named", () => {
@@ -439,12 +437,9 @@ describe("useLayoutStore", () => {
     });
 
     /**
-     * The whole of L-142's durability story, end to end through the real
-     * persist path: a record written before Todo was a dock member carries a
-     * three-entry dock and no value bag for it, and this build has to reach
-     * four members with Todo leading the frame - where `ChatLowerDock`
-     * already draws it - on its preset's own defaults. No migration, no
-     * version bump, nothing to revert.
+     * The saved dock order omits Todo but the overrides keep its hidden
+     * chip size. Restore Todo first with those values, without a migration
+     * or version bump.
      *
      * The Hidden-with-a-size half is the part a `shown`-only read would lose:
      * a member switched off keeps the size it would come back at, so turning
@@ -752,6 +747,34 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().basePreset).toBe("detailed");
       expect(getLayoutSnapshot().overrides.timestamps?.shown).toBe("hidden");
     });
+  });
+});
+
+describe("retired task title action pins", () => {
+  beforeEach(reset);
+  afterEach(reset);
+
+  it("drops Workers and Office pins on read while keeping surviving pins and other arrangement picks", async () => {
+    await rehydrateFrom({
+      basePreset: "compact",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        sidebarSide: "left",
+        taskTitleActions: [
+          "botsDepth",
+          "dashboard",
+          "workerOffice",
+          "cleanUpWorktrees",
+        ],
+      },
+    });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+    expect(getLayoutSnapshot().arrangement.sidebarSide).toBe("left");
   });
 });
 
@@ -1227,9 +1250,7 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     writeSettingsRecord({});
 
     const second = await relaunchStore();
-    // Version 11 now equals the current version, so zustand's `persist` skips
-    // `migrate` entirely and the legacy records are never consulted again -
-    // proving the carry is one-shot and its result is what persists.
+    // Version 11 skips migration, so legacy records cannot apply twice.
     expect(second.state()).toEqual(first.state());
     expect(storedLayoutVersion()).toBe(11);
   });

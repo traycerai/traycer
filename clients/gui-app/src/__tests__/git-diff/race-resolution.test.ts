@@ -13,7 +13,6 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
   });
 
   it("batched response post-invalidate writes to v2 key, leaves v1 empty", () => {
-    // 1. Seed cache with a v1 entry
     const v1Key = gitQueryKeys.fileDiff(
       "host-1",
       "/repo",
@@ -39,13 +38,12 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
     queryClient.setQueryData(v1Key, v1Diff);
     expect(queryClient.getQueryData(v1Key)).toBeDefined();
 
-    // 2. Subscription removes the v1 entry (simulating stale subscription removal)
+    // Simulate the subscription removing the stale v1 entry.
     // In the real scenario, invalidateQueries followed by async refetch arrival
     // leaves the key empty when new data uses a different key.
     queryClient.removeQueries({ queryKey: v1Key });
     expect(queryClient.getQueryData(v1Key)).toBeUndefined();
 
-    // 3. Batched response arrives with v2 OIDs
     writeBatchedDiffResponses({
       queryClient,
       hostId: "host-1",
@@ -72,7 +70,6 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
       ],
     });
 
-    // 4. Assert v1 still empty, v2 populated
     expect(queryClient.getQueryData(v1Key)).toBeUndefined();
     const v2Key = gitQueryKeys.fileDiff(
       "host-1",
@@ -87,14 +84,12 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
       DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
     );
     const v2Data = queryClient.getQueryData<GitGetFileDiffResponse>(v2Key);
-    expect(v2Data).toBeDefined();
     expect(v2Data?.patch).toBe("v2-patch");
   });
 
   it("multiple files in batched response write correctly", () => {
     const ignoreWhitespace = false;
 
-    // Seed v1 entries for two files
     const v1Key1 = gitQueryKeys.fileDiff(
       "d",
       "/r",
@@ -126,7 +121,6 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
     queryClient.removeQueries({ queryKey: v1Key1 });
     queryClient.removeQueries({ queryKey: v1Key2 });
 
-    // Write v2 responses for both
     writeBatchedDiffResponses({
       queryClient,
       hostId: "d",
@@ -168,7 +162,6 @@ describe("race-resolution: Q20 invalidate-then-write race", () => {
       ],
     });
 
-    // Assert v1 keys empty, v2 keys populated
     expect(queryClient.getQueryData(v1Key1)).toBeUndefined();
     expect(queryClient.getQueryData(v1Key2)).toBeUndefined();
 

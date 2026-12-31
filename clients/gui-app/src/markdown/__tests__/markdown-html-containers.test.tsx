@@ -82,7 +82,6 @@ describe("markdown raw-HTML container blocks", () => {
     // disclosure hides it when closed instead of rendering it alongside.
     expect(details?.querySelector("p")?.textContent).toBe("Some body text.");
     expect(details?.contains(screen.getByText("first"))).toBe(true);
-    // Content after the container stays outside it.
     expect(details?.contains(screen.getByText("After the disclosure."))).toBe(
       false,
     );

@@ -22,14 +22,9 @@ export function cloudReadRefusedWithoutVerdict(method: string): HostRpcError {
 }
 
 /**
- * A `preflight` for `useHostQuery` / `useHostQueries` that re-reads the live
- * verdict immediately before each dispatch.
- *
- * `enabled: authorizesCloudCapability(...)` stops the NEXT fetch. It does not
- * stop a `refetch()` override, and it does not stop the transient-retry
- * episode already running when the session is demoted - and a same-user
- * demotion retains the host credential those retries would ride. Every
- * cloud-gated read takes this at dispatch so the gate holds at both edges.
+ * Recheck the live verdict at dispatch. `enabled` cannot stop manual
+ * refetches or retries already underway, and a same-user demotion can
+ * leave the host credential usable.
  */
 export function cloudVerdictPreflight(method: string): () => void {
   return () => {

@@ -105,8 +105,6 @@ export function MobileNavDrawer(): ReactNode {
     });
   };
 
-  // The panel is identical on both primitives; only the frame around it
-  // differs, so it is built once rather than duplicated per branch.
   const panel = (
     <>
       {/* The header's height, inset and first button, so it stays put as the

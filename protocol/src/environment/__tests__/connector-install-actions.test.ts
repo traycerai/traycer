@@ -103,9 +103,6 @@ describe("connector install action contracts", () => {
       "not a URL",
       "https://[",
     ]) {
-      expect(() =>
-        connectorInstallStartResponseSchema.safeParse({ url }),
-      ).not.toThrow();
       expect(
         connectorInstallStartResponseSchema.safeParse({ url }).success,
       ).toBe(false);

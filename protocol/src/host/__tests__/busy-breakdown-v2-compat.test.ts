@@ -43,13 +43,11 @@ const BUSY_BREAKDOWN_V2: HostBusyBreakdownV2 = {
   scheduledWakes: 1,
 };
 
-/** A V2-shaped breakdown missing the `shells` key entirely (not `null`). */
 const BREAKDOWN_WITHOUT_SHELLS = {
   ...BUSY_BREAKDOWN_V1,
   scheduledWakes: BUSY_BREAKDOWN_V2.scheduledWakes,
 };
 
-/** A V2-shaped breakdown missing the `scheduledWakes` key entirely (not `null`). */
 const BREAKDOWN_WITHOUT_SCHEDULED_WAKES = {
   ...BUSY_BREAKDOWN_V1,
   shells: BUSY_BREAKDOWN_V2.shells,

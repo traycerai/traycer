@@ -11,9 +11,8 @@ import {
  * rather than stripped: a released peer cannot decode a kind it has never
  * heard of, and the host must not send it one.
  *
- * The line-surfaces test only searches the schema text for "canvas". These
- * cases parse real frames, which is the only check that the kind reaches both
- * the block (a snapshot tail and a range row) and the event (a blockDelta).
+ * Parse real frames to verify each kind reaches snapshot and range blocks
+ * and blockDelta events. A schema text search cannot check those paths.
  */
 
 const NEW_KINDS = ["html", "canvas", "file"] as const;

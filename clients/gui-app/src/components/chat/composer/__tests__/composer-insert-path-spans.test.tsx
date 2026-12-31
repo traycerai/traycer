@@ -150,9 +150,6 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     const editorDom = screen.getByTestId("composer-editor");
     fireEvent.keyDown(editorDom, { key: "z", code: "KeyZ", ctrlKey: true });
 
-    // A single undo fully reverts the insertion - proof it was dispatched as
-    // one ProseMirror transaction (one chain().insertContent(...).unsetMark(
-    // "code").run() call), not one transaction per span.
     expect(handleRef.current?.getJSON()).toEqual(before);
   });
 

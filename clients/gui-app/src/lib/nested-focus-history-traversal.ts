@@ -20,12 +20,9 @@ import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
  * What a committed history destination says about a pending artifact-focus
  * request, which is the one question this module answers.
  *
- * A history step reaches the route without passing `navigateNestedFocus`, so
- * nothing on that path declares provenance of its own. The route's pending
- * request samples whether a nested target was present when its key FIRST
- * arrived, and a history move keeps that key - same `focusArtifactId`, same
- * `focusedAt` - so the sample is never recut. Both answers below exist because
- * of that: the request cannot tell from its own key that the person has moved.
+ * History bypasses navigateNestedFocus. A traversal can keep the same
+ * request key, so the nested target sampled on the key's first arrival
+ * cannot reveal a later move.
  */
 type TraversedFocusDecision =
   /** The destination names a tile. Landing on it is choosing it. */
@@ -34,21 +31,10 @@ type TraversedFocusDecision =
    * The destination carries the request itself and names no tile - the person
    * has come back TO the request.
    *
-   * This RESTORES the request rather than merely leaving it alone, and the
-   * difference is load-bearing. Abstaining is not enough once anything has
-   * already retired it: retirement is `lastIntentSeq > baseline.lastIntentSeq`
-   * against a baseline captured when the key first arrived and never recut, so
-   * a stamp left by an earlier traversal keeps the request retired for as long
-   * as the key lives, and the auto-open SPENDS its key on retirement so a late
-   * record cannot revive it. A person who asks for an artifact, has two tiles
-   * open automatically over it, and presses Back twice lands here - and would
-   * otherwise find the artifact they asked for permanently cancelled by their
-   * own first Back.
-   *
-   * It is recorded as its own positive stamp, never as the absence of a
-   * choice: absence is what a DROPPED stamp looks like, and route sync drops
-   * one on every root `StrictMode` replay, so reading a return off absence
-   * would make a dev-mode replay revive a request the person had left.
+   * Restore explicitly. The first Back can retire the request against its
+   * original baseline and spend the auto-open key, so a second Back to the
+   * request must reverse that choice. Absence could just mean StrictMode replay
+   * dropped the stamp and must never revive a request.
    */
   | {
       readonly kind: "returned-to-request";
@@ -88,14 +74,9 @@ function readFocusDestination(
  * Whether this notification is the history MOVING through its own entries,
  * rather than the app writing a new one.
  *
- * `PUSH` and `REPLACE` are writes, and the ones that matter most here are the
- * app's own: `replaceNestedFocusRoute` writes the route on every tile focus,
- * including the automatic commit that SERVES a pending request, so reading a
- * write as a person's traversal would make the request retire itself the
- * moment it was answered.
- *
- * An allow-list rather than `!== "PUSH"`, so a history action added later is
- * not silently read as a person's intent.
+ * Allow only known traversals. PUSH and REPLACE are writes, including the
+ * automatic focus that fulfills a pending request. Counting that write as
+ * intent would retire the request itself.
  */
 function isHistoryTraversalAction(type: string): boolean {
   return type === "BACK" || type === "FORWARD" || type === "GO";
@@ -105,23 +86,10 @@ function isHistoryTraversalAction(type: string): boolean {
  * The identity of the entry a location sits on, for deciding whether the
  * history actually MOVED.
  *
- * A traversal action is not proof that anything committed, and both backends
- * prove it:
- *
- * - `createMemoryHistory` clamps (`index = Math.max(index - 1, 0)`), and
- *   `createHistory.back` then calls `handleIndexChange`, which notifies
- *   `BACK` with the location unchanged. A Back at the first entry, a Forward
- *   at the last, and `go(0)` all notify while standing still.
- * - `createBrowserHistory`'s blocked-pop branch rolls the move back and calls
- *   `history.notify` with the traversal action while `currentLocation` is
- *   still the OLD location - so a refused step notifies, and the href it
- *   carries is where the person came FROM.
- *
- * Retiring a request on either would cancel the artifact the route was opening
- * because a step did NOT happen. So movement is read from the entry's own
- * identity: `__TSR_key` is minted per entry, which is what distinguishes two
- * entries sharing an href. Index plus href is the fallback for a state older
- * than the key.
+ * Memory history can notify on clamped steps or go(0), and browser history can
+ * notify after rolling back a blocked pop. Require a changed entry before
+ * retiring a request. Keys distinguish identical hrefs. Fall back to index plus
+ * href on older entries without a usable key.
  */
 function entryIdentity(location: HistoryLocation): string {
   const state = location.state;
@@ -135,35 +103,14 @@ function entryIdentity(location: HistoryLocation): string {
  * router, and keep a pending artifact-focus request in step with where the
  * person actually is.
  *
- * Why observation rather than prediction. A step could be predicted on the
- * branded backend, which owns its entry list and can name the landing first.
- * Two kinds of traversal are outside that:
+ * Observe the committed href. Plain browser history hides its entries and the
+ * browser's own controls bypass app commands. Desktop gestures and phone system
+ * Back use app commands on the branded stack. Neither needs a prediction or
+ * timer in navigateHistory.
  *
- * 1. The browser web app's plain history exposes no entries and no index, so
- *    the landing is genuinely unknowable before the move. It was left
- *    uncovered for exactly that reason, which left the defect live on the web.
- * 2. On that same plain history, the BROWSER's own back and forward - its
- *    buttons, its keyboard shortcut - move the stack without this app's
- *    commands being called at all. The desktop gesture and the phone's system
- *    back are NOT in this set: `DesktopHistorySwipes` and `useSystemBack` both
- *    go through `goBack`/`goForward`, and the branded memory stack is not moved by the
- *    browser's own navigation.
- *
- * Both are answered by reading what happened: the notification says whether
- * the history traversed, the entry identity says whether it moved, and
- * `location.href` is the destination it committed to. Nothing is guessed and
- * no timer is involved - a traversal that does not happen simply leaves the
- * identity where it was.
- *
- * This is the ONLY point that claims a traversal's intent, which is why
- * `navigateHistory` makes no prediction of its own. It does not need to: this
- * observer is subscribed in `createAppRouter`, before `<RouterProvider>`'s
- * transitioner effect subscribes the router's own loader, and `createHistory`'s
- * `notify` walks its insertion-ordered subscriber set synchronously - so it has
- * already decided before the route reacts to the landing, on the branded
- * backend as much as the plain one.
- *
- * Returns the unsubscribe, for a router that is torn down.
+ * Subscribe in createAppRouter before RouterProvider so both history
+ * backends record intent before the route reacts. Return the unsubscribe
+ * callback for routers with a shorter lifetime.
  */
 export function observeNestedFocusTraversals(
   history: RouterHistory,

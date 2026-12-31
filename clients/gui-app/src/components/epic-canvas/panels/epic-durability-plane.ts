@@ -35,15 +35,9 @@ import type {
  *
  * ## A plane, not a badge
  *
- * This used to be its own pill beside the connection dot, and it said
- * everything inline: "Offline — sync paused · Saved copy — may be out of
- * date · synced 3d" sat in the status row for the whole of an outage. Three
- * clauses is the honest reading of that state, and rendered inline it was a
- * banner, which reads as an alarm rather than a status. So the whole reading
- * now feeds the task's sync status (`EpicConnectionStatusReader`) as one more
- * plane: the dot's colour is the summary, the sentence is its status line and
- * announcement, and a second degraded plane rides along with it instead of
- * claiming its own light.
+ * The sync dot summarizes severity. Share it with other degraded signals
+ * to avoid a permanent banner. Keep the full reading in the status line
+ * and include it when a warning is announced.
  *
  * What a person has to DO stays an action: the paused-only remedies
  * (Upgrade, Export artifacts) are things to click, and a tooltip is not a
@@ -165,14 +159,9 @@ function strongestSeverity(
  *
  * ## The two silent arms, and why they are not the same silence
  *
- * `unknown` is silent because the host omits `freshness` for the cases where
- * the question does not apply - a local-homed epic has no cloud copy to be
- * behind, and a cloud row this host has no record of has no evidence either
- * way. Rendering "freshness unknown" for those would be a warning about
- * nothing, on every epic, forever. This is the one place in the s5 status pass
- * where absence is calm, and it is calm because the host's absence is a
- * STATEMENT of inapplicability rather than a failure to answer - the protocol
- * doc is explicit that a `@1.6` host emits the key wherever it applies.
+ * `unknown` is silent because the host omits `freshness` only where no
+ * freshness question applies (see `EpicCloudFreshnessView`). The selector also
+ * ignores a local copy's freshness while this window retains unsynced edits.
  *
  * `current` is silent because it is the reassuring answer and the plane's
  * whole design is that it speaks only when there is something to say.
@@ -321,15 +310,8 @@ function durabilityRiskCopy(view: EpicDurabilityView): DurabilityClause | null {
 }
 
 /**
- * What the plane says about WHERE the epic lives, TOTAL over the view -
- * `s5-status-truthfulness`.
- *
- * The `indeterminate` arms are the reason this function exists in this
- * shape. A `switch` over the raw status enum returned `undefined` for
- * anything it did not name, so `@1.6`'s `unknown` member would have thrown
- * rather than degraded. More importantly, the states that reached here as
- * `null` said NOTHING, which is how an unprotected session came to look
- * exactly like a protected one.
+ * Handle every view, including indeterminate status. Silence about missing
+ * protection could make an unprotected session look safe.
  */
 function statusCopy(
   view: EpicDurabilityView,
@@ -389,14 +371,8 @@ function statusCopy(
 }
 
 /**
- * The paused arm, widened for `@1.6`'s three delete-path reasons -
- * `s5-status-truthfulness` instance 2.
- *
- * All three used to arrive as a bare `paused` and read "Sync paused", which
- * is true and useless. `orphaned-local-edits-after-cloud-delete` is the
- * actionable one: the epic holds local edits the deleted cloud copy never
- * received, so it is the only member here that is a warning rather than a
- * status.
+ * Among the @1.6 delete reasons, orphaned edits need a danger warning
+ * because the deleted cloud copy never received them.
  */
 function pausedCopy(
   pauseReason: EpicDurabilityPauseReasonV15 | null,

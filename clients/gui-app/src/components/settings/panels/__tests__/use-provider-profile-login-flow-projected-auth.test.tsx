@@ -55,10 +55,8 @@ import {
 
 // A provider whose login can only ever read `configured` (Kimi's credential
 // file) has its successful sign-in answered by the HOST with top-level
-// `state.auth.status: "authenticated"` (traycer-internal #6345,
-// `traycerai/traycer#2363`). The classifiers are not exported, so this drives
-// the REAL hook against real `useMutation` instances whose `awaitLogin`
-// answers with what a host would, exactly as the sibling `-refusal` suite does.
+// `state.auth.status: "authenticated"`. Exercise the private classifiers
+// through the hook with that host response.
 // The GUI adds no lift of its own: it reads the status it is handed.
 
 type StartLoginRequest = RequestOfMethod<
@@ -146,14 +144,13 @@ function managedRow(
 // The projected Kimi completion, re-addressed to a provider that has managed
 // profiles: top-level auth stays `authenticated`, and the rows are the test's.
 function projectedCompletionWith(
-  providerId: "claude-code",
   profiles: readonly ProfileRow[],
 ): AwaitLoginResponse {
   const state = PROJECTED_KIMI_AWAIT_LOGIN.state;
   if (state === null) throw new Error("the fixture carries a state");
   return awaitLoginTestAnswer({
     ...PROJECTED_KIMI_AWAIT_LOGIN,
-    state: { ...state, providerId, profiles: [...profiles] },
+    state: { ...state, providerId: "claude-code", profiles: [...profiles] },
   });
 }
 
@@ -388,9 +385,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
         Promise.resolve(startedAnswer({ profileId: "p-1" })),
       awaitLoginImpl: () =>
         Promise.resolve(
-          projectedCompletionWith("claude-code", [
-            managedRow("p-1", "authenticated"),
-          ]),
+          projectedCompletionWith([managedRow("p-1", "authenticated")]),
         ),
     });
 
@@ -409,9 +404,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
         Promise.resolve(startedAnswer({ profileId: "p-existing" })),
       awaitLoginImpl: () =>
         Promise.resolve(
-          projectedCompletionWith("claude-code", [
-            managedRow("p-existing", "authenticated"),
-          ]),
+          projectedCompletionWith([managedRow("p-existing", "authenticated")]),
         ),
     });
 
@@ -422,7 +415,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
   });
 
   it("does not accept the old authenticated row when the code was rejected", async () => {
-    const completion = projectedCompletionWith("claude-code", [
+    const completion = projectedCompletionWith([
       managedRow("p-existing", "authenticated"),
     ]);
     const startLoginImpl = vi.fn(() =>
@@ -443,7 +436,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
   });
 
   it("does not accept the old authenticated row when recording ended", async () => {
-    const completion = projectedCompletionWith("claude-code", [
+    const completion = projectedCompletionWith([
       managedRow("p-existing", "authenticated"),
     ]);
     renderFlow({
@@ -464,7 +457,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
   });
 
   it("shows a target refusal without a listed profile reader", async () => {
-    const completion = projectedCompletionWith("claude-code", [
+    const completion = projectedCompletionWith([
       managedRow("p-existing", "authenticated"),
     ]);
     renderFlow({
@@ -491,7 +484,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
   });
 
   it("does not read a completion as signed in when the target row is missing, even with top-level authenticated", async () => {
-    const completion = projectedCompletionWith("claude-code", [
+    const completion = projectedCompletionWith([
       managedRow("p-other", "authenticated"),
     ]);
     expect(completion.state?.auth.status).toBe("authenticated");
@@ -519,9 +512,7 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
         Promise.resolve(startedAnswer({ profileId: "p-1" })),
       awaitLoginImpl: () =>
         Promise.resolve(
-          projectedCompletionWith("claude-code", [
-            managedRow("p-1", "configured"),
-          ]),
+          projectedCompletionWith([managedRow("p-1", "configured")]),
         ),
     });
 

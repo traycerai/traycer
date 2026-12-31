@@ -20,10 +20,10 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 /**
  * # Re-opening a chat the client already holds (`chat.subscribe@1.19`)
  *
- * A reconnect used to restream the whole skeleton - about a megabyte for a
- * 6-7k row chat - into a window that already held all but its last few rows.
- * The chat now describes its skeleton on the subscribe, and the host starts
- * the stream past what the description matched, with `retainedRows` on the
+ * If the client already has all but the last few rows of a 6–7k row
+ * chat, resuming can save about a megabyte. On subscribe the client
+ * describes whole blocks of a trusted skeleton. When resuming, the host
+ * skips the matching prefix and reports its size as `retainedRows` on the
  * first chunk. These pin the client's half end to end through the store: what
  * it claims, that a resumed stream lands a window indistinguishable from a
  * full one, and that an answer it cannot honour recovers the way a lost chunk

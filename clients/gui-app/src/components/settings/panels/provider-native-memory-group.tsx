@@ -44,12 +44,6 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
  * disappear for a provider that had it, when the user points it at another
  * binary.
  *
- * A stored OFF then needs a way out, and the switch is gone. It gets the
- * enable-only action below instead of a disabled switch: rendering an off
- * control that cannot act is the thing the third gate exists to prevent, while
- * a button that can only ever write `true` promises nothing the binary cannot
- * do. See its own comment for why neither of the alternatives works.
- *
  * ON does not assert that the provider has memories switched on: it asserts
  * that Traycer applies no override, so a provider whose own default is off
  * stays off. The row's copy describes the OFF state for that reason.

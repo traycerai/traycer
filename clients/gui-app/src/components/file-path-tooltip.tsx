@@ -35,10 +35,7 @@ interface FilePathTooltipProps {
  * wrong position.
  *
  * The type is `TooltipContent`'s own; only the FACE is set here, because
- * whether a label is a path is a fact about what is being labelled. The note
- * that used to sit here - that a second `text-*` class would collapse the
- * group and drop the tooltip's color - stopped being true when `cn.config.mjs`
- * registered the custom `--text-*` tokens as font sizes.
+ * whether a label is a path is a fact about what is being labelled.
  */
 export function FilePathTooltip(props: FilePathTooltipProps) {
   return (

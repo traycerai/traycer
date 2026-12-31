@@ -68,10 +68,7 @@ vi.mock("../manifest-url", () => ({
   resolveManifestUrl: () => ({ url: manifestUrlMock.url }),
 }));
 
-// `downloadAndVerify` now stages the archive in the download cache under
-// the host home (registry/download-cache.ts) instead of a throwaway
-// `mkdtemp`. Redirect just that directory into the suite's own tmp root so
-// a test run never touches the developer's real ~/.traycer.
+// Isolate the download cache so tests never write to the real ~/.traycer.
 vi.mock("../../store/paths", async () => {
   const actual =
     await vi.importActual<typeof import("../../store/paths")>(
@@ -393,10 +390,7 @@ describe("registry client", () => {
   });
 
   it("keeps a verified archive when only the signature fetch fails", async () => {
-    // The bytes are complete and already sha256-verified against the
-    // manifest; the sub-1KB `.minisig` fetch is what failed, and it gives up
-    // after four attempts. Deleting a 700MB verified archive over that
-    // reproduced the reported never-finishes loop on a throttled link.
+    // A failed signature fetch says nothing about the SHA-checked bytes.
     let archivePath = "";
     const client = await createRegistryClient({
       environment: "production",

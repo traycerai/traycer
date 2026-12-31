@@ -283,7 +283,7 @@ describe("TeamGuide on a build without a pool", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(READ_BOUND_MS);
       });
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      screen.getByRole("button", { name: "Retry" });
       expect(
         harness.queryClient.getQueryState(
           guideQueryKey(reachableHost.hostId, "env-a"),
@@ -366,14 +366,12 @@ describe("TeamGuide on a build without a pool", () => {
           ),
         ).toBeUndefined();
         expect(screen.queryByTestId("team-guide-input")).toBeNull();
-        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-        expect(
-          screen.getByText(
-            action === "Save"
-              ? "Couldn't save the guide."
-              : "Couldn't reset the guide.",
-          ),
-        ).toBeTruthy();
+        screen.getByRole("button", { name: "Retry" });
+        screen.getByText(
+          action === "Save"
+            ? "Couldn't save the guide."
+            : "Couldn't reset the guide.",
+        );
       } finally {
         vi.useRealTimers();
         write.reject(
@@ -624,7 +622,7 @@ describe("TeamGuide on a build without a pool", () => {
       }),
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
-    expect(await screen.findByTestId("team-guide-read-only")).toBeTruthy();
+    await screen.findByTestId("team-guide-read-only");
     expect(screen.queryByTestId("team-guide-revert")).toBeNull();
     expect(hostIdsOf(harness, "environment.configuration.guide.set")).toEqual(
       [],
@@ -644,9 +642,7 @@ describe("TeamGuide on a build without a pool", () => {
       }),
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
-    expect(
-      await screen.findByText("The guide needs a host running Acme."),
-    ).toBeTruthy();
+    await screen.findByText("The guide needs a host running Acme.");
     expect(screen.queryByRole("button", { name: "Pick one." })).toBeNull();
     expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual(
       [],
@@ -695,11 +691,9 @@ describe("TeamGuide on a build without a pool", () => {
     expect(guideEditor()).toBe(editor);
     expect(guideEditor().state.doc.toString()).toBe("My change");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(
-      await screen.findByText("The guide changed since you started editing"),
-    ).toBeTruthy();
+    await screen.findByText("The guide changed since you started editing");
     await waitFor(() => {
-      expect(screen.getByText("Showing the current guide")).toBeTruthy();
+      screen.getByText("Showing the current guide");
       expect(guideEditor().state.doc.toString()).toBe("Changed elsewhere");
     });
     const accept = await screen.findByRole("button", {
@@ -1051,9 +1045,7 @@ describe("TeamGuide on a build without a pool", () => {
     await screen.findByTestId("team-guide-input");
     replaceText("Draft D");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(
-      await screen.findByText("Couldn't read Acme's selection guide."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't read Acme's selection guide.");
     expect(screen.queryByTestId("team-guide-input")).toBeNull();
     expect(
       harness.queryClient.getQueryData(
@@ -1067,9 +1059,7 @@ describe("TeamGuide on a build without a pool", () => {
     await waitFor(() =>
       expect(guideEditor().state.doc.toString()).toBe("B guide"),
     );
-    expect(
-      screen.getByText("The guide changed since you started editing"),
-    ).toBeTruthy();
+    screen.getByText("The guide changed since you started editing");
     await userEvent.click(
       screen.getByRole("button", { name: "Restore my draft" }),
     );
@@ -1128,9 +1118,7 @@ describe("TeamGuide on a build without a pool", () => {
       await screen.findByTestId("team-guide-input");
       replaceText("B guide");
       await userEvent.click(screen.getByRole("button", { name: "Save" }));
-      expect(
-        await screen.findByText("Couldn't read Acme's selection guide."),
-      ).toBeTruthy();
+      await screen.findByText("Couldn't read Acme's selection guide.");
       expect(
         harness.queryClient.getQueryData(
           guideQueryKey(reachableHost.hostId, "env-a"),
@@ -1302,7 +1290,7 @@ describe("TeamGuide on a build without a pool", () => {
     await screen.findByTestId("team-guide-input");
     replaceText("Draft to keep");
     await confirmReset();
-    expect(await screen.findByText("Couldn't reset the guide.")).toBeTruthy();
+    await screen.findByText("Couldn't reset the guide.");
     expect(guideEditor().state.doc.toString()).toBe("Draft to keep");
     expect(harness.paramsOf("environment.configuration.guide.reset")).toEqual([
       { environmentId: "env-a" },
@@ -1812,9 +1800,7 @@ describe("TeamGuide on a build without a pool", () => {
       }),
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
-    expect(
-      await screen.findByText("Couldn't read Acme's selection guide."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't read Acme's selection guide.");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(
       (await screen.findByTestId("team-guide-read-only")).textContent,

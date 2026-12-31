@@ -21,9 +21,7 @@ import { hostStagedDir } from "../store/paths";
 
 // The staged-store sidecar (`staged.json`) - Host Update Layer Redesign
 // Tech Plan, "CLI: two-phase split with a staged store". Carries
-// EVERYTHING needed to materialize `install.json` at apply time except
-// the fields minted at materialization (`installId`, `installedAt` - the
-// latter not modeled here yet; ticket 2 wires apply's materialization).
+// the data for install.json apart from fields minted during apply.
 //
 // Unlike `HostInstallRecord`'s reader, this one is DELIBERATELY tolerant:
 // a malformed or unknown-`schemaVersion` sidecar returns `null` rather

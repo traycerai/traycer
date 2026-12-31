@@ -409,10 +409,8 @@ describe("AuthService restored session profile", () => {
         "unrelated-cache",
       ]);
       const deletionAttempts: string[] = [];
-      let finishCleanup: () => void = () => undefined;
-      const cleanup = new Promise<void>((resolve) => {
-        finishCleanup = resolve;
-      });
+      const { promise: cleanup, resolve: finishCleanup } =
+        Promise.withResolvers<void>();
       vi.stubGlobal("caches", {
         delete: (name: string) => {
           deletionAttempts.push(name);
@@ -451,10 +449,8 @@ describe("AuthService restored session profile", () => {
       const failedBucket = "traycer-chat-parts-v2:0123456789abcdef:1";
       const removedBucket = "traycer-chat-parts-v2:fedcba9876543210:3";
       const deletionAttempts: string[] = [];
-      let finishCleanup: () => void = () => undefined;
-      const cleanup = new Promise<void>((resolve) => {
-        finishCleanup = resolve;
-      });
+      const { promise: cleanup, resolve: finishCleanup } =
+        Promise.withResolvers<void>();
       vi.stubGlobal("caches", {
         delete: (name: string) => {
           deletionAttempts.push(name);

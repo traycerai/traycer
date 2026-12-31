@@ -383,7 +383,7 @@ function publish(target: TargetFixture): void {
   };
 }
 
-/** The manifest read the early gate makes gave up, as it did on rc.2. */
+/** Simulate the early gate's manifest read timing out. */
 function manifestReadTimesOut(): void {
   registry.fetchText.mockRejectedValue(new Error("watchdog expired"));
 }
@@ -895,8 +895,7 @@ describe("host install --release over a side-loaded install", () => {
   });
 
   it("proceeds when the manifest read gives up, judging the target at the commit tail", async () => {
-    // The rc.2 refusal: nothing placed the target before the transfer, so a
-    // read that timed out was taken for a target that publishes nothing.
+    // A timeout cannot establish that the target publishes no formats.
     await writeSideLoadedInstall({
       runtimeVersion: null,
       sidecar: RC2_SIDECAR,

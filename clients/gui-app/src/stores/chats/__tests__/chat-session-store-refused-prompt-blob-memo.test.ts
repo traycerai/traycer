@@ -38,15 +38,9 @@ import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
  * prompt carries the same hashes, the memo still says confirmed, and the resend
  * uploads nothing and is refused again.
  *
- * THESE CASES DRIVE THE REFUSAL, they do not call a restore door. That
- * distinction is the whole reason the suite is shaped this way. A missing hash
- * is refused at `handleSend`'s chokepoint
- * (`chat-session-manager.ts:~24774`), which rejects the send FRAME with
- * `eventType: "send.failed"` - so it arrives as a rejected `actionAck`, and NOT
- * as the `setup.failed` event that drives `takeSetupFailedRestoration`. The
- * first version of this fix sat on that setup door and its test called the door
- * directly, so it passed while the arm the refusal actually opens retracted
- * nothing.
+ * Drive the rejected actionAck from handleSend (send.failed) for missing
+ * bytes. Calling takeSetupFailedRestoration directly would exercise the
+ * separate setup.failed path and miss a broken refusal handler.
  *
  * The full enumeration of arms, and why the queued drain is not one of them,
  * lives on `forgetRefusedContentBlobAcks` in the store.
@@ -107,13 +101,8 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
     putAtHash: () => Promise.resolve(true),
     end: () => undefined,
   }),
-  // Not used by anything this file drives, and still required: this factory is
-  // built from scratch rather than spread over `importOriginal`, so every
-  // export the module has must appear here or the importer gets `undefined`.
-  // `landing-image-gc.reconcile` awaits this one on its startup sweep and threw
-  // "No ... export is defined on the mock" in every suite that mocks the module
-  // this way - a warn rather than a failure, because the sweep is `void`ed with
-  // a `.catch`, which is exactly why it survived unnoticed.
+  // Startup reconciliation in landing-image-gc awaits this export. A missing
+  // mock would only warn because the sweep catches failures.
   ensureMeasuredImageSizes: () => Promise.resolve(),
 }));
 
@@ -246,16 +235,6 @@ function sendHashOnlyMessage(harness: Harness): SentFrame {
   return { messageId: sent.messageId, clientActionId: sent.clientActionId };
 }
 
-/**
- * The host refusing a hash it cannot resolve, as it actually arrives.
- *
- * `handleSend`'s dangling-hash chokepoint rejects the send FRAME with this
- * code (`chat-session-manager.ts:~24774`), so what the renderer sees is a
- * rejected `actionAck` - NOT a `setup.failed` event. Driving the ack rather
- * than calling a restore door directly is the whole point of these cases: the
- * first version of this fix sat on the setup door, which no missing-bytes
- * refusal reaches, and its test passed because it called that door itself.
- */
 function rejectSendForMissingBytes(harness: Harness, frame: SentFrame): void {
   harness.callbacks().onActionAck({
     kind: "actionAck",
@@ -378,11 +357,8 @@ function rejectEditWithCause(
 let harness: Harness | null = null;
 
 beforeEach(() => {
-  // An identity, because a confirmation is recorded and read PER ACCOUNT and a
-  // null owner confirms nothing. Without it the eight `toBe(true)` assertions
-  // below red - loudly, which is survivable - and, worse, the six `toBe(false)`
-  // ones all pass while proving nothing: they would be reading "signed out",
-  // not "the memo was retracted", which is the entire subject of this file.
+  // Match the store's account to the owner passed to the memo checks.
+  // A null owner would make a lookup return false regardless of refusal.
   useAuthStore.setState({
     contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
   });
@@ -448,15 +424,8 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     expect(confirmed.inline).toEqual([]);
   });
 
-  /**
-   * W-8: EDIT-AND-RESEND joined this class the moment it was gated by hash.
-   *
-   * Its pending record has `restore: null` and no `pendingUserMessage`, so the
-   * `restore !== null` branch above never fired for it and
-   * `use-chat-message-actions` forgets nothing itself. The editor reopened
-   * correctly and every LATER Edit/Send skipped the upload against the stale
-   * memo and was refused again - a permanent loop for that window.
-   */
+  // An edit has no pendingUserMessage and no prompt restoration. Its
+  // rejection must still clear the memo to prevent a refusal loop.
   it("a refused EDIT retracts its acks too, though it restores no prompt", async () => {
     const upload = uploadClient();
     await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
@@ -471,11 +440,8 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     // No prompt was handed back - that is the edit contract, and it is what
     // made the `restore`-keyed retraction blind here.
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
-    // The memo was retracted anyway.
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(false);
 
-    // The consequence: the next edit re-uploads instead of shipping a hash the
-    // host has already refused.
     const resend = uploadClient();
     const confirmed = await confirmAttachmentsByHash({
       hostId: HOST_ID,
@@ -493,11 +459,7 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
    * The MARKING half of `hashOnlyRetryForRejection`, for an edit.
    *
    * `unsupported-format` is a verdict about the digest, not about this request:
-   * the host's writer cannot decode it, so it must never travel bare again. The
-   * classifier used to bail on `pending.action !== "send"` before reaching the
-   * decision table, so an edit's refusal recorded nothing - and once edits
-   * became hash-only, every later edit of that message shipped the same
-   * undecodable digest and was refused identically.
+   * the host's writer cannot decode it, so it must never travel bare again.
    */
   it("an edit refused unsupported-format marks the digest unbridgeable", async () => {
     const upload = uploadClient();
@@ -571,10 +533,7 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     // Arm 2 of the class. It is NOT how a missing-bytes refusal arrives -
     // `takeSetupFailedRestoration` is driven only by `setup.failed` /
     // `setup.cancelled`, and both host sites emit `send.failed` - but it does
-    // hand hash-carrying content back, so it retracts too. Pinned separately
-    // from the rejection case above so neither can pass on the other's behalf,
-    // which is exactly how the first version of this fix looked correct while
-    // sitting on a door the refusal never opens.
+    // hand hash-carrying content back, so it retracts too.
     const upload = uploadClient();
     await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
 
@@ -815,8 +774,6 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     ).toEqual(HASH_ONLY_CONTENT);
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(false);
 
-    // The consequence, same as arm 1: the resend really re-uploads rather than
-    // shipping a hash this host may no longer hold.
     const resend = uploadClient();
     await confirmAttachmentsByHash({
       hostId: HOST_ID,
@@ -845,7 +802,6 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
 
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(true);
-    // The row is the host's to remove and it did not remove it.
     expect(
       harness.handle.store
         .getState()
@@ -857,9 +813,8 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     // A queued prompt's payload is a union, and the agent member is a message
     // another agent sent in over A2A. Nobody typed it into this composer, so
     // there is no draft it came from and none it can go back to - handing it
-    // over would compose words the user never wrote. The union is also why the
-    // first version of this did not compile: the agent member carries no
-    // `browserAnnotations`, which the restore contract needs.
+    // over would compose words the user never wrote. Agent messages also
+    // lack the browserAnnotations required for restoration.
     const upload = uploadClient();
     await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
 
@@ -927,10 +882,8 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
   });
 
   it("keeps the losing prompt as a last copy when the restoration slot is already taken", async () => {
-    // ONE slot, first writer wins - and the loser is KEPT, not dropped. The
-    // first version reasoned that a displaced cancel's prompt was still safe
-    // in the dock; it is not, because the very cancellation being acked is
-    // what removes that row.
+    // The first writer keeps the slot. Save the other prompt separately
+    // because accepting the cancellation removes its copy from the dock.
     //
     // The REGRESSION WITNESS is `lastCopyPrompts`, not the notice. A notice is
     // a rendering the user may never read; the last-copy entry is what roots
@@ -942,7 +895,6 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
-    // Occupy the slot with a rejected send's restoration.
     rejectSendWithCause(harness, sendHashOnlyMessage(harness), "too-large");
     const occupant = harness.handle.store.getState().failedSendRestoration;
     expect(occupant).not.toBeNull();
@@ -951,12 +903,9 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     const clientActionId = cancelQueuedRow(harness);
     ackCancel(harness, clientActionId, "accepted");
 
-    // The incumbent keeps the slot...
     expect(
       harness.handle.store.getState().failedSendRestoration?.clientActionId,
     ).toBe(occupant?.clientActionId);
-    // ...and the cancelled row's prompt is kept as a last copy rather than
-    // discarded. THIS is the assertion that fails if custody regresses.
     const lastCopy =
       harness.handle.store.getState().lastCopyPrompts[clientActionId];
     // `toBeDefined` first and deliberately, even though the Record's index
@@ -978,7 +927,6 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     expect(stated[0]?.message).toContain(
       "another unsent message is already waiting in the composer",
     );
-    // The statement quotes the draft, which is the whole point of stating it.
     expect(stated[0]?.message).toContain("look at this");
   });
 

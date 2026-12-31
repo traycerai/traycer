@@ -131,8 +131,7 @@ type TerminalLiveness = "live" | "ended" | "none";
  * Auto-expands on failure so Retry is one glance away. Pinned above the first
  * user message by the renderer; see `rendered-messages.ts`.
  *
- * Drawn as a full-width, hairline-ruled line that expands INLINE, pushing the
- * messages below it.
+ * Inline expansion pushes messages down.
  */
 export function SetupCardSegment(props: {
   readonly model: SetupCardViewModel;
@@ -180,9 +179,6 @@ export function SetupCardSegment(props: {
   };
 
   const handleRetry = (workspace: SetupCardWorkspace): void => {
-    // A provision failure has no worktree to re-run setup inside -
-    // `worktree.retrySetup` would reject it ("entry has no worktree"). Retry
-    // it by re-provisioning from the exact intent the failing event carried.
     // Script failures keep the in-place `retrySetup` path: the worktree
     // exists and only its setup script needs to re-run.
     if (workspace.retryFolderIntent !== null) {
@@ -387,12 +383,7 @@ interface SharedHandlers {
   readonly active: boolean;
 }
 
-// One worktree's setup block: a "branch - path" header (where + what was
-// created) above the two-step "create + setup" view - "Creating worktree"
-// (spins while `git worktree add` runs, then a done check) and "Setting up
-// worktree" (the script phase, carrying the Open-terminal / Retry actions;
-// Cancel is intentionally omitted). Rendered once for a single repo and once
-// per workspace (in the scroll list) for multi-repo, so the view is identical.
+// Setup intentionally omits Cancel.
 function WorkspaceSetupDetail(
   props: SharedHandlers & { readonly entry: SetupCardWorkspace },
 ) {
@@ -450,14 +441,10 @@ function WorkspaceSetupDetail(
         className="m-0 flex list-none flex-col gap-2.5 pl-0 text-ui-sm"
       >
         <li className="flex items-center gap-2">
-          {/* Spins while `git worktree add` runs (state "creating"); flips to a
-              done check once the add finishes and the rest proceeds. */}
           <StatusIcon state={creationState} active={active} />
           <span className="text-foreground/85">Creating worktree</span>
         </li>
         <li className="flex items-center gap-2">
-          {/* Pending (static dot) until the worktree exists and the setup
-              script starts; then reflects the live setup state. */}
           <StatusIcon state={setupState} active={setupActive} />
           <span
             className={cn(

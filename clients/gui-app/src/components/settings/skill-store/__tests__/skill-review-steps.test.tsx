@@ -428,7 +428,6 @@ describe("a review that steps through the changes waiting", () => {
   });
 });
 
-/** Asks for a review as a chat's card does. */
 describe("a review that a chat card opens while the decision on another is on its way", () => {
   it.each<{
     readonly what: string;

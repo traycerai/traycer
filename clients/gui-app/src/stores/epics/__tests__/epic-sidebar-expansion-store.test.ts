@@ -30,7 +30,6 @@ describe("useEpicSidebarExpansionStore", () => {
     store.expand("tab-a", "chats", "chat-1");
     store.expand("tab-a", "artifacts", "artifact-1");
 
-    // Collapsing all in the chats panel must not touch the artifacts panel.
     store.collapseAll("tab-a", "chats", new Set(["chat-1"]));
 
     const state = useEpicSidebarExpansionStore.getState();
@@ -39,7 +38,6 @@ describe("useEpicSidebarExpansionStore", () => {
     expect(
       state.userExpandedByScope["tab-a::artifacts"].has("artifact-1"),
     ).toBe(true);
-    // The artifacts panel was never collapsed, so it has no collapsed scope.
     expect(state.userCollapsedByScope["tab-a::artifacts"]).toBeUndefined();
   });
 

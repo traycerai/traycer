@@ -35,12 +35,9 @@ import {
 type ViewerEnvironment = EnvironmentListResponseV11["environments"][number];
 
 /**
- * Where the person viewing reads `changes`, all made in one environment: that
- * environment, when it is one of theirs. A shared task can show another
- * person's changes made in their own Personal; then it is one of the viewer's
- * environments whose list, as last read, holds a skill of theirs. Lists are
- * only looked at here, never read: the bell reads every one in its rounds.
- * Null while the viewer's environments are read, and when neither is found.
+ * Use the original environment when visible. For a shared task, look for
+ * a matching skill in the viewer's cached lists without fetching them.
+ * The bell refreshes those lists. Return null until a home is known.
  */
 export function useSkillHome(
   changes: readonly ToolCallSkillChange[],
@@ -91,16 +88,9 @@ export function skillOpener(
 }
 
 /**
- * Where each of `changes` stands, in their order.
- *
- * What a change did is its stamp's. Where it stands now (a name changed since,
- * a change still waiting, a decision) comes only from the store, read as the
- * person viewing since the change was first shown. Until then, and for a
- * person who can see neither the environment it was made in nor, as the
- * skill's reviewer, what waits on it, only the stamp speaks.
- *
- * `home` must stay the same for a component's life: a component is keyed by
- * its home's environment, so another home is a fresh start of its reads.
+ * Keep the original stamp until a fresh read as the viewer can establish
+ * current status. Key the component by home environment so a change of
+ * home restarts its reads.
  */
 export function useSkillChangeStandings(
   changes: readonly AgentSkillChange[],
@@ -135,10 +125,8 @@ function isFirstRead(read: { readonly isFetched: boolean }): boolean {
 }
 
 /**
- * What the History of each skill of `decided` tells of a change, read until it
- * tells them all. A read sent before a decision can land after it without
- * holding it, so for each change that what has landed does not tell, it is read
- * once more.
+ * An in-flight history read can miss a newer decision. Retry once per
+ * missing change version per mount.
  */
 function useHistoriesOfDecided(
   environmentId: string | null,
@@ -208,28 +196,23 @@ function tellsDecision(
 }
 
 /**
- * The changes a list read sent after each was first shown has answered, for
- * the window's life: a line that scrolls away and back goes on saying what it
- * said while the list is read again.
+ * Remember which changes were covered by a list request sent after first
+ * display so scrolling back need not wait for another read.
  */
 const answeredChanges = new WeakMap<QueryClient, ReadonlySet<string>>();
 const NONE_ANSWERED: ReadonlySet<string> = new Set();
 
 /**
- * The changes that two answers of History did not tell of, for the window's
- * life too: a line that scrolls away and back does not wait for them again.
+ * Remember which versions finished a second history read so a remount
+ * can show the result while another request runs.
  */
 const toldNoMore = new WeakMap<QueryClient, ReadonlySet<string>>();
 
 /**
- * The environment's skills for each of `changes`, or null for one until a read
- * sent after it was first shown has answered. A change was made before it was
- * shown, so an earlier answer may not hold it yet: a list already read, or a
- * read already on its way (the bell's, the Skills page's), which the
- * component's own read joins. Once such a read lands the component asks for
- * another, which every one waiting on the same list shares; so it does for a
- * change that joins it later. The app's own edits of the list are not answers.
- * Null too while the store refuses the person the environment.
+ * For each change, wait for a list request sent after first display.
+ * An earlier read may miss it. Share a fresh request after joining an
+ * older one. Local edits don't count as replies. Reuse confirmed answers
+ * on remount and return null when access is denied.
  */
 function useListAnsweredSinceShown(
   environmentId: string | null,

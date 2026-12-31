@@ -224,10 +224,7 @@ export function chatTileUiReducer(
       // RAW record of a send, and a rejected dispatch is settled by the
       // projection (`projectInlineEditAgainstState`) rather than by an action -
       // so after a rejection the raw state still names the failed send while
-      // the editor the user is looking at has been reopened. Refusing here
-      // froze that editor for good: the correction never reached the reducer,
-      // the retry's own mark was refused as a revision mismatch, and its
-      // acknowledgement then closed an editor still tracking the first attempt.
+      // the editor the user is looking at has been reopened.
       //
       // Freezing during a LIVE send is the hook's job and is done from the live
       // record (`inlineEditSendOutstanding`), which reads the projection - the
@@ -342,11 +339,7 @@ export function normalizeInlineEditForSession(
   // An accepted edit settles twice over: its replacement row is persisted, and
   // its accepted-action entry is recorded. Both of those are transient in
   // `state` - the row is evictable once the reader scrolls past it, and the
-  // accepted entry is pruned - so once both have gone this function fell
-  // through to the last branch, which KEEPS the edit alive with its ids
-  // cleared. `displayedMessages` then re-appended the stale `originalMessage`
-  // as an unplaced row and other message actions stayed locked, for an edit
-  // that succeeded and was rendered correctly minutes earlier.
+  // accepted entry is pruned.
   //
   // The last branch is still right for what it was written for - a REJECTED
   // dispatch, which must return the composer to an editable state - and that
@@ -964,9 +957,6 @@ export function findUnanswerableInterviews(
       streamingBlockIds.add(segment.id);
     }
   }
-  // Only the ids the host judged UNRENDERABLE. Both other states - judged and
-  // placeable, or not judged at all - fall outside this set, which is why the
-  // check below is membership rather than a lookup with a default.
   const hostStuckBlockIds =
     hostAnswerability === null
       ? null

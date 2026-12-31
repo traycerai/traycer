@@ -1,9 +1,8 @@
 import type { CSSProperties } from "react";
 
 /**
- * Inline style that truncates text from the START rather than the end -
- * shows "…/end/of/path/file.ts" with the leaf filename always visible
- * and an ellipsis on the left when the container is too narrow.
+ * Clip the start of a long path to keep the leaf visible, as in
+ * “…/end/of/path/file.ts”.
  *
  * Mechanism: the OUTER element uses `direction: rtl` to flip the
  * `text-overflow: ellipsis` clipping edge to the visual left, then

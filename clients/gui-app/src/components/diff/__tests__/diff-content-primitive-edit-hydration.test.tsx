@@ -1,12 +1,5 @@
 import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 /**
- * Independent regression coverage for the click-to-edit partial-diff attach fix.
- *
- * Unlike `diff-content-primitive.test.tsx` (which mocks `@pierre/diffs`) and
- * unlike `pierre-diffs-partial-diff-hydration.test.ts` (library-only, no React),
- * this suite mounts the real production `DiffContentPrimitive` against the real
- * unmocked `@pierre/diffs` parse/hydrate APIs.
- *
  * The React `<FileDiff>` leaf is instrumented (not replaced with a fake parse
  * pipeline) so we can observe the `FileDiffMetadata` objects the primitive
  * actually hands the library after pre-hydration. Attach is then proven against
@@ -50,13 +43,8 @@ interface CapturedFileRender {
 }
 const capturedFileRenders: CapturedFileRender[] = [];
 
-/**
- * The worker pool `useWorkerPool()` reads from React context. No provider is
- * ever mounted in this file's render tree, so every existing test's `pool`
- * has always been `undefined` - this mock keeps that default, and lets the
- * two new empty-file-editor tests below control it explicitly, the same
- * store-vs-context seam `use-diff-highlight-ready.test.tsx` drives directly.
- */
+// No provider mounts here. The useWorkerPool mock defaults to undefined so
+// empty-file tests can simulate when the pool reaches React context.
 const poolState = vi.hoisted(() => ({
   pool: undefined as WorkerPoolManager | undefined,
 }));
@@ -223,7 +211,6 @@ function applyEditError(editor: Editor<"file-diff">): string | null {
 }
 
 function requireCapturedFileDiff(): FileDiffMetadata {
-  expect(capturedFileDiffs.length).toBeGreaterThan(0);
   const latest = capturedFileDiffs.at(-1);
   if (latest === undefined)
     throw new Error("No FileDiff metadata was captured");
@@ -636,13 +623,10 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
   });
 
   it("keeps a change/rename-changed diff partial and read-only when the required old side is missing", async () => {
-    // `hydrateFileDiffForEdit` cannot hydrate a "change"/"rename-changed"
-    // diff without an old side, so it must stay partial - a legitimately
-    // missing required side (e.g. a race between the diff-type computation
-    // and the content fetch) - rather than silently claim a working editor.
-    // The real library never re-attempts hydration for a partial diff once
-    // `edit` is true, so getting this wrong would permanently strand the
-    // editor exactly like the original bug this whole fix closes.
+    // A fetch race can leave a `change` or `rename-changed` diff without
+    // its required old side.
+    // Keep the partial diff read-only because the library won't retry
+    // hydration once editing starts.
     const change = renderPrimitive({
       patch: CHANGE_PATCH,
       cacheScope: "missing-old-side-change",
@@ -685,8 +669,6 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     // The library's own loadDiffFiles path never hydrates type==="new"
     // (canHydrateDiff excludes it). This fix's synchronous path uses
     // parseDiffFromFile for new/deleted instead, which DOES clear isPartial.
-    // That is a structural improvement over the pre-fix world for untracked
-    // files - documented here rather than treated as out of scope.
     renderPrimitive({
       patch: NEW_FILE_PATCH,
       cacheScope: "new-file",
@@ -791,11 +773,7 @@ index 1111111..2222222 100644
   });
 
   it("renders the plain File editor for a confirmed-empty new file once the pool resolves to unavailable (no provider mounted)", async () => {
-    // No creator is ever registered anywhere in this file, so once this
-    // component's own mount asks for the pool, availability settles to
-    // "unavailable" the same way it does for every other test here -
-    // confirmed explicitly, not assumed, since this is the first test to
-    // exercise the emptyFileEditSession branch at all.
+    // With no creator registered for this test, demand resolves unavailable.
     const rendered = render(
       <DiffContentPrimitive
         patch={EMPTY_NEW_FILE_PATCH}
@@ -827,10 +805,8 @@ index 1111111..2222222 100644
   });
 
   it("holds the empty-file editor behind the highlight loader until the pool reaches React context, then renders File instead", async () => {
-    // The regression fix 3 closes: before it, `<File>` mounted as soon as
-    // `emptyFileEditSession` was non-null, regardless of `highlightReady` -
-    // before the pool ever reached context - and stayed on the main thread
-    // for that editor's whole lifetime. The gate now precedes the branch.
+    // Mounting File before the pool reaches context would keep highlighting
+    // on the main thread for this editor's lifetime.
     const manager = fakeWorkerPoolManager();
     registerDiffWorkerPoolCreator(() => manager);
 

@@ -381,16 +381,11 @@ describe("EnvironmentProviderSource profiles", () => {
 
   it("keeps a Personal add attempt on its named computer while its directory row returns", async () => {
     const hostId = STUDIO_HOST.hostId;
-    const startResolution: {
-      resolve: ((answer: TeamStartLoginWireAnswer) => void) | null;
-    } = { resolve: null };
-    const startAnswer = new Promise<TeamStartLoginWireAnswer>((resolve) => {
-      startResolution.resolve = resolve;
-    });
+    const startResolution = Promise.withResolvers<TeamStartLoginWireAnswer>();
     let awaitCount = 0;
     const harness = mountPersonalProvidersThroughBoundary(
       personalClaudeSignInHandlers([STUDIO_HOST], {
-        "providers.startLogin": () => startAnswer,
+        "providers.startLogin": () => startResolution.promise,
         "providers.awaitLogin": (): Promise<TeamAwaitLoginWireAnswer> => {
           awaitCount += 1;
           return new Promise(() => {});
@@ -413,8 +408,6 @@ describe("EnvironmentProviderSource profiles", () => {
 
     setTeamPageHostDirectoryAvailability(hostId, false);
     vi.useFakeTimers();
-    if (startResolution.resolve === null)
-      throw new Error("startLogin did not begin");
     startResolution.resolve(teamLoginStartedAnswer());
     await act(async () => {
       await Promise.resolve();

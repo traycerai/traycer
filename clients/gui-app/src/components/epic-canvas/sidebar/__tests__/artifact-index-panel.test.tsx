@@ -759,8 +759,6 @@ describe("the lane-backed artifact panel", () => {
       fireEvent.click(screen.getByTestId("probe-enter"));
       fireEvent.click(screen.getByTestId("probe-root-only"));
 
-      // The move draws the row under the holder; then the root level's range
-      // goes stale, while the pin and the destination stay current.
       act(() => {
         handle.store.setState({
           indexWrites: {

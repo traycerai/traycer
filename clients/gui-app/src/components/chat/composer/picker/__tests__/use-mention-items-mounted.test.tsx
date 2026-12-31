@@ -85,7 +85,6 @@ const stableMocks = vi.hoisted(() => {
       error: null,
       refetch: (): Promise<void> => Promise.resolve(),
     },
-    // Records the requests the picker hands the epic mention lane.
     epicMentionRequests: [] as UseEpicMentionEntriesParams["requests"][],
     githubResult: {
       context: githubContext,

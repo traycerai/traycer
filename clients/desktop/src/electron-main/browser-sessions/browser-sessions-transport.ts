@@ -89,7 +89,7 @@ export interface BrowserSessionsHostTransport {
  * The renderer passes an ID and nothing else. The directory row
  * carries the host's static Noise key, so accepting a renderer-supplied row
  * would let a compromised renderer point main's jar stream at a host it
- * controls - which is the whole ticket.
+ * controls.
  */
 export interface BrowserSessionsHostDirectory {
   resolve(hostId: string): Promise<HostDirectoryEntry | null>;

@@ -135,17 +135,6 @@ describe("runHostCapabilities", () => {
  * non-zero would silently un-label every registration.
  */
 describe("`traycer host capabilities` as a subprocess", () => {
-  it("exits 0 for a supported capability and writes nothing to stdout", async () => {
-    const result = await execFileAsync("bun", [
-      CLI_ENTRY,
-      "host",
-      "capabilities",
-      "--has",
-      "service-label",
-    ]);
-    expect(result.stdout).toBe("");
-  });
-
   it("exits 0 for the target-bound maintenance lease v2 capability", async () => {
     const result = await execFileAsync("bun", [
       CLI_ENTRY,

@@ -18,10 +18,6 @@ const REF = {
 };
 
 describe("chat.fallback.proceed contract", () => {
-  it("is registered and reachable from hostRpcRegistry", () => {
-    expect(hostRpcRegistry["chat.fallback.proceed"]).toBeDefined();
-  });
-
   it("degrades as unsupported", () => {
     expect(hostRpcRegistry["chat.fallback.proceed"].degrade).toEqual({
       kind: "unsupported",

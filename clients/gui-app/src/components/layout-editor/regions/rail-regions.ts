@@ -21,12 +21,8 @@ import type { RailRegionId } from "@/lib/layout/region-id";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 
 /**
- * The sidebar rail's regions, one per panel because each icon is hoverable,
- * selectable and separately shown or hidden.
- *
- * Everything they say identically is said once in {@link railRegionBase}, and
- * their name and icon come from `LEFT_PANEL_DEFINITIONS` rather than from a
- * second list here.
+ * Each panel needs its own region for independent hover, selection and
+ * visibility. Use the panel definition for its name and icon.
  */
 
 const RAIL_ROWS = [{ kind: "position-order", group: "rail" }] as const;

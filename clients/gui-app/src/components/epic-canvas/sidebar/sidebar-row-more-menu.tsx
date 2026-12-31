@@ -22,6 +22,11 @@ interface SidebarRowMoreMenuTrigger {
   readonly label: string;
   readonly progress?: ReactNode;
   /**
+   * Called as the closed menu is about to give focus back to the "…".
+   * Preventing its default leaves focus where the caller puts it.
+   */
+  readonly onCloseAutoFocus?: (event: Event) => void;
+  /**
    * How the "…" is drawn; `null` on a touch device, where the row's long press
    * opens the menu (`SidebarRowMenuHost`'s `pressOpensMenu`) and the trigger
    * stays in the row with nothing to see.
@@ -74,7 +79,7 @@ export function SidebarRowMoreMenuFrame(
     openMenu,
     onKeyDown,
   });
-  const onCloseAutoFocus = useMenuAnchorHold(open);
+  const releaseAnchor = useMenuAnchorHold(open);
   const placement = useColumnOverlayPlacement("row");
   const triggerProps = {
     ref: triggerRef,
@@ -134,7 +139,10 @@ export function SidebarRowMoreMenuFrame(
         side={placement?.side}
         align={placement?.align ?? "end"}
         className="w-max"
-        onCloseAutoFocus={onCloseAutoFocus}
+        onCloseAutoFocus={(event) => {
+          props.onCloseAutoFocus?.(event);
+          releaseAnchor(event);
+        }}
       >
         <RowMenuOpenContext.Provider value={open}>
           {props.children}

@@ -44,36 +44,10 @@ export function useAutoPolicyQuery(): UseQueryResult<
 > {
   // The account's policy is the pool's family (see `usePoolTierHostClient`).
   const client = usePoolTierHostClient(useHostClient());
-  // ACCOUNT-OWNED DATA UNDER A HOST KEY IS A CROSS-IDENTITY LEAK.
-  //
-  // `["host", hostId, method, params]` says nothing about WHO asked, and an
-  // auth identity transition "marks stale WITHOUT refetching"
-  // (`createHostQueryInvalidator`) - so the cached body survives the switch and
-  // the next observer is served it SYNCHRONOUSLY. After A signs out and B signs
-  // in on the same instance, Permissions opened as B with A's policy on screen,
-  // Edit enabled, until the mandatory refetch landed; a save inside that window
-  // would have written A's prose into B's account.
-  //
-  // The viewer id closes it by construction: B's first render looks up a key
-  // that has never held data, so there is nothing to serve.
-  //
-  // `""` IS NOT AN IDENTITY, and treating it as "its own bucket" was this
-  // hook's own earlier mistake. `useCloudChatViewerId` answers `""` whenever
-  // `contextMetadata` is absent - startup, and the gap during an account
-  // transition - and that is the ABSENCE of an attribution, not a person. The
-  // query still ran there, and the host answers from its own credentials, so
-  // the REAL account's policy landed under `""`. Every account passes through
-  // that same bucket on the way in, so the next one is served the previous
-  // one's body synchronously, with Edit enabled: the exact leak the partition
-  // exists to close, arriving through the unattributed door.
-  //
-  // So the read is DISABLED until the viewer resolves, which is what
-  // `useCloudDraftsDirectory` already does with the same helper
-  // (`viewerUserId.length > 0`). A disabled query holds `undefined`, and the
-  // editor's mount condition keys on `data !== undefined`, so the dialog stays
-  // closed through the unresolved window rather than opening on a stranger's
-  // prose. Same read every other viewer-scoped surface uses rather than a
-  // second spelling of the same field.
+  // Marking a host query stale still serves cached data synchronously.
+  // Partition by viewer so a new account cannot edit the previous policy.
+  // While the viewer is unknown, disable reads to avoid sharing one empty
+  // cache key across accounts.
   //
   // `autoJudge.get` deliberately does NOT take this: it answers from a file
   // only this GUI writes ON THAT MACHINE, so it is host-owned and the host key
@@ -83,12 +57,8 @@ export function useAutoPolicyQuery(): UseQueryResult<
   //
   // Appended AFTER the method key (`use-host-query.ts` spreads
   // `cacheKeyIdentity` last), so the method scope stays a valid PREFIX and
-  // every INVALIDATION keyed on it still reaches this entry. The write-through
-  // in `use-auto-policy-set-mutation.ts` deliberately does NOT use that prefix
-  // any more: a prefix write lands on every viewer's partition at once, which
-  // is this same leak through the other door. It addresses one entry through
-  // `hostQueryKeys.autoPolicyForViewer`, which restates the key shape built
-  // here - move one and move the other.
+  // invalidation still reaches every viewer. Writes must target just one
+  // via hostQueryKeys.autoPolicyForViewer. Keep both key shapes in sync.
   const viewerUserId = useCloudChatViewerId();
   return useHostQuery({
     cacheKeyIdentity: [viewerUserId],

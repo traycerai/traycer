@@ -59,16 +59,8 @@ import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view"
  *
  * `"fresh"` is for a plan that was made with no `previous`, no `occupancy` and
  * no shortfall - today that is the one the scene makes when the event feed
- * finally settles under a floor drawn without it. Keeping seats against such a
- * plan is not stability, it is disagreement: the office was re-planned
- * precisely because the assignment it grew from was provisional, and the quiet
- * stack's cubby ids outlive a re-plan, so `"keep"` left the whole population
- * sitting in cubbies the new plan had given nobody while `layout.desks` said
- * desk. Everything downstream - `effectiveSeat`, `whereabouts`, the character
- * positions, the directory - reads the book, so the book was the office and
- * the plan was decoration. Worse, the woken lead then claimed a reserve, its
- * shortfall reached `needsCapacity`, and the next sync planned the floor a
- * third time.
+ * settles. Cubby ids survive a re-plan, so keeping provisional assignments
+ * could override the desks in the new plan.
  *
  * A required parameter rather than a default, so every call site says which
  * kind of adoption it is making.
@@ -126,19 +118,9 @@ function wantOfSeat(seat: OfficeSeat): OfficeSeatWant {
  * separate buildings with no walkable route between them, and a desk on another
  * floor of your own building is reached by the stairwell this view drew.
  *
- * A CIVIC WANT READS THE FLOOR FIRST, and the floor can belong to somebody
- * else. That is not a relaxation of the host rule, it is the same rule read in
- * the right order: what makes a seat reachable is standing on the storey it is
- * on, and the contract has always said "the agent's own floor, then any room of
- * that kind on its host". In the Floor, Towers and Building a storey belongs to
- * exactly one host, so this clause admits nothing those views did not already
- * admit and their per-host isolation is unchanged by construction rather than
- * by luck. Mission control is the view this exists for: ONE hall for every
- * host, whose beds and gallery chairs carry no host because no host owns them -
- * and under a host filter alone, an agent at an attributed console could never
- * be given one. A `null` host is not a wildcard either way; it is the
- * unattributed building, which is why the floor and not the host is what had to
- * move.
+ * Civic seats on the agent's floor are reachable regardless of host.
+ * Mission Control shares one hall with unattributed beds and chairs across
+ * hosts. A null host identifies the unattributed building specifically.
  */
 function seatPoolAdmits(
   seat: OfficeSeat,
@@ -159,12 +141,6 @@ type ClaimState = "held" | "releasing";
 
 interface Claim {
   readonly seatId: string;
-  /**
-   * A claim counter, not a clock. The book has no time source and does not
-   * need one: `since` exists to order two claims, and claims are made one at a
-   * time in canonical order.
-   */
-  readonly since: number;
   readonly state: ClaimState;
 }
 
@@ -180,18 +156,12 @@ export class OfficeSeatBook {
    *
    * The two seat scans below have to agree with each other and with themselves
    * across runs, and the registry is a Map whose iteration order is whatever
-   * the plan happened to build - so the order has to be imposed. Imposing it
-   * per scan meant sorting the WHOLE registry inside a single `claim`, once to
-   * resolve the building and again to find the desk, and `recomputeClaims`
-   * pays that per hot agent: a thousand-seat office replaying a scrub sorted a
-   * thousand ids some ninety times over. It is the same order every time, so
-   * it is computed once, HERE - the one place `this.layout` is written, which
-   * is what keeps the two from drifting apart.
+   * the plan happened to build. Sort once at adoption to keep the order
+   * in sync with the layout and avoid sorting per agent in recomputeClaims.
    */
   private seatIdsInOrder: ReadonlyArray<string> = [];
   /** The desks that are drawn with nobody at them, and whose rooms they are in. */
   private spare: OfficeSpareDesks = NO_SPARE_DESKS;
-  /** Who is who, and on which computer. */
   private partition: OfficePopulation | null = null;
   /** Every agent the last `adopt` was told about, in canonical order. */
   private known: ReadonlyArray<string> = [];
@@ -205,15 +175,12 @@ export class OfficeSeatBook {
   private occupantBySeat: ReadonlyMap<string, string> = new Map();
   /** Assignment, inverted. `reassign` hands one seat to one agent, so injective too. */
   private assigneeBySeat: ReadonlyMap<string, string> = new Map();
-  private claimSequence = 0;
   /** Whose last desk or cubby each seat is, the latest to be there at the end. */
   private readonly hadBySeat = new Map<string, string[]>();
   private readonly deskHad = new Map<string, string>();
   private readonly cubbyHad = new Map<string, string>();
 
   /**
-   * Take up a new layout.
-   *
    * An agent keeps the seat it had unless the plan, which was given
    * `occupancy`, moved it: out of the quiet stack and into its team's room, say,
    * or into the corner office. An agent the book does not know takes the desk
@@ -223,9 +190,7 @@ export class OfficeSeatBook {
    * scratch, so `layout.desks` is the truth for everybody and the return value
    * is whoever has to get up and walk to a new chair.
    *
-   * `"fresh"` is the other exception, and it is about the PLAN rather than the
-   * view: a layout that was made from scratch has nothing to be stable
-   * against, so the book takes it whole. See the note on the mode.
+   * A fresh adoption also takes the plan whole, even for stable views.
    */
   adopt(
     layout: OfficeLayout,
@@ -239,15 +204,8 @@ export class OfficeSeatBook {
       if (seat !== null) before.set(agentId, seat.chairTile);
     }
     this.forgetAllBut(wanted);
-    // BEFORE `reassign`, which is the whole of it: with nothing assigned,
-    // nothing claimed and nobody owed a seat, the stable branch below finds no
-    // seat to keep for anyone and every agent takes the desk this plan gave
-    // it. Read against `layout.stable` and not instead of it - a stable view
-    // planned from scratch still has stable GEOMETRY, and the next ordinary
-    // adoption goes on honouring it.
-    //
-    // The chairs `before` are already captured above, so the caller still
-    // learns who moved and its characters still walk.
+    // Clear after capturing old chairs so moved characters still walk,
+    // but before reassign so even a stable layout starts fresh.
     if (mode === "fresh") {
       this.seatIdOf.clear();
       this.claims.clear();
@@ -301,7 +259,6 @@ export class OfficeSeatBook {
     return this.assignedSeat(agentId);
   }
 
-  /** Who is sitting in this seat right now, or `null` while it is empty. */
   occupant(seatId: string): string | null {
     return this.occupantBySeat.get(seatId) ?? null;
   }
@@ -318,14 +275,8 @@ export class OfficeSeatBook {
   }
 
   /**
-   * The seats a plan MAY NOT HAND OUT, for `OfficePlanInput.occupancy`. Read
-   * it that way and not as "who is sitting where": it is every occupied seat
-   * PLUS the seat of any claim being released, which is still nobody else's
-   * until its character is out of it.
-   *
-   * So an agent mid-release appears against two seats here, and against
-   * exactly one in `occupant` - which is the injective one, and the one to ask
-   * where somebody is.
+   * `OfficePlanInput.occupancy` reserves both home and claimed seats until
+   * release completes. Use `occupant` for a single effective seat per agent.
    */
   occupancy(): ReadonlyMap<string, string> {
     const spoken = new Map<string, string>();
@@ -384,7 +335,6 @@ export class OfficeSeatBook {
       .map(({ agentId }) => agentId);
   }
 
-  /** Notes that these agents are there now, each at the seat it has. */
   noteWhoIsThere(agentIds: Iterable<string>): void {
     if (this.layout?.stable !== true) return;
     for (const agentId of agentIds) {
@@ -475,27 +425,18 @@ export class OfficeSeatBook {
     );
   }
 
-  /** Notes the desks that are drawn with nobody at them. */
   noteSpareDesks(spare: OfficeSpareDesks): void {
     this.spare = spare;
   }
 
-  /** Notes who is who, before the plan that is to seat them is taken up. */
+  /** Record membership before adopting the plan. */
   noteWhoIsWho(partition: OfficePopulation): void {
     this.partition = partition;
   }
 
   /**
-   * Take a reserve seat: the desk the agent had, else the first free one in its
-   * own room, else the first in its floor's bullpen, else the first anywhere, in
-   * seat-id order so two runs of the same wake agree.
-   *
-   * A cubby is never a claim target. It is where a cold agent waits, so waking
-   * into one would be a walk to nowhere - and an unoccupied cubby is the
-   * quiet stack's spare room, not a desk.
-   *
-   * `null` means the office is full: the agent stays where it is, lit, and its
-   * id goes into `needsCapacity` for the next plan to answer.
+   * Claim a matching reserve by seat preference. If none is free, return
+   * null and record a capacity request only for a "plan" shortfall.
    */
   claim(agentId: string, preference: OfficeSeatPreference): OfficeSeat | null {
     const layout = this.layout;
@@ -507,12 +448,6 @@ export class OfficeSeatBook {
       // AN EXISTING CLAIM IS ONLY REUSABLE FOR THE KIND IT IS. The rule below
       // is about an agent coming back for the seat it was walking away from,
       // and that is only the same seat while it still wants the same FURNITURE.
-      // Without this check a bed answered a request for a lounge chair: an
-      // agent going `failure -> awaiting` had its bed claim ended and was sent
-      // home, then the claim in the same sync re-held that very bed and
-      // `startCivicWalk` settled it back into it - so it never reached the
-      // lounge, and every later sync did it again. A wake desk answered the
-      // first request for a bed the same way.
       // A CLAIM OF THE WRONG KIND IS NOT REPLACED EITHER - it is refused, and
       // the agent waits a sync. ONE CLAIM PER AGENT is the whole reason: the
       // record is the reservation, so overwriting it here would drop the bed
@@ -520,18 +455,10 @@ export class OfficeSeatBook {
       // crasher on the same sync would be handed an occupied bed. A later
       // `vacated` cannot undo that - it is a no-op against a `held` claim, so
       // the reservation would simply have been lost.
-      //
-      // Refusing costs one sync and nothing else. The walk home finishes,
-      // `settleInChair` calls `vacated`, the bed frees, and the NEXT civic
-      // pass makes the lounge claim - so the agent walks bed -> desk -> lounge,
-      // which is what "the character walks home when its claim ends" already
-      // describes. It keeps its place in `civicOrder` while it walks, because
-      // the served loop's `continue` only skips the claim, never the queue.
-      //
-      // Under reduced motion, playback and a paused cursor nothing changes:
-      // `returnToDesk` -> `settleInChair` -> `vacated` all run synchronously
-      // inside the release loop, so by the time this is reached there is no
-      // claim left to refuse and the new one is made on the same sync.
+      // The agent keeps its queue position during the walk home. Retry
+      // after vacated frees the seat. With reduced motion, playback or a
+      // paused cursor, release is synchronous so a new claim can succeed
+      // in the same sync.
       if (wantOfSeat(existingSeat) !== preference.wants) return null;
       // An agent that goes hot again before it has finished walking home takes
       // ITS OWN seat back rather than shopping for another one. Picking a
@@ -547,15 +474,11 @@ export class OfficeSeatBook {
     }
     const seat = this.firstFreeSeat(layout, agentId, preference);
     if (seat === null) {
-      // A civic claim that finds nothing is the cap doing its job, not a
-      // floor that owes anybody a seat. See `OfficeSeatShortfall`.
       if (preference.shortfall === "plan") this.claimShortfall.add(agentId);
       return null;
     }
-    this.claimSequence += 1;
     this.claims.set(agentId, {
       seatId: seat.seatId,
-      since: this.claimSequence,
       state: "held",
     });
     this.claimShortfall.delete(agentId);
@@ -568,16 +491,8 @@ export class OfficeSeatBook {
    * holds none - the same question as `civicClaimOf` asked of ANY claim
    * rather than only a civic one.
    *
-   * The civic pass needs this and `civicClaimOf` cannot answer it. A cubby
-   * agent seated on a wake reserve that then crashes holds a DESK claim of the
-   * wrong kind, and a release loop that reads only civic claims never ends it -
-   * so nothing frees the reserve, and with `claim` refusing every mismatch the
-   * agent would sit on a desk wanting a bed forever. Answering for any claim is
-   * what lets the release protocol run on this one too.
-   *
-   * `held` only, for the same reason `civicClaimOf` is: a releasing claim is an
-   * agent already walking out of its seat, and the caller is asking what it is
-   * in right now.
+   * The civic pass must release wake desks too, or the existing desk
+   * blocks the new claim. Exclude releasing agents already walking home.
    */
   heldClaimWant(agentId: string): OfficeSeatWant | null {
     const layout = this.layout;
@@ -593,14 +508,8 @@ export class OfficeSeatBook {
    * The civic seat this agent is HOLDING, by kind, or `null` for an agent that
    * holds none.
    *
-   * `held` only. A releasing claim is an agent already walking home, and every
-   * reader of this - the pose it draws in, the errand pass that leaves a civic
-   * holder alone, the wake pass that skips one - is asking "is this agent in a
-   * bed right now", to which "it is on its way out of one" is no.
-   *
-   * A reader rather than a second piece of state: the claim and the seat
-   * registry already know, and a civic flag kept beside them is one more thing
-   * that can disagree with where the agent actually is.
+   * Derive this from the seat and claim so a separate civic flag cannot
+   * drift. Agents walking home no longer count as seated.
    */
   civicClaimOf(agentId: string): OfficeSeatKind | null {
     const layout = this.layout;
@@ -667,9 +576,7 @@ export class OfficeSeatBook {
     // CIVIC FIRST, and in the caller's order, for the same reason the scene
     // runs its civic pass before its wake pass: a crashed agent wants a bed
     // rather than a reserve desk, and a bed handed out after the desks would
-    // be handed to whoever was left. Without this a seek would land every
-    // bedded agent back at its own desk - the claims would be rebuilt from
-    // statuses that plainly say `failure` and nothing would be holding a bed.
+    // be handed to whoever was left.
     const civic = new Set<string>();
     for (const agentId of order) {
       const status = statusById.get(agentId);
@@ -677,21 +584,13 @@ export class OfficeSeatBook {
       if (status !== "failure" && status !== "awaiting") continue;
       const seat = this.assignedSeat(agentId);
       if (seat === null) continue;
-      // WANTED, not GOT. This used to record only the agents a bed or a chair
-      // was actually found for, so an agent the ward had no room for fell
-      // through to the wake loop below and took a reserve desk - and with
-      // every reserve taken, a desk shortfall, and the next sync re-planning
-      // the storey. The ward's size IS the answer: an agent that finds
-      // it full keeps the seat it has. `shortfall: "none"` says so for the
-      // claim; this says so for what happens next.
+      // Skip the wake pass even if the ward is full so overflow stays
+      // seated without triggering a desk shortfall.
       civic.add(agentId);
       this.claim(agentId, {
         roomId: null,
         floorIndex: seat.floorIndex,
         wants,
-        // On a scrub as much as live: a ward that was full at the cursor
-        // stays full, and the overflow is at its desk rather than in
-        // `needsCapacity` asking for a bigger one.
         shortfall: "none",
       });
     }
@@ -876,7 +775,6 @@ export class OfficeSeatBook {
     }
   }
 
-  /** One pass over the known agents: the effective seat of each, inverted. */
   private refresh(): void {
     const occupants = new Map<string, string>();
     const assignees = new Map<string, string>();
@@ -936,15 +834,8 @@ export class OfficeSeatBook {
    * the same wake agree - and of those a desk that is drawn empty before one
    * that is not drawn.
    *
-   * "Anywhere" stops at the host. Hosts are separate buildings with no walkable
-   * route between them, so a free desk in another one is not a seat this agent
-   * can reach - offering it would strand the character mid-walk AND silence
-   * the capacity demand that should have grown its own building.
-   *
-   * A CIVIC want reads its own STOREY before it reads the building, which is
-   * `seatPoolAdmits`: a ward on the floor the agent is standing on serves it
-   * whoever the floor's seats are attributed to. See that helper for why the
-   * order and not the rule is what differs.
+   * A desk on another host is unreachable and would mask a local shortfall.
+   * Civic seats follow the floor-first rule in seatPoolAdmits.
    *
    * A cubby is never a target either. It is where a cold agent waits, so
    * waking into one would be a walk to nowhere. Nor is a desk in the room of
@@ -980,19 +871,9 @@ export class OfficeSeatBook {
       if (spoken.has(seatId)) continue;
       free.push(seat);
     }
-    // A CIVIC CLAIM READS FLOOR, THEN BUILDING, and nothing else. `roomId` is
-    // the team's room and a bed has no team in it; the bullpen step is a
-    // question about desks. So the rule is the one the plan states for every
-    // view: a room of this kind on the agent's own storey if there is one,
-    // else any on its host - which is what sends a crash on storey seven down
-    // the stairwell to the plaza's beds where that view keeps them there.
+    // Civic seats have no team-room or bullpen preference.
     //
-    // FLOOR IS THE PRIMARY POOL AND NOT MERELY THE PREFERENCE. `free` was
-    // gathered by `seatPoolAdmits`, so a storey's seats are in it whatever host
-    // they carry; this `find` is what picks them, and the fallback is the
-    // host's own rooms exactly as before. The two halves have to agree - a
-    // preference for a floor whose seats the filter had already dropped is the
-    // shape the hall shipped broken in.
+    // Keep this lookup aligned with seatPoolAdmits so shared halls work.
     if (preference.wants !== "desk") {
       const onFloor = free.find(
         (seat) => seat.floorIndex === preference.floorIndex,

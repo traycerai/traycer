@@ -818,7 +818,6 @@ describe("accumulateEvent", () => {
   it("multiple interleaved block types produce correctly ordered blocks", () => {
     let blocks = makeBlocks();
 
-    // text delta
     blocks = accumulateEvent(blocks, {
       type: "text.delta",
       blockId: "t1",
@@ -826,7 +825,6 @@ describe("accumulateEvent", () => {
       delta: "Let me read that file.",
     });
 
-    // tool call
     blocks = accumulateEvent(blocks, {
       type: "tool_call.started",
       blockId: "tc1",
@@ -843,7 +841,6 @@ describe("accumulateEvent", () => {
       imageResults: [],
     });
 
-    // another text delta with new blockId
     blocks = accumulateEvent(blocks, {
       type: "text.delta",
       blockId: "t2",
@@ -952,7 +949,7 @@ describe("accumulateEvent", () => {
     // turn boundary must NOT force-complete it.
     expect(blocks[3].status).toBe("streaming");
     expect(blocks[4].type).toBe("subagent");
-    // Option B: a subagent still streaming at a CLEAN turn end is a backgrounded
+    // A subagent still streaming at a clean turn end is a backgrounded
     // subagent that outlives the turn - its card stays "running" until its own
     // completion finalizes it (unlike the turn-scoped tool_call above).
     expect(blocks.find((block) => block.blockId === "sa1")?.status).toBe(
@@ -2818,10 +2815,8 @@ describe("accumulateEvent", () => {
     });
 
     const block = blocks[0] as SubAgentBlock;
-    // startedAt stays the spawn time while timestamp advances to completion.
     expect(block.startedAt).toBe(5);
     expect(block.timestamp).toBe(12);
-    // the spawn tool id survives progress/completion.
     expect(block.spawnToolCallId).toBe("toolu_42");
   });
 
@@ -2855,14 +2850,12 @@ describe("accumulateEvent", () => {
 
     expect(blocks).toHaveLength(1); // updated in place, not duplicated
     expect((blocks[0] as SubAgentBlock).name).toBe("Godel (explorer)");
-    // existing progress is preserved across the name update
     expect((blocks[0] as SubAgentBlock).progressUpdates).toEqual([
       "rg --files",
     ]);
     expect(blocks[0].status).toBe("streaming");
     // startedAt is the immutable spawn time, preserved across the re-emit.
     expect((blocks[0] as SubAgentBlock).startedAt).toBe(1);
-    // the spawn tool id from the first start survives a name-only re-emit.
     expect((blocks[0] as SubAgentBlock).spawnToolCallId).toBe("toolu_9");
   });
 
@@ -3457,7 +3450,6 @@ describe("accumulateEvent", () => {
 
     const block = blocks[0] as SubAgentBlock;
     expect(block.parentBlockId).toBe("parent-block");
-    // A null re-emit intent does not clobber the previously known intent.
     expect(block.task).toBe("Review the diff");
     expect(block.workflowMeta?.intent).toBe("Review the diff");
   });
@@ -3599,7 +3591,6 @@ describe("accumulateEvent", () => {
     expect(block.timestamp).toBe(2000);
     expect(block.startedAt).toBe(1000);
     expect(block.name).toBe("review (named)");
-    // Null re-emit intent preserves the previously known intent.
     expect(block.task).toBe("Review the diff");
     expect(block.workflowMeta?.intent).toBe("Review the diff");
     expect(block.workflowMeta?.agentsStarted).toBe(16);
@@ -3701,7 +3692,6 @@ describe("turn-end finalization of streaming blocks", () => {
   it("marks every in-flight action block 'superseded' on a steer-restart turn.interrupted", () => {
     let blocks = startedActionBlocks();
 
-    // A queued steer interrupts and restarts the turn (code STEER_RESTART).
     blocks = accumulateEvent(blocks, {
       type: "turn.interrupted",
       blockId: "turn",
@@ -3728,10 +3718,8 @@ describe("turn-end finalization of streaming blocks", () => {
       timestamp: 5,
       turnId: "turn",
     });
-    // Option B: the subagent (pos 0) is still streaming at a clean turn end, so it
-    // is a backgrounded subagent that outlives the turn - its card stays "running"
-    // until its own completion finalizes it. file_change/tool_call/command are
-    // turn-scoped and finalize.
+    // At a clean turn end, the background subagent stays live. The other
+    // three actions here are turn-scoped and finish with the turn.
     expect(blocks.map((b) => b.status)).toEqual([
       "streaming",
       "completed",

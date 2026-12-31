@@ -23,7 +23,6 @@ interface NewTaskBot {
 /** The most notes kept; the oldest goes first. */
 export const MAX_NEW_TASK_BOTS = 32;
 
-/** By key, in the order noted. */
 const pending = new Map<string, NewTaskBot>();
 /**
  * Each task's keys, with the host each was noted for, so a task's rows or its

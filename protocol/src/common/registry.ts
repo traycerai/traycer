@@ -43,13 +43,6 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 /**
  * The recursive shape of a TipTap / ProseMirror JSON node.
  *
- * Declared here (not in `_internal/schemas.ts`) because `z.lazy()`'s
- * required `z.ZodType<JsonContent>` annotation needs a named alias,
- * and exporting that alias from `_internal/` would force a type leak
- * across the privacy boundary. Co-locating both the type alias and the
- * schema with the registry keeps `_internal/` opaque while still
- * letting the schema validate the recursive shape.
- *
  * This is the only record shape declared as a plain TS type - every
  * other record type is derived from its registered Zod schema via
  * `RecordValue<>` below. The recursive case is unavoidable: TS can't
@@ -143,7 +136,6 @@ export const epicArtifactKindRecordV100 = defineRecordContract({
   schema: markdownArtifactKindSchema,
 });
 
-// Kinds that carry a markdown body.
 export { markdownArtifactKindSchema };
 
 // Every artifact kind, markdown or not. The composer can `@` mention each.
@@ -354,9 +346,6 @@ export const commonRecordRegistry = defineVersionedRecordRegistry({
 export type CommonRecordRegistry = typeof commonRecordRegistry;
 
 // Types via `RecordValue<>` so runtime + type stay in lock-step.
-// `JsonContent` is declared above (recursive z.lazy() needs a named
-// annotation); structurally identical to
-// `RecordValue<CommonRecordRegistry, "json-content">`.
 export type AttachmentMentionAttrs = RecordValue<
   CommonRecordRegistry,
   "attachment-mention-attrs"

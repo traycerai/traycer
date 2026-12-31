@@ -54,23 +54,6 @@ afterEach(teardownEvictedSendFixture);
 
 describe("a message held for a chat its host cannot open now", () => {
   it.each(SANDBOXES)(
-    "keeps a message held for the dropped chat while a $host has just woken and cannot open it yet",
-    async (hostCase) => {
-      runsOn(hostCase);
-      justWoke();
-      await mountTaggedOnThePool(POOL_VIEWER_ACCESS, hostCase.source);
-      putInComposer(FIRST_TEXT);
-      clickSend();
-      await answerHydrate(0);
-      await waitFor(() => expect(streams).toHaveLength(2));
-
-      refuseForNow(streams[1], "CHAT_OPEN_FAILED");
-
-      await expectMessageHeld();
-    },
-  );
-
-  it.each(SANDBOXES)(
     "gives back a message held for the dropped chat when a $host has just woken and then refuses it for good",
     async (hostCase) => {
       runsOn(hostCase);

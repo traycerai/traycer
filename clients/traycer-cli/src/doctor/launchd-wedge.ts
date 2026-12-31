@@ -7,15 +7,9 @@ import {
 } from "@traycer-clients/shared/host-lifecycle";
 import { DOCTOR_ISSUE_CODES, type DoctorIssue } from "./issues";
 
-// The v1.1.8 field lockout, as a doctor probe: launchd reports the host's
-// label as *loaded*, so every registration-keyed check reads "healthy",
-// while the job itself is wedged (spawn failed / EX_CONFIG last exit /
-// LWCR mismatch) and no host process ever starts. Registration presence is
-// not health - this probe reads the job's actual run state from the same
-// `launchctl print` bytes the ownership checks already parse, through the
-// shared depth-enforced parser and the shared positive-evidence wedge
-// predicate. Only positive wedge markers report; "loaded and quiet" stays
-// silent so the probe can never become noise on a healthy machine.
+// A registered launchd job can still fail to start. Use the shared
+// depth-aware `launchctl print` parser and require positive wedge evidence.
+// A loaded but quiet job alone warrants no report.
 
 const execFileAsync = promisify(execFile);
 

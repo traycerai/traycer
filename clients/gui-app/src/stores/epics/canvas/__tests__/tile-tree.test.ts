@@ -39,8 +39,7 @@ function expectSizesCloseTo(
   actual: ReadonlyArray<number> | undefined,
   expected: ReadonlyArray<number>,
 ): void {
-  expect(actual).toBeDefined();
-  if (actual === undefined) return;
+  if (actual === undefined) throw new Error("expected sizes");
   expect(actual).toHaveLength(expected.length);
   actual.forEach((value, index) => {
     expect(value).toBeCloseTo(expected[index], 10);
@@ -113,8 +112,6 @@ describe("clampNormalizedSizes", () => {
   });
 
   it("floors every entry below MIN simultaneously and renormalizes", () => {
-    // Three tiny + one large: each tiny clamps to MIN, the large keeps the
-    // remainder, and the result still sums to 1.
     const clamped = clampNormalizedSizes([0.01, 0.01, 0.01, 0.97]);
     expect(clamped[0]).toBeCloseTo(MIN_SPLIT_SIZE, 10);
     expect(clamped[1]).toBeCloseTo(MIN_SPLIT_SIZE, 10);
@@ -241,7 +238,6 @@ describe("replaceNodeAtPath", () => {
     expect(next).not.toBe(tree);
     if (next.kind !== "group") throw new Error("expected group root");
     expect(next.children[0]).toBe(replacedA);
-    // The untouched sibling subtree keeps reference identity.
     expect(next.children[1]).toBe(sibling);
   });
 
@@ -255,14 +251,11 @@ describe("replaceNodeAtPath", () => {
       pane("b", []),
     ]);
 
-    // Touch pane "a" deep on the left.
     const next = replaceNodeAtPath(tree, [0, 0], () => pane("a", ["t-new"]));
     if (next.kind !== "group") throw new Error("expected group root");
     const left = next.children[0];
     if (left.kind !== "group") throw new Error("expected left group");
-    // Deep sibling under the same parent stays `===`.
     expect(left.children[1]).toBe(deepSibling);
-    // The whole right subtree stays `===`.
     expect(next.children[1]).toBe(tree.children[1]);
   });
 });
@@ -321,10 +314,8 @@ describe("insertPaneAtEdge - same-direction merge", () => {
       position: "right",
       createGroupId: makeGroupIdFactory("grp"),
     });
-    expect(result).not.toBeNull();
-    if (result === null) return;
+    if (result === null) throw new Error("expected insertion");
     if (result.root.kind !== "group") throw new Error("expected group root");
-    // Flat: 3 children in the SAME group, no new group minted.
     expect(result.root.id).toBe("g");
     expect(result.root.children).toHaveLength(3);
     expect(result.root.children.map((c) => c.id)).toEqual(["a", "new", "b"]);
@@ -365,7 +356,6 @@ describe("insertPaneAtEdge - same-direction merge", () => {
     });
     if (result === null) throw new Error("expected insertion");
     if (result.root.kind !== "group") throw new Error("expected group root");
-    // The sibling group object is reused unchanged.
     expect(result.root.children[result.root.children.length - 1]).toBe(sibling);
   });
 });
@@ -423,7 +413,6 @@ describe("insertPaneAtEdge - cross-direction wrap", () => {
     expect(wrapped.direction).toBe("vertical");
     expect(wrapped.children.map((c) => c.id)).toEqual(["a", "new"]);
     expectSizesCloseTo(result.sizesByGroupId[wrapped.id], [0.5, 0.5]);
-    // Parent's own sizes survive untouched; sibling kept `===`.
     expect(result.root.children[1]).toBe(sibling);
     expect(result.sizesByGroupId.g).toEqual([0.5, 0.5]);
   });
@@ -450,7 +439,6 @@ describe("insertPaneAtEdge - rejections", () => {
     const root = group("g1", "horizontal", [pane("a", ["t-a"]), level2]);
     expect(getTreeDepth(root)).toBe(MAX_TREE_DEPTH);
 
-    // Cross-direction wrap of the deepest pane would deepen past the cap.
     const result = insertPaneAtEdge({
       state: { root, sizesByGroupId: {} },
       targetPaneId: "d",
@@ -568,10 +556,8 @@ describe("paneRemovalDissolveHandoffTargets", () => {
   });
 
   /**
-   * The original version of this test only
-   * checked `result.root?.kind` (pane vs group) - it would stay green even
-   * if the helper flushed the WRONG pane's tabs, or missed panes nested
-   * under a multi-pane survivor, as long as the root's shape matched.
+   * Root shape alone cannot detect flushing the wrong tabs or skipping
+   * nested panes.
    * Compares the EXACT set of active-tab ids `paneRemovalDissolveHandoffTargets`
    * predicts against `removePaneFromTree`'s REAL post-removal tree - walking
    * to wherever the survivor actually landed (found independently via
@@ -584,8 +570,7 @@ describe("paneRemovalDissolveHandoffTargets", () => {
     removedPaneId: string,
   ): ReadonlyArray<string> {
     const path = findPanePath(root, removedPaneId);
-    expect(path).not.toBeNull();
-    if (path === null) return [];
+    if (path === null) throw new Error("expected pane path");
     const parentPath = path.slice(0, -1);
     const result = removePaneFromTree({ root, sizesByGroupId }, removedPaneId);
     expect(result?.root).not.toBeNull();
@@ -717,7 +702,6 @@ describe("removePaneFromTree", () => {
     // The surviving child is promoted into the group's slot (and is the
     // exact same reference - structural sharing).
     expect(result.root).toBe(survivor);
-    // The dissolved group's sizes entry is pruned.
     expect(result.sizesByGroupId).toEqual({});
   });
 
@@ -740,7 +724,6 @@ describe("removePaneFromTree", () => {
       throw new Error("expected surviving root");
     }
     if (result.root.kind !== "group") throw new Error("expected group root");
-    // The far sibling subtree is reused unchanged.
     expect(result.root.children[1]).toBe(farSibling);
   });
 });

@@ -8,6 +8,7 @@ import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -79,6 +80,18 @@ export function isWaitingPersonSend(
   );
 }
 
+/** A steer: aimed at the running turn, which takes the message or ends to run
+ * it next. */
+export function goesIntoRunningTurn(item: OpenChatQueuedItem): boolean {
+  return (
+    item.status !== "paused" &&
+    (item.delivery === "same_turn" ||
+      item.status === "steer_requested" ||
+      item.status === "steering" ||
+      item.status === "injected")
+  );
+}
+
 /** A service delivery with a place belongs to its activity line. Notices,
  * trigger events and webhooks have their own presentation. */
 export function isWaitingServiceMessage(
@@ -108,10 +121,11 @@ export function isHeldPrompt(
 
 /**
  * Where a chat's waiting items are drawn. The Detailed view's panel lists every
- * one. A focused conversation's panel lists only what people typed; its service
- * messages are drawn in their activity line, held ones too, and other agents'
- * messages and system deliveries nowhere. Reactions belong with their target in
- * either view.
+ * one. In a focused conversation, what a person typed is drawn in the transcript
+ * from the moment it is sent into the running turn, and listed in the panel while
+ * it is paused or waits for the next turn. Service messages are drawn in their
+ * activity line, held ones too, and other agents' messages and system deliveries
+ * nowhere. Reactions belong with their target in either view.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -129,7 +143,14 @@ export function splitWaitingPersonSends(
         ...item,
         status: isHeldPrompt(item, queue) ? "paused" : "pending",
       });
-    } else if (isQueuedPersonReaction(item)) {
+    } else if (
+      isQueuedPersonReaction(item) ||
+      (focused &&
+        isWaitingPersonSend(item) &&
+        goesIntoRunningTurn(item) &&
+        // A send the host has not answered yet is not held by the pause.
+        (isOptimisticQueuedItem(item) || !isHeldPrompt(item, queue)))
+    ) {
       waiting.push(item);
     } else if (!focused || isWaitingPersonSend(item)) {
       panelItems.push(item);

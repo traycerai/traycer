@@ -23,10 +23,6 @@ export function browserTabDriverChatSignature(
   return [...new Set(drivers.map((driver) => driver.chatId))].sort().join("\0");
 }
 
-/**
- * Keeps a pending timer that is already waiting on `chatSignature`, and
- * otherwise cancels it and starts a fresh wait.
- */
 export function restartCoalesceTimer(
   current: CoalesceTimer | null,
   chatSignature: string,

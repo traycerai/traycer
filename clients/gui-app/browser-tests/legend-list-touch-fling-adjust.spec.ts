@@ -179,7 +179,6 @@ interface AnnouncedWrite {
   readonly to: number;
 }
 
-/** Every write the list makes to its scroller, as it announces them. */
 async function recordWrites(page: Page): Promise<void> {
   await page.evaluate((selector) => {
     const scroller = document.querySelector(selector);
@@ -264,7 +263,6 @@ test("a fling that reaches the end commits the pending adjust a step early, in f
   }
 });
 
-/** The far end of the scroller's range. */
 function scrollEnd(page: Page): Promise<number> {
   return page.evaluate((selector) => {
     const scroller = document.querySelector(selector);

@@ -81,9 +81,7 @@ import {
 const CLEAR_PIN_PENDING_KEY = "__auto__";
 
 /**
- * Public props for the per-pack version manager. The CLI candidates table
- * ticket mounts this panel and supplies the wire fields from `providers.list`
- * v7.0 (`packId` + `managedVersions`) plus the **settings-scoped** `hostId`
+ * Use the pack data from `providers.list` and the settings-scoped host ID
  * already threaded through this tree (`scope.hostId`). Do not ambiently
  * re-read the globally active host — the settings surface can display one
  * host while another is active.
@@ -113,7 +111,6 @@ export type ProviderPackVersionManagerPanelProps = {
    * id — shared packs have one name that is not any single provider.
    */
   readonly packDisplayName: string;
-  /** Per-pack manager state from the provider row. */
   readonly managedVersions: ProviderManagedVersions;
   readonly refusedVersions: readonly ProviderMacosRequirement["refusedVersions"][number][];
   readonly runningMacos: string | null;
@@ -212,7 +209,6 @@ type CheckIdentity = {
   readonly packId: string;
 };
 
-/** Whether an identity captured at dispatch is still the one on screen. */
 function checkIdentityMatches(
   identity: CheckIdentity | null,
   hostId: string | null,
@@ -250,38 +246,16 @@ function checkNoticeWithin(
   return scoped.notice;
 }
 
-/** A check outcome plus the identity it is an answer about. */
 type ScopedCheckNotice = {
   readonly identity: CheckIdentity;
   readonly notice: PackDiscoveryCheckNotice;
 };
 
 /**
- * Per-pack version manager panel (B5-T2).
- *
- * Three regions, in the order a reader needs them: what is true of the pack
- * right now (sharing, a pin, an available update), the versions themselves,
- * and one persistent setting pinned to the bottom.
- *
- * The panel used to open with a titled header bar — `<pack> CLI · versions`,
- * a footprint line, and the auto-download switch. All three were dropped:
- *
- * - The TITLE restated the row the popover is anchored to. It is opened from
- *   one specific CLI's version cell, so naming that CLI again is the widest,
- *   loudest element on the surface saying the one thing the user cannot have
- *   forgotten. `aria-label` on the section keeps it for screen readers, which
- *   do NOT get the anchoring for free.
- * - The FOOTPRINT was `managedVersions.totalSizeBytes` — the whole pack cell
- *   across every retained version — sitting directly above rows whose own
- *   sizes are per-version. Two numbers on different axes, one labelled "on
- *   disk" and neither summing to the other, read as an error in the smaller
- *   one. The per-version sizes stayed (they answer "what will this cost me");
- *   the total left, because a pack-wide figure belongs wherever pack-wide
- *   storage is managed, not in a version picker.
- * - The SWITCH moved to the footer. It is a durable preference, not an action
- *   on any version, so it wants the calmest position on the surface rather
- *   than the most prominent — and out of the header it stops competing with
- *   the pin banner for the same corner.
+ * The anchor identifies the pack visually. Keep the section's aria-label
+ * for screen readers. Pack-wide storage totals would mislead beside
+ * individual versions. Where offered, keep auto-download in the footer
+ * apart from version actions and the pin banner.
  *
  * Mutations go through the v7.0 pack RPCs; the footer's update check is a read
  * on a separate optional method, gated separately.
@@ -513,14 +487,8 @@ function ProviderPackVersionManagerPanelInner(
         // callback that no longer owns it cannot re-enable a button whose
         // check is still running.
         //
-        // Unreachable today, and deliberately not left resting on that:
-        // `MutationObserver.mutate` overwrites its single `#mutateOptions`
-        // and `removeObserver`s the superseded mutation, and `#notify` is
-        // only ever reached from that observer list - so a second press
-        // silently drops the first press's callbacks rather than racing
-        // them. That is a fact about @tanstack/query-core, not about this
-        // panel, and this slot is the panel's. One line up, `onSuccess`
-        // already declines to rest on it for the same reason.
+        // TanStack Query drops per-call callbacks on a superseding mutate.
+        // Guard the slot independently so a library change cannot clear it.
         //
         // REFERENCE equality, not `checkIdentityMatches`: two dispatches for
         // the same host and pack are value-equal but are not the same
@@ -774,15 +742,8 @@ function ProviderPackVersionManagerPanelInner(
       // `min-h-0` so the list below can actually scroll inside a height-capped
       // container instead of forcing this section past it.
       //
-      // NO frame of its own. This panel only ever mounts inside
-      // `VersionMenuTrigger`'s `PopoverContent`, which already draws the
-      // surface: `rounded-lg bg-popover ring-1 shadow-md`, with `p-0` and
-      // `overflow-hidden` so a full-bleed child clips to its corners. The
-      // `rounded-xl border border-border bg-card` this used to add put a
-      // SECOND 1px line inside the ring at a LARGER radius than the container
-      // it sat in, so the popover's own corners showed through as four slivers
-      // behind the card's — the frayed edge in the report. `bg-card` over
-      // `bg-popover` was a second, quieter mismatch of the same kind.
+      // PopoverContent supplies the background, ring and clipping.
+      // A second frame with a different radius shows through at the corners.
       className={cn("flex w-full min-h-0 flex-col overflow-hidden", {
         "overflow-y-auto": selection.offered,
       })}
@@ -1295,8 +1256,7 @@ function SelectedChip(): JSX.Element {
  * list is a sibling that scrolls its own overflow, so this row is always
  * visible by construction and never overlaps a row it is scrolling past.
  *
- * The band used to BE the `<label>`, so the whole width toggled the switch.
- * Splitting it costs that: the label now wraps only its own text and control.
+ * The switch label wraps its text and control, leaving the check separate.
  *
  * The label's own layout is conditional, because a host without the check
  * method is not a rare state - it is every host older than this release, for as
@@ -1314,7 +1274,7 @@ function VersionManagerFooter(props: {
   readonly canCheckForUpdates: boolean;
   readonly checkPending: boolean;
   readonly checkNotice: PackDiscoveryCheckNotice | null;
-  /** False on an environment page, where Updates is the only auto-download control. */
+  /** On environment pages, Updates alone controls auto-download. */
   readonly onEnvironmentPage: boolean;
   readonly onToggleAutoDownload: (next: boolean) => void;
   readonly onCheckForUpdates: () => void;
@@ -1549,34 +1509,10 @@ type VersionRowProps = {
 };
 
 /**
- * ONE LINE PER VERSION: the number, at most one chip, one action.
- *
- * This row used to carry the number, up to three badges, a meta line that
- * repeated two of those badges, a condemned sentence that repeated the meta,
- * a `Use disabled: …` line, and up to three buttons. A list whose job is
- * "pick a version" was the hardest thing on the screen to read.
- *
- * That first pass moved the surplus into a hover card on the version number.
- * The card is now gone too, because hiding redundancy is not removing it —
- * three of its five lines restated the row. `Installed` was already told by
- * WHICH action the row offers (`Use` means installed, `Download` means not);
- * `pairs with this Traycer release` is the `Recommended` chip in prose; and
- * `Can't switch to it — …` became a second copy of the disabled `Use` button's
- * own tooltip the moment those buttons went icon-only. Size went with it: it
- * decides one question, "what do I delete to reclaim space", and a figure you
- * must hover each row in turn to collect is a poor way to answer it.
- *
- * Only the certification survived, as a chip, because it is the one thing here
- * that changes whether an ACTION IS REVERSIBLE — see `versionRowChip`.
- *
- * The card also cost more than its content. It made the version number a
- * focusable button with a ring, so a number read as an editable field, and its
- * content opened directly over the rows below it — a list you cannot see while
- * inspecting a member of it.
- *
- * Two things were never in the card and still are not, because a surface you
- * have to go find is the wrong home for them: live download progress, and the
- * notice returned by an action you just took.
+ * Keep version numbers as plain text. A focusable hover card suggests
+ * editing and obscures other rows. Show certification because it can
+ * make deletion irreversible. Keep progress and action notices visible
+ * without hovering.
  */
 function VersionRow(props: VersionRowProps): JSX.Element {
   const {

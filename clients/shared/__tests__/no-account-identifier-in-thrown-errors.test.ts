@@ -509,7 +509,6 @@ describe("no account identifier in thrown Error messages", () => {
   it(`finds no identity-field interpolation across ${productionScan.fileCount} production files (${productionScan.constructionCount} new-Error constructions)`, () => {
     // Floor, not a census: catches a scan that globbed nothing, not the tree's size.
     expect(productionScan.fileCount).toBeGreaterThan(100);
-    // Floor, not a census: catches a scan that globbed nothing, not the tree's size.
     expect(productionScan.constructionCount).toBeGreaterThan(100);
     expect(
       productionScan.files.some((file) =>

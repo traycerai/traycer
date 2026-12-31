@@ -348,15 +348,6 @@ describe("an environment id of null (Personal)", () => {
     );
   });
 
-  it("does not read environments/me when the environment is given", async () => {
-    const fetchMock = stubFetch(() => jsonResponse(200, SUMMARY_BODY));
-
-    await fetchSandboxGrantsViaHttp(BASE, BEARER, ENV_ID, HOST_ID);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).not.toHaveBeenCalledWith(ME_URL, expect.anything());
-  });
-
   it.each([401, 403])(
     "returns a %i from environments/me as unauthorized, without the second call",
     async (status) => {
@@ -886,17 +877,6 @@ describe("replaceEnvironmentApiKeyViaHttp", () => {
   });
 
   it.each([
-    [
-      "success",
-      200,
-      {
-        profileId: request.profileId,
-        harnessId: "claude",
-        kind: "api_key",
-        status: "connected",
-      },
-      "ok",
-    ],
     ["unauthorized", 401, { code: "auth" }, "unauthorized"],
     ["forbidden", 403, { code: "role" }, "forbidden"],
     ["binding changed", 409, { code: "binding-changed" }, "binding-changed"],

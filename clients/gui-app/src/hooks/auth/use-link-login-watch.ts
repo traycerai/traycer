@@ -84,8 +84,7 @@ export interface LinkLoginWatch {
    * The mint query. Rotation is paused while a claim is live AND while the
    * displayed code is externally dead — a dead code costs zero further
    * requests, and an automatic re-mint would supersede the other surface
-   * right back (ping-ponging mints between open surfaces). Restart is the
-   * panel's explicit, user-driven `refetch()` only.
+   * right back. A dead code alone does not trigger a new mint.
    */
   readonly code: UseQueryResult<MintLinkLoginCodeResponse | null>;
   /** External termination of the displayed code, rendered — never reacted to. */
@@ -195,9 +194,7 @@ function deadKindFromStatus(
  * while nothing is claimed, watches THE displayed code (the server's
  * one-live-code policy makes it the only claimable one), pauses rotation the
  * moment its claim appears, and reports external death of the displayed
- * code as a rendered state with rotation idled — the panel offers an
- * explicit restart (a manual `refetch`, which TanStack v5 honors on a
- * disabled query), never an automatic re-mint.
+ * code with rotation paused. Explicit restart evicts the cached mint.
  */
 export function useLinkLoginWatch(enabled: boolean): LinkLoginWatch {
   const [watchedCode, setWatchedCode] = useState<string | null>(null);

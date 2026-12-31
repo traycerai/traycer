@@ -427,7 +427,7 @@ function queuedUserPromptItem(options: {
     settings: SETTINGS,
     accountContext: { type: "PERSONAL" },
     sentFromHostId: null,
-    delivery: "same_turn",
+    delivery: "next_turn",
     status: "pending",
     targetTurnId: null,
     steerRequest: null,

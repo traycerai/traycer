@@ -140,11 +140,7 @@ function quartileThresholds(
   if (nonZeroValues.length === 0) return null;
   const sorted = [...nonZeroValues].sort((a, b) => a - b);
   const at = (fraction: number): number => {
-    const index = Math.min(
-      sorted.length - 1,
-      Math.floor(fraction * sorted.length),
-    );
-    return sorted[index] ?? 0;
+    return sorted[Math.floor(fraction * sorted.length)];
   };
   return [at(0.25), at(0.5), at(0.75)];
 }

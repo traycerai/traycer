@@ -5,28 +5,15 @@ import {
 } from "@/lib/providers/provider-ambient-auth";
 
 /**
- * The Providers rail's one word of state for a provider, read from its own
- * `providers.list` row, the first rule that holds winning:
- *
- * - `off`: `enabled` is false.
- * - `<n> profiles` / `1 profile`: the managed profiles in `profiles`, which
- *   Personal carries to every computer running it.
- * - `key`: `apiKey.configured`, saved here or read from the shell.
- * - `signed out`: the terminal login's definitive verdict, from `auth` or the
- *   ambient profile row (`isProviderAmbientSignedOut`).
+ * The first match wins. `off`, managed profile count, `key` and `signed out`
+ * take precedence in that order over these terminal login states.
  * - `local sign-in`: the terminal login is signed in, which works on this
  *   computer only. A login the tool reports as `configured` (Codex's saved
  *   login, which it does not check until a run) counts, as the Profiles
  *   card's local sign-in row reads it. Not for Traycer, whose sign-in is the
  *   person's account.
- * - `not checked`: the provider has a terminal login to check
- *   (`loginCapability` is not `null`), the check is not still running, and it
- *   settled on neither a signed-out nor a signed-in verdict - the probe
- *   itself failed, which the Profiles card's local sign-in row answers with its
- *   Retry.
- *
- * `null` while nothing above is known yet (a probe still running, a status
- * that is not an answer), so the rail never states a guess.
+ * - `not checked`: a terminal login probe settled without a verdict.
+ *   Leave the subtitle blank while it runs if no earlier state applies.
  */
 export function providerRailStateWord(state: ProviderCliState): string | null {
   if (!state.enabled) return "off";

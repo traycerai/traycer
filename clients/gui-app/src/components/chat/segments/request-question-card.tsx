@@ -21,6 +21,7 @@ import {
   hasMobileQuestionEditingCard,
   useMobileQuestionCardCleanup,
 } from "@/hooks/ui/use-mobile-question-editing";
+import { AnswerContent } from "./answer-content";
 import { AnswerSendButton } from "./answer-send-button";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
@@ -519,11 +520,19 @@ function QuestionSummary(props: {
     settlement.outcome === "answered"
       ? sentAnswerText(settlement, field)
       : valueText(field, settledFieldValue(settlement, field));
+  const drawn = (text: string): ReactNode => (
+    <AnswerContent
+      text={text}
+      variant="minimap"
+      className={undefined}
+      plain={text}
+    />
+  );
   const answered = (text: string): ReactNode =>
     text.length === 0 ? null : (
       <>
         {" "}
-        <span className="font-medium text-foreground">{text}</span>
+        <span className="font-medium text-foreground">{drawn(text)}</span>
       </>
     );
   if (props.answerOnly || input.title !== null || input.fields.length <= 1) {
@@ -531,7 +540,7 @@ function QuestionSummary(props: {
       .map(textOf)
       .filter((text) => text.length > 0)
       .join("; ");
-    if (props.answerOnly && answer.length > 0) return answer;
+    if (props.answerOnly && answer.length > 0) return drawn(answer);
     return (
       <>
         {requestTitle(input) ?? "Question"}

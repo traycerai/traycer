@@ -187,7 +187,6 @@ describe("reserved browser chords", () => {
     for (const token of ["mod+alt+b", "mod+shift+j", "mod+j"]) {
       expect(tokens).not.toContain(token);
     }
-    // The app-level rows and the browser's own do not depend on the surface.
     expect(tokens).toContain("mod+shift+w");
     expect(tokens).toContain("mod+w");
   });
@@ -219,8 +218,6 @@ describe("reserved browser chords", () => {
   it("reserves nothing for an action the reader has unbound", () => {
     const unbound = bindingsWith({ "app.terminal.toggle": null });
     expect(commandFor(unbound, "mod+j")).toBeUndefined();
-    // The rest of the policy is untouched - this is one row leaving, not the
-    // derivation collapsing.
     expect(commandFor(unbound, "mod+shift+j")).toBeNull();
     expect(commandFor(unbound, "mod+w")).toBe("closeTab");
   });
@@ -260,24 +257,10 @@ describe("reserved browser chords", () => {
     expect(rows).toHaveLength(1);
   });
 
-  /**
-   * The COMPLETENESS check, and the one that would have caught the
-   * omission: read against the panel's ACTUAL registrations rather than
-   * against a remembered list.
-   *
-   * The panel's action ids are scanned out of its source because a list
-   * restated here is the same defect one level up - it would have been written
-   * with the same three names and agreed with the table forever. Every action
-   * it registers under `useLandingTerminalSurfaceActive` must be forwarded, or
-   * be claimed by a browser-scoped row (⌘T / ⌘W, which belong to the tile).
-   *
-   * What the scan can decide: which action ids that file names. It cannot
-   * decide that they are all under the surface gate - today every
-   * `registerDynamicActionHandler` in it sits inside an
-   * `if (!surfaceActive) return;` effect, and a future one that does not would
-   * be over-reserved here rather than under-reserved, which is the safe
-   * direction.
-   */
+  // Scan the panel itself so a copied action list cannot hide omissions.
+  // Forward every gated registration except chords the browser claims.
+  // The scan sees action ids but cannot verify the surface gate, so it may
+  // also reserve actions registered outside that gate.
   it("forwards every chord the panel registers under the same surface gate", () => {
     // `fileURLToPath(import.meta.url)` and then `path`, not `new URL(rel,
     // base)`: jsdom installs its own `URL`, and Node rejects one of those with
@@ -296,12 +279,8 @@ describe("reserved browser chords", () => {
       const id = match[1];
       if (isActionId(id)) registered.add(id);
     }
-    // A scan that matched nothing - or that quietly matched FEWER than the
-    // panel registers - would pass every assertion below, so the count is
-    // asserted before they run. It caught its own first draft: a `[a-z0-9.-]`
-    // id class skipped `tab.switch.byDigit` for its capital D, and without
-    // this line the loop would have "verified" nine of ten registrations. A
-    // tripwire, not a spec: raise it when the panel gains a registration.
+    // Raise this floor with new registrations. A partial scan (for example,
+    // skipping a mixed-case id) can otherwise pass the loop silently.
     expect(registered.size).toBeGreaterThanOrEqual(10);
 
     const bindings = getDefaultBindings();
@@ -327,8 +306,6 @@ describe("reserved browser chords", () => {
     }
   });
 
-  // The three left out, named so a deletion from the list above reads
-  // as a deliberate change rather than as a silently shorter loop.
   it("forwards maximize, close-all and the tab-number leader", () => {
     const bindings = getDefaultBindings();
     expect(bindings["app.terminal.maximize"]).toBe("mod+alt+j");

@@ -10,8 +10,8 @@
 //   { type: "result", status: "ok",    data, timestamp }
 //   { type: "result", status: "error", error: { code, message, details }, timestamp }
 //
-// This smoke runs the SEA binary in `--json` mode for a representative
-// pair of commands and asserts:
+// These SEA checks exercise --json without a host or network fixtures.
+// The version and host status checks allow exceptions described below.
 //
 //   1. Every stdout line is a JSON object with a recognised `type`.
 //   2. Exactly one terminal `type: "result"` event appears, and it is
@@ -20,19 +20,6 @@
 //   3. An error path emits a `type: "result"` with `status: "error"`
 //      and a non-empty machine-readable `error.code` - the field
 //      Desktop maps onto Doctor cards / Settings → Host error tails.
-//
-// We intentionally choose two commands that don't need a running host
-// or network access so the smoke can run on any developer machine and in
-// CI without provisioning fixtures:
-//
-//   - `traycer --version` → emits one `result` ok with a string payload.
-//   - `traycer host status --json` against an empty TRAYCER_HOME →
-//     emits a structured `result` (ok or error) depending on whether the
-//     install record is present; either way the envelope contract must
-//     hold.
-//   - `traycer host foo-does-not-exist --json` → exercises the
-//     commander error path, which the runtime catches and re-emits as
-//     a terminal `result` error event.
 //
 // PATH is cleared the same way smoke-cli-sea.cjs does it so this also
 // doubles as a "the SEA carries its own Node runtime" check for the
@@ -134,7 +121,6 @@ function runCli(args, envOverrides) {
     ...envOverrides,
     PATH: buildCleanPath(),
   };
-  // Strip casing variants - see smoke-cli-sea.cjs for the rationale.
   delete env.NODE;
   delete env.BUN_INSTALL;
   // Always default to non-interactive so any auto-bootstrap path that
@@ -222,9 +208,7 @@ function smokeUnknownSubcommand() {
 }
 
 function smokeWhoamiNoCredentials() {
-  // `whoami` is one of the legacy-JSON commands migrated to the shared
-  // NDJSON runner (Native Packaging follow-up,
-  // ticket:e86b8372-…/a9fa5e4c-…). Point HOME at a freshly-created empty
+  // Run whoami with HOME set to a fresh, empty
   // directory so the command never finds stored credentials and runs
   // entirely off-disk. The runner contract dictates the terminal event
   // either reports `status: "ok"` with `data.status: "no-credentials"`
@@ -256,7 +240,7 @@ function smokeWhoamiNoCredentials() {
 }
 
 function smokeConfigEnvListEmpty() {
-  // `config env list` was migrated alongside `whoami`. With an empty HOME
+  // With an empty HOME for config env list,
   // the on-disk config doesn't exist, so the command reports an empty
   // overrides list. The envelope contract is the load-bearing assertion
   // for Desktop's `runTraycerCliJson` call site.

@@ -10,7 +10,6 @@
  * drag handle inside an `aria-hidden` preview.
  */
 
-/** One rail slot: the room a panel icon takes, and its resting colour. */
 export const LEFT_PANEL_RAIL_TILE_CLASS =
   "relative size-9 rounded-md text-muted-foreground hover:text-foreground";
 

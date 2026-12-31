@@ -49,7 +49,6 @@ interface Shape {
   readonly row: "menuitem" | "button";
 }
 
-/** The two shapes of the picker, and what it and a row are in each. */
 const SURFACES: readonly Shape[] = [
   { surface: "menu", phone: false, role: "menu", row: "menuitem" },
   { surface: "sheet", phone: true, role: "dialog", row: "button" },
@@ -60,7 +59,6 @@ interface Given {
   readonly newBot: boolean;
   /** The bots that have the connector; null for a picker without a search. */
   readonly taken?: readonly PickableBot[] | null;
-  /** Whether the picker is open from the start, with no press. */
   readonly startOpen: boolean;
 }
 
@@ -138,7 +136,6 @@ afterEach(() => {
 });
 
 describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
-  /** Opens the picker and returns it. */
   async function open(given: Given) {
     viewport.phone = shape.phone;
     const picker = mount(given);
@@ -152,9 +149,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
   it("is named by the title its caller gives", async () => {
     await open({ bots: ready([FIRST]), newBot: true, startOpen: false });
 
-    expect(
-      screen.getByRole(shape.role, { name: "Add a bot to GitLab" }),
-    ).toBeTruthy();
+    screen.getByRole(shape.role, { name: "Add a bot to GitLab" });
   });
 
   it("calls onNewBot once from New bot, and closes", async () => {
@@ -207,7 +202,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
       startOpen: false,
     });
 
-    expect(within(opened).getByText("No bots you can edit.")).toBeTruthy();
+    within(opened).getByText("No bots you can edit.");
   });
 
   it("shows a spinner and New bot while loading, then goes to the new bot for an empty list", async () => {
@@ -216,10 +211,8 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
       newBot: true,
       startOpen: false,
     });
-    expect(within(opened).getByTestId("bots-to-pick-loading")).toBeTruthy();
-    expect(
-      within(opened).getByRole(shape.row, { name: "New bot" }),
-    ).toBeTruthy();
+    within(opened).getByTestId("bots-to-pick-loading");
+    within(opened).getByRole(shape.row, { name: "New bot" });
     expect(onNewBot).not.toHaveBeenCalled();
 
     becomes(ready([]));
@@ -236,7 +229,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
       newBot: true,
       startOpen: false,
     });
-    expect(within(opened).getByText("Couldn't load bots.")).toBeTruthy();
+    within(opened).getByText("Couldn't load bots.");
 
     await userEvent.click(
       within(opened).getByRole(shape.row, { name: "Retry" }),
@@ -273,9 +266,7 @@ describe.each(SURFACES)(
 
       becomes(ready([FIRST]));
 
-      expect(
-        screen.getByRole(shape.row, { name: /Ship the release/u }),
-      ).toBeTruthy();
+      screen.getByRole(shape.row, { name: /Ship the release/u });
       expect(onPick).not.toHaveBeenCalled();
       expect(onNewBot).not.toHaveBeenCalled();
     });
@@ -291,9 +282,7 @@ describe.each(SURFACES)(
     it("says so with none to choose or make", () => {
       openedByOwner(ready([]), false);
 
-      expect(
-        within(screen.getByRole(shape.role)).getByText("No bots you can edit."),
-      ).toBeTruthy();
+      within(screen.getByRole(shape.role)).getByText("No bots you can edit.");
     });
 
     it.each([
@@ -480,7 +469,7 @@ describe.each([
 
       await userEvent.type(field, "zebra");
 
-      expect(opened.getByText("No bots match “zebra”")).toBeTruthy();
+      opened.getByText("No bots match “zebra”");
       expect(opened.queryByText("No bots you can edit.")).toBeNull();
       expect(opened.queryAllByRole(row, { name: "New bot" })).toHaveLength(
         newBot ? 1 : 0,

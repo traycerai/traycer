@@ -12,7 +12,7 @@ import type { Environment } from "../runner/environment";
 import { bootstrapLogPath, hostPidMetadataPath } from "../store/paths";
 
 /**
- * File-identity-aware spawn-evidence substrate (Finding F).
+ * File-identity-aware spawn evidence.
  *
  * Markers and pid.json carry no attempt ownership for older CLIs, so evidence
  * correlates against a **pre-action baseline** captured before the decision
@@ -22,9 +22,8 @@ import { bootstrapLogPath, hostPidMetadataPath } from "../store/paths";
  * file; a length-only baseline would miss that marker. Replacement,
  * truncation, or any size decrease ⇒ new log, read from zero.
  *
- * win32 uses this substrate for `/Run` verification and readiness extension.
- * T6 (darwin cycle state machine) reuses the same baseline/reader for
- * marker diagnostics — cycle-skip authority stays launchctl-only.
+ * Windows uses this for /Run verification and readiness extension. On macOS
+ * markers are diagnostic. Only launchctl can authorize skipping a cycle.
  */
 
 export interface LogFileBaseline {
@@ -262,7 +261,7 @@ interface BaselineSlicedLog {
  *
  * Both come from a single handle so a rotation between two opens cannot
  * pair one file's boundary with another file's slice - the same reason
- * `offset` is taken from the opened handle's stat rather than a path stat.
+ * the split uses the opened handle's stat rather than a path stat.
  */
 async function readBaselineSlicedLog(
   baseline: LogFileBaseline,
@@ -281,9 +280,8 @@ async function readBaselineSlicedLog(
     const info = await handle.stat();
     // Identity and offset must come from the opened handle. A path stat before
     // open can observe the old log while open lands on a rotated replacement.
-    const offset = offsetForBaseline(baseline, info);
+    const split = offsetForBaseline(baseline, info);
     if (info.size === 0) return empty;
-    const split = Math.min(offset, info.size);
     const writerIdentifiedBefore = await prefixIdentifiesWriter(handle, split);
     if (info.size <= split)
       return { writerIdentifiedBefore, postBaselineText: "" };
@@ -321,9 +319,6 @@ export function createPostBaselineMarkerReader(baseline: LogFileBaseline): {
   let pending = "";
   // Labelled and unfiltered; the authoritative view is derived per read.
   let observed: readonly BootstrapLogEntry[] = [];
-  // TWO bits, deliberately. They answer different questions and conflating
-  // them breaks one of the two cases this reader has to serve.
-  //
   // `boundaryIdentified` is about THIS file: had the writer already stamped
   // before the window we are accumulating began? Only that justifies
   // filtering the window wholesale. It is per-file and never set from a
@@ -336,11 +331,9 @@ export function createPostBaselineMarkerReader(baseline: LogFileBaseline): {
   // retained window would let a burst of marker-shaped host output evict the
   // verified marker and reopen the hole.
   let sawSupervisorMarker = false;
-  // The boundary also has to account for what came BEFORE the baseline, which
-  // this reader never otherwise looks at: the verified marker can sit in
-  // the pre-baseline region (a service-managed start writes no CLI marker
-  // for this attempt), and reading only forward would call that log legacy.
-  // Seeded once per observed file; seeding can only turn the bit ON.
+  // Seed once per observed file. A service start may write no CLI marker,
+  // leaving the only supervisor marker before the baseline. Seeding may set
+  // `sawSupervisorMarker` but must never clear it.
   let seeded = false;
 
   return {
@@ -378,8 +371,6 @@ export function createPostBaselineMarkerReader(baseline: LogFileBaseline): {
         }
         if (!seeded) {
           seeded = true;
-          // Streamed, not buffered whole: this runs in a 250ms poll loop
-          // against a log that may have outgrown its start-time cap.
           if (
             !boundaryIdentified &&
             (await prefixIdentifiesWriter(handle, readOffset))
@@ -457,11 +448,6 @@ export function parseBootstrapMarkersFromText(
 export async function readPostBaselineMarkers(
   baseline: LogFileBaseline,
 ): Promise<readonly BootstrapLogEntry[]> {
-  // Evidence from the slice; whether the slice is already past the
-  // boundary is answered by what preceded it. Asking only the slice would
-  // let a pre-baseline `writer=supervisor` marker fall outside the window
-  // and hand `collectSpawnEvidence` a host stderr line as a
-  // `starting-marker`.
   const { writerIdentifiedBefore, postBaselineText } =
     await readBaselineSlicedLog(baseline);
   return retainAuthenticMarkers(

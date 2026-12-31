@@ -201,7 +201,6 @@ export function useBotPrivacy(args: {
   };
 }
 
-/** The bot menu's Make private or Share with task; nothing without a control. */
 export function botPrivacyMenuEntries(
   botId: string,
   control: BotPrivacyControl | null,

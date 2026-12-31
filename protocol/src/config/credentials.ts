@@ -26,8 +26,7 @@ import {
  * and is always advisory - the token is the source of truth and is
  * re-validated on demand.
  *
- * These primitives are the extraction target named in the credentials-file
- * token-store tech plan (§1): they live in `@traycer/protocol/config` because
+ * These primitives live in `@traycer/protocol/config` because
  * the CLI (writer on `traycer login`), the desktop main process (the new
  * `FileTokenStore`), and the host (reads `user.id` to pin its owner-binding
  * gate) must all resolve and parse the exact same file. They stay

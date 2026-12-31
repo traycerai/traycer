@@ -1,8 +1,3 @@
-/**
- * What the landing surface draws for a draft: the start page for a new task
- * (the time-of-day hero, Current tasks under the box and the Customize
- * button, or on a phone View history).
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,

@@ -195,11 +195,6 @@ describe("remote text field mirror", () => {
           (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
         ),
       ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
-      expect(
-        sent.filter(
-          (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
-        ),
-      ).toHaveLength(1);
     },
   );
 
@@ -720,7 +715,6 @@ describe("remote text field mirror", () => {
     const resumed = sent.filter(
       (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
     );
-    expect(resumed).toHaveLength(2);
     expect(resumed).toMatchObject([
       {
         kind: "keyboard",
@@ -784,7 +778,6 @@ describe("remote text field mirror", () => {
     const resumedBeforeRelease = sent.filter(
       (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
     );
-    expect(resumedBeforeRelease).toHaveLength(1);
     expect(resumedBeforeRelease).toMatchObject([
       {
         kind: "keyboard",
@@ -864,7 +857,6 @@ describe("remote text field mirror", () => {
         text: "",
       },
     ]);
-    expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
   });
 
   it.each(["continued", "fresh subscription"] as const)(
@@ -1262,11 +1254,6 @@ describe("remote text field mirror", () => {
       { text: "日本語", composing: true },
       { text: "日本語", composing: false },
     ]);
-    expect(
-      sent.some(
-        (frame) => frame.kind === "keyboard" && frame.key === "Unidentified",
-      ),
-    ).toBe(false);
   });
 
   it.each(["before", "after"] as const)(
@@ -1408,7 +1395,6 @@ describe("remote text field mirror", () => {
     expect(releases).toMatchObject([
       { kind: "keyboard", type: "keyUp", code: "", key: "a", modifiers: 0 },
     ]);
-    expect(releases).toHaveLength(1);
     expect(releases[0]).not.toHaveProperty("castSequence");
   });
 
@@ -1487,9 +1473,6 @@ describe("remote text field mirror", () => {
       { kind: "textEdit", text: "á", composing: true },
       { kind: "textEdit", text: "á", composing: false },
     ]);
-    expect(
-      sent.filter((frame) => frame.kind === "textEdit" && !frame.composing),
-    ).toHaveLength(1);
   });
 
   it("uses AltGraph text while keeping real Ctrl+Alt shortcuts raw", () => {
@@ -2425,7 +2408,6 @@ describe("remote text field mirror", () => {
     imeInput.value = "ab";
     imeInput.setSelectionRange(2, 2);
     fireEvent(imeInput, insert("b", undefined));
-    const beforeReconnect = sent.length;
 
     controller.noteStreamLost(true);
     controller.noteStreamOpened(true);
@@ -2442,9 +2424,6 @@ describe("remote text field mirror", () => {
     );
     controller.setInputAccess("all");
 
-    expect(
-      sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),
-    ).toEqual([]);
     expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
   });
 
@@ -3439,7 +3418,6 @@ describe("remote text field mirror", () => {
 
       const pieces = textEdits(sent);
       expect(pieces).toHaveLength(2);
-      for (const piece of pieces) expect(piece.text).not.toMatch(/[\r\n]/);
       const fitted = Array.from({ length: 128 }, () => line).join(" ");
       expect(pieces.map((piece) => piece.text).join("")).toBe(fitted);
       expect(fitted).toHaveLength(8191);

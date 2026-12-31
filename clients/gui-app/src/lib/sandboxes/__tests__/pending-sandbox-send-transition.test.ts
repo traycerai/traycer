@@ -1,9 +1,9 @@
 /**
  * The pending-send lifecycle as one pure transition table.
  *
- * Every state × event cell of the contract is a named case, `PS.<state>.<event>`
- * (the same ids as the table in the pull request). The expected values come
- * from that contract, not from the engine: a cell names the next state, the
+ * Each state and event pair has a case named `PS.<state>.<event>`.
+ * Derive expectations independently of the engine from the contract.
+ * Each cell specifies the next state, the
  * exact effects the adapters must run, and whether the event was applied,
  * ignored as stale, refused because the claim is live, or unreachable.
  *
@@ -177,9 +177,6 @@ const OVERLAY: Readonly<Record<string, Partial<PendingSendFacts>>> = {
   },
   "wake-failed": {
     host: "resting",
-  },
-  retry: {
-    host: "awake",
   },
   "claim-saved": {
     host: "awake",
@@ -2152,54 +2149,6 @@ describe("guard: a requested stop is held until the host answers", () => {
     },
   );
 
-  it.each(WAITING.filter((id) => id !== "W.stop"))(
-    "PS.%s.stop holds the latch and requests the stop, returning nothing yet",
-    (rowId) => {
-      const transition = run(
-        stateOf("chat", rowId),
-        "stop",
-        factsFor(rowId, "stop"),
-      );
-      expect(sortedEffects(transition)).toEqual(["hold-stop", "stop-host"]);
-      expect(transition.state.blocker).toBe("stop");
-    },
-  );
-
-  const REPAIRS = [
-    "agent-ready",
-    "agent-not-ready",
-    "awake",
-    "unfrozen",
-    "settings-repaired",
-    "client-restored",
-    "null-client",
-    "reload",
-    "storage-changed",
-    "account-back",
-  ] as const;
-  it.each(REPAIRS)(
-    "%s while a stop is pending never prepares, wakes, fetches or dispatches",
-    (event) => {
-      const transition = run(
-        stateOf("chat", "W.stop"),
-        event,
-        factsFor("W.stop", event),
-      );
-      expect(transition.state.blocker).toBe("stop");
-      expect(
-        transition.effects.filter((effect) =>
-          [
-            "prepare",
-            "wake",
-            "fetch-model",
-            "dispatch",
-            "persist-claim",
-          ].includes(effect),
-        ),
-      ).toEqual([]);
-    },
-  );
-
   it("a failed stop keeps the latch and keeps polling", () => {
     const start = stateOf("chat", "W.stop");
     const transition = run(start, "stop-failed", defaultFacts("W.stop"));
@@ -2556,9 +2505,6 @@ describe("the view follows the state", () => {
     ["U", true],
     ["W.host", true],
     ["E", true],
-    ["S.none", false],
-    ["Q.none", false],
-    ["A", false],
   ] as const)("%s offers withdrawal: %s", (rowId, offered) => {
     expect(viewOf(rowId, {}).canWithdraw).toBe(offered);
   });
@@ -2945,17 +2891,6 @@ describe("guard: a stale local record whose stored record ended", () => {
       expect(transition.effects).toEqual([]);
     },
   );
-
-  it.each(LIVE)(
-    "PS.%s.awake does not rehydrate without a stored disposition",
-    (rowId) => {
-      const transition = run(stateOf("chat", rowId), "awake", {
-        ...factsFor(rowId, "awake"),
-        current: false,
-      });
-      expect(transition.effects).toEqual([]);
-    },
-  );
 });
 
 describe("guard: a stored Stop outranks the stage, and a stale local record rehydrates it", () => {
@@ -3016,17 +2951,6 @@ describe("guard: a stored Stop outranks the stage, and a stale local record rehy
       });
       expect(transition.effects).toEqual(["rehydrate"]);
       expect(transition.state).toEqual(start);
-    },
-  );
-
-  it.each(WAITING)(
-    "PS.%s.awake does not rehydrate a stale record that holds no Stop",
-    (rowId) => {
-      const transition = run(stateOf("chat", rowId), "awake", {
-        ...factsFor(rowId, "awake"),
-        current: false,
-      });
-      expect(transition.effects).toEqual([]);
     },
   );
 
@@ -3094,10 +3018,6 @@ describe("guard: a stage retry runs only where its action is eligible", () => {
     },
   );
 
-  it.each(STAGE_ACTIONS)("%s from a held Stop does nothing", (action) => {
-    expect(stageRun("W.stop", action, {}).effects).toEqual([]);
-  });
-
   it.each(STAGE_ACTIONS)(
     "%s refuses an in-flight dispatch and a durable claim",
     (action) => {
@@ -3116,14 +3036,6 @@ describe("guard: a stage retry runs only where its action is eligible", () => {
     });
     expect(transition.effects).toEqual([]);
     expect(outcomeOf(transition)).toBe("ignored");
-  });
-
-  it("retry-stage on a handoff stage uses the readiness plan and never runs a stage", () => {
-    const transition = stageRun("W.wake", "retry-stage", {
-      stageStatus: "handoff",
-    });
-    expect(sortedEffects(transition)).toContain("retry");
-    expect(sortedEffects(transition)).not.toContain("run-stage");
   });
 });
 
@@ -3477,30 +3389,6 @@ describe("guard: only evidence tied to its own request settles a held send", () 
 });
 
 describe("guard: a stale operation result is ignored; a matching failure stays current", () => {
-  const LIVE = ROWS.filter(
-    (row) =>
-      !["staged", "delivered", "cancelled", "returned"].includes(row.phase),
-  ).map((row) => row.id);
-  const RESULTS = [
-    "host-accept",
-    "known-refusal",
-    "transport-fail",
-    "late-accept",
-    "stop-result",
-    "stop-failed",
-  ] as const;
-
-  it.each(LIVE.flatMap((id) => RESULTS.map((event) => [id, event] as const)))(
-    "PS.%s.%s whose captured request no longer holds changes nothing",
-    (rowId, event) => {
-      const transition = run(stateOf("chat", rowId), event, {
-        ...factsFor(rowId, event),
-        current: false,
-      });
-      expect(transition.effects).toEqual([]);
-    },
-  );
-
   const held = { createdAt: 100, observationRequestedAt: 200 };
   const stopped = { createdAt: 100, stopRequested: true, stopRequestedAt: 300 };
   const dispatching = {

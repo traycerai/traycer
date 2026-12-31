@@ -81,16 +81,7 @@ function frameWithoutUltracodeTuple(frame: ChatSubscribeClientFrame) {
   }
 }
 
-// The six client-frame kinds `subscribe.ts` re-binds to the live permission
-// mode enum on the auto line (see `chatSubscribeClientFrameSchemaMiddleOptionsLive`
-// and the two `.extend({ settings: chatRunSettingsSchema })` spots at the top
-// of `chatSubscribeClientFrameSchemaOptions`): `send` and `editUserMessage`
-// through their `settings` tuple, `queueSteerNow` through the nullable
-// `newSettings`, `queueSettingsUpdate` / `queueSettingsRestamp` through
-// `settings`, and `activePermissionModeUpdate` through a bare
-// `permissionMode`. Confirmed by reading `subscribe.ts` directly rather than
-// walking the union here, since every mode-bearing frame is exactly one of
-// these six and no seventh exists on the live schema.
+// Cover settings, nullable newSettings and the bare permissionMode field.
 const MODE_BEARING_FRAME_KINDS: ReadonlyArray<{
   readonly kind: string;
   readonly build: (permissionMode: string) => Record<string, unknown>;
@@ -160,16 +151,8 @@ const MODE_BEARING_FRAME_KINDS: ReadonlyArray<{
   },
 ];
 
-// DERIVED, never restated. The auto line has been renumbered four times - to
-// `1.10`, `1.11`, `1.12` and now `1.13`, each time because main took the minor
-// first - and every one of those moves broke a file that had written the
-// number down.
-//
-// Derived from the production predicate's own cliff, NOT from the registry's
-// `latestMinor`: that was the same number only while the auto line was the
-// newest one, and the port-forward line (`1.14`) ended that. Read off the
-// ceiling, this would have slid to `14` and asserted that a `1.13` client -
-// the auto line itself - is refused.
+// Derive the boundary from the predicate. The registry can add newer
+// minors without moving the first line supporting auto mode.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
   for (let minor = 0; minor <= 50; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;
@@ -252,11 +235,7 @@ describe("projectChatClientFrameForVersion: the auto cliff at the live chat.subs
 });
 
 describe("supportsAutoPermissionMode", () => {
-  // Derived, because these literals were `11`/`10` when the auto line was
-  // `1.12` and stayed compiling and passing when it moved to `1.13` - at which
-  // point they tested two tiers that are no longer the adjacent ones and
-  // stopped covering `1.12`, the line that had just inherited the pre-auto
-  // union. An adjacent-tier assertion has to move with the tier.
+  // Use offsets to keep adjacent tiers covered if the boundary moves.
   it("is false below the auto line, the two tiers beneath it included", () => {
     expect(
       supportsAutoPermissionMode({ major: 1, minor: AUTO_MINOR - 1 }),
@@ -271,9 +250,7 @@ describe("supportsAutoPermissionMode", () => {
     expect(supportsAutoPermissionMode({ major: 1, minor: AUTO_MINOR })).toBe(
       true,
     );
-    // `AUTO_MINOR + 1`, not a literal equal to `AUTO_MINOR`: this arm is the
-    // only one asserting ABOVE, and a literal that happens to match the line
-    // makes it a duplicate of the arm above while reading as coverage.
+    // A fixed minor could duplicate the boundary case and miss the next tier.
     expect(
       supportsAutoPermissionMode({ major: 1, minor: AUTO_MINOR + 1 }),
     ).toBe(true);

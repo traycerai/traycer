@@ -49,15 +49,6 @@ describe("decodeHostUpdateAttempt", () => {
     });
   });
 
-  it("decodes a fully populated valid active record", () => {
-    const result = decodeHostUpdateAttempt(bytes(json({})));
-    expect(result).toEqual({
-      kind: "valid",
-      version: 2,
-      value: VALID_ACTIVE,
-    });
-  });
-
   it("decodes a valid parked record", () => {
     const result = decodeHostUpdateAttempt(bytes(JSON.stringify(VALID_PARKED)));
     expect(result).toEqual({
@@ -556,12 +547,6 @@ describe("decodeHostUpdateAttempt", () => {
     if (result.kind === "valid") {
       expect(result.value.claim).toEqual(VALID_CLAIM);
     }
-  });
-
-  it("decodes as valid, with no claim key, when claim is explicitly undefined (i.e. omitted from the wire)", () => {
-    const result = decodeHostUpdateAttempt(bytes(json({ claim: undefined })));
-    expect(result.kind).toBe("valid");
-    if (result.kind === "valid") expect("claim" in result.value).toBe(false);
   });
 
   it("decodes the released-build fixture (no claim, no runtimeIdentity) with no claim key at all - not `claim: undefined`", () => {

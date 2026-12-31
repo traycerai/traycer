@@ -4,15 +4,9 @@ import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-h
 import { countTaskWorktrees } from "@/components/epics/sweep-host-model";
 
 /**
- * The number of worktrees one host holds for the selected Task(s), for a row
- * in the Sweep host popover - or `null` when it is not known.
- *
- * ON DEMAND, never proactive: the query is enabled only while the caller says
- * so (the popover is open and the row is dialable), and it reads the shared
- * host listing (`useWorktreeHostListingForClient`), a non-spawning cached
- * walk. `null` is
- * the answer for loading, failed and unreachable alike; the row renders no
- * number for any of them, so it can never claim a zero it has not proven.
+ * Read the shared non-spawning listing on demand for a reachable popover row.
+ * Return null while loading or unavailable. The row displays only positive
+ * counts.
  */
 export function useEpicSweepHostWorktreeCount(input: {
   readonly client: HostClient<HostRpcRegistry> | null;

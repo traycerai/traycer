@@ -33,9 +33,7 @@ export interface UseEpicMentionEntriesResult {
    *
    * It resolves rather than returning void because the composer's Artifacts
    * refresh button awaits it: the button's spinner has to reflect a real
-   * round-trip. Until this was wired up, that button called `setStep` with the
-   * step it was already on, which the picker store early-returns from - so it
-   * spun for its minimum visible time and fetched nothing at all.
+   * round-trip. Setting the current picker step again does not fetch.
    */
   readonly refetch: () => Promise<void>;
   readonly error: HostRpcError | null;

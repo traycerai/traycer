@@ -106,11 +106,7 @@ function httpFetch(event: unknown): unknown {
       fieldOf(crumb, "type") === "http",
   );
   expect(matches).toHaveLength(1);
-  const crumb = matches[0];
-  if (crumb === undefined) {
-    throw new Error("expected the fetch breadcrumb");
-  }
-  return crumb;
+  return matches[0];
 }
 
 function requestOf(url: string): NativeRequest {

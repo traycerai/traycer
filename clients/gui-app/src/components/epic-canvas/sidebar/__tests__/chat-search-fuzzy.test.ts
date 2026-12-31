@@ -66,8 +66,7 @@ function nodeById(
 
 describe("chatSearchTitle", () => {
   it("renders the same 'Untitled' fallback the row does", () => {
-    // Searching by the visible label is the whole contract: a user who reads
-    // "Untitled chat" on a row must be able to type it and find that row.
+    // Search must match the label the row displays.
     expect(chatSearchTitle({ title: "", type: "chat" })).toBe("Untitled agent");
   });
 

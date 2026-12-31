@@ -1,10 +1,5 @@
 import { onSettingsDate } from "@/lib/settings/settings-date";
 
-/**
- * Overview settings-card lines. E4 draws `Moved to Personal on …`
- * and the card draws the `Details` verb; this file is the dated copy only.
- */
-
 export const RETURNED_FROM_TEAM_LINE =
   "This computer went back to your own settings.";
 
@@ -18,11 +13,7 @@ export function stoppedSharingLine(at: number): string {
   return `This computer stopped using Personal ${onSettingsDate(at)}`;
 }
 
-/**
- * The dated lines drawn on Overview, in this order. Empty when none of
- * the three facts are present. `Details` is a verb on the earlier-version
- * line, not a line of its own.
- */
+/** The card offers Details as an action on the earlier-version line. */
 export function overviewDatedCopy(input: {
   readonly returnedFromTeamAt: number | null;
   readonly sharedUnrecorded: boolean;

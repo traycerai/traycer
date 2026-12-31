@@ -153,12 +153,8 @@ export function LandingTerminalLegacyBootstrap(
 ): ReactNode {
   const handleExitedTab = useRemoveExitedLandingTab(props.landingPageId);
   const rekeyTab = useLandingPanelStore((state) => state.rekeyTab);
-  // Derivation, not a coarse read. This gate replaces the tile with an explicit
-  // "is offline" state, which is a claim about a machine — so it asks the one
-  // hook that knows the difference between the cloud saying a host is gone and
-  // the cloud failing to answer, and that lets a live E2E session outrank
-  // either. It used to read the coarse bit, so a single degraded liveness read
-  // told someone their working terminal's host was off.
+  // A live E2E session takes precedence over cloud liveness. A failed
+  // directory read alone cannot establish that the host is offline.
   const reachability = useHostReachability(props.tab.hostId);
   // Bounded, worded wait - the same one the canvas terminal tiles use, so the
   // landing panel and the canvas cannot describe one host two ways.
@@ -203,11 +199,9 @@ export function LandingTerminalLegacyBootstrap(
     return <TerminalDeadState hostLabel={reachability.hostLabel} />;
   }
   if (hostLoad.kind !== "ready") {
-    // The directory has not answered yet, or is empty because this machine's
-    // own host has not published. Neither is evidence about the bound host, and
-    // this tile used to render the dead state for both. It is still not a dead
-    // state - but it now says which host it is waiting on, and it ends
-    // (invariant 6).
+    // An unsettled or empty directory and an expected restart can all
+    // leave the host pending. None proves it is offline, so name the host
+    // and bound the wait (invariant 6).
     return (
       <TileHostLoadState
         load={hostLoad}
@@ -437,13 +431,9 @@ function LandingTerminalDurableState(props: {
     );
   }
   if (props.handle === null) {
-    // `canMutate` tracks LIST-STREAM freshness, not terminal liveness - the
-    // authority hook drops it on every `reconnecting` status and restores it
-    // only once a fresh snapshot lands. Gating the whole tile on it swapped a
-    // running terminal (and the input focus in it) for a skeleton on each
-    // reconnect, which the legacy branch never does. It only means "cannot
-    // dispatch a mutation yet", so it belongs here, where there is nothing to
-    // tear down.
+    // Reconnecting clears canMutate until a fresh list snapshot arrives.
+    // Gate new mutations here so an attached terminal keeps its focus
+    // even while the list stream is stale.
     if (!props.canMutate) return <LandingTerminalWaiting />;
     return (
       <div className="relative flex h-full min-h-0 w-full flex-col bg-canvas">

@@ -35,28 +35,9 @@ export type ChatPublicationDefinitiveReason =
  * `null` when the ordinary reading applies and the state may still move on its
  * own; otherwise the reason, terminal by definition.
  *
- * The parameter is widened to `string | null | undefined` deliberately, and
- * BOTH widenings carry weight:
- *
- * - `string`, for the forward-compatibility rule above. An unrecognised reason
- *   is terminal-but-unexplained, never `null`.
- * - `undefined`, which is the load-bearing half. `definitive` was added to
- *   `epic.chatPublicationState` v1.0 IN PLACE, so a host built before it
- *   negotiates the same 1.0 and its response takes the same-version path in
- *   `ws-rpc-client.ts` — which casts rather than parses, because only a version
- *   MISMATCH runs the payload through a response schema. The field therefore
- *   arrives missing at runtime while the static type says it cannot be. Reading
- *   that absence as a reason would mark every pre-field host permanently halted
- *   and retire its wait lane, which is this very hang inverted: the answer that
- *   really does resolve itself would be the one nobody re-asks.
- *
- * This is the opposite trade from the `status: string` widening trap in the
- * providers poll classifier, and the difference is worth naming so neither gets
- * "fixed" into the other. There, widening broke a POSITIVE match: a rename
- * upstream silently produced `false` and dropped a live download onto the
- * fifteen-minute lane, so a precise wire type was the safe direction. Here an
- * unmatched value falls to `"unexplained"`, which is TERMINAL — the
- * conservative answer — so precision buys better copy, never correctness.
+ * Older hosts can omit `definitive` on epic.chatPublicationState v1.0.
+ * ws-rpc-client casts same-version responses without parsing. Absence
+ * permits polling if needed. An unknown reason stops it.
  */
 export function chatPublicationDefinitiveReason(
   definitive: string | null | undefined,

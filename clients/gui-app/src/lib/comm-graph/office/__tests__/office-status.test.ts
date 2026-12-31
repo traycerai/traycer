@@ -40,14 +40,12 @@ function event(
 
 const ALPHA = { id: "alpha", archivedAt: null };
 const BETA = { id: "beta", archivedAt: null };
-/** Archived at a moment on the timeline, not merely "archived now". */
 const ARCHIVED_AT = 500;
 const ARCHIVED_ALPHA = { id: "alpha", archivedAt: ARCHIVED_AT };
 
 const NO_TIERS: ReadonlyMap<string, AgentActivityTier> = new Map();
 const NO_ATTENTION: ReadonlySet<string> = new Set<string>();
 const NO_FAILURE: ReadonlySet<string> = new Set<string>();
-/** No row of these cases is between two tasks. */
 const NO_FOREIGN_END: CommGraphForeignEndOf = () => null;
 const BOTH_VISIBLE: ReadonlySet<string> = new Set(["alpha", "beta"]);
 
@@ -146,16 +144,12 @@ describe("officeAgentStatuses", () => {
       failureAgentIds: new Set(["alpha"]),
     });
 
-    // Every other reading is simultaneously true here; a crashed agent is
-    // still the one thing worth walking over to.
     expect(statuses.get("alpha")).toBe("failure");
   });
 
   it("leaves this moment's failure, attention and turn out of the past", () => {
-    // Nothing records what these three sources said at an earlier moment, so
-    // on a historical cursor they are not applied at all: a crash that
-    // happened this morning is not painted on every frame of last week. What
-    // the event prefix can answer (awaiting) still is.
+    // These live signals have no recorded history. Only the event prefix
+    // can still tell us who was awaiting a reply.
     const statuses = officeAgentStatuses({
       foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
@@ -278,13 +272,8 @@ describe("officeAgentStatuses", () => {
     expect(working.get("alpha")).toBe("working");
   });
 
-  /**
-   * Archival is a MOMENT on the timeline the cursor scrubs, not a property of
-   * the record as it stands today. Reading the present-day flag gave a
-   * scrubbed-back floor an agent with a dead monitor and no idle life, sitting
-   * at a desk the scene had correctly seated it at - the two halves of the
-   * same floor disagreeing about the same agent.
-   */
+  // Apply archival at its timestamp so status agrees with the scene
+  // when the cursor moves back before that moment.
   it("does not call an agent archived before it was archived", () => {
     const statuses = officeAgentStatuses({
       foreignEndOf: NO_FOREIGN_END,
@@ -401,7 +390,6 @@ describe("officeAgentStatuses", () => {
 });
 
 describe("a request and a reply that reached the cloud the other way round", () => {
-  // The later message of each pair has the lower ingest version.
   const reached = { first: { ingestVersion: 2 }, second: { ingestVersion: 1 } };
   const request = { expectReply: true };
   const reply = {
@@ -536,9 +524,7 @@ describe("officeOpenRequestCounts", () => {
 
 describe("isOfficeHotStatus", () => {
   it("calls failure, attention, awaiting, working and background hot, and archived, idle and undefined cold", () => {
-    // Named one by one, not read off OFFICE_STATUS_IS_HOT: a case that
-    // asserted the table against itself would prove the function forwards,
-    // not that the five the office has always treated as hot still are.
+    // Use independent expectations so a wrong table entry fails the test.
     expect(isOfficeHotStatus("failure")).toBe(true);
     expect(isOfficeHotStatus("attention")).toBe(true);
     expect(isOfficeHotStatus("awaiting")).toBe(true);
@@ -550,11 +536,8 @@ describe("isOfficeHotStatus", () => {
   });
 
   it("lists exactly the union's seven members and no others", () => {
-    // A key renamed in the union and left behind here is an excess-property
-    // error on the object literal, so the type already catches it. This is
-    // the runtime half: the count stays honest as the union grows, so a
-    // newly classified member cannot land in the table without this list
-    // noticing.
+    // The type catches stale keys. This runtime list also flags newly
+    // classified statuses for review.
     expect([...Object.keys(OFFICE_STATUS_IS_HOT)].sort()).toEqual([
       "archived",
       "attention",
@@ -588,7 +571,6 @@ describe("a request with another task's agent of a local agent's id", () => {
       });
 
       expect(statuses.get("X")).toBe("idle");
-      // B's own side of the request is still counted.
       expect(statuses.get("B")).toBe(
         foreign === "sender" ? "idle" : "awaiting",
       );

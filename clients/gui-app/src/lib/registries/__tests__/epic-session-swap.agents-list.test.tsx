@@ -63,7 +63,6 @@ function pending(chatId: string): PendingChatCreation {
   };
 }
 
-/** A session whose host has answered its list with these chats, mounted. */
 async function mountedWithChats(
   hostId: string,
   chats: readonly string[],
@@ -380,12 +379,10 @@ describe("the agents list across an in-place session swap", () => {
       );
     });
     const retired = outgoing.store.getState();
-    // Nothing visible moved: the rows are the very slices the stand-in showed.
     expect(retired.chats).toBe(shown.chats);
     expect(retired.chatRecords).toBe(shown.chatRecords);
     expect(chatIds(outgoing)).toEqual(["chat-new"]);
 
-    // The swap that follows treats it as the record it now is.
     const successor = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
     act(() => {
       replaceMountedEpicSession(outgoing, successor);

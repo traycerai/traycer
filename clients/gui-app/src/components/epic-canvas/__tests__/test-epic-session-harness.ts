@@ -51,11 +51,8 @@ export interface TestEpicHarness {
 }
 
 /**
- * Test seam: install lane factories that serve the seeded task when the
- * provider first acquires its handle - the status and records snapshots, the
- * workspace context and the record list - so any consumer hook reading the
- * per-Epic store state observes `snapshotLoaded === true` from the first
- * render.
+ * Seed the workspace context, status and records snapshots and record list.
+ * Await an act() tick after render for the scheduled snapshots.
  *
  * Call `install()` in `beforeEach` BEFORE rendering, and `teardown()` in
  * `afterEach` to clear the factory + dispose the registry so subsequent
@@ -73,18 +70,12 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
       seed: EpicHarnessSeed | null,
       permissionRole: WirePermissionRole | null,
     ) => {
-      // THE WORKER SEAM, not the stream one. A stream factory built here
-      // lives on MAIN and cannot cross `postMessage` to a runtime that lives in
-      // the worker, which is why the stream override was deleted. What a suite
-      // supplies now is the worker's whole composition, built over its factory
-      // - the same construction `openStoreForTest` uses, through the one shared
-      // helper.
+      // Install the worker because stream factories cannot cross postMessage.
       previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
       // A FRESH helper per spawn. One instance owns one bridge pair and one
       // composition, so a shared one would hand two sessions the same runtime
       // - and would hand a re-acquired session a pipe its predecessor's
-      // `terminate()` already severed. Constructing per call is also what the
-      // deleted stream override did: the provider called it once per session.
+      // `terminate()` already severed.
       const title = seed === null ? `Epic ${epicId}` : seed.title;
       const buildWorker = (): RuntimeWorkerLike => {
         const driver: LaneSessionDriver = createLaneSessionDriver({

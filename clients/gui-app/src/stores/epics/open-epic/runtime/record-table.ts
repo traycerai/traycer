@@ -16,11 +16,8 @@
  *     the fallback for an answer dispatched with no session to read from, and
  *     it holds an omitted row for one extra pass.
  *
- *     Both halves, deliberately. The fence was once read as an omission rule
- *     only, leaving the carried half to rule 2 alone - and rule 2 is the one a
- *     plane may WAIVE. Every plane that narrows it therefore had a window where
- *     a slow answer could overwrite a newer push with no revision left to stop
- *     it, and nothing owed to restore the row until the next poll.
+ *     A plane can waive rule 2. Without the fence on carried rows, a
+ *     slow snapshot could then overwrite a newer push.
  *  2. **A per-row revision guard**, in the same direction on both paths: a row
  *     that does not strictly exceed what is held is a replay, a reorder or a
  *     duplicate. A plane can admit a fact that becomes known at the same
@@ -94,38 +91,23 @@
  *
  * Reachable - the three channels are unserialized (patches ride the poll,
  * `applyUpsert` the stream, `applyPointRead` a mutation response) - and
- * accepted. It is a transient the next quiet write's patch corrects, where the
- * alternative was the permanent content freeze the paragraph above describes:
- * the only way the old code avoided the wobble was by stamping revision 13 onto
- * revision-11 content, which is the defect itself. If it ever needs closing, the
- * shape is `setRow` keeping the remembered revision and its `updatedAt` when the
- * incoming row's revision falls BELOW the book rather than clearing it - a
- * change to this file alone, and deliberately not made until a real ordering
- * complaint asks for it.
+ * accepted. A later matching patch can repair the ordering. If needed,
+ * `setRow` could retain the patch revision and `updatedAt` for an older
+ * incoming revision without changing the content revision.
  *
  * ## Declining a stamp: {@link RecordTable.snapshotIncompleteSeq}
  *
  * Rule 1 means an answer's rows are sometimes NOT what this table ends up
- * holding - a carried row is skipped, an omitted row is kept. Before the list
- * read was revision-gated that cost one poll interval and nothing else: the
- * next unconditional answer re-served the row, the fence had moved past it, and
- * the row landed one tick late. The comment at the carried-half fence still
- * says so - "nothing owed to restore the row until the next poll" - because the
- * POLL WAS THE REPAIR CHANNEL.
+ * holding. A carried row may be skipped or an omitted row kept. A poll
+ * that returns `unchanged` cannot repair either gap. Increment the counter
+ * once per affected snapshot so `useRecordListStamp` drops any stamp captured
+ * before the change and the next request asks for a full snapshot.
  *
- * A revision-gated poll can answer `unchanged` instead, which re-serves
- * nothing, so that channel only exists while the client declines to claim it
- * holds what the answer described. This counter is that claim, inverted: it
- * moves once per apply that ended up holding a different row set than the
- * answer carried, the caller (`useRecordListStamp`, through the projected
- * counter) drops any stamp it captured before the move, and the next request
- * asks for a full snapshot. Self-healing, once, exactly as it was.
- *
- * It counts the FENCE skips alone. A row rule 2 rejected is a row this table
- * DECIDED not to take, and a row rule 3 filtered out is one this session has
- * permanently retracted by contract - neither is a gap the next snapshot would
- * fill, because both are deterministic per row, so the answer after next
- * rejects the same row for the same reason and an extra snapshot buys nothing.
+ * A request fence or newer revocation can hold rows back. Each recency
+ * patch that matches multiple rows also increments the counter. Another
+ * snapshot cannot fix a row rule 2 decided not to take or a row rule 3
+ * permanently retracted.
+ * The same row would be rejected again.
  *
  * "Decided not to take" rather than "already holds something newer", which is
  * the common case and not the only one - both planes declare a waiver
@@ -184,11 +166,7 @@
  * ## What is shared and what is declared
  *
  * The mechanism above is shared. Everything a plane can legitimately differ on
- * is a named member of {@link RecordTablePlane} rather than a branch in here -
- * the three that were the stated reason the two copies stayed separate through
- * the extraction (owner keying, the doc-resident revision carve-out, the
- * chat-only pending-creation registry) are each one declaration now, argued at
- * the plane that holds the fact.
+ * is a named member of {@link RecordTablePlane}.
  *
  * The delta UNION is deliberately not a type parameter: a plane that takes
  * deltas narrows its own frame and calls {@link RecordTable.applyUpsert} or
@@ -503,18 +481,11 @@ export interface RecordTable<TRow, TSlice> {
    * state - monotonic, per session, and the other half of "the
    * representation is incomplete".
    *
-   * Separate from {@link snapshotIncompleteSeq} because the two are repaired
-   * differently, not because they mean different things. A snapshot's fence
-   * skip is discovered by an answer that already has a dispatch behind it, so
-   * the stamp bound to that dispatch is what has to be refused. A delta has
-   * no dispatch at all - it advances a held stamp directly - so the only
-   * repair that reaches it is the GAP RULE: drop the stamp and re-read once,
-   * exactly as a non-contiguous revision does.
-   *
-   * Keeping them apart is what lets each consumer do its own thing without
-   * the other's cost: folding a delta into `snapshotIncompleteSeq` would make
-   * every fence skip fire a refetch too, and folding a fence skip into this
-   * one would drop a stamp the dispatch comparison is already handling.
+   * A snapshot fence skip invalidates the stamp captured at dispatch
+   * (see {@link snapshotIncompleteSeq}). A delta advances the held stamp
+   * directly, so treat an incomplete delta like a revision gap and drop the
+   * stamp and re-read once. Separate counters avoid an extra refetch on
+   * every snapshot skip.
    */
   deltaIncompleteSeq(): number;
   /**
@@ -821,9 +792,8 @@ export function createRecordTable<TRow, TSlice>(
   const recencyRevision = new Map<string, number>();
 
   /**
-   * Write a row and stamp it with the next ingest sequence - the ONE place a
-   * row enters the map, so the three books that have to move together (the row,
-   * its ingest order, and the patch revision this supersedes) cannot drift.
+   * Write admitted rows here to keep ingest order and patch revisions
+   * in sync with the row.
    */
   function setRow(key: string, row: TRow, rule: RecordAdmissionRule): void {
     if (!rows.has(key) && retractions.has(plane.retractionIdOf(row))) {
@@ -967,17 +937,9 @@ export function createRecordTable<TRow, TSlice>(
           // true of a row it CARRIES A STALE COPY OF exactly as it is of one it
           // omits. Ahead of the revision guard, not instead of it: the guard
           // still decides between two versions this answer could have seen.
-          //
-          // Load-bearing because rule 2 is waivable and rule 1 is not. A plane
-          // that narrows `supersedesOnSnapshot` - both of ours do - was left
-          // with NO protection at all against a slow answer overwriting a
-          // newer push: an upsert seeding `docResident: null` at revision 6,
-          // then a list answer issued before it landing at revision 5, rolled
-          // the row back with nothing owed to restore it until the next poll.
-          //
-          // "Until the next poll" is what `snapshotIncompleteSeq` keeps true
-          // now that a poll can answer `unchanged`: the skip stands, and the
-          // caller declines this answer's stamp so the next poll is a snapshot.
+          // Even a waived revision guard must not allow a slow snapshot to
+          // roll back a newer push. `snapshotIncompleteSeq` lets the caller
+          // refuse this stamp so the next poll cannot answer `unchanged`.
           if ((rowSeq.get(key) ?? 0) > fence) {
             fenceHeldBack = true;
             continue;

@@ -1,6 +1,4 @@
-// Canonical install-generation fingerprint - Host Update Layer Redesign Tech
-// Plan, "Unknown runtime identity - activationUnknown debt + one-time
-// backfill". A single, shared encoding so the CLI (which mints and attests
+// Share one encoding so the CLI (which mints and attests
 // the fingerprint) and desktop main (which captures/forwards it to
 // `host stamp-runtime`) agree byte-for-byte without duplicating the
 // algorithm - the exact reason the SemVer comparator lives here too.
@@ -41,9 +39,8 @@ const LEGACY_SEPARATOR = "|";
  * every caller holding an install record passes the RECORD — never
  * `{installId: r.installId, installedAt: r.installedAt, …}` rebuilt by hand.
  *
- * Six call sites did rebuild it, and two of them are COMPARED against each
- * other: the claim baseline a park records, and the supervisor-relaunch
- * admission that re-reads the install under the attempt lock. Byte-identical
+ * For relaunch, the supervisor compares the parked claim's install generation
+ * with the generation read under the attempt lock. Byte-identical
  * construction is the only thing that makes that comparison mean anything, and
  * a per-site mapping is exactly what can drift without a type error — change
  * which record field feeds `installedAt` at one site and nothing catches it.
@@ -52,7 +49,6 @@ const LEGACY_SEPARATOR = "|";
  * and the indefinite outage it exists to prevent returns with nothing red.
  *
  * Passing the record removes the mapping, so there is nothing left to drift.
- * Found by cold review of the Q3 supervisor-admission patch.
  */
 export function encodeInstallGeneration(
   identity: InstallGenerationIdentity,

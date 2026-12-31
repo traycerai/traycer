@@ -1,8 +1,5 @@
 /**
- * Two seams from the tile-opening refactor (`specs/tile-opening-refactor`,
- * decisions A6 and C1), expressed the same way
- * `traycer-nested-focus-boundary-rules.mjs` expresses its own: exported
- * `no-restricted-syntax` selector arrays, esquery only, composed into
+ * Compose the esquery-only `no-restricted-syntax` selectors into
  * `gui-app/eslint.config.mjs` so the oxlint JS plugin picks them up through
  * `adaptOxlintConfig` and both linters enforce the identical set.
  *
@@ -10,16 +7,14 @@
  *    `useOpenLink()(url, kind, event)`, which is the only place the
  *    in-app/external setting, the modifier rules (A3) and the failure toast
  *    (A5) exist. A raw `openExternalLink`, a `window.open` or a JSX
- *    `target="_blank"` is a second door that answers to none of them - the
- *    defect this refactor existed to remove was ~40 such doors.
+ *    `target="_blank"` bypasses those rules.
  *
  * 2. TILE OPEN (C1). A tile enters a canvas through
  *    `useEpicTileNavigation().openTile(intent)` (or `openTileWithNavigation`
  *    for the non-React callers), which runs the placement settings, the
  *    grouping and dedupe rules and the analytics source through one resolver.
  *    The `prepare*FocusTarget` actions underneath are that resolver's private
- *    vocabulary: calling one directly re-hard-codes a placement, which is
- *    exactly the per-tile-kind divergence P4 describes.
+ *    vocabulary. Calling one directly hard-codes tile placement.
  *
  * The nested-focus dimension keeps banning the RAW store actions underneath
  * the `prepare*` wrappers; this file bans the wrappers. They are complements,

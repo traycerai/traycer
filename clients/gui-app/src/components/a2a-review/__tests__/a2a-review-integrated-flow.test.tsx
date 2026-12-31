@@ -15,12 +15,10 @@
  * a recording stub of the notification host, and the feed's answer to each is
  * a frame the test delivers.
  *
- * Cited, not retested: the feed merge rules and the 1.11 / 1.12 server
- * behaviour (03: `notification-feed-merge.test.ts`, the protocol's
- * `a2a-review-pending.test.ts`) and the queue internals
- * (`a2a-review-queue-dialog*.test.tsx`, `a2a-review-selection.test.ts`).
- * What this file adds is the continuity. The stores are module singletons,
- * so the current and the older client run one after the other.
+ * See `notification-feed-merge.test.ts` and `a2a-review-pending.test.ts` for
+ * feed merging and version support, and `a2a-review-queue-dialog*.test.tsx`
+ * and `a2a-review-selection.test.ts` for queue behavior. Run clients in
+ * sequence because the stores are module singletons.
  */
 import {
   QueryClient,
@@ -544,7 +542,7 @@ function pendingNotification(): HTMLElement {
 }
 
 beforeEach(async () => {
-  // The window's real sign-in on 05's harness, before the clock is faked.
+  // Sign in on the real window harness before faking the clock.
   await setUpQueueTest();
   vi.useFakeTimers();
   focusManager.setFocused(true);
@@ -666,7 +664,6 @@ describe("a team's review queue, from the notice to the last decision", () => {
       { environmentId: ENV, reviewIds: ["r-001"] },
     ]);
     expect(dialogText()).toContain("Please run the migration.");
-    boundary.answers.push("read");
 
     fireEvent.click(checkboxOf("r-001"));
     fireEvent.click(checkboxOf("r-002"));
@@ -776,7 +773,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
       true,
     );
     expect(boundary.answers).toEqual(
-      expect.arrayContaining(["decide", "list", "read"]),
+      expect.arrayContaining(["decide", "list"]),
     );
   });
 

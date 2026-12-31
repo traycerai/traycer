@@ -4,14 +4,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { cn } from "@/lib/utils";
 
 /**
- * A host's glyph.
- *
- * The old list drew a CLOUD on every row — including the laptop the app was
- * running on. That single wrong icon is most of why the local host read as
- * a different species from itself in the section below. The glyph now answers
- * "what kind of host is this?": the one on this computer, another computer you
- * own, or a sandbox. Another computer is reached over a relay, and is still a
- * computer: a cloud there read as a sandbox.
+ * A computer icon distinguishes a remote machine from a sandbox.
  */
 export function HostGlyph(props: {
   readonly host: HostScopeOption;

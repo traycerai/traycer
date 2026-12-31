@@ -145,16 +145,8 @@ export function errorFromUnknown(value: unknown): Error {
 /**
  * Render a thrown error into the log record.
  *
- * The message and the stack are the point. This used to record only whether
- * they EXISTED (`hasMessage` / `hasStack`), on the reasoning that error text is
- * the likeliest place for a credential to hide - but the module already has a
- * redactor for exactly that, applied to every other string it writes, so the
- * text was being thrown away rather than protected. What that cost is not
- * hypothetical: an `AssertionError` raised from inside Node/undici during a
- * host archive download took down a Mac CLI and left `{"name":"AssertionError",
- * "hasMessage":true,"hasStack":true}` as the entire trace. There was nothing to
- * diagnose from - not the assertion, not the frame, not the module it came out
- * of.
+ * Keep the message and stack for diagnosis, redacting both because error
+ * text can contain credentials.
  *
  * `hasMessage` / `hasStack` stay: they are cheap, older log files carry them,
  * and they remain the honest answer for an error whose message redacts away to
@@ -183,11 +175,7 @@ function serializeError(error: Error): {
 /**
  * A single sanitized line naming an error and the frame it was thrown from.
  *
- * For the human stderr line on the process-fatal path, which carried nothing
- * but a fixed `[code=...]` token: the user's terminal - and every support
- * report pasted out of it - said only that "something unexpected" happened.
- * One frame is enough to tell a disk error from an assertion inside the HTTP
- * client, and it is the half of the trace that survives being read aloud.
+ * One frame helps diagnose fatal errors from a short stderr report.
  *
  * The full message and stack go to the log file; this stays short, and it stays
  * ONE line. Newlines are collapsed rather than trimmed to a prefix - a stack

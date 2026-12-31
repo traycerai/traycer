@@ -26,11 +26,6 @@ import type {
   GlobalShortcutStatus,
 } from "@/lib/windows/types";
 
-// This suite exercises the real `KeybindingsSettingsPanel`, real
-// `ChordCaptureCore`/`ChordCaptureInput`, and the real `useKeybindingStore` -
-// per this repo's testing philosophy (clients/gui-app/AGENTS.md), only the
-// actual external boundary (the desktop bridge, via `useSummonHotkey`) is
-// mocked.
 const platformMock = vi.hoisted(() => ({ isMac: false }));
 vi.mock("@/lib/keybindings/platform", async (importOriginal) => {
   const actual =
@@ -362,9 +357,6 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
   // The global chord is reserved by persisted INTENT,
   // not live OS status - a chord the user intends enabled stays reserved even
   // while the OS currently rejects it (it will register on a later launch).
-  // This is the specific regression check for the fix in
-  // `chord-capture-input.tsx`: it must fail if the reservation goes back to
-  // being gated on `status === "registered"` instead of `intent.enabled`.
   it("blocks a renderer capture against the global chord while intent is enabled even when the OS status is rejected (not registered)", () => {
     summonHotkeyMock.current = {
       bridge: makeBridge(() => Promise.resolve(makeStatus({}))),

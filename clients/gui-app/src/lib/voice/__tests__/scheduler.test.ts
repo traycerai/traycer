@@ -3325,7 +3325,6 @@ describe("an item with a closing, piece by piece", () => {
     scheduler.noteOutputLevel(false);
   }
 
-  /** The voice leaves a word out of a piece, and stops. */
   function fails(piece: string): void {
     says(piece.replace(" ", " um "), wholeSoundMs(piece));
     clock.advance(READING_PAUSE_MS);
@@ -3540,7 +3539,6 @@ describe("an item with a closing, piece by piece", () => {
     expect(onDelivered).toHaveBeenCalledTimes(1);
   });
 
-  /** The voice says `words`, the person speaks, and the voice says `rest`. */
   function spokenOver(words: string, rest: string, ms: number): void {
     scheduler.noteOutputLevel(true);
     scheduler.noteOutputTranscript(words);

@@ -130,7 +130,6 @@ import { useNotificationsPopoverStore } from "@/stores/notifications/notificatio
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
-/** What differs between the bell's center and the strip's Notifications drawer. */
 const VARIANT_CHROME: Readonly<
   Record<
     NotificationsPopoverProps["variant"],
@@ -176,11 +175,10 @@ interface NotificationFeedStatusPresentation {
   readonly detail: string;
   readonly isPending: boolean;
   /**
-   * `degraded` is the amber reading: the cloud feed is not delivering, but
-   * the popover is still usable - rows already on this device (the retained
-   * cloud snapshot, app-local rows) keep rendering. It is
-   * never red: nothing is lost, and the relay retries on its own.
-   * `neutral` is bootstrap, which claims nothing about health.
+   * Amber means cloud delivery is degraded but retained and app-local rows
+   * remain usable. The relay retries connection failures automatically.
+   * An upgrade requirement needs user action. Neutral bootstrap makes no
+   * health claim.
    */
   readonly tone: "neutral" | "degraded";
 }
@@ -216,13 +214,8 @@ function isMarkAllReadDisabled(input: {
     ? input.loadedHostAttentionCount
     : 0;
   if (input.cloudConnectionState !== null) {
-    // Mixed mode fans the action out over BOTH planes - the cloud call plus
-    // the host mark-all and its blocking-attention resolve - so the local
-    // Attention rows count here exactly as they do in local mode. Reading
-    // `unreadCount` alone disabled the control in precisely the case the
-    // fan-out was added for: a local `needs_action` row already read via
-    // navigation, still dismissable, and the only thing left to act on.
-    //
+    // Mixed mode also resolves blocking host attention. An already-read
+    // local needs_action row may be the only dismissible item.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
@@ -271,22 +264,11 @@ function confirmsShownFeed(
 }
 
 /**
- * What "Clear all" is about to do, which since the mixed-mode fan-out is not
- * always what the old unconditional sentence claimed.
- *
- * The fan-out clears every lane the feed renders, but the CLOUD leg needs a
- * snapshot this session received (it names that snapshot's version) and the
- * relay. Without a snapshot it sends nothing: the rows on screen came from the
- * replica or were kept through a reconnect. An `unavailable` response is
- * neither queued nor retried - it just marks the feed unavailable and leaves
- * the rows on screen. {@link isClearAllDisabled} keeps the button live in
- * both cases ON PURPOSE, so the reachable lanes stay clearable, and that
- * decision is what makes the copy rather than the gate the thing to fix:
- * narrowing the button back down would take the working lanes with it.
- *
- * Conditioned on there being cloud rows on screen, not merely on the
- * connection: with none the original sentence is still exactly true and a
- * warning about nothing is its own noise.
+ * Cloud clear names a snapshot version from this session and needs the
+ * relay. Replica or retained rows alone cannot authorize it. An unavailable
+ * response leaves rows visible without queuing or retrying the clear.
+ * Other lanes can still clear. Warn about cloud rows left behind only
+ * when they are on screen.
  */
 function clearAllConfirmDescription(input: {
   readonly feedMode: NotificationFeedMode;
@@ -341,12 +323,7 @@ function isClearAllDisabled(input: {
   readonly hasLoadedHostNotifications: boolean;
   readonly hasRendererLocalRows: boolean;
 }): boolean {
-  // Same shape as the mark-all gate above, and for the same reason: clearing
-  // fans out over every lane the feed renders, so the button is live while
-  // ANY of them still holds a row. Gating mixed mode on the cloud lane alone
-  // disabled it in exactly the case the fan-out exists for - a populated
-  // host/app-local feed behind an empty or unreachable relay.
-  //
+  // Keep Clear available while any lane can act.
   // The renderer-local lanes need no connection at all; the host lane needs
   // the notification host, whose liveness is independent of the relay's.
   const cloudIndependentWork =
@@ -362,12 +339,10 @@ function isClearAllDisabled(input: {
   return !cloudIndependentWork;
 }
 
-/** Local-fallback header subtitle text. A partial host state is either
- * transient (still
- * connecting - the exact wording carries no permanence claim) or confirmed
- * permanent for this session (the stream's mirror-compat check has already
- * resolved `host.notifications.feed.subscribe` as `"unsupported"` on an old
- * host) - only the confirmed case gets version-specific wording. */
+/**
+ * A partial host state can mean the stream is still connecting. Mention the
+ * host version only if the stream is confirmed unsupported for this session.
+ */
 function localNotificationsSubtitle(input: {
   readonly isPartial: boolean;
   readonly hostLabel: string | null;
@@ -390,13 +365,8 @@ function notificationsSubtitle(
 }
 
 /**
- * Notification center surface content: header (title, optional local-host
- * subtitle, Filter, Mark all read, overflow Settings), a single scrolling
- * feed body (Needs attention, then Recent activity with temporal
- * separators), and a fixed "Load older activity" footer. Outer sizing is
- * entirely owned by the caller (`NotificationsBell`) via `shellRef`/
- * `shellStyle` - this component never touches its own outer dimensions, so
- * none of its content transitions can violate the frozen open-session rect.
+ * Let the caller size the shell via `shellRef` and `shellStyle` so a
+ * content update won't resize the open notification center.
  */
 export function NotificationsPopover(
   props: NotificationsPopoverProps,
@@ -451,7 +421,6 @@ export function NotificationsPopover(
   const attentionItems = useAttentionFeedItems(attentionIds);
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouRows);
   const unreadCount = useMergedNotificationUnreadCount();
-  // What Mark all can act on: every unread row the list shows.
   const listedUnread = useListedNotificationUnreadCounts();
   const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
@@ -508,10 +477,8 @@ export function NotificationsPopover(
       ).length,
   );
   const cloudHasReviewNoticeOnScreen = cloudReviewNoticeCount > 0;
-  // Cloud-lane total, kept separate from the merged occurrence order so the
-  // cloud-only "Clear all" can be gated on the rows it would actually clear:
-  // the whole lane, off-screen rows included, less the review notices, which
-  // a clear never reaches.
+  // The summary includes off-screen rows. Subtract loaded team review
+  // notices because only the cloud can resolve them.
   const cloudClearableCount =
     useCloudNotificationsStore((state) => state.summary?.totalCount ?? 0) -
     cloudReviewNoticeCount;
@@ -526,11 +493,6 @@ export function NotificationsPopover(
     isPainted: cloudIsPainted,
     hasRowsOnScreen: cloudHasRowsOnScreen,
   });
-  // Distinguishes a permanent condition (this host's stream mirror-compat
-  // check has already confirmed it will never support the notifications
-  // feed) from a merely transient one (still connecting) - both leave
-  // `hostState.isPartial` true, but only the confirmed case should be worded
-  // as permanent in the local fallback subtitle below.
   const notificationsSupport = useStreamMethodSupport(
     "host.notifications.feed.subscribe",
   );
@@ -681,12 +643,9 @@ export function NotificationsPopover(
         receivedAt: Date.now(),
         feedId: row.feedId,
         originHostId: row.originHostId,
-        // Fires right after routing, so the center closes on dispatch
-        // (`onSuccess: onNavigate`) and stays open while a row is still
-        // learning what it can open. The origin-host guard inside
-        // the hook can still settle this as `"failure"` (no toast, nothing
-        // actually failed) - in that case the center stays open and the row
-        // stays unread, same as before.
+        // Close on dispatch, after routing resolves. If the origin guard
+        // reports failure, leave the center open and the row unread without
+        // a toast.
         onResult: activationResultHandler({
           row,
           feedId: row.feedId,
@@ -840,7 +799,6 @@ export function NotificationsPopover(
       const row = unread ?? skillRows.read.find(byFeedId);
       if (row === undefined) return null;
       const read = unread === undefined;
-      // Opening a row reads it, as opening a notification does.
       const readOnOpen = (): void => {
         if (!read) skillNews.markRowRead(row);
       };
@@ -909,8 +867,6 @@ export function NotificationsPopover(
     [skillNews, handleOpenSkillChanges],
   );
 
-  // Recent activity's rows that are not notifications: the lines and the
-  // waiting rows it lists.
   const drawRecentOther = useCallback(
     (feedId: string): ReactNode =>
       drawChangeLine(feedId) ?? drawSkillRow(feedId),
@@ -947,10 +903,8 @@ export function NotificationsPopover(
   const isRecentFilteredEmpty =
     !nothingToShow && recentItems.length === 0 && isFiltered;
 
-  // The LOCAL partition paginates in both modes: mixed mode keeps the host feed
-  // open and `canLoadMoreHost` / `canLoadMoreUnreadRecent` report its remaining
-  // cursor there, so gating the footer on `local` stranded every local row past
-  // the first page - visible in the store, unreachable from the UI.
+  // Mixed mode keeps the local host cursor too. A local-only footer would
+  // strand those rows past the first page.
   const canLoadOlder =
     feedMode !== "upgrade-required" &&
     (unreadOnly ? actions.canLoadMoreUnreadRecent : actions.canLoadMoreHost);
@@ -966,15 +920,9 @@ export function NotificationsPopover(
 
   return (
     <TooltipProvider delayDuration={300}>
-      {/* `data-notification-center` marks this surface for code that must ask
-          "is focus inside the center right now?" without reaching for the
-          shell ref (the keybinding chord's toggle-close, in
-          `notifications-bell.tsx`). The bell's center and the strip's drawer
-          open beside a column, and in a narrow window their width (the
-          center's locked px, the drawer's share of the viewport) can outrun
-          the room on that side; the room Radix measures, kept live, caps
-          both. The phone's sheet is no popover and leaves it unset, so it
-          caps nothing there. */}
+      {/* The toggle shortcut uses data-notification-center to locate focus
+          without the shell ref. Radix caps both column popovers to the live
+          available width. The phone sheet leaves that variable unset. */}
       <div
         ref={shellRef}
         style={shellStyle}
@@ -1104,10 +1052,8 @@ export function NotificationsPopover(
 }
 
 interface NotificationsFeedSectionsProps {
-  /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  /** Attention's notification rows as drawn. */
   readonly attentionItems: readonly NotificationFeedItem[];
   /** Recent's rows as drawn: its notifications, and the changed-without-approval lines and waiting rows placed among them. */
   readonly recentItems: readonly NotificationFeedItem[];
@@ -1361,13 +1307,8 @@ function notificationFeedStatus(input: {
   readonly hasRowsOnScreen: boolean;
 }): NotificationFeedStatusPresentation | null {
   if (input.feedMode === "local") return null;
-  // Every non-bootstrap branch below is worded about the CLOUD feed, not
-  // "notifications": in cloud mode the merged list keeps rendering the
-  // retained cloud snapshot plus app-local rows while the
-  // relay is down, so a whole-capability "unavailable" would overclaim. The
-  // host-origin (v1) stream is deliberately not opened in cloud mode, which is
-  // why the copy says "already on this device" rather than promising new
-  // local events.
+  // Limit outage wording to cloud delivery. Retained and app-local rows
+  // remain visible. Promise only what is already on this device.
   if (input.feedMode === "upgrade-required") {
     return {
       title: "Cloud notifications unavailable",
@@ -1617,7 +1558,6 @@ interface SkillNewsInFeed {
   readonly clearAll: () => void;
 }
 
-/** Where a move of the seen moment reads, and up to when. */
 function seenMoveOf(mutation: Mutation): SkillSeenMove | null {
   const move = mutation.state.variables;
   return typeof move === "object" &&
@@ -1644,7 +1584,6 @@ function readingUpTo(
   return upTo;
 }
 
-/** Where a skill row sorts among a section's rows. */
 function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
   return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
 }
@@ -1708,14 +1647,10 @@ function seenMovesLeft(
 }
 
 /**
- * The skill news the bell reads from the person's seen moment in each
- * environment, and how the feed reads it: the changed-without-approval lines,
- * and the waiting rows, unread when asked for after that moment. Reading
- * either moves the moment there up to the newest change or request it shows,
- * not to now: one that arrives meanwhile was never shown, so it stays unread.
- * Until the store has the move and the moment is read back, each read shows
- * as on its way. That is read from the mutation cache, so it still shows after
- * the center closes and opens again.
+ * Advance each environment's seen time through the chosen line or request.
+ * Bulk actions include filtered-out items. Use the newest covered timestamp
+ * instead of now so later arrivals stay unread. The mutation cache tracks
+ * pending reads across reopens through the write and subsequent refetch.
  */
 function useSkillNewsInFeed(
   lines: readonly SkillChangeLine[],
@@ -1813,7 +1748,6 @@ function headerActionDisabled(
   return notificationsDisabled && !skillNewsLeftToRead;
 }
 
-/** A section's ids without the requests the Needs you group's rows stand for. */
 function useWithoutNeedsYouRows(
   feedIds: ReadonlyArray<string>,
   items: ReadonlyArray<NeedsYouItemData>,

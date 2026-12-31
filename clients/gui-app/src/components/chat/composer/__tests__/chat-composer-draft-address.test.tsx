@@ -161,8 +161,6 @@ vi.mock("../provider-reauth-banner", () => ({
   ProviderReauthBanner: () => <div data-testid="provider-reauth-banner" />,
 }));
 
-// Incidental to the gates: the editor, the draft, the attachment pipeline and
-// every surface beside the composer.
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
   useChatPrestartRuntime: () => ({ mutate: () => undefined }),
 }));

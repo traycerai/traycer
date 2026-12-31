@@ -94,7 +94,6 @@ describe("inspector keyboard model (L-31)", () => {
       "topBar",
     );
 
-    // ArrowDown again walks to the next row.
     const firstRow = document.activeElement;
     if (firstRow === null) throw new Error("expected a focused row");
     fireEvent.keyDown(firstRow, { key: "ArrowDown" });

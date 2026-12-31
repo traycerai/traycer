@@ -18,8 +18,8 @@
 /**
  * Reasons a `no-attempt` result may carry.
  *
- * A closed grammar rather than free text, and — unlike the nonce pattern above
- * — an EXPORTED one. The reason crosses a repository boundary: the CLI writes
+ * The CLI and host share this exported grammar across repositories.
+ * The CLI writes
  * it and the host re-checks it before it reaches a log line or an RPC
  * response, and that re-check has to be against this exact grammar rather than
  * some wider "safe characters" predicate on the host's side. A superset would
@@ -58,11 +58,8 @@ export function isValidUpdateDispatchAckReason(value: string): boolean {
 // stops matching the moment a run also closes a stranded attempt - no error,
 // no visible fallthrough, just an arm that quietly stops running.
 //
-// That bit `update-run.ts`'s marker-aftercare guard (Q26), and the same shape
-// is live in the GUI at `host-overview-updates-state.ts`'s
-// `describeIndeterminateDispatch`, which compares SIX reasons with `===` and
-// drops a suffixed decline into its generic sentence. THAT CONSUMER IS WHY
-// THIS IS EXPORTED: if it looks unused from here, it is not.
+// Use `baseDispatchAckReason` for CLI and GUI comparisons that should
+// match with or without the closure suffix.
 
 /**
  * The suffix `staleAttemptClosedReason` appends when a decline ALSO closed an
@@ -113,8 +110,7 @@ export function dispatchAckReasonClosedStaleAttempt(reason: string): boolean {
 /**
  * ## Deliberately NOT here: "did this release conclude a record as DONE"
  *
- * A `dispatchAckReasonConcludesRecord` predicate was drafted here and RULED
- * OUT (cold review C), because it cannot be answered from a reason string.
+ * A reason alone cannot establish success.
  * The suffix records THAT a stranded attempt was closed and never HOW it
  * settled — `staleAttemptClosedReason` appends the same 21 characters over a
  * record that ended `complete` and one that ended `failed`, both of which
@@ -122,8 +118,4 @@ export function dispatchAckReasonClosedStaleAttempt(reason: string): boolean {
  * question must read the record: `ExecutorClaimOutcome`'s `released` variant
  * carries the terminal record the recovery wrote (`outcome`), and its
  * `terminalized` variant carries `"complete" | "failed"` directly.
- *
- * The CLI's marker aftercare does exactly that (`update-run.ts`, Q16 arm).
- * This note stays so the predicate is not re-added by someone who sees the
- * suffix and assumes it means success.
  */

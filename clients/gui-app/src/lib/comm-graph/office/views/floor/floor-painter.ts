@@ -1,32 +1,8 @@
-/**
- * How the Floor is DRAWN: the office as it has always looked, lifted out of the
- * scene without a pixel moving.
- *
- * Everything here used to be private to `OfficeScene` - `buildFloor`, the cabin
- * walls, the pod carpets and outlines, the amenity rings, the desks and their
- * screens, the dust sheets. It is all a pure function of the LAYOUT and a desk
- * STATE, which is exactly why it can leave: nothing in it ever needed to know
- * who was walking where.
- *
- * Three departures from the old prop pass, each forced by the contract rather
- * than chosen:
- *
- * - The floor is asked for ONE CHUNK at a time, so a thousand-agent office is
- *   never one hundred-thousand-drawable array.
- * - At lod 0 it is a BLOCK MAP - one filled rect per storey, cabin, pod and
- *   amenity - because a sixteen-pixel tile at overview zoom is under three
- *   screen pixels, and forty thousand of them is a grey wash that costs a
- *   whole-world bitmap to produce.
- * - Scenery (plants, bins, cafeteria furniture, pod outlines) moves into the
- *   floor layer beside the walls. It is static per layout, which is what the
- *   static bake is for; the desks stay in the prop pass because their screens
- *   animate. The two never overlap on the Floor - a manager's plant stands in
- *   the spare column of its own slot, whose row above is that cabin's aisle.
- *
- * SIGNAGE IS NOT HERE. A sign names an agent, and whether that agent exists is
- * a fact about the time cursor rather than about the plan - so `layout.signs`
- * is drawn by the renderer, which is the only place the visible set is known.
- */
+// Paint static scenery in chunks to bound drawable counts. At lod 0 use
+// one rectangle per region because individual tiles are barely visible.
+// Animated desk screens stay separate. Plants use spare slot columns so
+// static scenery stays clear of desks. The renderer draws signs because
+// only it knows which agents are visible at the current time.
 import {
   officeTruncateLabel,
   OFFICE_MAX_LABEL_CHARS,
@@ -45,7 +21,6 @@ import {
   OFFICE_LABEL_GAP,
   OFFICE_TILE,
   type OfficeDrawable,
-  type OfficeErrandSpot,
   type OfficeLayout,
   type OfficeLod,
   type OfficeModelTier,
@@ -264,8 +239,7 @@ function floorSpriteAt(
     if (row === top + 1 || row === top + floor.bounds.rows - 1) return "wall";
   }
   if (col === 0 || col === layout.cols - 1) return "wall";
-  // A garden's ground is GRASS, and grass is floor rather than a thing
-  // standing on it: drawn here, under the hedge and under everyone in it.
+  // Paint grass as ground so it stays beneath the hedge and occupants.
   if (inGarden(layout, col, row)) {
     return (col + row) % 2 === 0 ? "floor-grass-a" : "floor-grass-b";
   }
@@ -319,14 +293,8 @@ function pushCabinWalls(
   }
 }
 
-/**
- * A pod's tinted carpet, on TOP of the cabin's own floor and under
- * everything that stands on it - a tinted region is a different bit of
- * carpet, not a thing in the room.
- *
- * Deepest LAST, so a nested pod's tint wins over its parent's on the tiles
- * the two share.
- */
+// Lay pod carpet over the cabin floor and under furniture. Deepest pods
+// go last so their tint wins on shared tiles.
 function pushPodFloors(
   out: OfficeDrawable[],
   room: OfficeRoom,
@@ -368,14 +336,7 @@ function ringSpriteAt(
   return open ? "door" : "wall";
 }
 
-/**
- * One amenity's ring: cap, wall face, sides, and its own doorway.
- *
- * A HEDGE is the same ring in a different material - a garden is bounded, not
- * built - so the two share every tile and differ only in the sprite. Its
- * opening is still the one ring tile the grid says is walkable, exactly as a
- * walled room's door is.
- */
+// A walkable ring tile marks a door in a wall or a gap in a hedge.
 function pushRoomRing(
   out: OfficeDrawable[],
   layout: OfficeLayout,
@@ -449,12 +410,8 @@ function podOutlineSpriteAt(
   return vertical ? art.vertical : art.horizontal;
 }
 
-/**
- * A pod's boundary, drawn in the style the plan gave it. The OPENING is the
- * ring tile the grid still says is walkable, exactly as a room's door is, and
- * the plate's own tile carries no outline because the plate is furniture on
- * the boundary rather than a length of it.
- */
+// Leave walkable openings clear and skip the plate's tile because the
+// plate itself occupies that part of the boundary.
 function pushPodOutline(
   sorted: SortedProp[],
   layout: OfficeLayout,
@@ -513,13 +470,7 @@ function pushScenery(
   }
 }
 
-/**
- * The floor at OVERVIEW zoom: one filled rect per region, and no tiles at all.
- *
- * A storey, a cabin, a pod, an amenity. That is everything a reader can take
- * in when a desk is three pixels wide, and it is a few dozen drawables where
- * the tile grid is tens of thousands.
- */
+// At overview zoom, region rectangles replace tens of thousands of tiles.
 function blockMap(
   layout: OfficeLayout,
   tiles: OfficeTileRect,
@@ -558,7 +509,6 @@ function blockMap(
   return blocks;
 }
 
-/** The ground itself: one sprite per tile of the requested chunk. */
 function pushGroundTiles(
   out: OfficeDrawable[],
   layout: OfficeLayout,
@@ -632,20 +582,11 @@ function floorChunk(
   if (lod === 0) return blockMap(layout, tiles);
   const out: OfficeDrawable[] = [];
   pushGroundTiles(out, layout, tiles);
-  // BETWEEN THE TWO, and it has to be exactly here. The floor tiles above are
-  // fully OPAQUE `floor-a`/`floor-b` sprites, so a tint emitted before them is
-  // erased; everything below stands ON the floor, so a tint emitted after them
-  // recolours the furniture instead of the ground. `ground: true` is what makes
-  // this position survive the static bake - without it the bake would blit
-  // every sprite first and draw the tint last whatever the array says. See
-  // `officeBakesIntoStaticFloor`.
+  // Tint after opaque tiles and before furniture. Mark the tint as ground
+  // so officeBakesIntoStaticFloor preserves that order during the bake.
   pushCivicGround(out, layout, tiles);
   for (const room of layout.rooms) pushCabinWalls(out, room, tiles);
   for (const room of layout.rooms) pushPodFloors(out, room, tiles);
-  // Every amenity's ring is drawn with the cabins' own two sprites, and the
-  // garden's with a hedge instead. Their doors are not carried in the plan
-  // and do not need to be: a ring tile the grid still says is walkable IS
-  // the door, by construction.
   for (const floorPlan of layout.floors) {
     for (const room of floorPlan.amenities) {
       pushRoomRing(out, layout, room.bounds, {
@@ -653,12 +594,8 @@ function floorChunk(
         tiles,
       });
     }
-    // The civic rooms wear the same ring, but only the WALLED ones - the plan
-    // states enclosure, and an "open" room's bounds are furniture, not
-    // structure. The size check stays as the degenerate-ring guard for a
-    // one-tile room, a DOOR standing in the outer wall - the archive - whose
-    // own wall is the building's, with `records-door` already a prop on that
-    // tile.
+    // Open bounds describe furniture. Only ring walled rooms large enough
+    // for an interior. The one-tile archive already has an outer-wall door.
     for (const room of floorPlan.civic) {
       if (room.enclosure !== "walled") continue;
       if (room.bounds.cols < 3 || room.bounds.rows < 3) continue;
@@ -679,20 +616,8 @@ function floorChunk(
   return out;
 }
 
-/**
- * THE GROUND A CIVIC ROOM STANDS ON, tinted so the room has an edge.
- *
- * The Floor view rings a civic room only where the plan says `walled`, which is
- * the right call for structure - an "open" room's bounds are furniture, not
- * walls - and it leaves the open ones with nothing but their sign to say where
- * they stop. That is the reading filed against Building
- * ("some agents are working from the waiting room?"), and this floor has the
- * same plazas on it. All six views tint at {@link OFFICE_CIVIC_GROUND_ALPHA}.
- *
- * Every civic room, not only the open ones: inside a walled room the tint is
- * the floor that room is finished in, which is what the overview block map has
- * always shown at lod 0 and what a reader zooming in should keep seeing.
- */
+// Mark the edges of open civic rooms and carry the overview tint into
+// walled rooms too. Share OFFICE_CIVIC_GROUND_ALPHA across views.
 function pushCivicGround(
   out: OfficeDrawable[],
   layout: OfficeLayout,
@@ -849,15 +774,8 @@ function sheetedDesk(
   return out;
 }
 
-/**
- * One desk, as it stands this instant.
- *
- * A CUBBY is the exception the contract names: a one-tile slot where a cold
- * agent waits has no screen to light, no plate to put a logo on and no pile to
- * stack. The Floor makes none, so on this view the branch never fires - it is
- * here because the rule belongs to the painter rather than to the views that
- * happen to need it.
- */
+// Floor plans no cubbies, but the shared painter contract still requires
+// a cubby to show only a chair, with no monitor, logo or pile.
 function seatPropsOf(
   _layout: OfficeLayout,
   seat: OfficeSeat,
@@ -867,16 +785,8 @@ function seatPropsOf(
   const deskX = seat.deskTile.col * OFFICE_TILE;
   const deskY = seat.deskTile.row * OFFICE_TILE;
   const owner = state.agentId;
-  // A CIVIC SEAT IS FURNITURE LIKE ANY OTHER SEAT: the bed and the lounge
-  // chair are drawn here, from `layout.seats`, exactly as a reserve desk is on
-  // the views that plan reserves. Standing them up as props on the plan
-  // instead would draw a seat's art somewhere the per-seat drawable budget
-  // cannot count it, and `office-plan-perf`'s denominator is that budget.
-  //
-  // A BED ALSO CARRIES THE ONE PIECE THAT CHANGES: the sheet, turned down
-  // while somebody is in it. It rides the desk-state cache key like every
-  // other seat prop, so the ward repaints when a bed is taken and at no other
-  // time.
+  // Draw beds and lounges here to count them against the seat budget.
+  // Cache the sheet with desk state so it changes with bed occupancy.
   if (seat.kind === "bed" || seat.kind === "lounge") {
     const civic: OfficeWorldDrawable[] = [
       {
@@ -991,12 +901,8 @@ function seatPropsOf(
 
 // ---- The view's painter ----------------------------------------------- //
 
-/**
- * The Floor's projector is the IDENTITY: a tile is sixteen pixels square,
- * where it always was. Every other view bends this, which is precisely why the
- * scene has to go through it even here - a routine that shortcut the identity
- * would be a routine that only works on one view.
- */
+// Floor uses 16 pixels per tile. Use the shared projector even here so
+// scene code also handles views that transform the tile coordinates.
 function floorProjector(layout: OfficeLayout): OfficeProjector {
   return {
     project: (col, row) => ({ x: col * OFFICE_TILE, y: row * OFFICE_TILE }),
@@ -1017,26 +923,14 @@ export const floorPainter: OfficePainter = {
   projector: floorProjector,
   floor: floorChunk,
   seatProps: seatPropsOf,
-  /**
-   * NOT ASKED: this painter's hit regions are built from DRAW ORDER rather than
-   * from depth - `layered` is what says so - so a civic seat here never needed a
-   * depth of its own and the fabrication that class fixes cannot arise.
-   */
+  // Layered hit regions follow draw order, so seats need no separate depth.
   seatDepth: null,
   /**
    * Nothing. Every fixture an errand spot names - the bin, the cafe table, the
    * dartboard - is a prop in `layout.props` and is already drawn with the
    * scenery, because on this floor it never moves and never changes.
    */
-  spotProps: (
-    _layout: OfficeLayout,
-    _spot: OfficeErrandSpot,
-    _lod: OfficeLod,
-  ) => NO_SEAT_PROPS,
-  /**
-   * NONE. This painter's block is the tile rect itself, scaled by the tile
-   * size under an identity projector, so a query tight to the tiles finds
-   * every block that covers it.
-   */
+  spotProps: () => NO_SEAT_PROPS,
+  // Identity projection keeps each block within its tile rectangle.
   blockOverhangPx: () => 0,
 };

@@ -26,10 +26,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 /**
  * The Mobile simulators panel's first presence input: can THIS MACHINE run a
  * simulator platform (`left-panel-registry.ts`'s `SIMULATORS_AUTO_HINT`
- * promises exactly that wording). Every other suite that touches the panel -
- * `epic-sidebar`, `simulator-create-picker`, the palette's simulators subpage -
- * fakes `useSimulatorPanelAvailability` wholesale, so nothing covered the hook
- * itself, and nothing said which host it asks.
+ * promises exactly that wording).
  *
  * Which host it asks is the whole content. `useHostClientForHostId(null)`
  * returns the FOLLOWING client, not `null`, so the `localHostId === null`

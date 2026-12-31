@@ -100,10 +100,7 @@ export function GitWatcherStatusNotice(props: GitWatcherStatusNoticeProps) {
           {props.compact ? null : copy.label}
         </Button>
       </TooltipTrigger>
-      {/* No width cap here: `TooltipContent` already applies `w-fit max-w-xs`,
-          so this was a redundant restatement of the primitive's own value.
-          Whether that cap should be viewport-bounded is a question about the
-          shared primitive and every tooltip in the app, not about this one. */}
+      {/* TooltipContent owns the shared width cap. */}
       <TooltipContent className={undefined}>
         {/* Block wrapper, not two bare siblings: `TooltipContent` is an
             `inline-flex` ROW, so an explanation and a diagnostic placed

@@ -15,34 +15,18 @@ import {
 } from "@traycer/protocol/host-transport/bulk-send-window";
 
 /**
- * Priority scheduler with per-session bulk credits (Architecture §3, audit C2).
+ * Queue logical messages and assign sequence numbers as frames are pulled.
+ * After resends, check interactive work before bulk. Only queued bulk spends
+ * session credits, including bodies over 1 MiB regardless of stream class.
  *
- * The unit of queued work is a LOGICAL MESSAGE (`OutboundChunkSource`), not a
- * frame: frames materialize one at a time as the pump pulls, drawing their
- * per-stream `seq` at pull time. Two queues:
- *   - INTERACTIVE (high): keystrokes, live output, unary/control frames. Never
- *     credit-gated — it must not stall on a slow peer. Always drained first.
- *   - BULK (low): large transfers (a >1 MiB body rides BULK regardless of its
- *     stream's class — the chunk source applies that override). Credit-gated,
- *     one frame at a time; between every frame the interactive queue is
- *     re-checked, so a keystroke preempts the next bulk chunk.
+ * Keep FIFO per stream across both queues. Interleaving messages on a
+ * stream corrupts reassembly, so skip work behind an earlier message even
+ * across priorities and serialize writes through async encode and encrypt.
  *
- * Ordering: per-stream FIFO holds ACROSS the two queues — an item is skipped
- * while an earlier-enqueued message for the same stream is still queued in
- * the other queue — because interleaving a frame into another message's chunk
- * sequence on the same stream is reassembler corruption on the peer.
- *
- * Relay and pool pacing: EVERY frame — chunked or single — is metered by a `ChunkPacer`
- * kept safely under the relay's per-session rate caps, because the relay
- * counts raw frames with no class distinction and kills a session over
- * budget: an ungated single-frame burst would trade a few ms of latency for
- * losing the whole session. The pacer is clock-fed, so a pace-blocked
- * interactive frame waits on the bucket refill (ms-scale), never on the
- * peer. When only paced work remains, the pump re-arms at the next refill.
- * A local socket has no relay limit and uses no pacer.
- *
- * Writes are serialized (one in flight at a time) so per-stream FIFO survives
- * the async encode+encrypt.
+ * Relay and pool sockets pace every frame, including single interactive
+ * frames. The relay counts all classes and kills over-budget sessions.
+ * If pacing blocks progress, wake the pump on clock-driven bucket refill.
+ * Local sockets have no relay limit and skip pacing.
  */
 
 interface QueuedSource {
@@ -114,15 +98,10 @@ export class PriorityScheduler {
   /** The one write in flight, for {@link writeSettled}. */
   private inFlightWrite: Promise<void> | null = null;
   /**
-   * Invoked after each frame's write settles, with that frame's stream id.
-   * Assigned after construction by the owning session (the same shape as
-   * `OutboundChunkSource.onDrained`); `null` when nobody is watching.
-   *
-   * It runs BETWEEN pump iterations - after `write` resolved and before the
-   * next `next()` - or, for a frame written inside {@link enqueue}, once that
-   * call has returned. Never inside a queue scan, so a listener that enqueues
-   * (a tunnel releasing the bytes it held back) appends to a queue nobody is
-   * iterating, and never inside a sender's own call, which it would re-enter.
+   * Notify the session outside queue scans so a listener can enqueue safely
+   * without re-entering the sender. For an unchunked frame reported written
+   * synchronously, defer notification to a microtask after enqueue returns.
+   * Otherwise notify after the write resolves, before the next pull.
    */
   onFrameWritten: ((streamId: number) => void) | null = null;
 
@@ -147,7 +126,6 @@ export class PriorityScheduler {
     void this.pump();
   }
 
-  /** Replenishes bulk credits granted by the peer and resumes the pump. */
   grantCredits(credits: number): void {
     if (credits <= 0) {
       return;
@@ -158,16 +136,10 @@ export class PriorityScheduler {
   }
 
   /**
-   * Replaces the unspent send window once the peer's `openAck` proved it
-   * grants credits finely (`SESSION_CAPABILITY_FINE_CREDITS`).
-   *
-   * Assignment rather than `Math.min`, and the direction is the point: a
-   * window that ends up LARGER than intended only weakens pacing, while one
-   * that ends up smaller than the peer's grant batch deadlocks the first
-   * transfer outright. In practice neither happens — no bulk frame can be
-   * pulled before the session is ready, so the window is still untouched when
-   * this runs — but if that ever stops being true, this fails toward the
-   * recoverable side.
+   * Replace the unspent window only after openAck confirms fine grants.
+   * Bulk cannot start before readiness. Even if that changes, assigning
+   * the negotiated size is safer than taking the minimum. Excess credit
+   * weakens pacing, but a window below one grant batch deadlocks a transfer.
    */
   adoptNegotiatedCreditWindow(credits: number): void {
     this.bulkCredits = credits;
@@ -190,22 +162,15 @@ export class PriorityScheduler {
   }
 
   /**
-   * Stops draining WITHOUT dropping what is queued, for the window where the
-   * relay leg has no host behind it, or a resume exchange owns the wire.
-   * Frames enqueued while paused are held rather than handed to a relay with
-   * nobody to deliver them to, and a half-sent chunk source stays where it is.
-   * A resend in progress ends here too: the ledger still holds its frames, and
-   * the next exchange recomputes the gap.
+   * Hold new and partially sent messages while the host is absent or a
+   * resume exchange owns the wire. Cancel the current resend because the
+   * next exchange recomputes the gap from the ledger.
    *
-   * WHAT ENDS THE PAUSE DEPENDS ON WHETHER THE SESSION NEGOTIATED RESUME. With
-   * it, the session keeps its Noise channel and {@link resumeAfterResend} ends
-   * the pause. Without it, `host_attached` is proof the responder is gone:
-   * `onHostAttached` rebuilds through `rebuildForAttachedHost`, whose
-   * teardown calls {@link stop}, and the held frames are dropped for the
-   * higher layer to re-drive after the handshake, the contract {@link stop}
-   * states. Before
-   * the leg's attach is acknowledged there is no responder to lose, and a
-   * `host_attached` ends the pause with {@link resume}.
+   * Before initial attach acknowledgement, host_attached can simply
+   * {@link resume} a paused queue. A successful resume keeps the Noise
+   * channel and uses {@link resumeAfterResend}. Otherwise the responder
+   * may have lost state, so rebuilding calls {@link stop} to drop work
+   * for the higher layer to send again after the handshake.
    */
   pause(): void {
     this.paused = true;
@@ -223,19 +188,13 @@ export class PriorityScheduler {
   }
 
   /**
-   * Resends a resume gap, then ends the pause and calls `onDrained`.
+   * Serialize and resend the gap before either queue, without appending
+   * to the ledger again. Resends count against relay pacing but spend no
+   * extra bulk credit because the peer grants once per unique frame.
    *
-   * The gap goes ahead of both queues, so a frame queued during the outage
-   * cannot overtake it, and `write` is the serialized seal-and-send without
-   * the ledger append. Each frame spends pacing budget, because the relay
-   * kills a session over its frame rate whatever the frames are, and no bulk
-   * credit, because the peer grants credit once per unique frame and the
-   * first send of each already spent one.
-   *
-   * `onDrained` runs once the last resent frame's write has settled, before
-   * anything queued goes out, and never for a resend that {@link pause} or
-   * {@link stop} ended. An empty gap drains synchronously unless a pump is
-   * already running.
+   * After the last write resolves, end the pause and run onDrained before
+   * queued work. An empty gap drains synchronously unless the pump is busy.
+   * If {@link pause} or {@link stop} interrupts the resend, skip onDrained.
    */
   resumeAfterResend(
     frames: readonly Uint8Array[],
@@ -266,18 +225,13 @@ export class PriorityScheduler {
   }
 
   /**
-   * Remaining body bytes this stream has queued or mid-transfer - the client
-   * twin of the host scheduler's `queuedBytesForStream`. A pure read.
+   * Scan both queues for remaining body bytes, including partial transfers.
+   * A running total would need updating on dropStreamOutbound and stop.
    *
-   * A scan rather than tracked accounting, deliberately. Its one caller is a
-   * tunnel endpoint, which bounds what it queues here by FRAME COUNT as well
-   * as bytes: at most `TUNNEL_STREAM_WINDOW_FRAMES` data frames plus three
-   * control frames (one coalesced credit, one end, one finished) per stream,
-   * whatever the slice size. So the scan costs O(tunnels x 35) entries, not
-   * O(bytes), and that holds only because the caller counts frames - a
-   * byte-only bound would let one-byte writes queue tens of thousands of
-   * entries and make this quadratic. A running total would be a second copy
-   * of the truth for `dropStreamOutbound` and `stop` to keep in step.
+   * Tunnels bound data by TUNNEL_STREAM_WINDOW_FRAMES plus three control
+   * frames per stream (coalesced credit, end, finished). That keeps tunnel
+   * entries to 35 per stream. A byte limit alone would allow enough one-byte
+   * writes to make repeated scans quadratic.
    */
   queuedBytesForStream(streamId: number): number {
     let total = 0;
@@ -585,24 +539,14 @@ export class PriorityScheduler {
 }
 
 /**
- * Tracks inbound bulk frames consumed and tells the caller when to grant a
- * fresh batch of credits back to the peer (so the peer's send window reopens).
- * Counted at FRAME receipt (post-decrypt, pre-reassembly) on BOTH peers:
- * credits meter transport frames in flight, so reassembly state is irrelevant
- * to them — a per-completed-message count deadlocks any transfer longer than
- * the initial credit window.
+ * Both peers count bulk frames after decryption and before reassembly.
+ * Counting completed messages would deadlock transfers larger than the
+ * sender's credit window.
  *
- * The batch is `FINE_INBOUND_CREDIT_GRANT_BATCH` with no negotiation, because
- * granting more often is the one direction of the credit change that cannot
- * hurt: extra grants can only un-stall a sender, never stall one. It is the
- * SEND window that must not shrink without the peer's consent. The old "coarse
- * on purpose, credit returns must not become chatter" rationale does not
- * survive the arithmetic: at 32 frames a 34 MB transfer costs ~17 extra
- * sub-100-byte control frames, against a per-session budget of 500 frames per
- * second.
- *
- * A peer that sizes its bulk from these grants (`BulkSendWindow`) is granted
- * every `PACED_INBOUND_CREDIT_GRANT_BATCH` instead; see {@link grantPaced}.
+ * Granting more often can only unblock a sender, so fine grants need no
+ * negotiation. Shrinking the send window requires peer agreement because
+ * it must fit a full grant batch. Use {@link grantPaced} for peers that
+ * size outstanding bulk from these more frequent grants.
  */
 export class InboundCreditTracker {
   private consumed = 0;

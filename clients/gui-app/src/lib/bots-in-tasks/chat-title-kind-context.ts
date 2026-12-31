@@ -8,7 +8,6 @@ import type { ChatTitleKind } from "./chat-title-kind";
  */
 export const ChatTitleKindContext = createContext<ChatTitleKind>("chat");
 
-/** The kind of the chat whose tile this is; `chat` outside a chat tile. */
 export function useTileChatTitleKind(): ChatTitleKind {
   return use(ChatTitleKindContext);
 }

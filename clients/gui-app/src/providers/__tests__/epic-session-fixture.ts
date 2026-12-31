@@ -31,7 +31,6 @@ export interface EpicSessionFixture {
     readonly method: keyof HostStreamRpcRegistry & string;
     readonly support: StreamMethodSupport;
   }>;
-  readonly supportReads: ReadonlyArray<string>;
   readonly transportSupportReads: ReadonlyArray<string>;
   readonly support: (method: string) => StreamMethodSupport;
   readonly stateStreams: ReadonlyArray<RecordedSession>;
@@ -110,11 +109,9 @@ export function createEpicSessionFixture(): EpicSessionFixture {
     method,
     support: "supported" as const,
   }));
-  const supportReads: string[] = [];
   const transportSupportReads: string[] = [];
   const openedSessions: RecordedSession[] = [];
   const support = (method: string): StreamMethodSupport => {
-    supportReads.push(method);
     return (
       manifest.find((entry) => entry.method === method)?.support ?? "unknown"
     );
@@ -241,7 +238,6 @@ export function createEpicSessionFixture(): EpicSessionFixture {
   return {
     sourceRoot,
     manifest,
-    supportReads,
     transportSupportReads,
     support,
     get stateStreams() {

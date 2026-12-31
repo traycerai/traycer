@@ -627,7 +627,6 @@ async function openChat(input: {
   /** Messages already in the transcript the stream opens with. */
   readonly snapshotMessages: readonly SnapshotMessage[];
   readonly poolHandlers: Parameters<ReadAtRestPeers["setPoolHandlers"]>[0];
-  /** A hash the task document's attachment map holds. */
   /** What a live computer answers; `null` keeps it offline. */
   readonly computerHandlers:
     | Parameters<ReadAtRestPeers["setComputerHandlers"]>[0]

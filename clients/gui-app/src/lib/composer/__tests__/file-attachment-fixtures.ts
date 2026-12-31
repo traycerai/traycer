@@ -37,10 +37,7 @@ function unused(): never {
   throw new Error("this test's file upload is faked at `put`");
 }
 
-/**
- * A requester that is only ever passed through to a faked `put`: the upload
- * queue never calls it itself.
- */
+/** The transport write is faked at put. The queue still reads this client. */
 export const UNUSED_REQUESTER: FileAttachmentUploadClient = {
   getRegistry: unused,
   // Readiness reads find no host, so nothing takes an upload up again.

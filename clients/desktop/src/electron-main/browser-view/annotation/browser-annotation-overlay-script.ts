@@ -65,8 +65,8 @@ export const ANNOTATION_LIMITS = {
 const ATTACH_RECT_MAX = 1_000_000;
 
 /**
- * Trust boundary for `__traycerAnnotation` payloads. Guest-supplied
- * `annotationId` / `screenshot` fields are dropped (ticket 03 trust model).
+ * Trust boundary for `__traycerAnnotation` payloads. Reject attach requests
+ * containing `annotationId` or `screenshot`, even in nested fields.
  */
 export function sanitizeAnnotationBindingPayload(
   value: unknown,

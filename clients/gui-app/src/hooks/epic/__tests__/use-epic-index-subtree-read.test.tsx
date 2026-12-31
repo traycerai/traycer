@@ -74,7 +74,6 @@ function answerOf(
   };
 }
 
-/** The single-row request: the one id included, no position, from the start. */
 function requestFor(artifactId: string) {
   return {
     epicId: EPIC_ID,
@@ -85,7 +84,6 @@ function requestFor(artifactId: string) {
 
 let rig: IndexLaneRig;
 
-/** Resolves once no question is in flight: every reply has landed. */
 function answered(): Promise<void> {
   return waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
 }

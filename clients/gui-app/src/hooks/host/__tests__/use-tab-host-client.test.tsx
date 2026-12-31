@@ -20,12 +20,8 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useArtifactVersionHistoryAvailability } from "@/hooks/epic/use-artifact-version-history-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 
-// Same harness as `use-host-client-for-host-id.test.ts`: the runtime's default
-// client is a real `HostClient` whose `findHostById` is the LIVE directory,
-// while the directory Query snapshot (`useHostDirectoryList().data`) is
-// controlled separately - so a test can hold the snapshot at `undefined`
-// (first render, before the query resolves) while the live directory already
-// knows the host.
+// Keep the live directory independent of the query snapshot to exercise
+// the first render before the query resolves.
 const globalClientRef = vi.hoisted<{
   value: HostClient<HostRpcRegistry> | null;
 }>(() => ({ value: null }));
@@ -41,15 +37,8 @@ function getGlobalClient(): HostClient<HostRpcRegistry> {
 }
 
 /**
- * Mirrors `lib/host/runtime.ts`'s `useHostClient` exactly: the SELECTION
- * LAYER's effective host id, resolved through the spine's uniform requester.
- *
- * Reads the authority store rather than the spine's bound slot. Those agree
- * in production, so a slot-derived mirror passed here for the wrong reason -
- * and would keep passing after the slot is deleted (P4.2), long after the
- * thing it claims to mirror had stopped existing. No case below reads this
- * branch; it is kept faithful so the first one that does gets ∅ and a fixture
- * that must NAME its effective host, rather than a quietly wrong answer.
+ * Resolve the selection authority's effective host through the runtime
+ * requester. A following case must name that host explicitly.
  */
 function getFollowingClient(): HostClient<HostRpcRegistry> {
   return getGlobalClient().createRequesterForHostId(
@@ -64,16 +53,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     hostClient: getGlobalClient(),
     hostId: null,
   }),
-  // `useHostClientForHostId` reads BOTH through the barrel: the spine for
-  // the directory lookups, the effective host for the following branch.
   useHostRuntimeClient: getGlobalClient,
 }));
 
-// `useHostRuntimeClient` is the SPINE a host id resolves against;
-// `useHostClient` is the effective host already resolved through it.
-// Every case here passes an explicit tab host id, so the
-// following-client mirror keeps the mock's shape honest rather than serving a
-// case.
+// Explicit tab IDs resolve through the runtime client. The following
+// client reflects the effective host.
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostRuntimeClient: getGlobalClient,
@@ -84,16 +68,9 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: directoryState.data }),
 }));
 
-// `<TabHostProvider>` also mounts the cross-device drafts mirror, whose
-// session reaches `useHostDirectory()` / `useAuthService()` and a
-// `useHostQuery` - all of which want a real `<HostRuntimeProvider>` and a
-// `QueryClientProvider` around a suite that deliberately has neither. Every
-// other tile suite dodges it through the mount's own escape hatch (a `null`
-// `useHostBinding`, which makes it render nothing), but this one CANNOT: its
-// subject, `useHostClientForHostId`, reads that binding to resolve a named
-// host, so the mock above has to hand back a real one. Stub the mount
-// instead - it renders `null` in both branches and carries only effects,
-// none of which this suite is about.
+// Keep the binding for named hosts. Stub the drafts mirror mounted by
+// TabHostProvider because its effects require runtime and query providers
+// that the bare tab wrapper omits.
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
@@ -190,7 +167,6 @@ describe("useTabHostClient", () => {
       () => [mockLocalHostEntry, TAB_HOST],
       undefined,
     );
-    // First render: the Query snapshot is still `undefined`.
     directoryState.data = undefined;
     let renders = 0;
 
@@ -202,10 +178,7 @@ describe("useTabHostClient", () => {
       { wrapper: tabWrapper(TAB_HOST.hostId) },
     );
 
-    // Neither hook has effects, so this IS the first (and only) render.
     expect(renders).toBe(1);
-    expect(result.current.tab).not.toBeNull();
-    expect(result.current.byId).not.toBeNull();
     expect(result.current.tab?.getActiveHostId()).toBe(TAB_HOST.hostId);
     expect(result.current.byId?.getActiveHostId()).toBe(TAB_HOST.hostId);
   });
@@ -220,8 +193,6 @@ describe("useTabHostClient", () => {
       wrapper: tabWrapper("host-nobody-knows"),
     });
 
-    expect(result.current.tab).not.toBeNull();
-    expect(result.current.byId).not.toBeNull();
     expect(result.current.tab?.getActiveHostId()).toBeNull();
     expect(result.current.byId?.getActiveHostId()).toBeNull();
   });
@@ -240,7 +211,6 @@ describe("useTabHostClient", () => {
       },
     );
 
-    expect(result.current.tab).not.toBeNull();
     expect(result.current.tab).not.toBe(globalClient);
     expect(result.current.tab?.getActiveHostId()).toBe(
       mockLocalHostEntry.hostId,
@@ -254,13 +224,8 @@ describe("useTabHostClient", () => {
     );
     directoryState.data = [mockLocalHostEntry, TAB_HOST];
 
-    // The hook's header has always promised this ("Must be called inside
-    // <TabHostProvider>"); `useTabHostId` now enforces it, and nothing
-    // pinned it. It matters more now: `useHostClientForHostId(null)`
-    // now resolves the EFFECTIVE host rather than handing back the raw spine,
-    // so an unwrapped tile consumer would no longer fail obviously - it would
-    // get a perfectly working client for the wrong host and address it for
-    // life. Loud is the whole point.
+    // Without a tab provider the null id would silently follow the effective
+    // host and address the wrong machine.
     expect(() => renderHook(() => useTabHostClient())).toThrow(
       /TabHostProvider/,
     );
@@ -278,8 +243,6 @@ describe("useTabHostClient", () => {
       wrapper: tabWrapper(TAB_HOST.hostId),
     });
 
-    expect(result.current.tab).not.toBeNull();
-    expect(result.current.byId).not.toBeNull();
     expect(result.current.tab?.getActiveHostId()).toBe(TAB_HOST.hostId);
     expect(result.current.byId?.getActiveHostId()).toBe(TAB_HOST.hostId);
   });

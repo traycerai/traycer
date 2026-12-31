@@ -113,6 +113,35 @@ export function movedBotOrder(move: {
   return drawnNext.every((key, index) => key === shown[index]) ? null : next;
 }
 
+/**
+ * The order to save after the bot under `moved` is dropped before the bot
+ * under `before`, or at the end (`null`), in a list that draws its bots
+ * sorted: `shown`, the rank keys in the order they are drawn, with `moved`
+ * at its new place, and after them the saved `entries` the list does not
+ * draw, in their saved order. The sorted list as the person sees it becomes
+ * their own order, changed by the one move.
+ *
+ * `null` when the drop leaves `moved` where it is drawn, or names a key the
+ * list does not draw.
+ */
+export function sortedDropBotOrder(move: {
+  readonly entries: ReadonlyArray<string>;
+  readonly shown: ReadonlyArray<string>;
+  readonly moved: string;
+  readonly before: string | null;
+}): ReadonlyArray<string> | null {
+  const { moved, before } = move;
+  const shown = [...new Set(move.shown)];
+  const drawn = new Set(shown);
+  if (!drawn.has(moved) || moved === before) return null;
+  if (before !== null && !drawn.has(before)) return null;
+  const rest = shown.filter((key) => key !== moved);
+  const at = before === null ? rest.length : rest.indexOf(before);
+  const next = [...rest.slice(0, at), moved, ...rest.slice(at)];
+  if (next.every((key, index) => key === shown[index])) return null;
+  return [...next, ...move.entries.filter((key) => !drawn.has(key))];
+}
+
 function inOrderAdded(left: BotRank, right: BotRank): number {
   if (left.createdAt !== right.createdAt) {
     return left.createdAt - right.createdAt;

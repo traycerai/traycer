@@ -5,19 +5,8 @@ import {
   updateEpicResponseSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
 
-/**
- * Hard invariant: the `epic.updateTitle` host RPC contract must wire the
- * canonical `updateEpic*` schema instances - not merely equal shapes.
- * Referential equality (`toBe`) catches an accidental future redefinition
- * where a local copy would pass structural checks but break the shared
- * wire-contract identity guarantee.
- *
- * The cloud-side (`cloudDataRpcRegistry["epic.update"]`) reuse of these same
- * instances is guaranteed by construction - the cloud registry imports them
- * directly from `@traycer/protocol/host/epic/unary-schemas` - and is
- * covered on the consumer side, so protocol's own tests stay within the
- * protocol package.
- */
+// Schema identity catches local copies that match structurally. The cloud
+// client tests its own epic.update binding to the same instances.
 describe("epic.updateTitle instance identity", () => {
   const hostContract =
     hostRpcRegistry["epic.updateTitle"][1].versions[0].contract;

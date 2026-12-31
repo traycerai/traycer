@@ -1,6 +1,3 @@
-/**
- * Jira's trigger form as the server describes it, and the two lists it reads.
- */
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";

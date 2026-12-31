@@ -286,7 +286,6 @@ describe("drafts an earlier build left in Local Storage", () => {
     }
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
-    // A named removal.
     first.interviews.useInterviewDraftStore
       .getState()
       .clearDraft(ADDRESS, "block-1");
@@ -338,7 +337,6 @@ describe("drafts an earlier build left in Local Storage", () => {
 
     const next = await launchMain();
     const second = await openDraftWindow(next, "w1");
-    // Owner ruling on (A), "Yes, bring it across once".
     expect(
       second.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
     ).toBe("iv-hidden");
@@ -371,7 +369,6 @@ describe("drafts an earlier build left in Local Storage", () => {
 
     const next = await launchMain();
     const second = await openDraftWindow(next, "w1");
-    // Owner ruling, "Yes, bring it across once".
     expect(
       second.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
     ).toBe("iv-late");

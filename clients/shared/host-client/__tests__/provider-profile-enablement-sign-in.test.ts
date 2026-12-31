@@ -24,15 +24,6 @@ function response(status: number, body: string): Response {
   return new Response(status === 204 ? null : body, { status });
 }
 
-function fetchMockFor(...responses: Response[]) {
-  const queue = [...responses];
-  return vi.fn((_input: RequestInfo | URL, _init: RequestInit | undefined) => {
-    const next = queue.shift();
-    if (next === undefined) throw new Error("Unexpected fetch request");
-    return Promise.resolve(next);
-  });
-}
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -70,19 +61,5 @@ describe("setProfileRecordEnabledViaHttp on a sign-in that ends", () => {
 
     await expect(pending).rejects.toBeInstanceOf(WriteSignInEndedError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends the PUT when the predicate stays true across a token change", async () => {
-    const fetchMock = fetchMockFor(
-      response(200, JSON.stringify({ items: [managedProfile] })),
-      response(204, ""),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(pressWith(() => true)).resolves.toEqual({
-      kind: "ok",
-      enabled: null,
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

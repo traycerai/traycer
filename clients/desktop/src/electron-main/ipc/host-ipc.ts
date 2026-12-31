@@ -36,8 +36,7 @@ import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 // that clears on its own or on a later retry - so the renderer can present
 // it as information. Every other non-"ok" kind still rejects the invoke,
 // keeping genuine failures on the existing catch-based reportable-error
-// path (field RCA 2026-07-28: throwing the busy denial produced a "Report
-// issue" error toast for a self-recovering condition).
+// path.
 export function restartRequestResultFromOutcome<TOk>(
   outcome: GuardedMutationOutcome<TOk>,
 ): HostRestartRequestResult {
@@ -128,10 +127,8 @@ export function registerHostIpc(bridge: RunnerIpcBridge): void {
   // in-flight dedupe (so concurrent Retry clicks can't interleave
   // SMAppService unregister/register cycles) and the routing between the
   // SMAppService cycle (macOS host-owned login item) and the CLI restart
-  // path. `HostController` never rejects (wait-never-reject); this handler
-  // resolves ok/busy/deferred as a `HostRestartRequestResult` and re-throws
-  // the rest so the renderer's catch-based error handling stays for
-  // genuine failures.
+  // path. The mutation lane maps job errors to failed outcomes. See
+  // `restartRequestResultFromOutcome` for how failures reach the renderer.
   bridge.handleInvoke(
     RunnerHostInvoke.requestHostRespawn,
     async (): Promise<HostRestartRequestResult> => {

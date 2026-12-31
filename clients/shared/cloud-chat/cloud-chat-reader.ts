@@ -49,19 +49,12 @@ import type { ChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cach
  *                                  present
  * ```
  *
- * Environment-agnostic on purpose. The renderer supplies a host-RPC port and a
- * Cache-API store; the CLI supplies the same port over its own transport and a
- * disk store; a test supplies a map and counts calls. All three run this
- * pipeline, so none of them can drift on which check happens when - which was
- * the whole reason 02 shaped `assembleChat` around an injected fetch port.
+ * The renderer supplies a host RPC port and a cache. Tests can inject
+ * both and count requests without changing the order of verification.
  *
- * ## Requests, which is the property this exists to make true
- *
- * One `resolveHead`, plus one `readCloudChatPart` for each part digest NOT in
- * the cache. Nothing else. After one new turn a chat's head names one new tail
- * shard and the same digests as before for everything else, so reopening costs a
- * head and a single part. That is measurable at the port, and the tests measure
- * it there rather than inferring it from what rendered.
+ * Resolve the head once. Fetch parts whose cached bytes are absent or fail
+ * validation. With a warm cache and one new tail shard, only that shard
+ * needs fetching.
  *
  * ## Where each verdict is decided, and why it is not here
  *
@@ -500,9 +493,7 @@ function stageBytes(
   return sha256Hex(bytes).then((sha256) => ({
     byteLength: bytes.byteLength,
     sha256,
-    // Lazy, per 02's contract: a part that FAILS verification is discarded
-    // without ever being decoded, so substituted bytes cost a hash comparison
-    // rather than a decode of attacker-chosen input.
+    // Defer decoding until the length and digest checks pass.
     readText: () => Promise.resolve(utf8Text(bytes)),
   }));
 }

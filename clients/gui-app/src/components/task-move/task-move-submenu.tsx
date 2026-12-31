@@ -27,7 +27,6 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 
 export type { TaskMoveSource };
 
-/** The menu parts of one kind of menu: a context menu or a dropdown. */
 const MENU_PARTS = {
   context: {
     Sub: ContextMenuSub,
@@ -58,7 +57,6 @@ export function TaskMoveSubmenu(props: {
   readonly taskId: string;
   readonly title: string;
   readonly source: TaskMoveSource;
-  /** Drawn in a dropdown menu rather than a context menu. */
   readonly dropdown: boolean;
 }): ReactNode {
   const { source } = props;

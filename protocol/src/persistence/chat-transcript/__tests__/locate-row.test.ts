@@ -86,7 +86,7 @@ function assistantMessageWithBlocks(fields: {
   });
 }
 
-/** Resolves a locator or fails the test - every case below expects a hit. */
+/** Resolve a locator or fail the test. */
 function locateOrThrow(
   rows: readonly TranscriptRowDescriptor[],
   messages: readonly Message[],

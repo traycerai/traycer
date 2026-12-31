@@ -554,11 +554,9 @@ describe("the editing stack over a real canvas document", () => {
       fireEvent.keyDown(field, { code: "Enter" });
 
       // The refusal is shown once the editor has read the live text.
-      expect(
-        await screen.findByText(
-          "This change crosses formatted text. Ask the agent to change it.",
-        ),
-      ).toBeDefined();
+      await screen.findByText(
+        "This change crosses formatted text. Ask the agent to change it.",
+      );
       expect(pendingSaves).toHaveLength(0);
       expect(field).toHaveProperty("value", "Plain text");
     });
@@ -760,9 +758,7 @@ describe("the editing stack over a real canvas document", () => {
         await sends(field, "Hello there", how);
         await failSave(0);
 
-        expect(
-          screen.getByText("The change could not be saved. Try again."),
-        ).toBeDefined();
+        screen.getByText("The change could not be saved. Try again.");
         expect(texts()).toEqual(["Hello there"]);
         expect(field.readOnly).toBe(false);
 
@@ -814,7 +810,7 @@ describe("the editing stack over a real canvas document", () => {
       });
       await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
       expect(texts()).toEqual(["Hello there"]);
-      expect(screen.getByText(REFUSAL)).toBeDefined();
+      screen.getByText(REFUSAL);
     });
 
     it("goes on Escape once it is saved, before its board is there", async () => {
@@ -1061,14 +1057,14 @@ describe("the editing stack over a real canvas document", () => {
       expect(texts()).toEqual(["Hello there", "Plain mixed text"]);
 
       await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
-      expect(screen.getByText(REFUSAL)).toBeDefined();
+      screen.getByText(REFUSAL);
       expect(document.activeElement).toBe(second);
 
       await sends(second, "Plain MIXED text", "Enter");
       await settleSave(1, savedAs(NEXT));
       await view.replaceBoard(NEXT);
       expect(texts()).toEqual(["Hello there"]);
-      expect(screen.getByText(REFUSAL)).toBeDefined();
+      screen.getByText(REFUSAL);
     });
 
     describe("typed, and not sent yet when the board is replaced", () => {
@@ -1207,7 +1203,7 @@ describe("the editing stack over a real canvas document", () => {
         },
       });
 
-      expect(await screen.findByText(CHANGED)).toBeDefined();
+      await screen.findByText(CHANGED);
       expect(
         screen.queryByRole("textbox", { name: "Edit element text" }),
       ).toBeNull();
@@ -1251,7 +1247,7 @@ describe("the editing stack over a real canvas document", () => {
       fireEvent.keyDown(field, { code: "Enter" });
 
       // The refusal is shown once the editor has read the rewritten text.
-      expect(await screen.findByText(CHANGED)).toBeDefined();
+      await screen.findByText(CHANGED);
       expect(pendingSaves).toHaveLength(0);
       expect(field).toHaveProperty("value", "Hello there");
     });

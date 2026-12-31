@@ -1,9 +1,6 @@
-// A task-record tile (an artifact, a Deleted artifacts tile) follows the server
-// that holds the task, through the REAL `renderTile`: when the epic session
-// moves between a computer and Traycer cloud, the tile re-points with no
-// reopen. A machine's tile (a chat, a terminal) keeps the host stamped at open.
-// One real `HostClient` dispatches to a recording transport per peer: computer
-// "A" and the pool each answer in their own words, so a read shows who it hit.
+// Task tiles follow the session across hosts without reopening. Machine tiles
+// keep their original host. Distinct peer responses reveal where the real
+// HostClient sent each read.
 import "../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -72,7 +69,6 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { taskHostState } from "./task-host-state";
 
-/** Computer "A", one of the two servers a task can be on; the pool is the other. */
 const COMPUTER_A: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "host-a",
@@ -87,7 +83,6 @@ const FROM_COMPUTER = "from computer A";
 const FROM_CLOUD = "from the cloud";
 const HTML_SHA = "b".repeat(64);
 
-/** The hosts each wrapper `renderTile` builds around a tile was handed. */
 const wrapperHosts = vi.hoisted(() => ({
   wake: [] as string[],
   people: [] as string[],
@@ -99,7 +94,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
 }));
-// The tile's client is the real one, addressed to the host the tile resolved.
 vi.mock("@/hooks/host/use-tab-host-client", async () => {
   const state = await import("./task-host-state");
   const { stableTestHostRequester } =
@@ -125,7 +119,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
         : stableTestHostRequester(state.requireSpine(), hostId),
   };
 });
-// What `renderTile` wraps around a tile, recording the host each was given.
 vi.mock("@/components/hosts/sandbox-tile-state-frame", () => ({
   SandboxTileStateFrame: (props: { readonly children: ReactNode }) =>
     props.children,
@@ -164,7 +157,6 @@ vi.mock("@/hooks/drafts/use-tab-draft-mirror", async (importActual) => ({
   >()),
   TabDraftMirrorMount: () => null,
 }));
-// A machine's tiles: the host each is given is all this suite asks of them.
 vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const { useTabHostId } =
     await import("@/components/epic-canvas/hooks/use-tab-host-id");
@@ -258,7 +250,6 @@ const HTML_ARTIFACT = {
   },
 } as const;
 
-/** The task's one open session: the replica every handle below reads. */
 async function openTaskSession(): Promise<OpenedStoreForTest> {
   const driver = createLaneSessionDriver({
     unaries: answeringWorkspaceContext(
@@ -299,11 +290,7 @@ async function openTaskSession(): Promise<OpenedStoreForTest> {
   return session;
 }
 
-/**
- * A session handle stamped with the host that serves the task, as the epic
- * session controller builds one when the task moves: a new handle over the
- * same replica, whose host is read from `handleHostIds`.
- */
+/** A task move gives the same replica a new handle keyed in handleHostIds. */
 function handleOn(
   session: OpenedStoreForTest,
   hostId: string,
@@ -402,7 +389,6 @@ function updatePool(): void {
   });
 }
 
-/** A computer "A" that answers in its own words, and the pool in its own. */
 function startPeers(): void {
   peers = createTwoPeerHostClient({
     queryClient,
@@ -470,7 +456,6 @@ const NO_VERSIONS = {
   currentVersionNumber: null,
 };
 
-/** The tile as the canvas mounts it, under the session it reads. */
 function tree(session: OpenedStoreForTest, node: EpicCanvasTileRef): ReactNode {
   return (
     <EpicSessionContext.Provider value={session}>
@@ -496,14 +481,12 @@ function mount(session: OpenedStoreForTest, node: EpicCanvasTileRef) {
   useEpicCanvasStore.getState().openTileInTab(tabId, node);
   const view = render(tree(session, node));
   return {
-    /** The epic session moves: the tile is rendered under the new handle. */
     repointTo: (next: OpenedStoreForTest) => {
       view.rerender(tree(next, node));
     },
   };
 }
 
-/** Every Deleted artifacts tile the canvas holds, in any tab. */
 function deletedArtifactsTiles(): EpicCanvasTileRef[] {
   const tiles: EpicCanvasTileRef[] = [];
   for (const canvas of Object.values(

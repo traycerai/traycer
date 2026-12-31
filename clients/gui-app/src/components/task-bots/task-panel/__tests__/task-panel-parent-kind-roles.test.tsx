@@ -69,11 +69,8 @@ interface Panel {
     readonly id: string | null;
     readonly kind: ChatParentKind | undefined;
   };
-  /** Ids of the listed bots. */
   readonly bots: () => string[];
-  /** Ids of the agents listed under a bot. */
   readonly agentsUnderBots: () => string[];
-  /** Ids of the agents listed under no bot. */
   readonly agentsOutsideBots: () => string[];
 }
 

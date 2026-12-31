@@ -18,26 +18,11 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
-// `cli finalize-upgrade`
-// (`commands/cli-finalize-upgrade.ts`) - the hidden command the Windows (and
-// POSIX) detached finalize-helper invokes after `host restart` has already
-// STOPPED the service - ran under admission `service-maintenance`, which the
-// shared contender's `dispositionFor` refuses unconditionally on ANY
-// nonterminal attempt record. On Windows this command runs as the detached
-// helper that completes a `host restart` (admitted under
-// `recovery-maintenance`) that has already stopped the service, so a refusal
-// here used to leave the host down.
-//
-// The review's ruling: the START-ONLY FALLBACK. The swap stays deferred exactly as
-// before (no marker, `pendingUpgrade` kept, `finalizePendingCliUpgrade` never
-// even called) - but when the refusal is specifically the standing-attempt
-// one (`HOST_UPDATE_ATTEMPT_ACTIVE`, never a bare lock `CLI_LOCK_BUSY`), the
-// command now falls back to JUST starting the host, admitted the way the
-// service's own supervisor relaunch is (`withCliSupervisorRelaunchSegment`,
-// admission `supervisor-relaunch-maintenance`) - the same exemption already
-// given to `host ensure` and `host service start`. The overall outcome is still
-// reported as `{ status: "lock-timeout" }` either way: only the SIDE EFFECT
-// differs (the host gets started), never the swap's own deferred status.
+// The detached helper may run after host restart has stopped the service.
+// An active update attempt defers the swap without a marker and keeps
+// pendingUpgrade. Try starting the host under supervisor relaunch admission,
+// then recovery if the attempt still blocks it. A busy CLI lock permits no
+// fallback. Both refusals report lock-timeout regardless of start outcome.
 //
 // This suite drives `cliFinalizeUpgradeCommand` end to end with the REAL
 // outer update-attempt lock and the REAL shared contender, and writes a
@@ -119,12 +104,8 @@ const STOP_ONLY_CONTINUATION_MESSAGE =
 const RESTART_COMPLETION_MESSAGE =
   "Finalize-upgrade deferred its CLI swap and is starting the installed host to complete the restart that stopped it";
 
-// Not read by this command's own code today, but the coming fix is expected
-// to mirror `service-start`'s `withCliSupervisorRelaunchSegment`, whose
-// disposition check reads the install record to verify the claim generation
-// (`update-contender.ts`'s `readSupervisorRelaunchInstalledIdentity`).
-// Mocked here now so the main-matrix rows' generation matches once that
-// lands, exactly as `service-start-over-update-attempt.test.ts` does.
+// For waiting-to-activate, supervisor relaunch checks the installed
+// generation against the claim. Supply a match for the main matrix.
 vi.mock("../../manifest/host-install", () => ({
   readHostInstallRecord: mocks.readHostInstallRecordMock,
 }));
@@ -489,8 +470,6 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
 
       const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-      // (1) The swap stays deferred: never even attempted, and outcome/exit
-      // code report the deferral, not a fabricated success.
       expect(mocks.finalizePendingCliUpgradeMock).not.toHaveBeenCalled();
       expect(result.data).toEqual({
         status: "lock-timeout",
@@ -498,13 +477,10 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
       });
       expect(result.exitCode).toBe(0);
       expect(existsSync(cliPostFinalizeMarkerPath("production"))).toBe(false);
-      // The fallback still does its one job: the host starts.
       expect(calls.start).toBe(1);
       const afterBytes = await readAttemptRecordBytes(hostHomeDirPath);
       expect(afterBytes).toBe(beforeBytes);
 
-      // (2) Mechanism: the fallback said so, exactly once, naming the record
-      // that admitted it.
       const deferred = logsMatching("info", DEFERRED_SWAP_MESSAGE);
       expect(deferred).toHaveLength(1);
       expect(deferred[0]?.fields.attemptId).toBe(written.attemptId);
@@ -512,16 +488,8 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
     });
   }
 
-  // Control: a `waiting-to-activate` whose claim generation does NOT match
-  // the install record must stay refused - the FALLBACK's own
-  // `supervisor-relaunch-maintenance` admission refuses it too (the review's "a
-  // record supervisor-relaunch-maintenance itself REFUSES"), so it falls to
-  // the third (recovery-maintenance) tier - whose `recoveryActionFor` reads
-  // "stop-only" for `waiting-to-activate`, so it logs its own distinct
-  // continuation line and returns without starting anything. This is `n3`:
-  // its shape already matches the third-tier's "STOP-ONLY records" list, so it needed
-  // no rewrite, only this log-line update once the fix's exact wording
-  // landed.
+  // A mismatched generation blocks supervisor relaunch. Recovery treats
+  // waiting-to-activate as stop-only, so it logs without starting.
   it("control: a waiting-to-activate record with a MISMATCHED claim generation never starts the service", async () => {
     const hostHomeDirPath = await freshHome();
     mocks.readHostInstallRecordMock.mockResolvedValue(
@@ -609,9 +577,6 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
     expect(logsMatching("info", LEFT_HOST_MESSAGE)).toHaveLength(0);
   });
 
-  // Row 5: the fallback's own start can fail (a real OS-manager error). It
-  // must be RECORDED, not thrown - the command still reports the deferral,
-  // exit 0, and the standing record is untouched.
   it("a start failure is recorded, not thrown", async () => {
     const hostHomeDirPath = await freshHome();
     const installRecord = sampleInstallRecord(INSTALLED_VERSION);
@@ -650,13 +615,8 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
   });
 });
 
-// When `supervisor-relaunch-maintenance` ALSO refuses, the
-// fallback is expected to take a third tier, `recovery-maintenance`, and
-// start the host ONLY when the contender context's `recoveryAction` reads
-// "restart-current" - the exact verdict `host restart` stopped the host
-// under (`commands/host-restart.ts:139`). That third tier does not exist
-// yet, so every "s" row here is RED at current bytes: the fallback gives up
-// after the second tier's refusal instead of trying a third.
+// After a second active-attempt refusal, recovery-maintenance can start
+// only for restart-current, the verdict that let host restart stop it.
 //
 // `recoveryActionFor` (`clients/shared/host-update/contender.ts`) answers
 // "stop-only" for exactly three shapes - phase "applying"; phase
@@ -682,13 +642,8 @@ describe("cliFinalizeUpgradeCommand - the finalize helper's start, over a standi
 // (`supervisorRelaunchOverActive`) compares the INSTALLED identity against
 // `targetVersion`, never against the record's own `claim`.
 //
-// The "n" rows are the mirror: `recoveryActionFor` answers "stop-only" for
-// them, so even once the third tier exists it must not start the host.
-// They are already refused by tier 2 for the same reasons as the "s" rows
-// (`startsWhatThisRecordPlaced` false for "applying"; the version mismatch
-// for "preparing"+"activate"), so at current bytes AND after the fix they
-// stay exactly as refused as the file's `n3` control (the existing
-// mismatched-claim `waiting-to-activate` row above) already is.
+// The n rows also fail supervisor admission (applying or a version
+// mismatch for preparing + activate). Recovery must honor stop-only.
 describe("cliFinalizeUpgradeCommand - the third (recovery-maintenance) tier adds to the fallback", () => {
   interface ThirdTierCase {
     readonly name: string;

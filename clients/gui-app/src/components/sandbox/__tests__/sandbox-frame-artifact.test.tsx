@@ -132,8 +132,6 @@ function createFakeBridge(policySource: string | null): FakeBridge {
       return Promise.resolve();
     },
     onRequest: () => ({ dispose: () => undefined }),
-    // Mechanical stub: these tests are about mount registration, not
-    // cancellation, but a bridge value must still satisfy the interface.
     onCancel: () => ({ dispose: () => undefined }),
     respond: (_reply: SandboxArtifactReply) => Promise.resolve(),
   };

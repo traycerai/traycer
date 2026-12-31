@@ -780,7 +780,10 @@ describe("<ChatTile />", () => {
     });
 
     const TWO_WAITING: ChatQueuedItem[] = [
-      waitingPrompt("same-turn", {}),
+      waitingPrompt("pending", {
+        delivery: "next_turn",
+        targetTurnId: null,
+      }),
       waitingPrompt("fallback", {
         delivery: "next_turn",
         status: "fallback",
@@ -1274,7 +1277,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("lists all three human sends in the panel and hides the agent row", async () => {
+    it("lists all three queued and paused human sends in the panel and hides the agent row", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
@@ -1416,12 +1419,14 @@ describe("<ChatTile />", () => {
       );
     };
 
-    it("draws one queue row while one person send goes from the composer to the transcript", async () => {
+    it("draws one copy of a person send, in the queue or the conversation, from the composer to the transcript", async () => {
       await openWith([]);
       const sentMessage = (
         changes: Partial<Extract<ChatQueuedItem, { kind: "prompt" }>>,
       ) => waitingPrompt("one", changes);
-      const steps: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
+      // Each step with the queue rows it draws; the other copy is a
+      // transcript row.
+      const steps: ReadonlyArray<readonly [string, ChatQueuedItem, number]> = [
         [
           "optimistic",
           sentMessage({
@@ -1429,11 +1434,16 @@ describe("<ChatTile />", () => {
             delivery: "next_turn",
             targetTurnId: null,
           }),
+          1,
         ],
-        ["pending", sentMessage({ delivery: "next_turn", targetTurnId: null })],
-        ["steer_requested", sentMessage({ status: "steer_requested" })],
-        ["steering", sentMessage({ status: "steering" })],
-        ["injected", sentMessage({ status: "injected" })],
+        [
+          "pending",
+          sentMessage({ delivery: "next_turn", targetTurnId: null }),
+          1,
+        ],
+        ["steer_requested", sentMessage({ status: "steer_requested" }), 0],
+        ["steering", sentMessage({ status: "steering" }), 0],
+        ["injected", sentMessage({ status: "injected" }), 0],
         [
           "fallback",
           sentMessage({
@@ -1442,17 +1452,18 @@ describe("<ChatTile />", () => {
             targetTurnId: null,
             fallbackReason: REASON,
           }),
+          1,
         ],
       ];
 
-      for (const [step, item] of steps) {
+      for (const [step, item, queueRows] of steps) {
         emitQueue({ status: "running", items: [item] });
         await settleLegendList();
 
         expect(
           screen.queryAllByTestId("queued-message-row"),
           step,
-        ).toHaveLength(1);
+        ).toHaveLength(queueRows);
         expect(screen.queryAllByText("Queued prompt"), step).toHaveLength(1);
       }
 
@@ -1711,6 +1722,58 @@ describe("<ChatTile />", () => {
         );
       },
     );
+
+    it("disables Steer now in the queue while a steer drawn in the conversation is ending the turn", async () => {
+      const textMessage = (text: string) => ({
+        kind: "user" as const,
+        content: {
+          type: "doc" as const,
+          content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        },
+        browserAnnotations: [],
+      });
+      const restarting = waitingPrompt("restarting", {
+        message: textMessage("Restart with this"),
+        delivery: "next_turn",
+        status: "steer_requested",
+        steerRequest: {
+          mode: "interrupt_restart",
+          targetTurnId: "turn-1",
+          requestedAt: 1,
+        },
+      });
+      const behind = waitingPrompt("behind", {
+        message: textMessage("Then this"),
+        delivery: "next_turn",
+        targetTurnId: null,
+        createdAt: 3,
+        updatedAt: 3,
+      });
+      await openWith([]);
+      act(() =>
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [restarting, behind],
+          settings: QUEUED_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: runningActiveTurn(),
+        }),
+      );
+      await settleLegendList();
+
+      const steerNow = (): HTMLButtonElement =>
+        screen.getByRole("button", { name: "Steer queued message now" });
+      const row = screen.getByTestId("queued-message-row");
+      expect(within(row).getByText("Then this")).toBeTruthy();
+      expect(screen.getByText("Restart with this")).toBeTruthy();
+      expect(steerNow().disabled).toBe(true);
+
+      emitQueue({ status: "running", items: [behind] });
+      await settleLegendList();
+
+      expect(steerNow().disabled).toBe(false);
+    });
 
     it("keeps a held person send in the panel through queue handoff", async () => {
       await openWith([]);

@@ -1528,14 +1528,12 @@ describe("reading a held row again", () => {
     expect(verdict("n")).toBe("unknown");
   });
 
-  /** The computers `chatId` is held for. */
   const hostsOf = (chatId: string): string[] =>
     Object.values(session.store.getState().chatRecordRefs.byKey)
       .filter((held) => held.chatId === chatId)
       .map((held) => held.hostId)
       .sort();
 
-  /** A copy of `w` under another computer than the one held. */
   const otherCopy = lookupRow("w", { originHostId: OTHER_HOST_ID });
 
   /** `w` held, and its refresh out from before the stream opened again. */

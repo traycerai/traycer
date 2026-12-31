@@ -7,19 +7,9 @@
  * a null or stale user does not hide another account's chats and terminal
  * agents, it shows them.
  *
- *  1. The push happens at CONSTRUCTION. A session built before the auth
- *     profile hydrates would otherwise project its first frames for nobody.
- *  2. On a user change the push happens BEFORE the re-derive commands.
- *     `republish-records-for-current-user` rebuilds the record slices for
- *     "the current user", and the worker's answer to that question is
- *     whatever this last pushed - so an emitter ordered after it rebuilds
- *     them for the identity being replaced, which is the exact staleness the
- *     command exists to clear.
- *
- * Pinned at the BINDING rather than through the worker: the ordering is this
- * store's, the binding is the seam it acts through, and a recording binding
- * states the property directly instead of inferring it from a projection two
- * hops away.
+ * Record calls at the binding. Publish the viewer at construction so the
+ * first frame uses the auth profile, then before both commands on a change
+ * so the worker cannot rebuild slices for the previous account.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { createOpenEpicStore } from "@/stores/epics/open-epic/store";
@@ -79,8 +69,6 @@ afterEach(() => {
 
 describe("the current-user push", () => {
   it("pushes the AUTH user at construction, not the persistence identity", () => {
-    // THE distinguishing case, and the reason this pin exists in this shape.
-    //
     // `options.userId` and the auth profile carry the SAME VALUE in production
     // and are not the same FACT: the option is the identity persisted state is
     // namespaced under, while the projector's question is who is signed in
@@ -88,9 +76,7 @@ describe("the current-user push", () => {
     // by nothing started its worker with no viewer - and a null viewer hides
     // nothing, which is the fail-OPEN direction.
     //
-    // The two are deliberately DIFFERENT here. A refactor that reads the
-    // option again - reasonable-looking, since they match in production - goes
-    // red on this line rather than in a projection nobody is watching.
+    // Choose different IDs so reading the persistence option fails here.
     useAuthStore.setState({
       profile: {
         userId: "auth-user",
@@ -139,14 +125,7 @@ describe("the current-user push", () => {
       "command:reproject-for-viewer-change",
     );
 
-    // All three happened...
     expect(pushIndex).toBeGreaterThanOrEqual(0);
-    expect(republishIndex).toBeGreaterThanOrEqual(0);
-    expect(reprojectIndex).toBeGreaterThanOrEqual(0);
-    // ...and the identity landed FIRST. Ablate by moving the push below the
-    // commands in `store.ts` and this goes red while every other assertion
-    // in this file still passes - which is the point: the ordering is the
-    // property, not the presence.
     expect(pushIndex).toBeLessThan(republishIndex);
     expect(pushIndex).toBeLessThan(reprojectIndex);
 

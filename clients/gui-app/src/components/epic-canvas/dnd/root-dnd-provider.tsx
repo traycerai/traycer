@@ -1362,9 +1362,8 @@ function resolveTearOff(input: {
   readonly canvasTearOffAllowed: boolean;
 }): HeaderTab | null {
   const { event, session } = input;
-  // The activator position plus the final delta keeps advancing after the
-  // pointer has left every target, unlike collision coordinates. Used for
-  // tear-off detection only - drop math still reads the collision point.
+  // Tear-off can happen outside all targets. Prefer the latest pointer
+  // position and fall back to the last collision point.
   const point = currentReleasePointerPoint();
   const headerTab = readHeaderTabDragData(event.active.data.current);
   if (headerTab !== null) {
@@ -1777,23 +1776,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
    * THE single teardown for a gesture. Every exit from drag-end and drag-cancel
    * goes through this, and it is idempotent so a double call is harmless.
    *
-   * It exists because the three near-duplicate teardown blocks it replaces had
-   * already drifted - one statement was written twice at two indent levels -
-   * and two early returns (sidebar reparent, composer attachment) performed
-   * only PART of it. Both are ordinary supported gestures, and both left
-   * module-scoped state alive into the NEXT drag:
-   *
-   *   `activeTileDrag`          `rootDragOverlayModifier` tests it BEFORE it
-   *                             decides the drag kind, so the next drag of any
-   *                             kind is positioned with a dead tile's grab
-   *                             offset - the overlay sits at an arbitrary x for
-   *                             the whole gesture.
-   *   `promotedPreviewOnDrag`   a later Esc runs `restorePreviewInTab` against
-   *                             a stale tile, re-marking an unrelated promoted
-   *                             tile as a preview - the exact residual the
-   *                             promote/restore pair exists to prevent.
-   *
-   * Extracting it makes the drift unrepresentable rather than merely absent.
+   * Even early exits for sidebar reparenting or composer attachments must
+   * clear all state. A stale activeTileDrag shifts the next overlay, and
+   * a stale promotedPreviewOnDrag lets Escape restore an unrelated preview.
    */
   const endGesture = useCallback(() => {
     clearSpringLoad(springLoadRef);

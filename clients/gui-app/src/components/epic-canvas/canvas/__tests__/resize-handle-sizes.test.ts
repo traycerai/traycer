@@ -29,7 +29,6 @@ describe("computeResizeHandleSizes", () => {
     });
     expect(next[0]).toBeCloseTo(0.35, 10);
     expect(next[1]).toBeCloseTo(0.15, 10);
-    // The child after the pair keeps its committed fraction exactly.
     expect(next[2]).toBe(0.5);
   });
 
@@ -46,7 +45,6 @@ describe("computeResizeHandleSizes", () => {
       minSize: 0.1,
     });
     expect(next).toEqual(sizes);
-    // Defensive copy, never the caller's array.
     expect(next).not.toBe(sizes);
   });
 
@@ -71,8 +69,6 @@ describe("computeResizeHandleSizes", () => {
   });
 
   it("clamps the per-child floor to half the pair when minSize exceeds it", () => {
-    // pairSize = 0.4, so the effective floor is 0.2 - both children pin at
-    // half the pair no matter how far the drag goes.
     const grown = computeResizeHandleSizes({
       sizes: [0.2, 0.2, 0.6],
       index: 0,

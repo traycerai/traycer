@@ -1171,7 +1171,6 @@ describe("InEpicSurface (chat owner)", () => {
   it("renders the primary pin read-only and offers NO Set-as-primary action on any bound row", async () => {
     renderBoundSurface("chat", true, null, BINDING);
 
-    // Open the folder-rows popover from the collapsed summary.
     fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
     const rows = await screen.findAllByTestId("folder-row");
     expect(rows).toHaveLength(2);

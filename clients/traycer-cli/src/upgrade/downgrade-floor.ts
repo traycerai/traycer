@@ -12,8 +12,7 @@ import {
 // prerelease is therefore ABOVE the feed, and a self-upgrade path that
 // only asks "is the feed's version the string I have?" answers "no" and
 // proceeds - installing 1.5.1 over 1.5.2-rc.1 and reporting it as an
-// upgrade. Measured on a 1.5.2-rc.1 Linux box: `cli upgrade --dry-run`
-// targeted 1.5.1.
+// upgrade.
 //
 // So the comparison is an ORDERING, not an equality, and it must count
 // prerelease identifiers: 1.5.2-rc.1 is above 1.5.1 and below 1.5.2.

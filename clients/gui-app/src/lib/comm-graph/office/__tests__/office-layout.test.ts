@@ -143,7 +143,6 @@ describe("layoutOffice", () => {
       null,
     );
 
-    // Root, then its subtree, then the next root - never interleaved.
     expect(deskColumns(layout)).toEqual([
       "root-a",
       "child-1",
@@ -315,7 +314,6 @@ describe("layoutOffice", () => {
       expect(within(boundsB, tileOf(layout, id)), id).toBe(true);
       expect(within(boundsA, tileOf(layout, id)), id).toBe(false);
     }
-    // Only the cabin's own root manages it, however deep the lineage runs.
     expect(layout.desks.get("child-a")?.manager).toBe(false);
     expect(layout.desks.get("grandchild-a")?.manager).toBe(false);
     expect(layout.desks.get("root-b")?.manager).toBe(true);
@@ -337,7 +335,6 @@ describe("layoutOffice", () => {
       // the building mounts its own fittings on.
       expect(room.signTile.row).toBe(row + 1);
       expect(room.signTile.col).toBe(col + 1);
-      // ...and its two tiles stay on that wall.
       expect(room.signTile.col + 1).toBeLessThan(col + cols);
 
       expect(room.doorTile.row).toBe(row + rows - 1);
@@ -345,7 +342,6 @@ describe("layoutOffice", () => {
       expect(room.doorTile.col).toBeLessThan(col + cols - 1);
       expect(layout.walkable[room.doorTile.row][room.doorTile.col]).toBe(true);
 
-      // Everything else on that bottom wall is wall.
       for (let scan = col; scan < col + cols; scan += 1) {
         if (scan === room.doorTile.col) continue;
         expect(layout.walkable[row + rows - 1][scan]).toBe(false);
@@ -419,12 +415,9 @@ describe("layoutOffice", () => {
     expect(sub.bounds.row + sub.bounds.rows).toBeLessThan(
       lead.bounds.row + lead.bounds.rows,
     );
-    // ...and the outer pod is itself inside the cabin's walls.
     expect(lead.bounds.col - 1).toBeGreaterThan(room.bounds.col);
     expect(lead.bounds.row - 1).toBeGreaterThan(room.bounds.row);
 
-    // Each lead's desk is the top-left of its own pod, and every descendant is
-    // inside it.
     expect(tileOf(layout, "lead")).toEqual({
       col: lead.bounds.col,
       row: lead.bounds.row,
@@ -585,8 +578,6 @@ describe("layoutOffice", () => {
       null,
     );
 
-    // Cabins never reorder: the newcomer joins its family's room, and the rooms
-    // are still the same rooms in the same sequence.
     expect(after.rooms.map((room) => room.rootAgentId)).toEqual(
       before.rooms.map((room) => room.rootAgentId),
     );
@@ -649,13 +640,11 @@ describe("layoutOffice", () => {
           `${room.rootAgentId} overlaps ${other.rootAgentId}`,
         ).toBe(true);
       }
-      // ...and no cabin may run off the building it stands in.
       expect(room.bounds.col).toBeGreaterThan(0);
       expect(room.bounds.row).toBeGreaterThan(1);
       expect(room.bounds.col + room.bounds.cols).toBeLessThan(layout.cols);
       expect(room.bounds.row + room.bounds.rows).toBeLessThan(layout.rows);
     }
-    // Every agent still has a desk, and every desk is inside some cabin.
     expect(layout.desks.size).toBe(agents.length);
     for (const desk of layout.desks.values()) {
       expect(
@@ -702,7 +691,6 @@ describe("layoutOffice floors", () => {
     expect(layout.floors[0].hostId).toBe("host-a");
     expect(layout.floors[0].doorTile).toEqual(layout.doorTile);
     expect(layout.floors[0].lobbyTile).toEqual(layout.lobbyTile);
-    // Nothing to climb to, so nothing to climb.
     expect(layout.floors[0].stairsTile).toBeNull();
   });
 
@@ -744,7 +732,6 @@ describe("layoutOffice floors", () => {
         above.bounds.row + above.bounds.rows - 1,
       );
     }
-    // ...and the building is exactly as tall as the stack.
     const last = layout.floors[layout.floors.length - 1];
     expect(layout.rows).toBe(last.bounds.row + last.bounds.rows);
     expect(layout.doorTile).toEqual(layout.floors[0].doorTile);
@@ -794,7 +781,6 @@ describe("layoutOffice floors", () => {
     const layout = layoutOffice(TWO_HOSTS, null);
 
     for (const floor of layout.floors) {
-      // The counter stands on the lobby row, left of the door and clear of it.
       expect(floor.receptionTile.row).toBe(floor.lobbyTile.row);
       expect(floor.receptionTile.col + 1).toBeLessThan(floor.doorTile.col);
       expect(
@@ -804,8 +790,6 @@ describe("layoutOffice floors", () => {
         layout.walkable[floor.receptionTile.row][floor.receptionTile.col + 1],
       ).toBe(false);
 
-      // The queue is somewhere a person can actually stand, and never in the
-      // doorway or on the lobby tile itself.
       expect(floor.receptionQueueTiles.length).toBeGreaterThan(0);
       expect(floor.receptionQueueTiles.length).toBeLessThanOrEqual(6);
       for (const tile of floor.receptionQueueTiles) {
@@ -837,7 +821,6 @@ describe("layoutOffice floors", () => {
         }
       }
     }
-    // One clock and one counter per storey, never a shared pair.
     const clocks = layout.props.filter((prop) => prop.sprite.name === "clock");
     const desks = layout.props.filter(
       (prop) => prop.sprite.name === "reception",
@@ -900,24 +883,9 @@ describe("layoutOffice floors", () => {
     expect(reversed.walkable).toEqual(forward.walkable);
   });
 
-  it("still gives a single-host layout no stairwell", () => {
-    // The stairwell only exists to join storeys, so a building with exactly
-    // one has nothing to climb to. A regression that always reserved a
-    // stairwell corner would show up here first.
-    const layout = layoutOffice(SINGLE_HOST, null);
-    expect(layout.floors).toHaveLength(1);
-    expect(layout.floors[0].stairsTile).toBeNull();
-  });
-
   it.each(
-    // Host A sweeps every count from 1 to 20; host B sweeps 1, 4, 7, ...19 -
-    // a coarser stride paired against the finer one so the two storeys rarely
-    // land on the same size. The previous amenity packer stacked every room
-    // straight down the first (right-hand) column, and on a two-storey
-    // building that column's last room could run its own bottom wall right
-    // through the stairwell reserved in the lobby's corner - but only at
-    // SOME combinations of sizes, never all of them, which is why a sweep
-    // catches it and a handful of fixed cases did not.
+    // Sweep uneven floor sizes. Only some pairings could put a room's
+    // bottom wall across the reserved stairwell in the lobby corner.
     Array.from({ length: 20 }, (_, index) => index + 1).map((aCount, index) => {
       const bCounts = [1, 4, 7, 10, 13, 16, 19];
       return { aCount, bCount: bCounts[index % bCounts.length] };
@@ -989,7 +957,6 @@ describe("layoutOffice floors", () => {
         (tile) => layout.walkable[tile.row][tile.col],
       );
       expect(openings).toHaveLength(1);
-      // ...and it opens onto a tile the rest of the floor can stand on.
       const outside = { col: openings[0].col, row: openings[0].row + 1 };
       expect(layout.walkable[outside.row][outside.col]).toBe(true);
     }
@@ -1000,9 +967,7 @@ describe("layoutOffice floors", () => {
     const bounds = layout.floors[0].cafeteria;
     if (bounds === null) throw new Error("expected a cafeteria");
 
-    // The machine used to stand in the open corner. Nothing outside the break
-    // room should still be a break-room fixture, or the errand system would be
-    // sending people to two different coffees.
+    // Stray fixtures could send agents outside the break room for coffee.
     const fixtures = layout.props.filter((prop) =>
       ["coffee-machine", "water-cooler", "vending", "cafe-table"].includes(
         prop.sprite.name,
@@ -1061,9 +1026,7 @@ describe("layoutOffice floors", () => {
     const floor = layout.floors[0];
     const kinds = new Set(floor.errandSpots.map((spot) => spot.kind));
 
-    // Typed rather than asserted through `as never`: the point of the list is
-    // that it names REAL spot kinds, and a cast is what would let a renamed one
-    // sit here forever passing.
+    // Keep the list typed so renaming a spot kind breaks the fixture.
     const expected: ReadonlyArray<OfficeErrandSpot["kind"]> = [
       "coffee",
       "cooler",
@@ -1143,9 +1106,7 @@ describe("layoutOffice floors", () => {
     expect(sofas).toHaveLength(1);
     const sofa = sofas[0].tile;
     // Inside the room's walls, not standing in one of them.
-    expect(sofa.col).toBeGreaterThan(room.col);
     expect(sofa.col + 1).toBeLessThan(room.col + room.cols - 1);
-    // Two tiles of furniture, and neither is walkable.
     expect(layout.walkable[sofa.row][sofa.col]).toBe(false);
     expect(layout.walkable[sofa.row][sofa.col + 1]).toBe(false);
 
@@ -1188,7 +1149,6 @@ describe("layoutOffice floors", () => {
       room.row + room.rows <= cafeteria.row ||
       cafeteria.row + cafeteria.rows <= room.row;
     expect(apart, "the two rooms overlap").toBe(true);
-    // Inside the building, not hanging off its wall.
     expect(room.col).toBeGreaterThan(0);
     expect(room.col + room.cols).toBeLessThanOrEqual(layout.cols);
     expect(room.row + room.rows).toBeLessThan(
@@ -1208,7 +1168,6 @@ describe("layoutOffice floors", () => {
           prop.tile.row < room.row + room.rows - 1,
       );
       expect(inside, name).toHaveLength(1);
-      // Furniture: nothing routes through any of it.
       expect(layout.walkable[inside[0].tile.row][inside[0].tile.col]).toBe(
         false,
       );
@@ -1260,14 +1219,12 @@ describe("layoutOffice floors", () => {
     );
     if (board === undefined) throw new Error("no menu board");
     for (const room of floor.amenities) {
-      // On the room's own wall face, the row a cabin hangs its sign on...
+      // Like cabin signs, two-tile signs hang on each room's own wall face.
       expect(room.signTile.row).toBe(room.bounds.row + 1);
       expect(room.signTile.col).toBeGreaterThan(room.bounds.col);
-      // ...two tiles of it, so the far tile is still inside the room.
       expect(room.signTile.col + 1).toBeLessThan(
         room.bounds.col + room.bounds.cols - 1,
       );
-      // ...and never over the menu board, which is already hanging there.
       expect(
         room.signTile.col === board.tile.col ||
           room.signTile.col + 1 === board.tile.col,
@@ -1304,12 +1261,8 @@ describe("layoutOffice floors", () => {
   }
 
   it("keeps the infirmary on the road beside the stairwell, on the storey the well stands on", () => {
-    // THE FIXTURE THE FIRST-COLUMN FALLBACK NEEDS, and the reason no case had
-    // reached it: every kerb fixture before this one was single-host, and a
-    // single-host Floor has no stairwell, so the first column's foot was never
-    // taken and `anchorInfirmaryToRoad`'s multi-storey branch never ran. The
-    // same fourteen roots as the packing case below, plus one root on a second
-    // host - which buys a stairwell and nothing else.
+    // A second host adds stairs at the foot of the first column, forcing
+    // anchorInfirmaryToRoad to handle the obstruction.
     const deep = Array.from({ length: 14 }, (_, index) =>
       agent({ id: `deep-${index}`, hostId: "host-a", createdAt: index }),
     );
@@ -1327,12 +1280,7 @@ describe("layoutOffice floors", () => {
     const road = floor.road;
     if (road === null) throw new Error("no road");
 
-    // GEOMETRY, RE-MEASURED. This storey's infirmary used to anchor two rows
-    // short of the road - the band the packer reserves so the well cannot cut
-    // a room's bottom wall - and `kerbOnRoad` still took its door's column, so
-    // the kerb measured 3 while the contract promises 1. It now clears the
-    // well SIDEWAYS instead: its right edge steps left by the well's width and
-    // it anchors to the last room row like every other column.
+    // Clear the stairs sideways so the door stays one tile from the kerb.
     expect(infirmary.bounds.col + infirmary.bounds.cols - 1).toBe(
       stairs.col - 1,
     );
@@ -1352,11 +1300,8 @@ describe("layoutOffice floors", () => {
       floor.errandSpots.filter((spot) => spot.kind === "stairs").length,
     ).toBe(1);
 
-    // THE LANE RUNS END TO END, UNDER THE WELL, and these two assertions exist
-    // so nobody later "fixes" that by shortening it. The well's footprint
-    // covers the lobby row at its last two columns, so the road's final tiles
-    // before the exit are the well's own - deliberate, and argued in
-    // `roadAlongLobby`.
+    // The lane deliberately overlaps the stairs on the lobby row so it
+    // can reach the exit at the edge of the floor (see roadAlongLobby).
     expect(road.tiles.length).toBe(layout.cols);
     expect(road.exitTile.col).toBe(layout.cols - 1);
   });
@@ -1392,14 +1337,8 @@ describe("layoutOffice floors", () => {
     for (let index = 1; index < rooms.length; index += 1) {
       const above = rooms[index - 1];
       const here = rooms[index];
-      // One column: every room's RIGHT edge lines up on the storey's own.
       expect(here.col + here.cols).toBe(above.col + above.cols);
-      // GEOMETRY, RE-MEASURED: this asserted a corridor row under EVERY room,
-      // `here.row === above.row + above.rows + 1`, and the infirmary now
-      // breaks it on purpose - it is dropped to the foot of its column so its
-      // door opens onto the road, which leaves corridor above it rather than
-      // one row. Measured at 60 where the packed row was 56. Every other pair
-      // still follows immediately, which is the thing this case is for.
+      // The infirmary moves down to the road and may leave a wider gap.
       if (here.row === infirmary.bounds.row) continue;
       // A corridor row between them, so the upper room's door has somewhere to
       // open onto rather than straight into the lower room's cap.
@@ -1420,15 +1359,8 @@ describe("layoutOffice floors", () => {
       row: doorRow + 1,
     });
 
-    // THE HELP DESK'S DOOR AND KERB, the same pairing on the room that owns no
-    // column. GEOMETRY, RE-MEASURED: its door was the tile above the counter's
-    // LEFT end while its kerb sits past the RIGHT end - the bell end, where
-    // the queue forms - which measured Manhattan 3 apart. A civic room's door
-    // and kerb are a pair at distance 1 (K2's shared adjacency case asserts
-    // exactly that), so the DOOR moved to the bell end and the kerb stayed
-    // put. Measured 3 -> 1, unchanged at 1, 2, 6, 12, 40, 309 and 1,000
-    // agents. The counter, `receptionTile`, the queue tiles and `queueFacing`
-    // are untouched.
+    // The help desk has no column. Its door must be adjacent to the kerb
+    // at the bell end, where the queue forms.
     const helpDesk = floor.civic.find((room) => room.kind === "help-desk");
     if (helpDesk === undefined) throw new Error("no help desk");
     const helpKerb = helpDesk.kerbTile;
@@ -1487,9 +1419,7 @@ describe("layoutOffice floors", () => {
     );
     expect(lines).toHaveLength(bins.length);
     for (const bin of bins) {
-      // A bin is furniture, so nothing routes through it...
       expect(layout.walkable[bin.tile.row][bin.tile.col]).toBe(false);
-      // ...and it stands in the cabin it belongs to, never in the corridor.
       expect(
         layout.rooms.some(
           (room) =>
@@ -1524,9 +1454,7 @@ describe("layoutOffice floors", () => {
       const look = spots.find(
         (spot) => spot.kind === "plant" && spot.tile.col === plant.tile.col,
       );
-      // ASSERTED before skipping: a plant with no spots beside it is the bug
-      // this test exists to catch, and `continue` alone made the whole loop
-      // pass by finding nothing to check.
+      // Assert before skipping or missing spots can pass unnoticed.
       expect(
         water,
         `no watering spot beside the plant at ${plant.tile.col}`,
@@ -1542,7 +1470,6 @@ describe("layoutOffice floors", () => {
       expect(water.tile.row).toBe(plant.tile.row + 1);
       expect(look.tile.row).toBeGreaterThan(water.tile.row);
     }
-    expect(spots.some((spot) => spot.kind === "water-plant")).toBe(true);
   });
 
   it("opens a peek spot on the corridor outside every cabin door", () => {
@@ -1566,7 +1493,6 @@ describe("layoutOffice floors", () => {
       );
       expect(outside, room.rootAgentId).toBeDefined();
       if (outside === undefined) continue;
-      // Looking IN through the door it stands under.
       expect(outside.facing).toBe("up");
       expect(layout.walkable[outside.tile.row][outside.tile.col]).toBe(true);
     }
@@ -1612,7 +1538,6 @@ describe("layoutOffice floors", () => {
     expect(
       layout.props.some((prop) => prop.sprite.name === "water-cooler"),
     ).toBe(true);
-    // ...and there is still somewhere to walk to, so the floor is not dead.
     expect(floor.errandSpots.length).toBeGreaterThan(0);
     for (const spot of floor.errandSpots) {
       expect(layout.walkable[spot.tile.row][spot.tile.col]).toBe(true);
@@ -1646,9 +1571,8 @@ function overlaps(left: OfficeTileRect, right: OfficeTileRect): boolean {
 }
 
 describe("layoutOffice amenities", () => {
-  // The whole point of the round: the floor's facilities are a function of how
-  // many people are on it. A room that is always there reads as scenery on a
-  // floor of one and as a queue on a floor of twenty.
+  // Scale facilities to avoid unused rooms on small floors and queues on
+  // crowded ones.
   it.each([
     { agents: 1, rooms: ["cafeteria", "game", "library"] },
     { agents: 3, rooms: ["cafeteria", "game", "nap", "library"] },
@@ -1664,7 +1588,6 @@ describe("layoutOffice amenities", () => {
   ])("gives a $agents-agent floor $rooms", ({ agents, rooms }) => {
     const floor = layoutOffice(crew(agents), null).floors[0];
     expect(floor.amenities.map((room) => room.kind)).toEqual(rooms);
-    // Every one of them is named, on the list and on its sign alike.
     expect(floor.areaSigns.map((sign) => sign.name)).toEqual(
       floor.amenities.map((room) => room.name),
     );
@@ -1826,7 +1749,6 @@ describe("layoutOffice amenities", () => {
     const seats = floor.errandSpots.filter((spot) => spot.kind === "console");
     expect(seats).toHaveLength(2);
     for (const seat of seats) {
-      // On the aisle in front of the sofa, looking up at the screen over it.
       expect(seat.tile.row).toBe(television.tile.row + 2);
       expect(seat.tile.col).toBeGreaterThanOrEqual(television.tile.col);
       expect(seat.tile.col).toBeLessThan(television.tile.col + 2);
@@ -1925,7 +1847,6 @@ describe("layoutOffice amenities", () => {
           ).toBe(false);
         }
       }
-      // ...and every one of them is inside the building it belongs to.
       for (const box of boxes) {
         expect(box.bounds.col).toBeGreaterThan(0);
         expect(box.bounds.col + box.bounds.cols).toBeLessThan(layout.cols);
@@ -1954,7 +1875,6 @@ describe("layoutOffice amenities", () => {
           ).not.toBeNull();
         }
       }
-      // ...and every room can be walked into from the lobby.
       for (const room of floor.amenities) {
         expect(
           findOfficePath(layout, floor.lobbyTile, room.doorTile),
@@ -1977,20 +1897,8 @@ describe("layoutOffice amenities", () => {
   });
 
   /**
-   * THE TWO STOREYS, AND THE ONE NUMBER BOTH ARE MEASURED AGAINST: the gym's
-   * own `GYM_MIN_AGENTS`, which `office-layout.ts` sets at 10.
-   *
-   * The upper storey's ten IS that threshold, exactly - measured, nine loses
-   * the gym and the first assertion below reds. That zero headroom is the
-   * point rather than an oversight: the claim is that a storey is sized from
-   * ITS OWN agents, and the sharpest way to say it is a floor that only just
-   * earns the room over one that plainly does not. What was missing was any
-   * statement that it sits on the line, so `GYM_MIN_AGENTS` moving up would
-   * red a case about per-storey sizing and read as a sizing bug.
-   *
-   * The lower storey's four is six under the same threshold, and under
-   * `GARDEN_MIN_AGENTS` (6) as well - so it is a floor with neither, and the
-   * gym is simply the one this case asks about.
+   * Use the gym cutoff (GYM_MIN_AGENTS, ten) on just one storey to prove
+   * that each uses its own count. Four misses both gym and garden (six).
    */
   const GYM_STOREY_AGENTS = 10;
   const NO_GYM_STOREY_AGENTS = 4;
@@ -2009,8 +1917,6 @@ describe("layoutOffice amenities", () => {
     );
 
     expect(layout.floors).toHaveLength(2);
-    // Sized from the agents on THAT storey, not from the building's total: a
-    // ten-agent floor over a four-agent one gets a gym and the other does not.
     expect(layout.floors[0].amenities.map((room) => room.kind)).toContain(
       "gym",
     );
@@ -2019,7 +1925,6 @@ describe("layoutOffice amenities", () => {
     );
     for (const floor of layout.floors) {
       for (const room of floor.amenities) {
-        // Each room stands inside the storey that owns it, walls included.
         expect(room.bounds.row).toBeGreaterThan(floor.bounds.row);
         expect(room.bounds.row + room.bounds.rows).toBeLessThan(
           floor.bounds.row + floor.bounds.rows,

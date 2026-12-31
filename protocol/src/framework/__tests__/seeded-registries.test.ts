@@ -35,13 +35,6 @@ import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-syn
  * assertions call the full validators explicitly. The host RPC registries are
  * validated once, with every other static registry, in
  * `protocol/scripts/compat/__tests__/static-registries.test.ts`.
- *
- * The CloudData RPC registry has moved out of `protocol/` and now lives
- * beside the `CloudDataClient` HTTP client in the cloud data client
- * (internal, not in this repo). The cloud catalog
- * (`epic-light`), repo association, and workspace-association cached
- * records moved with it; this file keeps only the narrowed persistence
- * (`2.0.0` / V200 epic record) registries honest.
  */
 
 describe("seeded protocol registries", () => {
@@ -781,14 +774,8 @@ describe("seeded protocol registries", () => {
       ({ schema, schemaVersion }) => {
         const places = schemaVersion.major === 4 ? everyPlace : entryPlaces;
         for (const { place, holding } of places) {
-          expect({ place, ok: schema.safeParse(holding(2)).success }).toEqual({
-            place,
-            ok: true,
-          });
-          expect({ place, ok: schema.safeParse(holding(3)).success }).toEqual({
-            place,
-            ok: false,
-          });
+          expect(schema.safeParse(holding(2)).success, place).toBe(true);
+          expect(schema.safeParse(holding(3)).success, place).toBe(false);
         }
       },
     );

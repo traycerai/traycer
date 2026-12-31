@@ -202,12 +202,6 @@ beforeEach(() => {
       },
       "epic.createCommentThread": () => {
         createCount += 1;
-        if (unknownMethod === "epic.createCommentThread") {
-          throw unknownWireAnswer("epic.createCommentThread");
-        }
-        if (writeNotStartedMethod === "epic.createCommentThread") {
-          throw writeNotStartedWireAnswer("epic.createCommentThread");
-        }
         return { threadId: "unexpected-thread", commentId: COMMENT_ID };
       },
       "epic.listCommentThreads": () => {

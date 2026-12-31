@@ -21,11 +21,8 @@ import { cn } from "@/lib/utils";
  *
  * It speaks for the SESSION plane only: the latched verdict from
  * `useHostSessionConnectivity`, which reads the exact stream client's
- * readiness - never a host-wide or directory-plane view. Everything the old
- * host-status strip said about the directory plane (switching, no selection,
- * a broken default host) belongs to the window narrator modal now, which
- * derives those states from the selection authority's leases; a second row
- * restating them here would put two narrators on screen for one fact.
+ * readiness. Leave selection changes and missing hosts to the window
+ * narrator so the strip does not repeat them.
  *
  * The session plane is the one fact the narrator CANNOT own: a session that
  * is not carrying frames is only observable from the client that holds it,
@@ -39,10 +36,8 @@ import { cn } from "@/lib/utils";
  * so a screen reader and a pair of eyes are told the same thing - a static
  * label would keep announcing the first rung after the row had escalated.
  *
- * The copy names the CONNECTION and never the machine, for two reasons that
- * both bite: the verdict cannot distinguish this device's leg from the relay's
- * host uplink, and a host is not necessarily a Mac - the same string would
- * face a user whose host is a Windows or Linux box.
+ * Name the connection because either the device or host uplink may have
+ * failed. Keep wording independent of the host's operating system.
  *
  * The tone is deliberately quiet, and the two states differ in HOW MUCH is
  * said, not only in wording.
@@ -78,14 +73,8 @@ import { cn } from "@/lib/utils";
  *
  * ## Why this row also speaks for the surfaces below it
  *
- * The Epic's stream and a chat's report the same class of fact, and an app
- * switch drops all three legs in the same tick. They used to render their own
- * bars at their own mount points, which made the indicator a DIFFERENT DOM
- * element depending on which stream was speaking: every hand-off restarted the
- * CSS animation from its first frame - which always runs forward, so the motion
- * read as repeating rather than travelling - and moved the bar down the screen
- * by the height of whatever header it had been mounted under.
- *
+ * An app switch can interrupt several streams together. Separate indicators
+ * would move the bar and restart its CSS animation at each handoff.
  * So this row owns the only element. Surfaces publish their state to
  * `surface-sync-store` and render nothing; the ordering between them is the
  * store's rank, not a chain of components agreeing with each other. Across a
@@ -205,9 +194,6 @@ function resolveIndicator(input: {
     return {
       source: "session",
       state: input.connectivity,
-      // Follows the verdict rather than being static: a fixed name would keep
-      // announcing the first rung after the row had escalated, so a screen
-      // reader and a pair of eyes would be told different things.
       ariaLabel: prolonged
         ? "Connection interrupted - still reconnecting"
         : "Connection interrupted - reconnecting",

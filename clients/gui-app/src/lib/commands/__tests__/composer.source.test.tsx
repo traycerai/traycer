@@ -143,12 +143,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 
-// The app-wide client the palette falls back to with no focused composer. It
-// used to come from this file's `use-gui-harness-catalog` mock, as
-// `useDefaultHostClient`; that export was deleted once a binding could name its
-// own host, and the source resolves a client from the BINDING now - so the
-// fixture moves to where the question is actually asked. Spread rather than
-// replaced: `@/lib/host` has many other exports this graph pulls in.
+// Keep the other host exports because this import graph also uses them.
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({

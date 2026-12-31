@@ -684,10 +684,8 @@ describe.each(paths)("held own words on the %s path", (path) => {
     },
   );
 
-  // The server took " local", typed key by key, and its answer never came.
-  // Another person's later save left nothing that names the writer's words.
-  // The server took some of the keys, and its answer never came. It says which
-  // ones in its record of the writer's document.
+  // After a lost reply, the server’s record may name only some of the writer’s
+  // keys. Matching text alone cannot prove which keys landed.
   describe("words the server took without the writer knowing", () => {
     const text = (doc: Y.Doc): string =>
       shape(doc)
@@ -847,7 +845,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
     });
   });
 
-  // The server took every key, also the backspaces, and its answer never came.
   it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);

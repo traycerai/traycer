@@ -5,10 +5,7 @@
  * to attach to. This renders exactly one transparent trigger over the hovered
  * character's screen rect and hands it to `AgentHoverTooltip` - the same
  * component the sidebar rows and the graph nodes use, reading the same
- * selectors. An agent therefore cannot describe itself one way in the
- * navigator and another on the floor, which is the whole point: the office
- * previously showed a name and a status word where the sidebar showed the
- * harness, model, worktree, branch and PR.
+ * selectors.
  *
  * The trigger also carries the CLICK, so a pointer that lands on a character
  * selects it whether or not the tooltip is open. A PRESS is handed back to
@@ -49,12 +46,6 @@ export interface OfficeAgentHoverProps {
    * is why it takes the event rather than the agent.
    */
   readonly onDoubleClick: (event: ReactMouseEvent<HTMLElement>) => void;
-  /**
-   * This agent's claims, taken from the canvas's ONE bulk map rather than from
-   * a hook here. The floor already holds every agent's claims for the plates,
-   * and a second per-agent subscription opening on hover is a subscription
-   * that churns with the pointer.
-   */
 }
 
 export function OfficeAgentHover(props: OfficeAgentHoverProps) {

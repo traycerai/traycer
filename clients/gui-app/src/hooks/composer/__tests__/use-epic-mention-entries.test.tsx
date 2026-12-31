@@ -163,9 +163,7 @@ describe("useEpicMentionEntries", () => {
   });
 
   it("exposes a refetch that re-issues every epic.mention* query and returns a Promise", async () => {
-    // Regression for the Artifacts refresh no-op: the top-bar button used to
-    // call setStep(current), which the picker store early-returns from. The
-    // button now awaits this refetch, so it must actually hit the host again.
+    // The Artifacts refresh button awaits this refetch to reach the host.
     const fixture = buildMentionFixture("host-1");
     fixture.mentionEpics.mockResolvedValue({
       entries: [epicSuggestion("epic-1")],

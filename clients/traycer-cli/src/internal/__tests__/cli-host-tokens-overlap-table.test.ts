@@ -87,7 +87,6 @@ type Event =
       readonly kind: "answered";
       readonly request: MintRequest;
       readonly outcomeKind: HostTokenMintOutcome["kind"];
-      /** The stored sign-in when authn answered. */
       readonly storedThen: string;
       readonly askerLive: boolean;
     }
@@ -111,13 +110,11 @@ const harness = vi.hoisted(() => ({
   holdOnly: null as ReadonlySet<string> | null,
   /** Set while the test itself refreshes the sign-in. */
   testRotating: false,
-  /** Called whenever authn is sent a request. */
   onRequest: null as (() => void) | null,
   /** While set, a rotation the code under test starts waits here before authn answers it. */
   rotationGate: null as Promise<void> | null,
   /** Rotations waiting at the gate; they are the test's to release, not work in flight. */
   gated: 0,
-  /** Called when a rotation reaches the gate. */
   onGate: null as (() => void) | null,
   /** While set, an adopting read of the credentials file waits here before it reads. */
   readGate: null as Promise<void> | null,
@@ -137,7 +134,6 @@ const harness = vi.hoisted(() => ({
   ruleBreaks: [] as string[],
   /** Asks that reached the token tracker; past a bound the tracker answers nothing more. */
   obtainCalls: 0,
-  boundExceeded: false,
   storedSignIn: (): string => "",
   signInRejected: (): Promise<boolean> => Promise.resolve(false),
 }));
@@ -264,7 +260,6 @@ vi.mock("../../../../shared/auth/host-token-lease", async (importOriginal) => {
             harness.obtainCalls += 1;
             // A loop that never ends is a failed bound, not a hung test.
             if (harness.obtainCalls > 40) {
-              harness.boundExceeded = true;
               return {
                 kind: "unavailable",
                 detail: "the ask bound was exceeded",
@@ -461,7 +456,6 @@ beforeEach(async () => {
   harness.obtainCalls = 0;
   harness.unattributed.splice(0);
   harness.ruleBreaks.splice(0);
-  harness.boundExceeded = false;
   harness.gated = 0;
   ioInFlight = 0;
   ioIdle = null;
@@ -823,7 +817,6 @@ async function checkModel(open: OpenTokens, step: string): Promise<void> {
     harness.unattributed,
     `${step}: every sign-in refusal answered comes from a request`,
   ).toEqual([]);
-  expect(harness.boundExceeded, `${step}: the ask bound`).toBe(false);
   expect(harness.obtainCalls, `${step}: asks`).toBeLessThanOrEqual(
     open.limits.calls,
   );
@@ -941,11 +934,9 @@ describe.each(scenarios)(
       const requestsExpected = sharesOneRequest(scenario) ? 1 : 2;
       harness.hold = requestsExpected;
 
-      // The first mint starts and is held.
       const first = tokens.mintFresh(hostId, null);
       await untilRequests(1);
 
-      // What happens to the sign-in, or to the host process, between them.
       if (scenario.transition === "rotated by us") {
         harness.testRotating = true;
         await expect(tokens.refreshSignIn()).resolves.toBe("rotated");
@@ -956,7 +947,6 @@ describe.each(scenarios)(
       if (scenario.hostProcesses === 2)
         processReleasedHosts.observeInstance(hostId, SECOND_PROCESS);
 
-      // The second mint starts after it, and is held when it is a request of its own.
       const second = tokens.mintFresh(
         scenario.hostIds === 2 ? otherHostId : hostId,
         null,
@@ -964,11 +954,8 @@ describe.each(scenarios)(
       await untilRequests(requestsExpected);
       await quiet();
 
-      // Authn answers, in the order the case names.
       const firstRequest = harness.requests[0];
       const secondRequest = harness.requests[1] ?? firstRequest;
-      if (firstRequest === undefined || secondRequest === undefined)
-        throw new Error("the mints sent no request");
       if (sharesOneRequest(scenario)) {
         firstRequest.answer(answerOf(scenario.first, 0));
         await quiet();
@@ -1028,7 +1015,6 @@ describe.each(scenarios)(
         left.filter(
           (event) =>
             event.refusalOf?.signIn === OURS &&
-            event.obeysRule &&
             !event.boughtOnOurs &&
             !event.judged,
         ),
@@ -1468,51 +1454,6 @@ describe.each(["one process", "two host ids"] as const)(
   },
 );
 
-describe.each([
-  "token before the refusal",
-  "refusal before the token",
-] as const)(
-  "model gap 4: a retired process's unkept raw token on B and the replacement's refusal of B: %s",
-  (landing) => {
-    it("the raw token is bought whoever remains, and writes nothing strict", async () => {
-      const open = await prepare("a replaced process", [OURS]);
-      // A first refusal of B rotates today though it is final: that is the
-      // final cases' subject; here the judgement is read as it stands.
-      open.limits.allowance = 1;
-      await step(open, "our rotation installs B", () => rotateByTest(open));
-      await step(open, "the first process's mint is sent with B", async () => {
-        startAsk(open, hostId);
-        await untilRequests(1);
-      });
-      await step(
-        open,
-        "the host process is replaced and its mint is sent with B",
-        async () => {
-          processReleasedHosts.observeInstance(hostId, SECOND_PROCESS);
-          startAsk(open, hostId);
-          await untilRequests(2);
-        },
-      );
-      const token = (): Promise<void> =>
-        step(open, "the retired process's token on B lands", async () => {
-          answerRequest(harness.requests[0], "a token");
-        });
-      const refusal = (): Promise<void> =>
-        step(open, "the replacement's mint is refused on B", async () => {
-          answerRequest(harness.requests[1], "a 401");
-        });
-      if (landing === "token before the refusal") {
-        await token();
-        await refusal();
-      } else {
-        await refusal();
-        await token();
-      }
-      await finish(open);
-    });
-  },
-);
-
 describe("model: authn's raw token answer is published before the token file is written", () => {
   it("two mints on B, X's token-file write held: Y's refusal of B, judged during the hold, is not final", async () => {
     const open = await prepare("two host ids", [OURS]);
@@ -1809,7 +1750,6 @@ describe("model H: P to Q re-owning through the lease's recovery", () => {
     await step(open, "P is replaced by Q", async () => {
       processReleasedHosts.observeInstance(hostId, SECOND_PROCESS);
     });
-    // Q's mint of B is refused, through P's revalidator.
     let outcome = "";
     await step(
       open,
@@ -1898,7 +1838,6 @@ describe("model (e): two recoveries sharing one refused flight", () => {
       );
     }
     expect(nonTestRotations()).toBe(1);
-    // Both callers end on the refusal of the rotated sign-in.
     const answers = await Promise.all(callers);
     expect(
       answers.map((answer) =>

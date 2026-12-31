@@ -64,8 +64,6 @@ const CENSUS_TIMEOUT_MS = 120_000;
 
 type StreamedCommand = {
   readonly exitCode: number | null;
-  readonly stderr: string;
-  readonly childPid: number | null;
 };
 
 /** Run `command` and feed each stdout line to `onLine`; bounded by a timeout. */
@@ -82,7 +80,6 @@ function streamLines(
       windowsHide: true,
       shell: false,
     });
-    let stderr = "";
     let failed = false;
     if (child.pid !== undefined) onSpawn(child.pid);
     const timer = setTimeout(() => {
@@ -95,20 +92,14 @@ function streamLines(
     };
     signal.addEventListener("abort", onAbort, { once: true });
     createInterface({ input: child.stdout }).on("line", onLine);
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (stderr.length < 16_384) stderr += chunk.toString("utf8");
-    });
+    child.stderr.resume();
     child.on("error", () => {
       failed = true;
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
-      resolve({
-        exitCode: failed ? null : code,
-        stderr,
-        childPid: child.pid ?? null,
-      });
+      resolve({ exitCode: failed ? null : code });
     });
   });
 }

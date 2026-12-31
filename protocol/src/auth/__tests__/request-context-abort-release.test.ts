@@ -17,11 +17,7 @@ import {
  * lease was still live would be a teardown this classification cannot see - it
  * would surface as the WARN that suppression exists to remove.
  *
- * It cannot happen, and these are the three constructions that could produce
- * it if the wiring ever moved. The release listener is registered in the
- * constructor ahead of every abort path, including the already-aborted
- * external signal adopted later in that same constructor, so `isAborted`
- * implies `isReleased` unconditionally.
+ * The abort listener releases the lease, so isAborted implies isReleased.
  *
  * The converse is deliberately NOT symmetric and is pinned here too: a bare
  * `release()` is the ordinary "last client for this epic went away" teardown

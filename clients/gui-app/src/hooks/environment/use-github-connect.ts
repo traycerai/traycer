@@ -145,9 +145,8 @@ export interface GithubConnection extends GithubStarts {
   /** Who waited for the account that `message` says wasn't connected. */
   readonly messageAskers: readonly GithubListAsker[];
   readonly attempt: ReturnView | null;
-  /** The accounts to connect are shown. */
   readonly listOpen: boolean;
-  /** Who waits for the account that is chosen there. */
+  /** Who waits for the account chosen from the connection list. */
   readonly listAskers: readonly GithubListAsker[];
   /** The connections made without a browser that the row doesn't show yet. */
   readonly connects: readonly GithubDirectConnect[];

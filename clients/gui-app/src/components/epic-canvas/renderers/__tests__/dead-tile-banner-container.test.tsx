@@ -118,22 +118,12 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 
-/**
+/*
  * THE OWNERSHIP WIRING, against the REAL container.
  *
- * The banner unit tests inject `ownedByViewer` directly and
- * the published tile's suite stubs this container, so before this file a
- * regression in the container's own resolution - the auth-store identity
- * read, the owner comparison, the fail-open default - would
- * leave every touched suite green. Here the real
- * `ChatDeadTileBannerContainer` resolves everything itself: the source owner
- * from the epic doc's chat record (the same local tier
- * `useCloneSourceOwnerUserId` consults first) and the viewer from the auth
- * store.
- *
- * The host-hook mock set mirrors `bounded-loading-catalog.test.tsx`, which
- * already mounts this container the same way: the clone offer's host-runtime
- * and mutation edges are severed, everything the file is about stays real.
+ * The container reads the source owner from the epic's chat record and
+ * the viewer from the auth store. Mock the clone offer's host and
+ * mutation edges so the ownership comparison and fail-open default run.
  */
 
 /** A computer the directory can address as the chat's own, for the cases that
@@ -1766,8 +1756,6 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       ),
     });
     const store = await projected.promise;
-    // A registry row a host can send (revision >= 1), listing the chat's
-    // harness.
     act(() => {
       store.getState().applyChatRecords(
         [

@@ -19,8 +19,7 @@ describe("platformOriginFromSignInUrl", () => {
     expect(platformOriginFromSignInUrl("http://localhost:21003/sign-in")).toBe(
       "http://localhost:21003",
     );
-    // The physical-phone lane: a LAN IP with a non-default port, and the case
-    // that used to fall through to production.
+    // A physical phone may use a LAN address with a non-default port.
     expect(
       platformOriginFromSignInUrl("http://192.168.1.42:21003/sign-in"),
     ).toBe("http://192.168.1.42:21003");
@@ -50,9 +49,6 @@ describe("platformOriginFromSignInUrl", () => {
   });
 
   it("answers null rather than guessing a deployment", () => {
-    // The whole point of the strict form: no origin is a usable answer,
-    // because the caller can decline to draw a QR. A fallback here would put
-    // a live code in front of a camera pointed at the wrong environment.
     expect(platformOriginFromSignInUrl("not a url")).toBeNull();
     expect(platformOriginFromSignInUrl("")).toBeNull();
   });
@@ -66,8 +62,6 @@ describe("resolvePlatformBaseUrl", () => {
   });
 
   it("falls back to production only where nothing is carried", () => {
-    // Navigation only. A person sent to the wrong dashboard sees where they
-    // are and leaves; that is not the same class of mistake as sending data.
     expect(resolvePlatformBaseUrl("not a url")).toBe("https://traycer.ai");
   });
 });

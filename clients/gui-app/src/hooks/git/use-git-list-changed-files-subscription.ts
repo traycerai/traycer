@@ -172,9 +172,7 @@ function subscriptionKeyFor(
   return `${client.instanceId}|${args.hostId}|${args.runningDir}|${args.ignoreWhitespace ? "1" : "0"}`;
 }
 
-// Test helper to reset module state.
 export function __resetSubscriptionsForTesting(): void {
-  // Close and clear all subscriptions.
   for (const sub of subscriptions.values()) {
     sub.unsubscribeFromStream();
   }
@@ -385,7 +383,6 @@ export function useGitListChangedFilesSubscription(args: {
     return key !== null && subscriptions.get(key)?.terminated === true;
   });
 
-  // Local effect to manage this hook's subscription lifecycle.
   useEffect(() => {
     // Every reader of a stopped entry hears the same update and lets go of it,
     // so the entry leaves the map and the first one back opens a fresh one.
@@ -436,7 +433,6 @@ export function useGitListChangedFilesSubscription(args: {
       });
     }
 
-    // Cleanup on unmount.
     return () => {
       shared.refCount -= 1;
 
@@ -791,24 +787,13 @@ function replaceStreamSession(opts: ReplaceStreamSessionArgs): void {
       // STRICT at both minors: `watcher` is required at v1.3, and this session
       // is the one that agreed to send it, so a v1.3 frame without it is
       // malformed rather than skewed.
-      //
-      // This used to degrade a failed v1.3 parse to the v1.2 schema, because
-      // the tier came from the client-wide version and could belong to a
-      // sibling repo's stream - a genuine v1.2 frame would then fail the v1.3
-      // parse and be dropped, freezing that repo's changes. Reading the
-      // delivering session removes the skew, and with it the only benign reason
-      // that fallback could fire. Keeping it would leave a lenient re-parse
-      // standing in front of the contract for malformed frames alone, which is
-      // exactly the bypass it was already narrowed once to avoid.
+      // Falling back to v1.2 would accept malformed v1.3 frames.
       const parsed = v13Frames
         ? gitSubscribeStatusEventSchemaV13.safeParse(envelope.value)
         : gitSubscribeStatusEventSchemaV12.safeParse(envelope.value);
       if (!parsed.success) {
-        // Newly reachable now that the tolerant fallback is gone: this used to
-        // degrade to the v1.2 schema and apply the frame anyway. A silent drop
-        // freezes the panel on its last fingerprint until another frame
-        // arrives, so say something - matching `TerminalStreamClient`, which
-        // handles the same failure class the same way.
+        // A silent drop freezes the panel on its last fingerprint until
+        // another frame arrives. Warn as `TerminalStreamClient` does.
         //
         // Issue PATHS only. Never `parsed.error` or `envelope.value`: git
         // frames carry file paths and repository content.
@@ -1078,7 +1063,6 @@ function writeIntoCache(
     event.type === "updated" &&
     event.changedPaths.length > 0
   ) {
-    // Per-path invalidation for changed files.
     invalidateChangedFileDiffs(queryClient, args.hostId, [
       { runningDir: args.runningDir, changedPaths: event.changedPaths },
     ]);

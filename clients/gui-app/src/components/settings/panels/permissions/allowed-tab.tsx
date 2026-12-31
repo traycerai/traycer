@@ -63,23 +63,15 @@ export function AllowedTab(): ReactNode {
   );
 }
 
-/**
- * One grid per row from `sm`. The first two columns are shares of the row; the
- * last two never shrink below their content (time is `nowrap`, Remove is the
- * same button in every row), which is also what lines them up from row to row:
- * the header holds an invisible Remove button so its `auto` track matches. On a phone the first two cells take
- * the whole row, and the time and Remove share the last line while they fit:
- * Remove wraps below the time, never over it.
- */
+// An invisible Remove in the header matches the auto track across rows.
+// Keep time unbroken and let Remove wrap below it on phones.
 const ROW_GRID =
   "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(max-content,0.5fr)_auto]";
 
 function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   const query = usePermissionAllowsQuery();
-  // The body is mounted on `permissionAllows.list`, and `permissionAllows.remove`
-  // is its own optional method. The BOOLEAN form is safe here: the tab only
-  // exists because the list answered `true`, so a manifest for this host is
-  // recorded.
+  // List support does not imply removal support. Until each method is
+  // confirmed, disable Remove for allows and hide it for rules.
   const canRemove = useHostSupportsMethod(
     props.hostId,
     "permissionAllows.remove",
@@ -282,7 +274,6 @@ function placeLine(
   }
 }
 
-/** One row's four cells; each kind of allow fills the second and the last. */
 function AllowedRowShell(props: {
   readonly subject: PermissionAllowSubject;
   readonly always: boolean;

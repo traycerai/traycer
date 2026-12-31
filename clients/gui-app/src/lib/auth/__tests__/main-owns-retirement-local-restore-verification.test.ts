@@ -237,8 +237,8 @@ describe("main owns retirement: desktop local restore", () => {
     blockValidationOf(pair, "account-b-token");
     const checks: Promise<unknown>[] = [];
     const check = pair.host.validateAuthTokenIdentity.bind(pair.host);
-    pair.host.validateAuthTokenIdentity = (token) => {
-      const answer = check(token);
+    pair.host.validateAuthTokenIdentity = (token, signal) => {
+      const answer = check(token, signal);
       checks.push(answer);
       return answer;
     };

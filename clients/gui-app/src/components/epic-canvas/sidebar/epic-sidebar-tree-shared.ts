@@ -53,7 +53,6 @@ export function revealSidebarNode(
  */
 export const TREE_GUIDE_OFFSET_PX = 7;
 
-/** How an indent-guide rail is drawn, wherever it is placed. */
 export const TREE_GUIDE_CLASS =
   "pointer-events-none absolute w-px bg-border/70";
 
@@ -226,9 +225,8 @@ export function rowSecondControlClass(revealed: boolean): string {
 export const ARCHIVED_ROW_CLASS = "opacity-55";
 
 /**
- * The row's own class list, lifted out of the chat tree's row button so its five
- * state modifiers stop counting against that component's complexity ceiling.
- * Pure and unchanged - same operands, same order.
+ * Build the sample chat row's classes here to keep its state modifiers
+ * out of the caller.
  *
  * `min-h-7` is a FLOOR, not a height: the row is a horizontal flex - chevron,
  * leading icon, then the text column - and `items-center` centers the short

@@ -419,7 +419,6 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     ]);
     hostReportsFailure(HOST_A, threadId);
 
-    // Bot tile on host A does not show Failed.
     renderMenu(openTaskWithTile(HOST_A, BOT_ID, "Deploy checker"));
     expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(0);
     cleanup();
@@ -427,7 +426,6 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
-    // Thread tile on host A shows Failed.
     renderMenu(openTaskWithTile(HOST_A, threadId, "Why the deploy failed"));
     expect((await openMenu()).textContent).toContain("Failed");
     cleanup();
@@ -435,7 +433,6 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
-    // Thread tile on host B does not show host A's failure.
     renderMenu(openTaskWithTile(HOST_B, threadId, "Why the deploy failed"));
     expect((await openMenu()).textContent).not.toContain("Failed");
   });

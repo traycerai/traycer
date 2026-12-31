@@ -127,6 +127,7 @@ describe("buildLoginCommand with --token", () => {
     expect(identityMock).toHaveBeenCalledWith(
       expect.any(String),
       "captured-bearer",
+      null,
     );
     expect(signInMock).toHaveBeenCalledTimes(1);
     const credentials = signInMock.mock.calls[0][0];
@@ -172,7 +173,11 @@ describe("buildLoginCommand with --token", () => {
     const fn = buildLoginCommand({ token: "-" });
     await fn(makeCtx(makeRuntime({})));
 
-    expect(identityMock).toHaveBeenCalledWith(expect.any(String), "bearer");
+    expect(identityMock).toHaveBeenCalledWith(
+      expect.any(String),
+      "bearer",
+      null,
+    );
     expect(signInMock.mock.calls[0][0].refreshToken).toBe("new-refresh");
     // Always requested even when a fresh refresh token is present - it only
     // takes effect on a blank one - so the CLI need not branch on this.
@@ -245,6 +250,7 @@ describe("buildLoginCommand with --token", () => {
     expect(identityMock).toHaveBeenCalledWith(
       expect.any(String),
       "piped-bearer",
+      null,
     );
   });
 

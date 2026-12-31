@@ -13,21 +13,9 @@ import {
 
 // Modules the host-lifecycle probe must not reach, by request path.
 //
-// `**/desktop/**` was a plain omission — the desktop main process owns the
-// SMAppService mutators. `**/host-lock/**` closes the *sibling wrapper* gap:
-// `clients/shared/host-lock/process-identity.ts` imports `node:child_process`
-// at line 1, so importing it would have re-entered spawn territory one hop
-// away from a rule that only looked at direct requests. That module is also
-// the module a reader is most tempted to reach for (the start-time
-// comparator).
-//
-// There is deliberately no extracted alternative to point at: the
-// `process-start-time.ts` leaf that used to serve that role went to the epic's
-// `parked-decision-layer` archive along with the rest of the decision layer,
-// because nothing in production consumed it. If a probe genuinely needs a
-// start-time comparator, restore that leaf from the archive rather than
-// reaching through `host-lock` — the ban is on the spawn hop, not the
-// arithmetic.
+// Desktop owns the SMAppService mutators. Even importing a start-time
+// comparator through host-lock/process-identity.ts would bring in
+// node:child_process one hop away. Keep comparison logic spawn-free.
 const FORBIDDEN_MODULE_PATH_GROUPS = [
   "**/traycer-cli/**",
   "**/service/platforms/**",
@@ -44,9 +32,7 @@ const CHILD_PROCESS_MESSAGE =
   "host-lifecycle is read-only: inject ProbeCommandRunner; do not spawn mutators here.";
 
 // `no-restricted-imports` only sees static `import`/`export` declarations.
-// A measured sweep found `await import("node:child_process")` and
-// `require("node:child_process")` both reported **0 errors** under the rule
-// as written, so the boundary was one keyword away from being bypassable.
+// Dynamic import() and require() need separate checks.
 // These selectors cover the two dynamic forms for the same module set.
 // esquery parses `[value=/…/]` by splitting on `/`, so these selector regexes
 // must not contain a literal slash — `service/platforms` is matched as
@@ -120,10 +106,6 @@ export default tseslint.config(
   {
     files: ["host-lifecycle/**/*.ts"],
     rules: {
-      // Flat config replaces a rule's options wholesale rather than merging
-      // them, so the package-wide type-safety selectors are re-stated here.
-      // Without them, every file under host-lifecycle/** would silently lose
-      // `as any` / optional-parameter / default-argument enforcement.
       "no-restricted-syntax": [
         "error",
         ...traycerTypeSafetyRestrictions,

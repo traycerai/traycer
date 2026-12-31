@@ -72,7 +72,6 @@ async function discover(
   return null;
 }
 
-/** Has the computer this page looks at start a command that was just saved. */
 export function useCommandStart(): StartCommand {
   const { client } = useTeamViewingHost();
   const { known } = useMcpProviders();

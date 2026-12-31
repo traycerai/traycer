@@ -12,7 +12,7 @@ import { withUpdateContender } from "@traycer-clients/shared/host-update";
 //
 // Targets `@traycer-clients/shared/host-start-adoption/spawn-edge-bounds`
 // directly, NOT this project's own `../../service/spawn-edge-bounds` (a thin
-// `export *` wrapper around it, post-#2267 extraction): `adoptionGrantExpired`
+// `export *` wrapper around it): `adoptionGrantExpired`
 // lives in `@traycer-clients/shared/host-start-adoption/index.ts`, which
 // imports `HOST_START_ADOPTION_MAX_AGE_MS` from `"./spawn-edge-bounds"` -
 // i.e. the SHARED file, a different module specifier than the CLI wrapper.

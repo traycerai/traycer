@@ -203,11 +203,7 @@ describe("deriveProfileUsageDetailState", () => {
 });
 
 describe("deriveProfileUsageRefreshStatus", () => {
-  // The queued phase is gone with the shared serial queue: every read of a
-  // profile's own key now runs through TanStack directly (the fetch function,
-  // a direct refetch, an invalidation), so that key's own `isFetching` is the
-  // whole signal - no other profile's work can hold this one back on the
-  // client, and there is no third "queued" state left to report.
+  // Each profile fetches independently, so its own isFetching suffices.
   it("is refreshing when this profile's own query is fetching", () => {
     expect(
       deriveProfileUsageRefreshStatus({ isFetchingThisProfile: true }),

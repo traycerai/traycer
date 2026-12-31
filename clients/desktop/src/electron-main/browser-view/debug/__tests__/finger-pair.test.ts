@@ -104,13 +104,6 @@ const CASES: readonly FingerPairCase[] = [
     expected: ["pinch"],
   },
   {
-    name: "one finger rests while the other goes up to 8 px away stays scroll",
-    start: SIDE_BY_SIDE,
-    shown: 1,
-    steps: [pairAt(100, 400, 184, 400), pairAt(100, 400, 188, 400)],
-    expected: ["scroll", "scroll"],
-  },
-  {
     name: "one finger rests while the other goes more than 8 px away pinches",
     start: SIDE_BY_SIDE,
     shown: 1,

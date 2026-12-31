@@ -113,7 +113,6 @@ function ChoiceRow(props: {
   );
 }
 
-/** "Which server?", for an environment that holds several. */
 export function DiscordServerDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;

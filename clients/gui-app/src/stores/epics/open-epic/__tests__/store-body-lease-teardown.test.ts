@@ -1,24 +1,7 @@
 /**
- * `acquireResidentArtifactBodyLease`'s `resident` promise, against a REAL
- * store (`openStoreForTest`) rather than a fake `acquireResidentArtifactBodyLease`
- * - the round-2 pins all faked that member, which is why none of this class of
- * defect was caught.
- *
- * Two independent teardown windows the doc at `store.ts:207-209` claims
- * `resident` rejects for, and one of them cannot today:
- *
- *  - **release() after an `awaiting-seed` grant, before residency lands**
- *    (`store.ts:1149-1163`, `waitForBodyResidency`): `release()` only flips a
- *    local `released` flag; the `isReleased()` check lives INSIDE the
- *    `api.subscribe` callback, so it only fires on a LATER store notification
- *    - and releasing drops the demand, which is exactly when no seed and
- *    therefore no notification ever comes. This is the case that actually
- *    hangs.
- *  - **store `dispose()` while `awaiting-seed`**: nothing in `dispose()`
- *    rejects a pending residency waiter either.
- *
- * `release()` BEFORE the grant resolves is a DIFFERENT, already-correct case
- * (`store.ts:1185-1188`) - pinned here as a control, not as the fix.
+ * A real resident lease must reject on release or disposal while awaiting
+ * a seed. Releasing drops demand, so no later store notification may come.
+ * Release before the grant is a separate control.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -203,9 +186,6 @@ describe("acquireResidentArtifactBodyLease teardown", () => {
     lease.release();
 
     const outcome = await raceAgainstHang(lease.resident);
-    // Red today: the `isReleased()` check only fires from a LATER store
-    // notification, and releasing drops the demand - so no notification, and
-    // no notification, ever comes. This races out at "hung".
     expect(outcome).toBeInstanceOf(ArtifactBodyUnavailableError);
   });
 
@@ -240,11 +220,8 @@ describe("acquireResidentArtifactBodyLease teardown", () => {
     rig.handle.dispose();
 
     const outcome = await raceAgainstHang(lease.resident);
-    // Red before the mapping as `expected BridgeDisposedError to be an instance
-    // of ArtifactBodyUnavailableError`. It is not cosmetic: this rejection is
-    // what `holdArtifactBody` propagates to the export mutation, so unconverted
-    // the toast read "The runtime worker bridge was disposed with calls in
-    // flight." instead of "'X' is still loading."
+    // Export surfaces this rejection. Translate bridge disposal so the toast
+    // reports a loading body instead of an internal bridge error.
     expect(outcome).toBeInstanceOf(ArtifactBodyUnavailableError);
   });
 
@@ -257,8 +234,7 @@ describe("acquireResidentArtifactBodyLease teardown", () => {
     // Released in the SAME tick, before `acquire()`'s bridge round trip can
     // possibly answer - the `released` flag this rejects on is checked
     // synchronously inside the `.then` that runs when the grant lands, which
-    // is a DIFFERENT code path from pins 1/2 above. A green result here
-    // proves nothing about the fix; it is the case that already worked.
+    // is a different path from releasing after the grant.
     lease.release();
 
     await expect(lease.resident).rejects.toBeInstanceOf(

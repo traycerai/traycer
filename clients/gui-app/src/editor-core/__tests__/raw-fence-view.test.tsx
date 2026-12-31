@@ -87,12 +87,7 @@ async function draw() {
 
 for (const language of ["mermaid", "wireframe"]) {
   const label = "Edit source";
-  const preview = () =>
-    document.querySelector(
-      language === "mermaid"
-        ? ".tc-node-mermaid__preview"
-        : ".tc-node-wireframe__preview",
-    );
+  const preview = () => document.querySelector(`.tc-node-${language}__preview`);
   it.each([true, false])(
     language + " draws the shared text without writing (editable=%s)",
     async (editable) => {

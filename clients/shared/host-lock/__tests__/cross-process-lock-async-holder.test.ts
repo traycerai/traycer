@@ -16,15 +16,8 @@ import {
 } from "../cross-process-lock";
 import { readProcessStartIdentity } from "../process-identity";
 
-// These tests prove a contended acquisition, and a fresh
-// process's own first acquisition, currently judge the holder / own identity
-// through a SYNCHRONOUS `ps` spawn (`execFileSync`) rather than the async
-// path the fix introduces (`verifyLockHolderLivenessAsync`,
-// `ownProcessStartTimeMsAsync`). Spying (not stubbing) `execFileSync` keeps
-// real behavior while letting each test count spawns precisely. `execFile`
-// is spied too, for the shared-cache spec test below to prove the async read
-// genuinely spawned `ps` through the async API rather than answering from
-// nothing.
+// Wrap real spawns so call counts distinguish an async `ps` read from a
+// synchronous probe or a cache hit.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
@@ -62,10 +55,7 @@ describe("acquireLock - contended acquisition against a live holder", () => {
     if (child.pid === undefined) {
       throw new Error("real sleep child was spawned without a pid");
     }
-    // Real, unmocked-behavior read (the mock above wraps, not replaces, the
-    // real implementation) of the child's kernel creation stamp - taken
-    // BEFORE the measured operation resets the call count, per the harness's
-    // instructions.
+    // Read the child's real creation stamp before resetting spawn counts.
     childIdentity = readProcessStartIdentity(child.pid);
   });
 
@@ -142,12 +132,7 @@ describe("acquireLock - contended acquisition against a live holder", () => {
       pollIntervalMs: 50,
     });
 
-    // The holder is genuinely alive for the whole wait, so acquisition
-    // never succeeds.
     expect(outcome.kind).toBe("busy");
-    // Pins: 0 calls during acquire - the poll loop's async
-    // `verifyLockHolderLivenessAsync` must never fall back to a
-    // synchronous spawn.
     expect(execFileSync).toHaveBeenCalledTimes(0);
   });
 });
@@ -193,13 +178,7 @@ describe("acquireLock - first uncontended acquisition's own metadata", () => {
     await outcome.handle.release();
   });
 
-  // The very first acquisition in a process (a freshly
-  // reset own-identity cache) must not spawn `ps` synchronously either.
-  // `newAcquisitionMetadata` must build its own metadata over the async
-  // `ownProcessStartTimeMsAsync()` / `ownProcessStartIdentityAsync()`, never
-  // the synchronous `ownProcessStartTimeMs()` / `ownProcessStartIdentity()`
-  // pair, which would spawn `ps` synchronously against a freshly reset
-  // cache.
+  // A warm cache could hide a blocking probe during metadata creation.
   it("the first acquisition's own metadata never spawns synchronously", async () => {
     // Fresh module registry so the own-identity cache starts empty, and both
     // modules resolve from the SAME fresh registry so `cross-process-lock`'s
@@ -227,19 +206,11 @@ describe("acquireLock - first uncontended acquisition's own metadata", () => {
       await outcome.handle.release();
     }
 
-    // Pins: 0 calls for the first, uncontended acquisition -
-    // `newAcquisitionMetadata` is built over `ownProcessStartTimeMsAsync` /
-    // `ownProcessStartIdentityAsync`.
     expect(execFileSync).toHaveBeenCalledTimes(0);
   });
 });
 
 describe("ownProcessStartTimeMsAsync - shares the sync twin's cache (spec)", () => {
-  // Row 3 (spec): `ownProcessStartTimeMsAsync()` and the sync
-  // `ownProcessStartTimeMs()` must agree, the async read must genuinely have
-  // spawned `ps` through `execFile` (never `execFileSync`), and the sync
-  // read that follows must be served entirely from the shared cache - zero
-  // additional `execFileSync` spawns.
   it("ownProcessStartTimeMsAsync and ownProcessStartTimeMs agree and share one cache", async () => {
     vi.resetModules();
     const freshProcessIdentity = await import("../process-identity");
@@ -251,8 +222,6 @@ describe("ownProcessStartTimeMsAsync - shares the sync twin's cache (spec)", () 
     const syncValue = freshProcessIdentity.ownProcessStartTimeMs();
 
     expect(syncValue).toBe(asyncValue);
-    // This machine is macOS/darwin: a genuine start-time read always
-    // produces a value.
     expect(asyncValue).not.toBeNull();
     // The async read spawns `ps` through `execFile`, never `execFileSync` -
     // proves the value came from a real async read, not from nothing.
