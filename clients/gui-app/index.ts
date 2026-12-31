@@ -5,6 +5,7 @@ export {
   waitForAppFonts,
 } from "@/lib/wait-for-app-fonts";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
+export { setPhoneStagingBuild } from "@/lib/analytics";
 export { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 export {
   isMobileApp,

@@ -3063,7 +3063,7 @@ function safeAppGlobals(
       properties.platform,
     ) ||
     typeof properties.release_channel !== "string" ||
-    !new Set(["development", "other", "production"]).has(
+    !new Set(["development", "other", "production", "staging"]).has(
       properties.release_channel,
     )
   ) {
@@ -3453,7 +3453,23 @@ export function analyticsPlatform():
   return "other";
 }
 
-function analyticsReleaseChannel(): "development" | "other" | "production" {
+let phoneStagingBuild = false;
+
+/**
+ * Called once by the phone app's entry, before the first render. Its staging
+ * build is a production bundle like the released one, so `MODE` cannot tell
+ * them apart, and its version has no staging mark either.
+ */
+export function setPhoneStagingBuild(value: boolean): void {
+  phoneStagingBuild = value;
+}
+
+function analyticsReleaseChannel():
+  | "development"
+  | "other"
+  | "production"
+  | "staging" {
+  if (phoneStagingBuild) return "staging";
   if (import.meta.env.MODE === "development") return "development";
   if (import.meta.env.MODE === "production") return "production";
   return "other";
