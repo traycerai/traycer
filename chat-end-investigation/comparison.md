@@ -30,3 +30,31 @@ I prepended an older row, then placed a separate instant last-index command and 
 All 18 forced cases that left extra space on main reached the saved-position path on the branch. All 18 painted the reply in the right place. Both send cases still lost the footer for one paint before that path ran, recovering after 18 and 29 ms. No forced trial ended away from the end. These times describe single frames under varying load.
 
 The chat's own follow logic writes the end immediately and queues an instant command in `chat-timeline-follow-latch.ts` around lines 4420–4438, with a two-frame validation around line 4395. The timeline enables data anchoring on key changes in `chat-timeline.tsx` lines 150–155 and 1080. With the tail loaded, End applies a keyboard step at `chat-messages.tsx` line 6297. The button requests animation at line 11631. This explains why a command placed directly under a live structural lock is a stronger intervention than asking the chat to go to the end.
+
+## Change one event at a time
+
+A second 48 forced cases per revision kept the last key unchanged, sent the report before plain layout in the report cases, and started the stream a frame later. No case finished away from the end.
+
+| First event | Main | Branch |
+| --- | --- | --- |
+| Layout, content after layout, expiry after layout or data | 0/32 moved | 0/32 moved |
+| Scheduled frame | 8/8 lost the 16 px footer for one paint, 16–43 ms | 8/8 lost it for one paint, 12–46 ms |
+| Scroll report with temporary padding | 8/8 moved 60 px for one paint, 7–39 ms | 4/8 moved 60 px for one paint, 12–37 ms |
+
+In those last four cases, the lower growth had already moved the scroller 30 px beyond the placed command. The saved-position check rejected it. The last reply extended 44 px below the viewport instead of ending 16 px above it. All recovered on the next paint. The forced inputs include the additional command and direct measurements. The 400 normal trials per revision produced none of these orders with a lock at the resize.
+
+## Shrink below the viewport
+
+The three-row case exposes a separate regression on the branch in `patches/@legendapp%2Flist@3.3.4.patch` lines 1400, 5293, 9496 and 13726. I used the real list with starting heights 1000, 100 and 100 in a 400 px viewport. A structural commit armed the lock. I placed the instant command at 800 and grew the middle row 10 px then undid that growth to schedule the size frame. The first row shrank to 110. The last row's top moved from 1100 to 210.
+
+| After the deferred frame | Main | Branch |
+| --- | ---: | ---: |
+| Live offset at collapse | 0 | 0 |
+| Model and command at collapse | 0 | −90 |
+| Model after native report | 0 | 0 |
+| Same command's target after report | 0 | −90 |
+| Final offset after last row grows to 300 | 110 | 0 |
+
+The owned pass skips the clamp. The full −890 displacement reaches `requestAdjust` and advances both records past zero. The report corrects the model alone. The command is still live, but the 1 px arrival test fails. The bottom 110 px remain out of view through completion. A single synchronous shrink without the pending frame followed growth on both versions. Main also failed some different orders, including immediate growth before a native report. None of its 20 cases produced a negative command target.
+
+The first short-chat experiment allowed growth after two frames. In some runs the collapse had yet to happen. This limits what the 26 trials per revision establish. The two forced content cases on the branch did reach zero with the original target at −624. The chat wrote 460 then 476 and painted the correct end despite that record. All 26 on each revision finished aligned. The separate zero-range control checks the physical maximum before growth.
