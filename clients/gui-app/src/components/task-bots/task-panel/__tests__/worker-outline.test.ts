@@ -70,6 +70,7 @@ function projection(
     ]),
     held: new Map(),
     showArchived,
+    ordering: null,
   };
 }
 
@@ -588,6 +589,7 @@ describe("workerOutline", () => {
       pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
       held: heldWorkers(index, front),
       showArchived: false,
+      ordering: null,
     });
     const more = first.lines.find((line) => line.kind === "more");
     if (!more) throw new Error("missing show-more line");
@@ -600,6 +602,7 @@ describe("workerOutline", () => {
       pages: new Map([["bot", more.page]]),
       held: heldWorkers(index, front),
       showArchived: false,
+      ordering: null,
     });
     const ids = expanded.lines
       .filter((line) => line.kind === "worker")
@@ -633,6 +636,7 @@ describe("workerOutline", () => {
       pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
       held: heldWorkers(index, front),
       showArchived: false,
+      ordering: null,
     });
     const ids = result.lines
       .filter((line) => line.kind === "worker")
@@ -692,6 +696,7 @@ describe("workerOutline", () => {
       pages: new Map([["thread", { open: true, limit: 50, extra: null }]]),
       held: new Map(),
       showArchived: false,
+      ordering: null,
     });
     expect(closed.lines.map((line) => line.kind)).toEqual(["thread", "worker"]);
     expect(rowReads).toBeLessThanOrEqual(
@@ -712,6 +717,7 @@ describe("workerOutline", () => {
       ]),
       held: new Map(),
       showArchived: false,
+      ordering: null,
     });
     expect(
       firstPage.lines.filter((line) => line.kind === "worker"),
@@ -735,6 +741,7 @@ describe("workerOutline", () => {
       ),
       held: new Map(),
       showArchived: true,
+      ordering: null,
     });
     expect(childReads).toBeLessThan(120);
     expect(childReads).toBeGreaterThan(0);
@@ -753,6 +760,7 @@ describe("workerOutline", () => {
       ]),
       held,
       showArchived: false,
+      ordering: null,
     });
     expect(held.size).toBeGreaterThan(0);
     expect(result.lines.filter((line) => line.kind === "worker")).toHaveLength(

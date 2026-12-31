@@ -973,3 +973,77 @@ test("scopes the drop line to the list under the pointer", async () => {
   await page.mouse.up();
   await expect.poll(() => saves(page)).toHaveLength(1);
 });
+
+/** Opens the filter menu on its first row, which says the ordering. */
+async function openFilterMenu(page: Page): Promise<Locator> {
+  // The rail's filter is one of two on the page: the list's heading draws one.
+  await page.getByTestId("task-panel-bots-filter").last().click();
+  const ordering = page.getByRole("menuitem", { name: /^Ordering/ });
+  await expect(ordering).toBeVisible();
+  return ordering;
+}
+
+async function closeMenu(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
+test("a drag on a list sorted by name keeps what is on screen and turns the ordering to Custom", async () => {
+  const page = getPage();
+  const byHand = [`me:${BOT_C}`, `me:${BOT_B}`, `me:${BOT_A}`, `t:${TEAM_BOT}`];
+  await page.evaluate(
+    (entries) =>
+      window.__taskPanelBotReorderProbe?.pushServedOrder(entries, "1"),
+    byHand,
+  );
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_C, BOT_B, BOT_A, TEAM_BOT]);
+
+  const ordering = await openFilterMenu(page);
+  await ordering.click();
+  await page.getByRole("menuitemradio", { name: "Name" }).click();
+  await expect(ordering).toHaveText("OrderingName ↑");
+  await closeMenu(page);
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_A, BOT_B, BOT_C, TEAM_BOT]);
+
+  // What the app keeps is read by a second page of the same browser: the
+  // shared one must not reload. It reads the sort here, so that Custom after
+  // the drop is what the drop left.
+  const reopened = await page.context().newPage();
+  await reopened.goto(page.url());
+  await reopened.waitForFunction(
+    "window.__taskPanelBotReorderProbe?.ready === true",
+  );
+  await expect(await openFilterMenu(reopened)).toHaveText("OrderingName ↑");
+  await page.bringToFront();
+
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expectLineEdge(page, BOT_A, "top");
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const dropped = [BOT_B, BOT_A, BOT_C, TEAM_BOT];
+  const saved = [`me:${BOT_B}`, `me:${BOT_A}`, `me:${BOT_C}`, `t:${TEAM_BOT}`];
+  expect((await saves(page))[0].entries).toEqual(saved);
+  await expect.poll(() => orderRowIds(page)).toEqual(dropped);
+  await expect(await openFilterMenu(page)).toHaveText("OrderingCustom");
+  await closeMenu(page);
+
+  await reopened.reload();
+  await reopened.waitForFunction(
+    "window.__taskPanelBotReorderProbe?.ready === true",
+  );
+  // The order is the computer's to keep; this page's stand-in serves it again.
+  await reopened.evaluate(
+    (entries) =>
+      window.__taskPanelBotReorderProbe?.pushServedOrder(entries, "2"),
+    saved,
+  );
+  await expect.poll(() => orderRowIds(reopened)).toEqual(dropped);
+  await expect(await openFilterMenu(reopened)).toHaveText("OrderingCustom");
+  await reopened.close();
+});

@@ -116,6 +116,7 @@ import {
   useTaskBotOrder,
   useTaskBotOrderEdit,
   useTaskBotOrderPending,
+  useTaskBotsOrdering,
 } from "@/hooks/organization/organization-bot-orders";
 import { useTaskBotRowDragActive } from "@/components/epic-canvas/dnd/dnd-store";
 import { BotOrderSyncNote } from "@/components/organization/organization-metadata";
@@ -138,6 +139,12 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useFirstMessageHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  inBotsOrdering,
+  inBotsOrderingByStart,
+  type BotsOrdering,
+  type StartedOrderingKeys,
+} from "@/lib/bots-in-tasks/bots-ordering";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
@@ -248,7 +255,12 @@ import {
 } from "./row-press-menu-context";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useArchivedBotMenuEntries } from "./use-archived-bot-menu-entries";
-import { useThreadDisplayTitle } from "./use-thread-display-title";
+import {
+  sortedThreadTitle,
+  useLinkedThreadTitles,
+  useThreadDisplayTitle,
+  type LinkedThreadTitles,
+} from "./use-thread-display-title";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import {
   PanelListReaderContext,
@@ -614,10 +626,12 @@ function TaskBotsList(
   const dragging = useTaskBotRowDragActive(tabId, epicId);
   const orderEdit = useTaskBotOrderEdit(epicId);
   const liveEdit = filtered ? null : orderEdit;
-  const { order, edit } = useHeldWhile(dragging, {
+  const { order, edit, ordering } = useHeldWhile(dragging, {
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
+    ordering: useTaskBotsOrdering(epicId),
   });
+  const linkedTitles = useLinkedThreadTitles(props.bots, archived, ordering);
   const levels =
     useTaskPanelDrawerClose() === null
       ? DESKTOP_THREAD_LEVELS
@@ -650,6 +664,8 @@ function TaskBotsList(
     threadFilter,
     showArchived,
     levels,
+    ordering,
+    linkedTitles,
   });
   const removed =
     (showArchived && complete) || archived.length > 0
@@ -660,6 +676,8 @@ function TaskBotsList(
           tabId,
           sessionHostId: props.sessionHostId,
           archived,
+          ordering,
+          linkedTitles,
         })
       : NO_SECTION;
   const empty =
@@ -686,6 +704,7 @@ function TaskBotsList(
             createdAt: bot.chat.createdAt,
           },
           name: displayTitle(bot.chat.title ?? "", "bot"),
+          updatedAt: cloudChatLastActiveAt(bot.chat),
           rows: [
             {
               key: `teammate:${bot.key}`,
@@ -706,11 +725,21 @@ function TaskBotsList(
               threads: shown,
               levels,
               open,
+              ordering,
             }),
           ],
         };
       }),
-    [epicId, levels, open, tabId, teammateBots, threadFilter, viewerId],
+    [
+      epicId,
+      levels,
+      open,
+      ordering,
+      tabId,
+      teammateBots,
+      threadFilter,
+      viewerId,
+    ],
   );
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
@@ -726,16 +755,33 @@ function TaskBotsList(
       })),
     [drafts, epicId],
   );
+  const shownTeammates = filtered ? NO_BLOCKS : teammateBlocks;
+  // Under a sort the bots stay in the sequence the drag found them in, as
+  // the saved order does: no bot moves under the pointer.
+  const sequence = useHeldWhile(
+    dragging,
+    useMemo(
+      () =>
+        sortedBotSequence({
+          own: live.blocks,
+          teammates: shownTeammates,
+          order,
+          ordering,
+        }),
+      [live.blocks, order, ordering, shownTeammates],
+    ),
+  );
   const bots = useMemo(
     () =>
       botRowsInOrder({
         own: live.blocks,
         drafts: filtered ? [] : draftRows,
-        teammates: filtered ? [] : teammateBlocks,
+        teammates: shownTeammates,
         order,
+        sequence,
         listId,
       }),
-    [draftRows, filtered, listId, order, live.blocks, teammateBlocks],
+    [draftRows, filtered, listId, order, sequence, live.blocks, shownTeammates],
   );
   const hidden = useMemo(() => {
     if (!filtered) return [];
@@ -803,6 +849,7 @@ function TaskBotsList(
     rowKeys,
     edit,
     liveEdit,
+    ordering,
   });
   const { announceCancelled } = target;
   const listValue = useMemo(
@@ -854,6 +901,7 @@ function TaskBotsList(
             canFocusRow={canFocusRow}
             arrange={null}
             regionRef={target.setRegion}
+            ordering={ordering}
           />
         </RowPressMenuContext>
       </BotOrderListContext>
@@ -875,8 +923,9 @@ function teammateThreadPanelRows(input: {
     name: string,
     pane: CloudChatPane,
   ) => void;
+  readonly ordering: BotsOrdering;
 }): ReadonlyArray<PanelVirtualRow> {
-  const rows = teammateThreadRows(input.threads);
+  const rows = teammateThreadRows(input.threads, input.ordering);
   return rows.map((row, index) => {
     const line = drawnAt(row, input.levels);
     return {
@@ -991,6 +1040,8 @@ interface BotRowBlock {
   readonly rank: BotRank | null;
   /** The bot's name, as its row shows it. */
   readonly name: string;
+  /** When the bot was last active, which a sort by Last updated reads. */
+  readonly updatedAt: number;
   readonly rows: ReadonlyArray<PanelVirtualRow>;
 }
 
@@ -1012,7 +1063,9 @@ const NO_SECTION: ArchivedSection = {
  * order served, the person's own bots and then their teammates', as the list
  * was before orders. A bot still opening stays at the top, and a New bot tab's
  * row stands where its bot will join: after the person's own bots, or after
- * every bot of a served order.
+ * every bot of a served order. Under a sort the bots on each side of the
+ * New bot rows follow `sequence` (`sortedBotSequence`), and none crosses
+ * them.
  *
  * `placed` is the bots an order places, in list order, which a dragged bot
  * can be put before or after. Their rows can carry the reorder line.
@@ -1022,26 +1075,37 @@ function botRowsInOrder(input: {
   readonly drafts: ReadonlyArray<PanelVirtualRow>;
   readonly teammates: ReadonlyArray<BotRowBlock>;
   readonly order: ReadonlyArray<string> | null;
+  /** The bots' rank keys as a sort draws them, `null` in Custom. */
+  readonly sequence: ReadonlyArray<string> | null;
   readonly listId: string;
 }): {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly placed: ReadonlyArray<Omit<BotOrderTargetBlock, "movable">>;
 } {
-  const { own, drafts, teammates, order, listId } = input;
-  const ranked = [...own, ...teammates].flatMap((block) =>
-    block.rank === null ? [] : [{ ...block, rank: block.rank }],
-  );
-  const ordered = inBotOrder(ranked, (block) => block.rank, order).map(
-    (block) => ({
-      ...block,
-      rows: sharedSection(rowsWithDropLines, block.rows, [listId], () =>
-        withDropLines(block.rows, listId),
-      ),
-    }),
-  );
+  const { own, drafts, teammates, order, sequence, listId } = input;
+  const { custom, beforeDrafts } = botRuns(own, teammates, order);
+  const place =
+    sequence === null
+      ? null
+      : new Map(sequence.map((key, index) => [key, index]));
+  // A bot the sequence does not hold joined after it was taken: it goes last
+  // in its run.
+  const placeOf = (block: RankedBlock) =>
+    place?.get(block.rank.rankKey) ?? place?.size ?? 0;
+  const drawn = (blocks: ReadonlyArray<RankedBlock>) =>
+    place === null
+      ? blocks
+      : [...blocks].sort((left, right) => placeOf(left) - placeOf(right));
+  const ordered = [
+    ...drawn(custom.slice(0, beforeDrafts)),
+    ...drawn(custom.slice(beforeDrafts)),
+  ].map((block) => ({
+    ...block,
+    rows: sharedSection(rowsWithDropLines, block.rows, [listId], () =>
+      withDropLines(block.rows, listId),
+    ),
+  }));
   const opening = own.filter((block) => block.rank === null);
-  const beforeDrafts =
-    order === null ? ranked.length - teammates.length : ordered.length;
   return {
     rows: [
       ...[...opening, ...ordered.slice(0, beforeDrafts)].flatMap(
@@ -1056,6 +1120,66 @@ function botRowsInOrder(input: {
       rowKeys: block.rows.map((row) => row.key),
     })),
   };
+}
+
+const NO_BLOCKS: ReadonlyArray<BotRowBlock> = [];
+
+type RankedBlock = BotRowBlock & { readonly rank: BotRank };
+
+/**
+ * The bots an order places, in Custom's order, and how many of them stand
+ * before the New bot rows: the two runs a sort orders inside.
+ */
+function botRuns(
+  own: ReadonlyArray<BotRowBlock>,
+  teammates: ReadonlyArray<BotRowBlock>,
+  order: ReadonlyArray<string> | null,
+): {
+  readonly custom: ReadonlyArray<RankedBlock>;
+  readonly beforeDrafts: number;
+} {
+  const ranked = [...own, ...teammates].flatMap((block) =>
+    block.rank === null ? [] : [{ ...block, rank: block.rank }],
+  );
+  const custom = inBotOrder(ranked, (block) => block.rank, order);
+  return {
+    custom,
+    beforeDrafts:
+      order === null ? ranked.length - teammates.length : custom.length,
+  };
+}
+
+/**
+ * The bots' rank keys in the order a sort draws them, `null` in Custom: each
+ * run sorted by what its rows show, bots that tie keeping Custom's order.
+ */
+function sortedBotSequence(input: {
+  readonly own: ReadonlyArray<BotRowBlock>;
+  readonly teammates: ReadonlyArray<BotRowBlock>;
+  readonly order: ReadonlyArray<string> | null;
+  readonly ordering: BotsOrdering;
+}): ReadonlyArray<string> | null {
+  const { ordering } = input;
+  if (ordering === null) return null;
+  const { custom, beforeDrafts } = botRuns(
+    input.own,
+    input.teammates,
+    input.order,
+  );
+  const sorted = (blocks: ReadonlyArray<RankedBlock>) =>
+    inBotsOrdering(
+      blocks,
+      (block) => ({
+        title: block.name,
+        createdAt: block.rank.createdAt,
+        updatedAt: block.updatedAt,
+      }),
+      ordering,
+    );
+  return [
+    ...sorted(custom.slice(0, beforeDrafts)),
+    ...sorted(custom.slice(beforeDrafts)),
+  ].map((block) => block.rank.rankKey);
 }
 
 /**
@@ -1254,6 +1378,34 @@ interface LiveBotInput extends RowPlace {
   readonly threadFilter: TaskThreadFilter;
   readonly showArchived: boolean;
   readonly levels: number;
+  readonly ordering: BotsOrdering;
+  readonly linkedTitles: LinkedThreadTitles;
+}
+
+/** A chat as a sort reads it: the title and the time its row shows. */
+function chatOrderingKeys(
+  chat: TaskChatRow,
+  title: string,
+): StartedOrderingKeys {
+  return {
+    id: chat.id,
+    title,
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+  };
+}
+
+/** A bot's archived threads, which a sort orders among themselves. */
+function archivedThreadsInOrder(
+  threads: ReadonlyArray<TaskChatRow>,
+  ordering: BotsOrdering,
+  linkedTitles: LinkedThreadTitles,
+): ReadonlyArray<TaskChatRow> {
+  return inBotsOrderingByStart(
+    threads,
+    (chat) => chatOrderingKeys(chat, sortedThreadTitle(chat, linkedTitles)),
+    ordering,
+  );
 }
 
 /**
@@ -1276,6 +1428,8 @@ function liveBotSection(
     input.filtered,
     input.showArchived,
     input.levels,
+    input.ordering,
+    input.linkedTitles,
   ];
   // Only "mine" reads the chats that need attention, and of those only a
   // bot's own threads: another chat's leaves the bot's rows as they are.
@@ -1317,7 +1471,7 @@ function liveBotSection(
 }
 
 function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
-  const { viewerId, threadFilter, showArchived, levels } = input;
+  const { viewerId, threadFilter, showArchived, levels, ordering } = input;
   const rows: PanelVirtualRow[] = [];
   const focusChats = new Map<string, TaskChatRow>();
   focusChats.set(`bot:${bot.chat.id}`, bot.chat);
@@ -1332,8 +1486,27 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
   const shown = threads.map((thread) =>
     taskChatIdentity(thread.chat, input.sessionHostId),
   );
-  const displayRows = threadDisplayRows(threads);
-  const hasArchived = showArchived && bot.archivedThreads.length > 0;
+  const displayRows = threadDisplayRows(
+    threads,
+    ordering === null
+      ? null
+      : (siblings) =>
+          inBotsOrderingByStart(
+            siblings,
+            (thread) =>
+              chatOrderingKeys(
+                thread.chat,
+                sortedThreadTitle(thread.chat, input.linkedTitles),
+              ),
+            ordering,
+          ),
+  );
+  const archivedThreads = archivedThreadsInOrder(
+    bot.archivedThreads,
+    ordering,
+    input.linkedTitles,
+  );
+  const hasArchived = showArchived && archivedThreads.length > 0;
   const cloud =
     input.cloud
       ?.get(bot.chat.id)
@@ -1353,8 +1526,8 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       rows,
       focusChats,
       archivedThreads: hasArchived
-        ? bot.archivedThreads
-        : bot.archivedThreads.filter(
+        ? archivedThreads
+        : archivedThreads.filter(
             (chat) => !input.filtered && keptRoot(projection.order, chat.id),
           ),
       live: { bot, display: displayRows, shown, cloud, open: input.open },
@@ -1407,13 +1580,13 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
         estimate: 28,
         content: (
           <div className="pb-1">
-            <ArchivedThreadsRow count={bot.archivedThreads.length} />
+            <ArchivedThreadsRow count={archivedThreads.length} />
           </div>
         ),
       });
       pushArchivedThreads({ rows, focusChats }, input, {
         bot: bot.chat,
-        threads: bot.archivedThreads,
+        threads: archivedThreads,
         afterLiveBot: true,
       });
     }
@@ -1425,6 +1598,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
           threads: cloud,
           levels,
           open: input.open,
+          ordering,
         }),
       );
   }
@@ -1437,6 +1611,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
             createdAt: bot.chat.createdAt,
           },
     name: displayTitle(bot.chat.title, "bot"),
+    updatedAt: bot.chat.updatedAt,
     rows,
     focusChats,
   };
@@ -1459,6 +1634,7 @@ interface OutlineBlock extends RowPlace {
   readonly rows: PanelVirtualRow[];
   readonly focusChats: Map<string, TaskChatRow>;
   readonly levels: number;
+  readonly ordering: BotsOrdering;
   readonly archivedThreads: readonly TaskChatRow[];
   readonly live: {
     bot: TaskBotSummary;
@@ -1498,7 +1674,10 @@ function appendOutline(block: OutlineBlock) {
       thread: { kind: "archived", chat },
     });
   if (live)
-    for (const { depth, thread } of teammateThreadRows(live.cloud)) {
+    for (const { depth, thread } of teammateThreadRows(
+      live.cloud,
+      block.ordering,
+    )) {
       entries.push({
         kind: "thread",
         depth,
@@ -1700,6 +1879,8 @@ function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
 interface ArchivedInput extends RowPlace {
   readonly workers: PanelWorkers | null;
   readonly levels: number;
+  readonly ordering: BotsOrdering;
+  readonly linkedTitles: LinkedThreadTitles;
 }
 
 function archivedBotBlock(
@@ -1709,6 +1890,11 @@ function archivedBotBlock(
   const rows: PanelVirtualRow[] = [];
   const focusChats = new Map<string, TaskChatRow>();
   const projection = input.workers?.blocks.get(bot.chat.id);
+  const threads = archivedThreadsInOrder(
+    bot.threads,
+    input.ordering,
+    input.linkedTitles,
+  );
   if (projection && bot.chat.ownedByViewer) {
     appendOutline({
       ...input,
@@ -1717,8 +1903,8 @@ function archivedBotBlock(
       bot: bot.chat,
       projection,
       archivedThreads: projection.showArchived
-        ? bot.threads
-        : bot.threads.filter((thread) => keptRoot(projection.order, thread.id)),
+        ? threads
+        : threads.filter((thread) => keptRoot(projection.order, thread.id)),
       live: null,
     });
   } else {
@@ -1736,7 +1922,7 @@ function archivedBotBlock(
     });
     pushArchivedThreads({ rows, focusChats }, input, {
       bot: bot.chat,
-      threads: bot.threads,
+      threads,
       afterLiveBot: false,
     });
   }
@@ -1748,7 +1934,14 @@ function archivedBotSection(
   input: ArchivedInput & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
 ): ArchivedSection {
   const { archived } = input;
-  const place = [input.epicId, input.tabId, input.sessionHostId, input.levels];
+  const place = [
+    input.epicId,
+    input.tabId,
+    input.sessionHostId,
+    input.levels,
+    input.ordering,
+    input.linkedTitles,
+  ];
   return sharedSection(
     archivedSections,
     archived,
@@ -1778,7 +1971,13 @@ function archivedBotSection(
           estimate: 28,
           content: <PanelEmpty text="No archived bots." action={null} />,
         });
-      for (const bot of archived) {
+      const drawn = inBotsOrdering(
+        archived,
+        (bot) =>
+          chatOrderingKeys(bot.chat, displayTitle(bot.chat.title, "bot")),
+        input.ordering,
+      );
+      for (const bot of drawn) {
         const block = sharedSection(
           archivedBlocks,
           bot,

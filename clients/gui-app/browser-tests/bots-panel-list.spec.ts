@@ -1351,6 +1351,22 @@ test.describe("coarse pointer touch targets", () => {
       const optionBox = await boxOf(option);
       expect(optionBox.height).toBeGreaterThanOrEqual(44);
     }
+
+    const ordering = page.getByRole("menuitem", { name: /^Ordering/ });
+    expect((await boxOf(ordering)).height).toBeGreaterThanOrEqual(44);
+    await ordering.tap();
+    await expect(page.getByRole("menuitem", { name: "Back" })).toBeVisible();
+    for (const row of [
+      page.getByRole("menuitem", { name: "Back" }),
+      page.getByRole("menuitemradio", { name: "Custom" }),
+      page.getByRole("menuitemradio", { name: "Last updated" }),
+      page.getByRole("menuitemradio", { name: "Date created" }),
+      page.getByRole("menuitemradio", { name: "Name" }),
+      page.getByRole("menuitemradio", { name: "Descending" }),
+      page.getByRole("menuitemradio", { name: "Ascending" }),
+    ]) {
+      expect((await boxOf(row)).height).toBeGreaterThanOrEqual(44);
+    }
   });
 
   test("touching a set-aside worker and worker arrows opens neither chat nor drag", async ({

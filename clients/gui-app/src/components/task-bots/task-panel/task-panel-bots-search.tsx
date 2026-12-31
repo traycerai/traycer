@@ -839,6 +839,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           canFocusRow={(key) => focusable.has(key)}
           arrange={(mounted) => inGroups(mounted, places)}
           regionRef={null}
+          ordering={null}
         />
       </ExpandedContext>
       <KeyboardSpacer />
