@@ -1,0 +1,88 @@
+diff --git a/dist/index.js b/dist/index.js
+index ffe3140bfa5714a54151831238571654295ff2d4..4629bbef8713325ab507bbcb9f8177f25e19ba52 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -93,6 +93,10 @@ var DismissableLayerContext = React.createContext({
+ });
+ var ParentLayerContext = React.createContext(null);
+ var bodyPointerEventsObserver = null;
++// Patched: the Escapes a layer has heard. React can draw between two listeners
++// of one key, so the layer under the one that has just closed would find itself
++// the highest and hear the same Escape.
++var heardEscapes = /* @__PURE__ */ new WeakSet();
+ var DismissableLayer = /* @__PURE__ */ React.forwardRef(
+   // blank line to reduce diff noise
+   /* @__PURE__ */ __name(function DismissableLayer2(props, forwardedRef) {
+@@ -181,11 +185,26 @@ var DismissableLayer = /* @__PURE__ */ React.forwardRef(
+       if (event.isComposing || event.keyCode === 229) {
+         return;
+       }
+-      const activeLayers = Array.from(context.layers);
++      // Patched: only the layers this Escape can be for.
++      const activeLayers = Array.from(context.layers).filter((layer) => {
++        // A layer that has closed stays mounted while it fades out, with nothing
++        // left to dismiss. Counted as the highest, it would cancel the Escape
++        // meant for the open layer under it or for the control in use. This
++        // covers every overlay, tooltips included, so react-tooltip's patch says
++        // nothing of it. Radix itself still counts such a layer in 1.3.1: drop
++        // this line once a release does not.
++        if (layer.getAttribute("data-state") === "closed") return false;
++        // A layer inside the marked box does not own an Escape pressed outside
++        // that box. With nothing focused the key goes to the body, and the layer
++        // owns it.
++        const box = layer.closest("[data-escape-scope]");
++        return box === null || event.target === ownerDocument.body || box.contains(event.target);
++      });
+       const isHighestLayer = node != null && activeLayers[activeLayers.length - 1] === node;
+-      if (!isHighestLayer) {
++      if (!isHighestLayer || heardEscapes.has(event)) {
+         return;
+       }
++      heardEscapes.add(event);
+       onEscapeKeyDown?.(event);
+       if (!event.defaultPrevented && onDismiss) {
+         event.preventDefault();
+diff --git a/dist/index.mjs b/dist/index.mjs
+index b2e19a9e4b0f830bf08a50f99b180d1f9894e8f4..d4e497d8e7e72b6daafa46602f13749ecb6532b8 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -57,6 +57,10 @@ var DismissableLayerContext = React.createContext({
+ });
+ var ParentLayerContext = React.createContext(null);
+ var bodyPointerEventsObserver = null;
++// Patched: the Escapes a layer has heard. React can draw between two listeners
++// of one key, so the layer under the one that has just closed would find itself
++// the highest and hear the same Escape.
++var heardEscapes = /* @__PURE__ */ new WeakSet();
+ var DismissableLayer = /* @__PURE__ */ React.forwardRef(
+   // blank line to reduce diff noise
+   /* @__PURE__ */ __name(function DismissableLayer2(props, forwardedRef) {
+@@ -145,11 +149,26 @@ var DismissableLayer = /* @__PURE__ */ React.forwardRef(
+       if (event.isComposing || event.keyCode === 229) {
+         return;
+       }
+-      const activeLayers = Array.from(context.layers);
++      // Patched: only the layers this Escape can be for.
++      const activeLayers = Array.from(context.layers).filter((layer) => {
++        // A layer that has closed stays mounted while it fades out, with nothing
++        // left to dismiss. Counted as the highest, it would cancel the Escape
++        // meant for the open layer under it or for the control in use. This
++        // covers every overlay, tooltips included, so react-tooltip's patch says
++        // nothing of it. Radix itself still counts such a layer in 1.3.1: drop
++        // this line once a release does not.
++        if (layer.getAttribute("data-state") === "closed") return false;
++        // A layer inside the marked box does not own an Escape pressed outside
++        // that box. With nothing focused the key goes to the body, and the layer
++        // owns it.
++        const box = layer.closest("[data-escape-scope]");
++        return box === null || event.target === ownerDocument.body || box.contains(event.target);
++      });
+       const isHighestLayer = node != null && activeLayers[activeLayers.length - 1] === node;
+-      if (!isHighestLayer) {
++      if (!isHighestLayer || heardEscapes.has(event)) {
+         return;
+       }
++      heardEscapes.add(event);
+       onEscapeKeyDown?.(event);
+       if (!event.defaultPrevented && onDismiss) {
+         event.preventDefault();

@@ -894,6 +894,30 @@ for (const control of [
     await expect(field(page)).toHaveText(WORDS);
   });
 
+// A menu that has closed stays in the page while it fades, on top of the rest,
+// with nothing left to dismiss.
+test("asks about the comment at an Escape on Cancel while the Pages menu that turned the canvas still fades out", async ({
+  page,
+}) => {
+  const asked = questions(page);
+  await open(page, "&twoPages");
+  const closingMenu = '[data-slot="popover-content"][data-state="closed"]';
+  // Held in its fade, so that it is still in the page at the key.
+  await page.addStyleTag({
+    content: `${closingMenu} { animation-duration: 600s !important; }`,
+  });
+  await commentBesideTools(page);
+  await turnTo(page, first(page), "Page 2");
+  const cancel = page.locator(BOX).getByRole("button", { name: "Cancel" });
+  await cancel.focus();
+  await expect(cancel).toBeFocused();
+  await expect(page.locator(closingMenu)).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => asked).toEqual([DISCARD_QUESTION]);
+});
+
 // Placed by itself, so that both panes' copies of the board have it at one
 // spot: the outline that takes a drag is the same for both.
 const ANIMATED = '[data-tid="animated"]';

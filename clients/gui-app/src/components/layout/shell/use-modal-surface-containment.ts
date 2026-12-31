@@ -58,6 +58,10 @@ export function useModalSurfaceContainment(
       if (child.dataset.slot === "toaster-branch") continue;
       if (child.inert) continue;
       child.inert = true;
+      // A layer inside the marked box does not own an Escape pressed outside
+      // that box. The patch of `@radix-ui/react-dismissable-layer` reads the
+      // mark.
+      child.setAttribute("data-escape-scope", "");
       inerted.push(child);
     }
     focusRef.current?.focus();
@@ -71,7 +75,10 @@ export function useModalSurfaceContainment(
 
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      for (const node of inerted) node.inert = false;
+      for (const node of inerted) {
+        node.inert = false;
+        node.removeAttribute("data-escape-scope");
+      }
       if (restoreFocusTo instanceof HTMLElement && restoreFocusTo.isConnected) {
         restoreFocusTo.focus();
       }

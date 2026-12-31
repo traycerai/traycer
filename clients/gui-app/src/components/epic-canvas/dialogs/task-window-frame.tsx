@@ -108,16 +108,7 @@ export function TaskWindowFrame({
           onFocusOutside={({ target }) => {
             if (view !== null && isInChatOf(tabId, target)) focusWindow();
           }}
-          onEscapeKeyDown={(event) => {
-            const { target } = event;
-            // The rest of the app stays usable, and an Escape there is its own.
-            if (
-              target === document.body ||
-              (target instanceof Node && rootRef.current?.contains(target))
-            ) {
-              onEscape?.();
-            }
-          }}
+          onEscapeKeyDown={() => onEscape?.()}
           onCloseAutoFocus={returnFocusOnClose}
           className={cn(
             "absolute top-1/2 left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",

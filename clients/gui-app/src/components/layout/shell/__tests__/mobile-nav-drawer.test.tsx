@@ -581,6 +581,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import {
   findFactoryBadge,
@@ -1229,6 +1234,41 @@ describe("MobileNavDrawer", () => {
         expect(container.inert).toBe(false);
       });
     });
+
+    // A dismissable layer left with the mark would hear no Escape again.
+    it.each([
+      {
+        leaves: "closes with no Escape, as at a tap on its scrim",
+        leave: () => act(() => useMobileNavStore.setState({ open: false })),
+      },
+      { leaves: "is unmounted while open", leave: cleanup },
+    ])(
+      "marks what it makes inert for the dismissable layers, and takes the mark off as it $leaves",
+      async ({ leave }) => {
+        setMobileApp(true);
+        render(
+          <Popover open>
+            <PopoverTrigger>Resources</PopoverTrigger>
+            <PopoverContent>Resources panel</PopoverContent>
+          </Popover>,
+        );
+        const panel = screen.getByText("Resources panel");
+        renderDrawer();
+        await screen.findByTestId("mobile-nav-drawer");
+        const marked = Array.from(
+          document.querySelectorAll("[data-escape-scope]"),
+        );
+        expect(marked.some((node) => node.contains(panel))).toBe(true);
+
+        leave();
+
+        await waitFor(() => {
+          expect(
+            marked.filter((node) => node.hasAttribute("data-escape-scope")),
+          ).toEqual([]);
+        });
+      },
+    );
 
     // Focus entry is explicit here rather than a primitive's default: the
     // panel is focused at the settled-open endpoint, so a keyboard or

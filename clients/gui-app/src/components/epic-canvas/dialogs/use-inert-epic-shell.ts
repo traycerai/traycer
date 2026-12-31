@@ -9,6 +9,15 @@ export function useInertEpicShell(
   modalRootRef: RefObject<HTMLDivElement | null>,
   active: boolean,
 ): void {
+  // A layer inside the marked box does not own an Escape pressed outside that
+  // box. The patch of `@radix-ui/react-dismissable-layer` reads the mark.
+  useEffect(() => {
+    const modalRoot = modalRootRef.current;
+    if (!active || modalRoot === null) return;
+    modalRoot.setAttribute("data-escape-scope", "");
+    return () => modalRoot.removeAttribute("data-escape-scope");
+  }, [active, modalRootRef]);
+
   useEffect(() => {
     if (!active) {
       return;

@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index 2b9b90f..fd17e53 100644
+index 2b9b90fc50cec8e22ca1c825081f30164fbebcac..3a093dcf3c07edb647d62951ef84d08f44b26be0 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -83,7 +83,11 @@ function trackInteractions(ownerDocument) {
@@ -15,19 +15,8 @@ index 2b9b90f..fd17e53 100644
      };
      ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
      ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
-@@ -606,7 +610,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
-         onEscapeKeyDown,
-         onPointerDownOutside,
-         onFocusOutside: (event) => event.preventDefault(),
--        onDismiss: onClose,
-+        // Patched: a tooltip that has closed is only fading out and has nothing
-+        // left to dismiss, so it takes no Escape from the control in use.
-+        onDismiss: context.open ? onClose : void 0,
-         children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-           PopperPrimitive.Content,
-           {
 diff --git a/dist/index.mjs b/dist/index.mjs
-index 45c500d..1ea69f5 100644
+index 45c500dda22f7a0aeb809eb49dabd40cb0f3ccd8..2a4359c1c0dc35100616d96ee555a697633c8ad8 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
 @@ -43,7 +43,11 @@ function trackInteractions(ownerDocument) {
@@ -43,14 +32,3 @@ index 45c500d..1ea69f5 100644
      };
      ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
      ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
-@@ -566,7 +570,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
-         onEscapeKeyDown,
-         onPointerDownOutside,
-         onFocusOutside: (event) => event.preventDefault(),
--        onDismiss: onClose,
-+        // Patched: a tooltip that has closed is only fading out and has nothing
-+        // left to dismiss, so it takes no Escape from the control in use.
-+        onDismiss: context.open ? onClose : void 0,
-         children: /* @__PURE__ */ jsxs(
-           PopperPrimitive.Content,
-           {

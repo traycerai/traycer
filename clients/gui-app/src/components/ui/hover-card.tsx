@@ -458,6 +458,9 @@ export function HoverCard(props: HoverCardProps): ReactNode {
             // reads as a decision to protect. A hover card is a glance, not a
             // decision, so swiping stays available while one is showing.
             data-history-navigation-surface="allowed"
+            // A card fading out takes no Escape from what lies under it: the
+            // layer reads this from its own element, not from the card inside.
+            data-state={open ? undefined : "closed"}
             aria-label={labelOf(props.semantics)}
             {...getFloatingProps()}
             {...layerDismissal(context)}

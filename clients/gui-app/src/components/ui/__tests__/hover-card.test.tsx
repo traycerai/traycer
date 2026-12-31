@@ -191,6 +191,36 @@ function renderCard(props: Partial<TestCardProps>): HTMLElement {
   );
 }
 
+/** A card inside a modal dialog. */
+function CardInDialog(): ReactNode {
+  const [dialogOpen, setDialogOpen] = useState(true);
+  return (
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <DialogContent>
+        <DialogTitle>Settings</DialogTitle>
+        <HoverCard
+          trigger={
+            <button type="button" data-testid="trigger">
+              Row
+            </button>
+          }
+          content={<span>Body</span>}
+          appearance="preview"
+          semantics={{ role: "dialog", label: "Row preview" }}
+          side="right"
+          align="start"
+          sideOffset={8}
+          enabled
+          open={null}
+          onOpenChange={null}
+          testId="content"
+          className={null}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 describe("HoverCard", () => {
   beforeEach(() => {
     motion.enabled = false;
@@ -766,34 +796,6 @@ describe("HoverCard", () => {
   });
 
   it("(m) Escape closes the card first, and a modal Dialog it sits inside stays open", () => {
-    function CardInDialog(): ReactNode {
-      const [dialogOpen, setDialogOpen] = useState(true);
-      return (
-        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-          <DialogContent>
-            <DialogTitle>Settings</DialogTitle>
-            <HoverCard
-              trigger={
-                <button type="button" data-testid="trigger">
-                  Row
-                </button>
-              }
-              content={<span>Body</span>}
-              appearance="preview"
-              semantics={{ role: "dialog", label: "Row preview" }}
-              side="right"
-              align="start"
-              sideOffset={8}
-              enabled
-              open={null}
-              onOpenChange={null}
-              testId="content"
-              className={null}
-            />
-          </DialogContent>
-        </Dialog>
-      );
-    }
     render(<CardInDialog />);
     const trigger = screen.getByTestId("trigger");
     // Disambiguated by name: the card's own `semantics` role is ALSO
@@ -904,6 +906,23 @@ describe("HoverCard", () => {
 
       settle(EXIT_FADE_MS / 2 + TICK_SLACK_MS);
       expect(cardIsOpen("content")).toBe(false);
+    });
+
+    it("an Escape while the card fades out goes to the dialog under it", () => {
+      motion.enabled = true;
+      render(<CardInDialog />);
+      const trigger = screen.getByTestId("trigger");
+      hoverIn(trigger);
+      settle(OPEN_DELAY_MS);
+      settle(FRAME_MS);
+      leave(trigger);
+      settle(CLOSE_DELAY_MS + 1);
+      expect(contentNode("content")?.getAttribute("data-state")).toBe("closed");
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      settle(0);
+
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
 
     it.each([
