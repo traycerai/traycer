@@ -172,6 +172,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  revealingBoard,
   recentBoards,
   slotBudget,
 }: {
@@ -181,6 +182,7 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  readonly revealingBoard: string | null;
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
 }): {
@@ -201,24 +203,26 @@ export function selectLiveBoards({
         path,
         order,
         visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
+          // A play link gets its turn during the glide, even before the camera settles.
+          (path === playingBoard && path === revealingBoard) ||
+          (frame.x < viewport.x + viewport.w &&
+            frame.x + frame.w > viewport.x &&
+            frame.y < viewport.y + viewport.h &&
+            frame.y + frame.h > viewport.y),
         distance:
           (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
           (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
       };
     })
     .sort((a, b) => a.distance - b.distance || a.order - b.order);
-  // Keep the same working set behind full view. Only the board in front
-  // needs to read. Until the first stage measurement only the page is known.
+  // Until the first stage measurement only the page is known.
   if (fullscreenBoard !== null) visible.add(fullscreenBoard);
-  else
+  else {
     for (const board of nearest) {
       if (board.visible || viewport.w === 0 || viewport.h === 0)
         visible.add(board.path);
     }
+  }
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),

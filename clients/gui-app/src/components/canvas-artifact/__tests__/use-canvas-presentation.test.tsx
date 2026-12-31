@@ -24,6 +24,7 @@ const file: CanvasFixtureFile = {
 /** The slice of `useCanvasPresentation`'s result these tests exercise. */
 interface PresentationHarnessResult {
   readonly liveBoards: ReadonlySet<string>;
+  readonly activeBoards: ReadonlyMap<string, "visible" | "preload">;
   readonly activeFullscreen: string | null;
   readonly setFullscreen: (path: string | null) => void;
   readonly presentationFullscreen: boolean;
@@ -61,6 +62,7 @@ function Harness(props: {
   });
   props.onResult({
     liveBoards: result.liveBoards,
+    activeBoards: result.activeBoards,
     activeFullscreen: result.activeFullscreen,
     setFullscreen: result.setFullscreen,
     presentationFullscreen: result.presentation.fullscreen,
@@ -71,6 +73,7 @@ function Harness(props: {
 
 const NOT_YET_RENDERED: PresentationHarnessResult = {
   liveBoards: new Set(),
+  activeBoards: new Map(),
   activeFullscreen: null,
   setFullscreen: () => {
     throw new Error("the harness has not rendered yet");
@@ -123,13 +126,15 @@ afterEach(() => {
 });
 
 describe("useCanvasPresentation mount retention", () => {
-  it("admits an edge board only once it intersects the viewport and keeps it on leaving", () => {
+  it("preloads an edge board and switches to visible only while it intersects the viewport", () => {
     const outside = {
       ...file,
       boards: { ...file.boards, [B]: { ...file.boards[B], x: SIZE.width } },
     };
     const harness = renderHarness(true, true, snapshotFromFixture(outside));
-    expect(harness.current.liveBoards).toEqual(new Set([A]));
+    const live = harness.current.liveBoards;
+    expect(live).toEqual(new Set([A, B]));
+    expect(harness.current.activeBoards.get(B)).toBe("preload");
     harness.showSnapshot(
       snapshotFromFixture({
         ...file,
@@ -139,10 +144,11 @@ describe("useCanvasPresentation mount retention", () => {
         },
       }),
     );
-    const live = harness.current.liveBoards;
-    expect(live).toEqual(new Set([A, B]));
+    expect(harness.current.liveBoards).toBe(live);
+    expect(harness.current.activeBoards.get(B)).toBe("visible");
     harness.showSnapshot(snapshotFromFixture(outside));
     expect(harness.current.liveBoards).toBe(live);
+    expect(harness.current.activeBoards.get(B)).toBe("preload");
   });
 
   it("retains the live set immediately when its tab is deselected while the pane stays visible", () => {

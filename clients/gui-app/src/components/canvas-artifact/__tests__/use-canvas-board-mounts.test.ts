@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { selectLiveBoards } from "../canvas-model";
 import { useCanvasBoardMounts } from "../use-canvas-board-mounts";
 
 const A = "boards/a.html";
@@ -27,20 +28,47 @@ describe("useCanvasBoardMounts", () => {
     expect(result.current.liveBoards).toEqual(new Set([A, B, C]));
   });
 
-  it("hands the loading slots to visible boards without dropping hidden frames or overbooking on return", () => {
+  it("lets a visible board take a place from a preload without dropping the frame", () => {
     const desired = new Set([A, B, C, D]);
     const { result, rerender } = renderHook(
       (shown: ReadonlySet<string>) =>
         useCanvasBoardMounts(desired, shown, true),
-      { initialProps: desired },
+      { initialProps: new Set([A]) },
     );
+    expect(result.current.liveBoards).toEqual(new Set([A, B, C]));
     rerender(new Set([D]));
     expect(result.current.liveBoards).toEqual(desired);
-    expect(result.current.activeBoards).toEqual(new Set([D]));
+    expect([...result.current.activeBoards.keys()]).toEqual([D, A, B]);
+    act(() => result.current.onBoardStatus(A, "slow"));
+    expect([...result.current.activeBoards.keys()]).toEqual([D, B, C]);
     rerender(desired);
-    expect(result.current.activeBoards).toEqual(new Set([D, A, B]));
-    act(() => result.current.onBoardStatus(B, "ready"));
-    expect(result.current.activeBoards).toEqual(desired);
+    expect([...result.current.activeBoards.keys()]).toEqual([A, B, C, D]);
+  });
+
+  it("gives a play link its turn before the old viewport has moved", () => {
+    const paths = [A, B, C, D];
+    const select = (playingBoard: string | null) =>
+      selectLiveBoards({
+        pageBoards: paths,
+        boards: Object.fromEntries(
+          paths.map((path, i) => [path, { x: i * 100, y: 0, w: 100, h: 100 }]),
+        ),
+        byteLengths: null,
+        viewport: { x: 0, y: 0, w: 300, h: 100 },
+        fullscreenBoard: null,
+        playingBoard,
+        revealingBoard: playingBoard,
+        recentBoards: [],
+        slotBudget: 4,
+      });
+    const { result, rerender } = renderHook(
+      ({ desired, visible }) => useCanvasBoardMounts(desired, visible, true),
+      { initialProps: select(null) },
+    );
+    expect(result.current.liveBoards.has(D)).toBe(false);
+    rerender(select(D));
+    expect(result.current.activeBoards.get(D)).toBe("visible");
+    expect(result.current.activeBoards.has(C)).toBe(false);
   });
 
   it.each([
@@ -181,7 +209,7 @@ describe("useCanvasBoardMounts", () => {
     desired = new Set([B]);
     rerender({ desired });
     expect(result.current.liveBoards).toEqual(new Set([B]));
-    expect(result.current.activeBoards).toEqual(new Set([B]));
+    expect([...result.current.activeBoards.keys()]).toEqual([B]);
   });
 
   it("mounts nothing for an empty desired set", () => {

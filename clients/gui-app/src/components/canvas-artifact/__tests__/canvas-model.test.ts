@@ -46,6 +46,7 @@ function liveBoards(
     viewport: ZERO_FRAME,
     fullscreenBoard: null,
     playingBoard: null,
+    revealingBoard: null,
     recentBoards: [],
     slotBudget: 8,
     ...overrides,

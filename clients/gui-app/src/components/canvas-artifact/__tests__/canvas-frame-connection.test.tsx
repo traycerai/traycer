@@ -29,6 +29,7 @@ import {
   type ServedPage,
   waitingFrameIn,
 } from "@/components/sandbox/__tests__/served-page-test-support";
+import { ReadAheadContext } from "@/components/html-artifact/use-awaited-read";
 import { CanvasBoardFrame } from "../canvas-frame";
 import { useCanvasBoardMounts } from "../use-canvas-board-mounts";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -154,6 +155,36 @@ describe("<CanvasBoardFrame /> and the connection to the computer", () => {
     task.connection = createStore<Connection>(() => ({
       hostTransportStatus: "open",
     }));
+  });
+
+  it("keeps one failed preload registered through reconnect and retries once on entry", async () => {
+    const shell = HOST.sandboxArtifacts;
+    if (!shell) throw new Error("missing serving bridge");
+    const register = vi.spyOn(shell, "register");
+    const reader = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "failed" });
+    const page = board({ sha256: "first", reader });
+    const draw = (ahead: boolean) => (
+      <ReadAheadContext value={ahead}>{page}</ReadAheadContext>
+    );
+    try {
+      const view = render(draw(true));
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(1);
+      connection("reconnecting");
+      for (let i = 0; i < 3; i++) await advance(15_000);
+      expect(register).toHaveBeenCalledTimes(1);
+      connection("open");
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(1);
+      view.rerender(draw(false));
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(2);
+      expect(register).toHaveBeenCalledTimes(1);
+    } finally {
+      register.mockRestore();
+    }
   });
 
   const bytes: EpicReadArtifactObjectResponse = {

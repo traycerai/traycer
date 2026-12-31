@@ -98,6 +98,7 @@ export function useCanvasPresentation({
 }) {
   const [fullscreen, setFullscreen] = useState<string | null>(null);
   const [sizing, setSizing] = useState<CanvasFullscreenSizing>("fit");
+  const [revealingBoard, setRevealingBoard] = useState<string | null>(null);
   const [recentBoards, setRecentBoards] = useState<readonly string[]>([]);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   const paneFocused = usePaneFocused();
@@ -154,6 +155,7 @@ export function useCanvasPresentation({
         },
         fullscreenBoard: activeFullscreen,
         playingBoard,
+        revealingBoard,
         recentBoards,
         slotBudget: liveSlotBudget,
       }),
@@ -165,6 +167,7 @@ export function useCanvasPresentation({
       settledViewport,
       activeFullscreen,
       playingBoard,
+      revealingBoard,
       recentBoards,
       liveSlotBudget,
     ],
@@ -237,6 +240,7 @@ export function useCanvasPresentation({
     setSizing,
     setSurface,
     rememberBoard,
+    setRevealingBoard,
     liveBoards,
     activeBoards,
     onBoardStatus,

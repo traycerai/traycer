@@ -16,7 +16,10 @@ import {
   type ReactNode,
 } from "react";
 import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
-import { useReadDeadline } from "@/components/html-artifact/use-awaited-read";
+import {
+  ReadAheadContext,
+  useReadDeadline,
+} from "@/components/html-artifact/use-awaited-read";
 import { AwaitedPage } from "@/components/html-artifact/awaited-page";
 import type { DocumentRead } from "@/components/sandbox/sandbox-frame";
 import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
@@ -145,10 +148,17 @@ export interface CanvasFrameEvents {
     fullscreenBoard: string | null,
   ) => ReactNode;
 }
-/** A running page can be waiting on media. Release its loading slot
- * without replacing the document or reporting a failure. */
+/** A preload and a page waiting on media have no visible notice deadline
+ * to release their place. Neither should show an error for taking too long. */
+function needsSlotDeadline(
+  read: DocumentRead | null,
+  preloading: boolean,
+): boolean {
+  return preloading ? read !== null : read === "arrived";
+}
+
 function LoadingBoard({ release }: { readonly release: () => void }) {
-  useReadDeadline(0, true, release);
+  useReadDeadline(0, "admitted", release);
   return null;
 }
 
@@ -279,6 +289,7 @@ export function CanvasBoardFrame({
   const [remountEpoch, setRemountEpoch] = useState(0);
   const presentedEpoch = useRef(remountEpoch);
   const [crashed, setCrashed] = useState(false);
+  const preloading = use(ReadAheadContext);
   const [read, setRead] = useState<DocumentRead | null>(null);
   const navigate = useCallback((): void => {
     latestNavigation.current = navigation;
@@ -551,7 +562,7 @@ export function CanvasBoardFrame({
   );
   return (
     <>
-      {read === "arrived" && !crashed ? (
+      {needsSlotDeadline(read, preloading) && !crashed ? (
         <LoadingBoard release={() => events?.onStatus(path, "slow")} />
       ) : null}
       {crashed || (read !== null && read !== "arrived") ? (
