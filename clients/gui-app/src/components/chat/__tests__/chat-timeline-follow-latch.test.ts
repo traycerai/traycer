@@ -10002,6 +10002,7 @@ describe("useChatTimelineFollowLatch", () => {
       readonly listRef: FakeListRef;
       readonly onFollowIntentChange: Mock<(isFollowing: boolean) => void>;
       readonly latch: () => ChatTimelineFollowLatch;
+      readonly replaceList: (next: FakeListRef) => void;
       readonly setSuppressed: (suppressed: boolean) => void;
     }
 
@@ -10016,18 +10017,21 @@ describe("useChatTimelineFollowLatch", () => {
       const listRef = makeFakeListRef(node);
       const onFollowIntentChange = vi.fn<(isFollowing: boolean) => void>();
       let suppressed = false;
-      const { result } = renderHook(() =>
-        useChatTimelineFollowLatch(listRef, true, true, {
-          onFollowIntentChange,
-          onReaderGesture: undefined,
-          isCorrectionSuppressed: undefined,
-          resolveSuppressedEndLanding: undefined,
-          isReattachSuppressed: () => suppressed,
-          isTailOutsideList: undefined,
-          onReaderContact: undefined,
-        }),
+      const { result, rerender } = renderHook(
+        (ref: FakeListRef) =>
+          useChatTimelineFollowLatch(ref, true, true, {
+            onFollowIntentChange,
+            onReaderGesture: undefined,
+            isCorrectionSuppressed: undefined,
+            resolveSuppressedEndLanding: undefined,
+            isReattachSuppressed: () => suppressed,
+            isTailOutsideList: undefined,
+            onReaderContact: undefined,
+          }),
+        { initialProps: listRef },
       );
       return {
+        replaceList: rerender,
         node,
         listRef,
         onFollowIntentChange,
@@ -10111,13 +10115,17 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
-    function startSpace(): SuppressedLatch {
+    function startSpace(touch: "none" | "lifted"): SuppressedLatch {
       const mounted = mountSuppressibleLatch();
       detachThenSuppress(mounted);
       mounted.setSuppressed(false);
       const { node } = mounted;
       shim.setGeometry(node, { scrollTop: 600 });
       fireNativeScroll(node);
+      if (touch === "lifted") {
+        fireTouch(node, "touchstart", 300);
+        fireTouch(node, "touchend", 300);
+      }
       mounted.latch().noteReaderGesture({
         direction: "toward-end",
         freezeInFlightScroll: true,
@@ -10129,10 +10137,95 @@ describe("useChatTimelineFollowLatch", () => {
       return mounted;
     }
 
+    it("Space after a tap owns the first report before the touch settles", () => {
+      const mounted = startSpace("lifted");
+      shim.setGeometry(mounted.node, { scrollTop: 1000 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange.mock.calls).toEqual([[true]]);
+    });
+
+    it("keeps a Space landing through settlement until the held list offset is reported", () => {
+      const { node, listRef, onFollowIntentChange } = startSpace("lifted");
+      const state = listRef.current.getState();
+      const read = vi.spyOn(listRef.current, "getState").mockReturnValue({
+        ...state,
+        scrollAdjustPending: 100,
+      });
+      shim.setGeometry(node, { scrollTop: 1000, scrollHeight: 1600 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).not.toHaveBeenCalled();
+      read.mockRestore();
+      listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
+      fireAnnouncedListAdjust(node, { scrollTop: 1100, scrollHeight: 1600 });
+      node.dispatchEvent(
+        new CustomEvent("legend-list-scroller-settled", { detail: "scroll" }),
+      );
+      // The reply grows before the browser reports the translated offset.
+      shim.setGeometry(node, { scrollHeight: 1650 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange.mock.calls).toEqual([[true]]);
+    });
+
+    it("does not count a later offset as travel back to the end after Shift+Space settles", () => {
+      const { node, latch, onFollowIntentChange } = mountSuppressibleLatch();
+      latch().noteReaderGesture({
+        direction: "away-from-end",
+        freezeInFlightScroll: true,
+        publishesReaderPosition: true,
+        smooth: true,
+        stepPx: -437,
+      });
+      shim.setGeometry(node, { scrollTop: 563 });
+      fireNativeScroll(node);
+      node.dispatchEvent(
+        new CustomEvent("legend-list-scroller-settled", { detail: "scroll" }),
+      );
+      shim.setGeometry(node, { scrollTop: 1000 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange.mock.calls).toEqual([[false]]);
+    });
+
+    it("a replacement scroller has no Space glide to interrupt", () => {
+      const mounted = startSpace("none");
+      const next = shim.makeNode({
+        scrollTop: 600,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const stop = vi.fn();
+      next.scrollTo = stop;
+      mounted.replaceList(makeFakeListRef(next));
+      next.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      expect(stop).not.toHaveBeenCalled();
+    });
+
+    it.each(["wheel", "touch", "key"] as const)(
+      "only the first %s input can interrupt Space",
+      (input) => {
+        const { node, latch } = startSpace("none");
+        const stop = vi.fn();
+        node.scrollTo = stop;
+        const wheel = () =>
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+        if (input === "key")
+          latch().noteReaderGesture({
+            direction: "away-from-end",
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+            stepPx: -40,
+          });
+        if (input === "touch") fireTouch(node, "touchstart", 300);
+        if (input === "wheel") wheel();
+        expect(stop).toHaveBeenCalledTimes(input === "key" ? 0 : 1);
+        wheel();
+        expect(stop).toHaveBeenCalledTimes(input === "key" ? 0 : 1);
+      },
+    );
+
     it.each(["before", "after"] as const)(
       "a settled signal %s the first list-only scroll report during Space",
       (when) => {
-        const mounted = startSpace();
+        const mounted = startSpace("none");
         const { node, listRef } = mounted;
         const settle = () =>
           node.dispatchEvent(
@@ -10157,10 +10250,18 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
-    it.each(["land", "settle", "app", "resize", "stream", "page"] as const)(
+    it.each([
+      "land",
+      "settle",
+      "app",
+      "resize",
+      "collapse",
+      "stream",
+      "page",
+    ] as const)(
       "decides a smooth key step after an intermediate report and %s",
       (change) => {
-        const mounted = startSpace();
+        const mounted = startSpace("none");
         const { node, listRef } = mounted;
         shim.setGeometry(node, { scrollTop: 650 });
         fireNativeScroll(node);
@@ -10185,6 +10286,11 @@ describe("useChatTimelineFollowLatch", () => {
           mounted.latch().followEndIfPermitted();
           expect(stop).not.toHaveBeenCalled();
         }
+        if (change === "collapse") {
+          shim.setGeometry(node, { clientHeight: 0 });
+          mounted.latch().followEndIfPermitted();
+          shim.setGeometry(node, { clientHeight: 500 });
+        }
         if (change === "stream") shim.setGeometry(node, { scrollHeight: 1600 });
         if (change === "page") {
           listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
@@ -10201,6 +10307,26 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it.each(["go live", "navigate", "restore", "hide", "reveal"] as const)(
+      "a list offset after %s replaces Space before the next wheel",
+      (change) => {
+        const { node, latch } = startSpace("none");
+        const stop = vi.fn();
+        node.scrollTo = stop;
+        if (change === "go live") latch().beginOwnedEndNavigation();
+        if (change === "navigate") latch().beginOwnedFreeNavigation();
+        if (change === "reveal") announceChatTimelineReveal(node);
+        if (change === "restore") latch().noteRestoreIssued();
+        if (change === "hide") {
+          latch().setConcealed(true);
+          latch().setConcealed(false);
+        }
+        fireAnnouncedListAdjust(node, { scrollTop: 700, scrollHeight: 1500 });
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+        expect(stop).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([
       "reveal",
       "focus",
@@ -10209,12 +10335,11 @@ describe("useChatTimelineFollowLatch", () => {
       "restore",
       "hide",
       "app write",
-      "owned write",
       "settle",
     ] as const)(
       "a wheel can still stop Space after %s unless the scroll was replaced or settled",
       (change) => {
-        const { node, latch } = startSpace();
+        const { node, latch, onFollowIntentChange } = startSpace("none");
         const stop = vi.fn();
         node.scrollTo = stop;
         shim.setGeometry(node, { scrollTop: 650 });
@@ -10228,7 +10353,7 @@ describe("useChatTimelineFollowLatch", () => {
           window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
           target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
         }
-        if (change === "navigate" || change === "owned write") {
+        if (change === "navigate") {
           latch().noteReaderGesture({
             direction: "indeterminate",
             freezeInFlightScroll: false,
@@ -10236,8 +10361,11 @@ describe("useChatTimelineFollowLatch", () => {
           });
           latch().beginOwnedFreeNavigation();
         }
-        if (change === "owned write")
-          fireAnnouncedListAdjust(node, { scrollTop: 700, scrollHeight: 1500 });
+        if (change === "focus") {
+          shim.setGeometry(node, { scrollTop: 1000 });
+          fireNativeScroll(node);
+          expect(onFollowIntentChange).not.toHaveBeenCalled();
+        }
         if (change === "go live") latch().beginOwnedEndNavigation();
         if (change === "restore") latch().noteRestoreIssued();
         if (change === "hide") {
@@ -10255,13 +10383,12 @@ describe("useChatTimelineFollowLatch", () => {
             }),
           );
         expect(stop).not.toHaveBeenCalled();
+        const top = node.scrollTop;
         node.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
         expect(stop.mock.calls).toEqual(
-          change === "app write" ||
-            change === "owned write" ||
-            change === "settle"
+          change === "app write" || change === "settle"
             ? []
-            : [[{ top: 650, behavior: "instant" }]],
+            : [[{ top, behavior: "instant" }]],
         );
       },
     );
@@ -13258,19 +13385,32 @@ describe("useChatTimelineFollowLatch", () => {
       node.dispatchEvent(new Event("scrollend"));
       expect(captureOf(result)?.generation).toBe(1);
     });
-    it("resumes capture when a motionless touch lifts and the list settles", () => {
-      const { node, result } = mountDetached([ROW_A], {});
+    it.each(["tap", "Space while touching"] as const)(
+      "resumes capture when the touch lifts and the list settles (%s)",
+      (input) => {
+        const { node, result } = mountDetached([ROW_A], {});
 
-      fireTouch(node, "touchstart", 300);
-      settleView(node);
-      expect(captureOf(result)).toBeNull();
+        fireTouch(node, "touchstart", 300);
+        if (input === "Space while touching") {
+          result.current.noteReaderGesture({
+            direction: "toward-end",
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+            smooth: true,
+            keyEndScrollTop: node.scrollHeight - node.clientHeight,
+            stepPx: Math.floor(node.clientHeight * 0.875),
+          });
+        }
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
 
-      fireTouch(node, "touchend", 300);
-      settleView(node);
-      expect(captureOf(result)).toBeNull();
-      settleReaderTravel(node, "touch");
-      expect(captureOf(result)?.generation).toBe(1);
-    });
+        fireTouch(node, "touchend", 300);
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
+        settleReaderTravel(node, "touch");
+        expect(captureOf(result)?.generation).toBe(1);
+      },
+    );
 
     it("takes no anchor while a scrollbar press is held, and takes one once it is released", () => {
       const { node, result } = mountDetached([ROW_A], {});

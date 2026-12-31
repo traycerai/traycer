@@ -1,5 +1,5 @@
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
-import { settle } from "./support/chat-scroll-oracle";
+import { readView, settle } from "./support/chat-scroll-oracle";
 import {
   openAtRest,
   pointAtTranscript,
@@ -209,5 +209,46 @@ for (const phase of ["before", "after"] as const) {
     await wheel(page, [-250], 0);
     expect((await settle(page, 12)).fromEnd).toBe(stopped.fromEnd + 250);
     expect(await writes.jsonValue()).toEqual([]);
+  });
+}
+
+for (const distance of [510, 614]) {
+  test(`Space after a tap with history arriving from ${String(distance)} px above the end`, async ({
+    page,
+  }) => {
+    if (distance !== 510) {
+      await wheel(page, [510 - distance], 0);
+      expect((await settle(page, 12)).fromEnd).toBe(distance);
+    }
+    const before = await readView(page);
+    const cdp = await touchScreen(page);
+    await page.evaluate(() => {
+      window.addEventListener(
+        "keydown",
+        () =>
+          requestAnimationFrame(() => window.__chatScrollProbe.releaseRanges()),
+        { capture: true, once: true },
+      );
+    });
+    await touchDown(cdp);
+    await lift(cdp);
+    await page.keyboard.press("Space");
+    const landed = await settle(page, 12);
+    expect(landed.scrollHeight).toBeGreaterThan(before.scrollHeight);
+    // Space moves at most 612 px in this viewport. The list translates
+    // the view when the preceding touch settles.
+    expect(landed.fromEnd).toBe(Math.max(0, distance - 612));
+    await page.evaluate(() => {
+      for (let i = 0; i < 9; i++) window.__chatScrollProbe.grow();
+    });
+    const after = await settle(page, 12);
+    expect(after.scrollHeight).toBeGreaterThan(landed.scrollHeight);
+    if (distance === 510) {
+      expect(after.mode).toBe("following-end");
+      expect(after.fromEnd).toBeLessThanOrEqual(1);
+    } else {
+      expect(after.mode).toBe("free-scrolling");
+      expect(after.fromEnd).toBeGreaterThan(landed.fromEnd);
+    }
   });
 }

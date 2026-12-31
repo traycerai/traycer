@@ -2119,7 +2119,12 @@ function readerEndCandidateMet(
     const end =
       list === null
         ? maxScrollTop(geometry)
-        : chatTimelineEndScrollTop(list, list.getScrollableNode());
+        : Math.round(
+            placedRowTop(
+              list.getState(),
+              chatTimelineEndScrollTop(list, list.getScrollableNode()),
+            ),
+          );
     if (geometry.scrollTop < end - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX)
       return "short";
   }
@@ -4906,6 +4911,18 @@ export function useChatTimelineFollowLatch(
       }
       if (met !== "met" || !readerEndArrivalProven(observation)) {
         return false;
+      }
+      // The reply is in view, but a touch adjustment still holds its
+      // offset in layout. Remember the landing without scrolling into the gap.
+      if (
+        observation.glide &&
+        observation.list?.getState().scrollAdjustPending
+      ) {
+        readerEndCandidateRef.current = reachedReaderEnd(
+          observation.candidate,
+          observation.generation,
+        );
+        return true;
       }
       if (
         !permissionRef.current &&
