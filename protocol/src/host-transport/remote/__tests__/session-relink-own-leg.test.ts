@@ -3357,6 +3357,36 @@ describe("RemoteSession relink on an own-leg loss", () => {
       },
     );
 
+    it("never replays a counted chat send vetoed by its own handoff", async () => {
+      let withdrawn = false;
+      const fixture = await readyFixture({
+        ...LIVE,
+        permit: ({ kind }) => kind !== "continuation" || !withdrawn,
+      });
+      const { relay, session, spies } = fixture;
+      const { stream } = await chat(fixture, "a");
+      const handed = vi.fn(() => {
+        withdrawn = true;
+      });
+      const signal = onHostHandoff(new AbortController().signal, handed);
+      awaitHostHandoff(signal);
+      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      await settleNoise();
+      expect(relay.applicationFrames).toEqual([]);
+      await advanceUntil(
+        () => relay.legs.length >= 2 && session.isReady(),
+        30_000,
+      );
+      await relay.host().queue;
+      expect(relay.applicationFrames).toEqual([]);
+      expect(relay.handshakes).toBe(2);
+      expect(relay.resumes).toEqual([]);
+      expect(hostHandoffPending(signal)).toBe(false);
+      expect(handed).toHaveBeenCalledTimes(1);
+      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+      expect(spies.reportDialIndeterminate).toHaveBeenCalledOnce();
+    });
+
     it("retains first-write evidence across a replacement that fails before open", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
@@ -3922,6 +3952,32 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(handed).toHaveBeenCalledTimes(1);
       expect(call.value).toEqual({ ready: true });
       expect(relay.requestStreamIds).toHaveLength(1);
+    });
+
+    it("never replays a counted request vetoed at the socket", async () => {
+      let checks = 0;
+      const { session, relay, spies } = await readyFixture({
+        ...LIVE,
+        permit: ({ kind }) => kind !== "request" || ++checks !== 3,
+      });
+      const handed = vi.fn();
+      const call = request(session, handed);
+      await settleNoise();
+      expect(checks).toBe(3);
+      expect(relay.requestStreamIds).toEqual([]);
+      await advanceUntil(
+        () => relay.legs.length >= 2 && session.isReady(),
+        30_000,
+      );
+      await relay.host().queue;
+      expect(relay.requestStreamIds).toEqual([]);
+      expect(relay.handshakes).toBe(2);
+      expect(relay.resumes).toEqual([]);
+      expect(handed).toHaveBeenCalledTimes(1);
+      expect(call.error).toBeInstanceOf(HostTransportFailureError);
+      expect(mayHaveReachedHost(call.error)).toBe(true);
+      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+      expect(spies.reportDialIndeterminate).toHaveBeenCalledOnce();
     });
 
     it("checks permission again after handoff reenters before socket send", async () => {
