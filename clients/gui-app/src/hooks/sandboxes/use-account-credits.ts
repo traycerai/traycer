@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
@@ -23,17 +23,24 @@ export type AccountCredits = (
 ) => StageConfiguration | null;
 
 export function useAccountCredits(): AccountCredits {
-  const chosen = useAccountContextStore((state) => state.accountContext);
-  const status = useAuthStore((state) => state.status);
+  const next = useSandboxCreateAccount();
   const teams = useAuthStore((state) => state.shareableTeams);
   return useCallback(
     (configuration, account) =>
       configuration.kind === "team"
         ? configuration
-        : creditsOfAccount(
-            account ?? sandboxCreateAccount(chosen, status, teams),
-            teams,
-          ),
+        : creditsOfAccount(account ?? next, teams),
+    [next, teams],
+  );
+}
+
+/** {@link sandboxCreateAccount} as it stands, for what is on screen. */
+export function useSandboxCreateAccount(): AccountContext {
+  const chosen = useAccountContextStore((state) => state.accountContext);
+  const status = useAuthStore((state) => state.status);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  return useMemo(
+    () => sandboxCreateAccount(chosen, status, teams),
     [chosen, status, teams],
   );
 }
