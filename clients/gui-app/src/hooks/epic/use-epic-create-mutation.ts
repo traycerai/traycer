@@ -119,6 +119,7 @@ type CreateEpicVariables = SendableEpicCreate & {
   /** Checks on an earlier create of the same task, which may already exist. */
   readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
+  readonly restoreBindingSeed?: () => void;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
     | ((client: HostClient<HostRpcRegistry> | null) => boolean)
@@ -312,6 +313,7 @@ export function useEpicCreateForClient(
         openingIntent: _openingIntent,
         openingRetry: _openingRetry,
         repairSignal: _repairSignal,
+        restoreBindingSeed: _restoreBindingSeed,
         issueCurrent: _issueCurrent,
         ...request
       } = variables;
@@ -455,31 +457,21 @@ export function useEpicCreateForClient(
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });
-        // ARM THE BACKSTOP BEFORE THE `ctx.hostId === null` RETURN BELOW, and
-        // per PAIR rather than per epic. A no-op unless this exact create
-        // registered a marker entry, and it reads that entry's own captured
-        // host - so a create whose `onMutate` captured no host (a pinned client
-        // whose directory row resolved between `onMutate` and the pre-flight)
-        // cannot leave a HELD entry with no timer to ever release it.
+        // A listing fetched before the create landed can leave the chip empty.
+        // Restore the picked folders before invalidation. A later cache write
+        // would mark the placeholder fresh and skip the first Git lookup.
+        variables.restoreBindingSeed?.();
         armEpicCreateSeedHoldTimer(
           variables.epic.id,
           variables.chat?.chatId ?? null,
         );
-        if (ctx.hostId === null) return;
-        // The new epic's workspace folders are seeded into the host's
-        // warm-slot create context by `epic.create`, but the just-mounted
-        // chat tile's `worktree.listBindingsForEpic` may have fetched before that
-        // seed landed (and the chat flow has no follow-up worktree RPC to
-        // refresh it). Refetch now that the epic exists so the workspace chip
-        // reflects the attached folders.
-        //
-        // Through the shared helper, which skips an epic a DEFERRED create is
-        // still holding on this host: on that path the host has no binding row
-        // to answer with until the queued drain's `git worktree add` lands, so
-        // this refetch would return `{ rows: [] }` and clobber the seed for the
-        // whole provisioning window. Every other epic's listing refetches here
-        // exactly as before.
-        invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
+        // Preflight verifies the chat's host even if its directory entry
+        // was still missing when onMutate captured the client.
+        const bindingHostId = variables.chat?.hostId ?? ctx.hostId;
+        if (bindingHostId === null) return;
+        // Deferred worktrees keep the seed until provisioning releases the
+        // hold. Until then the host would still return an empty listing.
+        invalidateBindingListingsExceptHeld(queryClient, bindingHostId);
         // Ingest the freshly-created TaskLight (returned by the cloud-side
         // create step) into the cached cloud-tasks history so the new epic
         // shows up in the history list immediately. The cloud query is
