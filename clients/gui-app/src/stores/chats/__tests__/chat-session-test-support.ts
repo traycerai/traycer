@@ -27,6 +27,7 @@ export interface ChatSessionTestIdentity {
 export interface LegacyChatSessionHarness {
   enableSendCheck?(): void;
   closeCount(): number;
+  lastRangeRequestId(): string;
   readonly handle: ChatSessionStoreHandle;
   readonly sent: readonly ChatSubscribeClientFrame[];
   callbacks(): ChatStreamCallbacks;
@@ -51,6 +52,7 @@ export function createLegacyChatSessionHarness(
 ): LegacyChatSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let closeCount = 0;
+  let rangeRequestId: string | null = null;
   let supportsSendCheck = false;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -73,7 +75,9 @@ export function createLegacyChatSessionHarness(
         draftBlobBridgeSupported: () => false,
         accessPublicationProtocolSupported: () => true,
         sendCheckProtocolSupported: () => supportsSendCheck,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: ({ requestId }) => {
+          rangeRequestId = requestId;
+        },
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
         close: () => {
@@ -86,6 +90,10 @@ export function createLegacyChatSessionHarness(
     handle,
     sent,
     closeCount: () => closeCount,
+    lastRangeRequestId() {
+      if (rangeRequestId === null) throw new Error("Expected a range request");
+      return rangeRequestId;
+    },
     enableSendCheck: () => {
       supportsSendCheck = true;
     },

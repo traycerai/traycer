@@ -1,3 +1,4 @@
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -5,6 +6,7 @@ import {
   editedContent,
   harness,
   openRenderer,
+  windowedProofSnapshot,
 } from "./mirrored-draft-delivery.fixture";
 import {
   address,
@@ -12,6 +14,7 @@ import {
   dispatchCaptured,
   holdComposerProjections,
   identity,
+  type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 
 await import("@/stores/chats/__tests__/chat-session-test-support");
@@ -104,6 +107,8 @@ async function sendDraft() {
     ]);
   };
   return {
+    renderer,
+    messageId,
     acknowledge,
     draft,
     prove,
@@ -221,6 +226,131 @@ it("keeps the composer empty after acceptance and replay", async () => {
   const { acknowledge, draft, prove, empty } = await sendDraft();
   await acknowledge(null);
   expect(draft().content).toEqual(empty);
+  await prove("snapshot");
+  expect(draft().content).toEqual(empty);
+});
+
+function windowedFrame(revision: number | null, messages: readonly Message[]) {
+  const frame = windowedProofSnapshot({
+    rowCount: 1,
+    tailFromOrdinal: 1 - messages.length,
+    tailMessages: messages,
+    queue: { status: "idle", items: [] },
+  });
+  return { ...frame, snapshot: { ...frame.snapshot, indexRevision: revision } };
+}
+
+it("ignores a rejected same-epoch tail until the window accepts the message", async () => {
+  const { acknowledge, callbacks, renderer, messageId, draft, empty, main } =
+    await sendDraft();
+  const state = renderer.session.handle.store.getState;
+  callbacks.onWindowedSnapshot(windowedFrame(8, [userMessage("earlier")]));
+  expect(state().transcriptWindow.indexRevision).toBe(8);
+  await acknowledge("SEND_REFUSED");
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+  callbacks.onWindowedSnapshot(windowedFrame(7, [userMessage(messageId)]));
+  await main.flush();
+  expect(state().transcriptWindow.indexRevision).toBe(8);
+  expect(state().messages).toMatchObject([{ messageId: "earlier" }]);
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+  callbacks.onWindowedSnapshot(windowedFrame(9, [userMessage(messageId)]));
+  await main.flush();
+  expect(state().messages).toMatchObject([{ messageId }]);
+  expect(draft().content).toEqual(empty);
+});
+
+it("withdraws a return when the requested range alone seats the message", async () => {
+  const {
+    acknowledge,
+    callbacks,
+    renderer,
+    messageId,
+    draft,
+    empty,
+    main,
+    ledger,
+  } = await sendDraft();
+  await acknowledge("SEND_REFUSED");
+  callbacks.onConnectionStatus("closed", null, null, null);
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onWindowedSnapshot(windowedFrame(null, []));
+  await main.flush();
+  const { session } = renderer;
+  expect(session.handle.store.getState().messages).toEqual([]);
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+  const range = {
+    requestId: session.lastRangeRequestId(),
+    epoch: 1,
+    fromOrdinal: 0,
+    rowIds: ["row-0"],
+    messages: [userMessage(messageId)],
+    events: [],
+    rowContext: {},
+    reachedStart: true,
+    reachedEnd: true,
+  };
+  callbacks.onRange({
+    ...base,
+    kind: "range",
+    range: { ...range, requestId: "unknown" },
+  });
+  await main.flush();
+  expect(session.handle.store.getState().messages).toEqual([]);
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+  callbacks.onRange({ ...base, kind: "range", range });
+  await main.flush();
+  expect(session.handle.store.getState().messages).toMatchObject([
+    { messageId },
+  ]);
+  expect(draft().content).toEqual(empty);
+  const reader = await openRenderer(main, ledger, "reader");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    empty,
+  );
+});
+
+function interruptDesktopWrite(
+  renderer: Renderer,
+  kind: "author-draft" | "restore-draft",
+) {
+  let interrupted = true;
+  renderer.port.installDesktopLandingSends({
+    ...renderer.landingSends,
+    call(request) {
+      if (interrupted && request.kind === kind) {
+        return { kind: "unavailable", reason: "main did not answer" };
+      }
+      return renderer.landingSends.call(request);
+    },
+  });
+  return () => {
+    interrupted = false;
+  };
+}
+
+it("preserves text typed back while the desktop cannot admit edits", async () => {
+  const { acknowledge, renderer, draft, write, prove } = await sendDraft();
+  await acknowledge("SEND_REFUSED");
+  const returned = draft();
+  expect(returned.content).toEqual(MESSAGE_CONTENT);
+  const resume = interruptDesktopWrite(renderer, "author-draft");
+  write(editedContent);
+  expect(draft().content).toEqual(editedContent);
+  write(MESSAGE_CONTENT);
+  expect(draft().draftId).toBe(returned.draftId);
+  expect(draft().draftEditId).toBeUndefined();
+  resume();
+  await prove("event");
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+});
+
+it("withdraws on the next proof if the desktop was unavailable on the first", async () => {
+  const { acknowledge, renderer, draft, prove, empty } = await sendDraft();
+  await acknowledge("SEND_REFUSED");
+  const resume = interruptDesktopWrite(renderer, "restore-draft");
+  await prove("event");
+  expect(draft().content).toEqual(MESSAGE_CONTENT);
+  resume();
   await prove("snapshot");
   expect(draft().content).toEqual(empty);
 });
