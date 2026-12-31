@@ -449,6 +449,8 @@ const mocks = vi.hoisted(() => ({
   answeredAt: new Map<string, number>(),
   /** The hosts whose agents read is out, each until `answerHost` answers it. */
   agentReadsOut: new Set<string>(),
+  /** Computers whose `providers.list` read reports itself in flight. */
+  providerReadsOut: new Set<string>(),
   /** The hosts whose agents and providers queries rendered enabled, in order. */
   agentReads: [] as string[],
   providerReads: [] as string[],
@@ -882,6 +884,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     return {
       data: answers === undefined ? undefined : providersListData(answers),
       isError: false,
+      isFetching:
+        client !== null &&
+        activity.enabled &&
+        mocks.providerReadsOut.has(client.hostId),
       refetch: refetchNothing,
     };
   },
@@ -2356,6 +2362,7 @@ beforeEach(() => {
   mocks.harnessRefetches = 0;
   mocks.answeredAt.clear();
   mocks.agentReadsOut.clear();
+  mocks.providerReadsOut.clear();
   mocks.agentReads.length = 0;
   mocks.providerReads.length = 0;
   mocks.wake.mockReset();
