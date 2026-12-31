@@ -1499,6 +1499,7 @@ export class LandingSendStore {
       const list = this.call({ kind: "list" }, windowId, copies).response;
       return unchanged({
         kind: "retirement-view",
+        landingReturns: "landing-return-v1",
         snapshot: this.retirementView,
         deliveries: list.kind === "listed" ? list.view : null,
       });
