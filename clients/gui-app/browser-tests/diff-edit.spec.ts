@@ -799,6 +799,7 @@ for (const [layout, rewrite] of [
   ["split", "restored"],
   ["unified", "shifted and edited"],
   ["split", "shifted and duplicated"],
+  ["unified", "edited below a comment"],
 ]) {
   test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
     page,
@@ -827,7 +828,12 @@ for (const [layout, rewrite] of [
       lines[23] = clicked.replace("new value", "agent edit");
       lines.splice(0, 3);
     }
-    if (rewrite === "shifted and duplicated") lines.unshift("{", clicked, "}");
+    if (rewrite === "shifted and duplicated") {
+      lines.unshift("{", clicked, "}");
+      lines.splice(26, 0, "const inserted = 1;");
+    }
+    if (rewrite === "edited below a comment")
+      lines.splice(23, 1, "// added here", "const editedValue = 12;");
     if (rewrite === "restored")
       lines[23] = clicked.replace("new value", "old value");
     const disk = lines.join("\n");
@@ -848,8 +854,9 @@ for (const [layout, rewrite] of [
     const saved = await state.getAttribute("data-saved");
     if (!saved) throw new Error("Missing saved file");
     expect(saved.replace("#", "")).toBe(disk);
-    const target =
-      lines.findIndex((text) => text.includes("wrappedValue23")) + 1;
+    const target = lines.findLastIndex((text) =>
+      text.includes("const editedValue"),
+    );
     expect(lines[target]).toContain("const editedValue");
     expect(saved.split("\n")[target]).toContain("#");
     if (rewrite === "restored") {

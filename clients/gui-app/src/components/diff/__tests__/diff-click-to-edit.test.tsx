@@ -7,9 +7,11 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mulberry32 } from "@/lib/soundtrack/__tests__/fakes";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 import {
+  focusDiffEditor,
   isDiffEditActivationGesture,
   registerDiffEditor,
   resolveLineCaretCharacter,
@@ -285,6 +287,30 @@ describe("click-to-edit adapter", () => {
 
   it.each([
     {
+      name: "insertion immediately before a duplicated line",
+      before: ["a", "target", "c"],
+      after: ["a", "insert", "target", "c", "target"],
+      expected: 3,
+    },
+    {
+      name: "insertion after the first line",
+      before: ["target", "b", "c"],
+      after: ["target", "insert", "b", "c", "target"],
+      expected: 1,
+    },
+    {
+      name: "reordered preceding context",
+      before: ["a", "b", "target", "c"],
+      after: ["b", "a", "target", "c", "target"],
+      expected: 3,
+    },
+    {
+      name: "repeated preceding context",
+      before: ["a", "b", "target", "c"],
+      after: ["a", "b", "b", "target", "c", "target"],
+      expected: 4,
+    },
+    {
       name: "edited line after an insertion",
       before: ["a", "b", "target", "c"],
       after: ["new", "a", "b", "edited", "c"],
@@ -312,7 +338,13 @@ describe("click-to-edit adapter", () => {
       name: "reordered anchors",
       before: ["a", "b", "target", "c"],
       after: ["c", "x", "y", "a", "b"],
-      expected: 3,
+      expected: 1,
+    },
+    {
+      name: "only repeated neighbors survive",
+      before: ["a", "b", "target", "c"],
+      after: ["b", "b", "new", "other"],
+      expected: 2,
     },
     {
       name: "rewrite without a shared line",
@@ -344,7 +376,7 @@ describe("click-to-edit adapter", () => {
     row.textContent = "target";
     act(() => {
       result.current.diffOptions(file).onLineClick?.({
-        ...fileLine(3),
+        ...fileLine(before.indexOf("target") + 1),
         type: "diff-line",
         annotationSide: "additions",
         lineType: "change-addition",
@@ -357,6 +389,121 @@ describe("click-to-edit adapter", () => {
       expect.objectContaining({ lineNumber: expected }),
     );
   });
+
+  it("follows surviving rows through ordered edits with repeated text", () => {
+    const random = mulberry32(9561);
+    const editor = new Editor("file-diff", {});
+    const getText = vi.spyOn(editor, "getText");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    for (let trial = 0; trial < 500; trial++) {
+      const index = Math.floor(random() * 12);
+      const before = Array.from({ length: 12 }, (_, i) =>
+        random() < 0.4 ? "repeat" : String(i),
+      );
+      // Retain the original indices as the reference alignment. Inserted
+      // copies have the same text but no original index.
+      const after: { text: string; source: number | null }[] = [];
+      for (const [i, text] of before.entries()) {
+        if (trial % 2 === 0 || i > index) {
+          if (random() < 0.4)
+            after.push({
+              text: random() < 0.5 ? before[index] : "insert",
+              source: null,
+            });
+          if (i !== index && random() < 0.3) continue;
+        }
+        after.push({ text, source: i });
+      }
+      after.push({ text: before[index], source: null });
+      const expected = after.findIndex((row) => row.source === index);
+      getText.mockReturnValue(after.map((row) => row.text).join("\n"));
+      focusDiffEditor(editor, {
+        lineNumber: index + 1,
+        character: 0,
+        rows: { lines: before, index },
+      });
+      const actual = focus.mock.lastCall?.[0]?.lineNumber;
+      if (typeof actual !== "number") throw new Error("Missing caret");
+      expect(after[actual - 1].text).toBe(after[expected].text);
+      if (trial % 2 === 1) expect(actual).toBe(expected + 1);
+    }
+  });
+
+  it.each([
+    {
+      name: "lone CR",
+      clicked: "target",
+      text: "a\rtarget\rc",
+      lineNumber: 2,
+      expected: 2,
+    },
+    {
+      name: "mixed line breaks",
+      clicked: "target",
+      text: "header\ra\ntarget\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "CRLF",
+      clicked: "target",
+      text: "header\r\na\r\ntarget\r\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "a blank line",
+      clicked: "",
+      text: "a\ninsert\n\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "an edited declaration after a comment",
+      clicked: "const editedValue = 'new value';",
+      text: "a\n// added here\nconst editedValue = 12;\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "weak similarity",
+      clicked: "const name = 5;",
+      text: "a\nreplacement\nconst unrelated = 0;\nc",
+      lineNumber: 2,
+      expected: 2,
+    },
+    {
+      name: "equal matches",
+      clicked: "const name = 5;",
+      text: "a\nconst name = 1;\nconst name = 2;\nc",
+      lineNumber: 2,
+      expected: 2,
+    },
+    {
+      name: "a copy preceding a partial hunk",
+      clicked: "target",
+      text: "target\nx\nb\ntarget\nc",
+      lineNumber: 4,
+      expected: 4,
+    },
+  ])(
+    "maps the clicked line with $name",
+    ({ clicked, text, lineNumber, expected }) => {
+      const editor = new Editor("file-diff", {});
+      vi.spyOn(editor, "getText").mockReturnValue(text);
+      const focus = vi
+        .spyOn(editor, "focus")
+        .mockImplementation(() => undefined);
+      focusDiffEditor(editor, {
+        lineNumber,
+        character: 0,
+        rows: { lines: ["a\n", clicked + "\n", "c"], index: 1 },
+      });
+      expect(focus).toHaveBeenCalledWith(
+        expect.objectContaining({ lineNumber: expected }),
+      );
+    },
+  );
 
   it("follows a uniquely moved diff line when the file changes before attach", async () => {
     const { result } = renderHook(() =>

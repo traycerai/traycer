@@ -59,23 +59,152 @@ export function displayedRows(
   };
 }
 
-function uniqueMatches(
+interface Anchor {
+  readonly index: number;
+  readonly match: number;
+}
+
+interface Anchors {
+  readonly before: Anchor | undefined;
+  readonly after: Anchor | undefined;
+  readonly nearest: Anchor | undefined;
+}
+
+interface RowMatches {
+  unique: boolean;
+  closest: number | undefined;
+}
+
+// Only nonblank lines unique on both sides can bound an edit. Keep the
+// nearest occurrence of repeated text too, for a hunk without such bounds.
+function indexMatches(
   original: readonly string[],
   lines: readonly string[],
-): Map<string, number | "missing" | "duplicate"> {
-  // Only lines unique on both sides can anchor the replacement. Index the
-  // displayed hunk and scan the seed once, even for a full rewrite.
-  const positions = new Map<string, number | "missing" | "duplicate">();
+  clicked: number,
+): Map<string, RowMatches> {
+  const positions = new Map<string, RowMatches>();
   for (const line of original) {
-    if (line.trim() !== "")
-      positions.set(line, positions.has(line) ? "duplicate" : "missing");
+    positions.set(line, {
+      unique: line.trim() !== "" && !positions.has(line),
+      closest: undefined,
+    });
   }
   for (const [index, line] of lines.entries()) {
-    const position = positions.get(line);
-    if (position !== undefined)
-      positions.set(line, position === "missing" ? index : "duplicate");
+    const entry = positions.get(line);
+    if (entry === undefined) continue;
+    if (entry.closest !== undefined) {
+      entry.unique = false;
+      if (Math.abs(index - clicked) >= Math.abs(entry.closest - clicked))
+        continue;
+    }
+    entry.closest = index;
   }
   return positions;
+}
+
+// The row may have a copy elsewhere in the file. Count occurrences only
+// inside the matching interval, keeping their order for runs of equal lines.
+function exactRow(
+  { lines: original, index }: DisplayedRows,
+  lineNumber: number,
+  lines: readonly string[],
+  { before, after }: Anchors,
+): number | undefined {
+  const clicked = original[index];
+  const end = after?.match ?? lines.length;
+  // With no lower bound a partial hunk omits an unknown number of earlier
+  // copies. Keep a matching row in place before counting from the top.
+  if (
+    !before &&
+    index < lineNumber - 1 &&
+    lineNumber <= end &&
+    lines[lineNumber - 1] === clicked
+  )
+    return lineNumber - 1;
+  let occurrence = 1;
+  for (let i = (before?.index ?? -1) + 1; i < index; i++) {
+    if (original[i] === clicked) occurrence++;
+  }
+  let last: number | undefined;
+  for (let i = (before?.match ?? -1) + 1; i < end; i++) {
+    if (lines[i] !== clicked) continue;
+    last = i;
+    if (--occurrence === 0) break;
+  }
+  return last;
+}
+
+function findAnchors(
+  original: readonly string[],
+  clicked: number,
+  positions: ReadonlyMap<string, RowMatches>,
+): Anchors {
+  let before: Anchor | undefined;
+  let after: Anchor | undefined;
+  let nearest: Anchor | undefined;
+  for (const [index, line] of original.entries()) {
+    const entry = positions.get(line);
+    if (entry?.closest === undefined) continue;
+    const match = entry.closest;
+    // Prefer the following row when both neighbors are equally near.
+    if (
+      nearest === undefined ||
+      Math.abs(index - clicked) <= Math.abs(nearest.index - clicked)
+    ) {
+      nearest = { index, match };
+    }
+    if (!entry.unique || index === clicked) continue;
+    if (index < clicked) before = { index, match };
+    else {
+      after = { index, match };
+      break;
+    }
+  }
+  return { before, after, nearest };
+}
+
+// When a comment and an edit arrive together, the offset can point at the
+// comment. Require substantial shared text, ignoring indentation and never
+// counting the same character in both ends.
+function sharedEnds(clicked: string, candidate: string): number {
+  const limit = Math.min(clicked.length, candidate.length);
+  let prefix = 0;
+  while (prefix < limit && clicked[prefix] === candidate[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < limit - prefix &&
+    clicked.at(-suffix - 1) === candidate.at(-suffix - 1)
+  )
+    suffix++;
+  const score = prefix + suffix;
+  return score >= 6 && score * 2 >= Math.max(clicked.length, candidate.length)
+    ? score
+    : 0;
+}
+
+function replacementRow(
+  lines: readonly string[],
+  { start, end }: { start: number; end: number },
+  original: string,
+  offset: number,
+): number {
+  // A wide replacement has little reliable local context. Bound the work
+  // even for a very long clicked line or a completely rewritten file.
+  if (end - start < 2 || end - start > 64 || offset >= end) return offset;
+  const clicked = original.trim();
+  let best = offset;
+  let score = 0;
+  for (let i = start; i < end; i++) {
+    const shared = sharedEnds(clicked, lines[i].trim());
+    if (
+      shared > score ||
+      (shared === score && Math.abs(i - offset) < Math.abs(best - offset))
+    ) {
+      best = i;
+      score = shared;
+    }
+  }
+  return best;
 }
 
 function mapClickedRow(
@@ -83,34 +212,37 @@ function mapClickedRow(
   lineNumber: number,
   text: string,
 ): number {
-  const lines = text.split(/\r?\n/);
-  const fallback = Math.min(lineNumber, lines.length);
+  // Git numbers the displayed patch by LF. Pierre's document also starts
+  // a new row on a lone CR, including in a file with mixed line endings.
+  const lines = text.split(/\r\n|\r|\n/);
   const original = rows.lines.map((line) => line.replace(/\r?\n$/, ""));
-  const positions = uniqueMatches(original, lines);
-  const clicked = positions.get(original[rows.index]);
-  if (typeof clicked === "number") return clicked + 1;
-  let before: { index: number; match: number } | undefined;
-  let after: { index: number; match: number } | undefined;
-  for (const [index, line] of original.entries()) {
-    const match = positions.get(line);
-    if (typeof match !== "number") continue;
-    if (index < rows.index) before = { index, match };
-    else if (index > rows.index) {
-      after = { index, match };
-      break;
-    }
-  }
-  // Without an ordered match, retain the click's coordinates. A lone
-  // following anchor measures the offset backwards through a partial hunk.
-  if (before === undefined) {
-    if (after === undefined) return fallback;
-    return Math.max(1, after.match - (after.index - rows.index) + 1);
-  }
-  if (after !== undefined && before.match >= after.match) return fallback;
-  // Keep the offset within the changed block. A deleted row lands on the
-  // following line, or the last available row at the end of the document.
-  const target = before.match + rows.index - before.index;
-  return Math.min(target, after?.match ?? lines.length - 1) + 1;
+  const positions = indexMatches(original, lines, lineNumber - 1);
+  const clicked = original[rows.index];
+  const direct = positions.get(clicked);
+  if (direct?.unique && direct.closest !== undefined) return direct.closest + 1;
+  const anchors = findAnchors(original, rows.index, positions);
+  const { before, after, nearest } = anchors;
+  if (nearest === undefined) return Math.min(lineNumber, lines.length);
+  const anchor = before ?? after;
+  if (anchor === undefined || (before && after && before.match >= after.match))
+    return nearest.match + 1;
+
+  const exact = exactRow(
+    { lines: original, index: rows.index },
+    lineNumber,
+    lines,
+    anchors,
+  );
+  if (exact !== undefined) return exact + 1;
+
+  // A deletion lands on the following row or the last row at EOF.
+  const end = after?.match ?? lines.length;
+  const start = (before?.match ?? -1) + 1;
+  const offset = Math.max(
+    0,
+    Math.min(anchor.match + rows.index - anchor.index, end, lines.length - 1),
+  );
+  return replacementRow(lines, { start, end }, clicked, offset) + 1;
 }
 
 export function focusDiffEditor(
