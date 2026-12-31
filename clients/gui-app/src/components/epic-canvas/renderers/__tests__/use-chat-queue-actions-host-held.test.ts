@@ -407,10 +407,15 @@ describe("Move identity follows real composer transactions", () => {
     const { handle, actions, cancel, editable } = await moveAThenB();
     const editor = editorOf(editable);
     const a = paragraphPosition(editor, "A");
-    act(() => {
-      editor.commands.setTextSelection(a.start + 1);
-      editor.view.pasteHTML("<p>pasted line</p><p></p>");
-    });
+    vi.stubGlobal("ClipboardEvent", Event);
+    try {
+      act(() => {
+        editor.commands.setTextSelection(a.start + 1);
+        editor.view.pasteHTML("<p>pasted line</p><p></p>");
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const afterPaste = handle.getJSON();
     expect(afterPaste).toEqual(
       documentWithLines("B", "", "pasted line", "A", "", "draft"),
