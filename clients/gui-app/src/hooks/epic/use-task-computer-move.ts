@@ -1,11 +1,8 @@
-import { chatCloseEvidence } from "@/stores/epics/open-epic/task-access";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
 import {
   useLayoutEffect,
-  useState,
   use,
   useSyncExternalStore,
   useCallback,
@@ -14,10 +11,7 @@ import {
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
-import {
-  useMovingHost,
-  useReturningMove,
-} from "@/stores/settings/move-activity";
+import { useReturningMove } from "@/stores/settings/move-activity";
 import { useEpicSessionHostId } from "./use-epic-session-host-id";
 
 const empty = () => null;
@@ -85,21 +79,16 @@ export function useChatComputerMove(
     return taskMoveFor(task).watchChat(handle);
   }, [task, hostId, handle]);
   const answer = useChatAnswer(handle);
-  // A returning pane can mount before it has the old, closed chat handle.
-  // Only the refusal it inherited must wait for the replacement stream.
-  const moving = useMovingHost(hostId);
+  // On return the pane can mount before its still-refused handle. Let the
+  // task cover that gap and start the chat wait with the handle itself.
   const sameHost = task?.hostId === hostId;
-  const inherited = outcome?.returningFromRefusal && sameHost;
-  const attempt = inherited ? outcome.move.attemptId : moving;
-  const [initial, setInitial] = useState({ attempt, handle, answer });
-  const changed = initial.attempt !== attempt || initial.handle !== handle;
-  if (changed) setInitial({ attempt, handle, answer });
-  const previous = changed || initial.answer === answer;
-  const stale = inherited && previous && answer !== "open";
-  const own = useReturningMove(hostId, stale ? null : answer);
-  // A fresh close on the serving stream owns the pane and its retry. An
-  // inherited refusal stays hidden while its replacement is still pending.
-  if (answeredByChat(answer, previous, own)) return null;
+  const own = useReturningMove(sameHost && !handle ? null : hostId, answer);
+  if (
+    answer &&
+    answer !== "open" &&
+    (!own || answer.moveAttemptId === own.attemptId)
+  )
+    return null;
   if (!sameHost || !outcome) return own;
   return outcome.answer === "refused" ? null : (shared ?? own);
 }
@@ -121,18 +110,5 @@ function useChatAnswer(handle: ChatSessionStoreHandle | null) {
         ? ("open" as const)
         : null;
     },
-  );
-}
-
-function answeredByChat(
-  answer: FatalErrorDetails | "open" | null,
-  previous: boolean,
-  move: { readonly committed: boolean; readonly attemptId: string } | null,
-) {
-  if (!answer || answer === "open") return false;
-  return (
-    !move ||
-    (move.committed &&
-      (!previous || chatCloseEvidence(answer)?.attemptId === move.attemptId))
   );
 }

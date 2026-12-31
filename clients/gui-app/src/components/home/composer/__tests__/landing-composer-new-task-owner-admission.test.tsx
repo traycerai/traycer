@@ -755,8 +755,11 @@ describe("a new task on the person's own computer admitted before Send", () => {
       stopped: false,
       lastAnswer: Date.now(),
     };
-    const key = scopedPersistKey("moving", move.userId, move.attemptId);
-    const progress = key + ":progress";
+    const key = scopedPersistKey(
+      "moving",
+      move.userId,
+      encodeURIComponent(move.hostId),
+    );
     try {
       act(() => {
         queryClient.setQueryData(queryKey, {
@@ -777,15 +780,9 @@ describe("a new task on the person's own computer admitted before Send", () => {
 
       vi.useFakeTimers({ toFake: ["Date"] });
       const newValue = JSON.stringify(move);
-      window.localStorage.setItem(
-        key,
-        JSON.stringify({ ...move, acceptanceId: null }),
-      );
-      window.localStorage.setItem(progress, newValue);
+      window.localStorage.setItem(key, newValue);
       act(() => {
-        window.dispatchEvent(
-          new StorageEvent("storage", { key: progress, newValue }),
-        );
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
       });
       expect(bridge.result.current).toBe(move.attemptId);
       expect(send().disabled).toBe(true);
@@ -804,7 +801,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
       await expect(owner).resolves.toBeNull();
       await waitFor(() => expect(send().disabled).toBe(false));
     } finally {
-      window.localStorage.removeItem(progress);
       window.localStorage.removeItem(key);
       bridge.unmount();
       await fixture.dispose();

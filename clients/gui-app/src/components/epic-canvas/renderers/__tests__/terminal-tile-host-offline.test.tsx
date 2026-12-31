@@ -373,6 +373,9 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       const { update } = renderTile([online]);
       const finish = moveComputer(HOST_ID, "owner-1", "team");
       const line = screen.getByText("Moving…");
+      update([listedComputerEntry("other-host", "Other Mac", "connectable")]);
+      expect(screen.getByText("Moving…")).toBe(line);
+      expect(testState.closedNotification).not.toHaveBeenCalled();
       for (const row of [offline, online, offline, online]) {
         update([row]);
         expect(screen.getByText("Moving…")).toBe(line);

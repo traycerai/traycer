@@ -768,8 +768,6 @@ function useRefreshAfterMove(): (hostId: string) => void {
           queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
         });
       void invalidateEnvironmentReads(queryClient, [
-        "environment.list",
-        "environment.host.list",
         "host.effectiveSettings.read",
       ]);
       refreshComputerPlacementReads(queryClient, hostId);

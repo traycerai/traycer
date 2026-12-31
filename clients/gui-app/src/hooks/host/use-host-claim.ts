@@ -1,7 +1,4 @@
-import {
-  claimDisposition,
-  useMoveActivities,
-} from "@/stores/settings/move-activity";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   CancelledError,
@@ -329,24 +326,22 @@ function isCurrentDoorState(state: HostDoorState): boolean {
 }
 
 function newestClaim(
-  userId: string,
   hostId: string,
   answers: ReadonlyArray<{
     readonly teamName: string;
-    readonly environmentId: string;
     readonly result: ClaimedComputersResult | undefined;
   }>,
 ): HostClaimFacts | null {
   let newest: (HostClaimFacts & { readonly at: number }) | null = null;
   let quiet = false;
-  for (const { teamName, environmentId, result } of answers) {
+  for (const { teamName, result } of answers) {
     if (result?.kind !== "ok") continue;
     for (const claim of result.claims) {
       if (claim.hostId !== hostId) continue;
       const at = Date.parse(claim.claimedAt);
       if (newest === null || at > newest.at) {
         newest = { claimantName: claim.claimantName, teamName, at };
-        quiet = claimDisposition(userId, environmentId, claim) !== "tell";
+        quiet = claim.own === true;
       }
     }
   }
@@ -471,8 +466,9 @@ export function useHostClaim(
     return unsubscribe;
   }, [auth, claimedState, queryClient, reads, teams, userId]);
 
-  useMoveActivities((entries) => (claimedState === null ? null : entries));
-  if (claimedState === null || reads === null || userId === null) return null;
+  const moving = useMovingHost(hostId);
+  if (moving || claimedState === null || reads === null || userId === null)
+    return null;
   // Today's cover until every team's read under this state has settled.
   const settled = teams.every(
     (team) =>
@@ -481,11 +477,9 @@ export function useHostClaim(
   );
   if (!settled) return null;
   return newestClaim(
-    userId,
     claimedState.hostId,
     teams.map((team, index) => ({
       teamName: team.label,
-      environmentId: team.environmentId,
       result: reads.finished.has(team.environmentId)
         ? answers[index]?.data
         : undefined,

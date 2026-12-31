@@ -41,7 +41,7 @@ describe("fetchClaimedComputers", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      "https://authn.example.test/api/v3/environments/team%20%2FA/claimed-computers?includeEndedGeneration=1",
+      "https://authn.example.test/api/v3/environments/team%20%2FA/claimed-computers",
     );
     expect(init?.method).toBe("GET");
     expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -50,10 +50,10 @@ describe("fetchClaimedComputers", () => {
     expect(init?.redirect).toBe("manual");
   });
 
-  it("keeps both ended generations when a computer was claimed twice", async () => {
-    const claims = [9, 4].map((endedGeneration) => ({
+  it("keeps the viewer’s own claim separate from an earlier claimant", async () => {
+    const claims = [true, false].map((own) => ({
       ...CLAIM,
-      endedGeneration,
+      own,
     }));
     stubFetch(async () => jsonResponse(200, { claims }));
     await expect(

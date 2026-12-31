@@ -498,11 +498,11 @@ describe("claimed-computer narration consumers", () => {
       claims(
         {
           ...claim(WINDOW_HOST_ID, "Priya", "2026-11-10T00:00:00.000Z"),
-          endedGeneration: 5,
+          own: false,
         },
         {
           ...claim(WINDOW_HOST_ID, "Earlier", "2026-11-09T00:00:00.000Z"),
-          endedGeneration: 3,
+          own: true,
         },
       ),
     );
@@ -1461,6 +1461,31 @@ describe("claimed-computer narration consumers", () => {
 
     await screen.findByText("Priya claimed this computer");
     assertWindowClaim("Priya", "Acme");
+  });
+
+  it("does not name an earlier claimant when the newest claim is the viewer’s own", async () => {
+    queueClaimPlan(
+      ENVIRONMENT_ID,
+      claims(claim(WINDOW_HOST_ID, "Priya", "2026-10-01T00:00:00.000Z")),
+    );
+    queueClaimPlan(
+      "team-beta",
+      claims({
+        ...claim(WINDOW_HOST_ID, "Rao", "2026-11-10T00:00:00.000Z"),
+        own: true,
+      }),
+    );
+    const harness = createClaimHarness([
+      organizationEnvironment(ENVIRONMENT_ID, ENVIRONMENT_LABEL),
+      organizationEnvironment("team-beta", "Beta"),
+    ]);
+    attachWindow(WINDOW_HOST_ID);
+    setHostClaimedState(WINDOW_HOST_ID);
+    harness.show(true, []);
+    await waitFor(() => expect(claimCallCount("team-beta")).toBe(1));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("No host is available")).toBeTruthy();
+    expect(screen.queryByText(/claimed this computer/u)).toBeNull();
   });
 
   it("chooses the newest of two claims from one team", async () => {

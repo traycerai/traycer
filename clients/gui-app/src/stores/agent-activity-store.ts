@@ -1,4 +1,3 @@
-import { afterPlacement } from "@/lib/query/placement-read";
 import { useMemo } from "react";
 import { outdatedTimeout } from "y-protocols/awareness";
 import { create } from "zustand";
@@ -481,27 +480,23 @@ export function refreshPlacedActivity(
 ): Promise<boolean> {
   const streams = [...liveStreamRereads].filter(([, id]) => id === hostId);
   if (!streams.length) return Promise.resolve(true);
-  return afterPlacement(
-    { retire: () => retireHostEpochHealthClaim(hostId) },
-    () => {
-      for (const [reread] of streams) reread(false);
-      return new Promise<boolean>((resolve) => {
-        const finish = (ok: boolean) => {
-          stop();
-          signal.removeEventListener("abort", cancel);
-          resolve(ok);
-        };
-        const cancel = () => finish(false);
-        const check = () => {
-          const host = useAgentActivityStore.getState().byHost.get(hostId);
-          if (host?.stateFrameSeenThisEpoch) finish(true);
-        };
-        const stop = useAgentActivityStore.subscribe(check);
-        signal.addEventListener("abort", cancel, { once: true });
-        check();
-      });
-    },
-  );
+  retireHostEpochHealthClaim(hostId);
+  for (const [reread] of streams) reread(false);
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      stop();
+      signal.removeEventListener("abort", cancel);
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    const check = () => {
+      const host = useAgentActivityStore.getState().byHost.get(hostId);
+      if (host?.stateFrameSeenThisEpoch) finish(true);
+    };
+    const stop = useAgentActivityStore.subscribe(check);
+    signal.addEventListener("abort", cancel, { once: true });
+    check();
+  });
 }
 
 /**

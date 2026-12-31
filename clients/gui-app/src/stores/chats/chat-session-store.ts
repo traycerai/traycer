@@ -8,7 +8,6 @@ import {
 } from "./chat-event-facts";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useMoveActivities } from "@/stores/settings/move-activity";
-import { recordChatClose } from "@/stores/epics/open-epic/task-access";
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
@@ -2059,7 +2058,7 @@ export interface ChatSessionState extends ChatEventFacts {
    * loading spinner when a snapshot never arrives. Cleared on every fresh
    * (re)connect attempt.
    */
-  readonly fatalClose: FatalErrorDetails | null;
+  readonly fatalClose: ChatFatalClose | null;
   readonly poolCopyRefusal: PoolChatCopyRefusal | null;
   readonly poolStreamHandshake: PoolChatStreamHandshake | null;
   readonly snapshotLoaded: boolean;
@@ -3657,36 +3656,42 @@ interface ChatStreamStatus {
   readonly poolHandshake: PoolChatStreamHandshake | null;
 }
 
-// A wake can lose the host session before this stream gets its close.
-// The old stream's open status alone cannot turn that into a task refusal.
-function noteServingClose(
+// A pane can mount after its serving stream has already refused this move.
+type ChatFatalClose = FatalErrorDetails & {
+  readonly moveAttemptId?: string;
+  readonly rejectedAfterAdmission?: boolean;
+};
+
+function servingClose(
   hostId: string,
   userId: string | null,
-  event: ChatStreamStatus,
+  reason: Extract<StreamCloseReason, { kind: "fatalError" }>,
   admitted: boolean,
-) {
-  const { reason } = event;
-  if (
-    hostId === POOL_HOST_ID ||
-    event.status !== "closed" ||
-    reason?.kind !== "fatalError"
-  )
-    return;
+): ChatFatalClose {
+  const { details } = reason;
+  if (hostId === POOL_HOST_ID) return details;
   const move = Array.from(useMoveActivities.getState().values()).find(
     (entry) =>
       entry.hostId === hostId && entry.userId === userId && entry.committed,
   );
-  recordChatClose(
-    reason.details,
-    move?.attemptId,
+  // A wake can end the host session before its stream closes.
+  const rejectedAfterAdmission =
     admitted &&
-      reason.signInVerdict === null &&
-      useSelectionAuthorityStore
-        .getState()
-        .leases.some(
-          (lease) => lease.hostId === hostId && lease.status === "ready",
-        ),
-  );
+    reason.signInVerdict === null &&
+    !details.retryable &&
+    details.code === "UNAUTHORIZED" &&
+    details.reason !== "Host access was revoked" &&
+    useSelectionAuthorityStore
+      .getState()
+      .leases.some(
+        (lease) => lease.hostId === hostId && lease.status === "ready",
+      );
+  if (!move && !rejectedAfterAdmission) return details;
+  return {
+    ...details,
+    ...(move && { moveAttemptId: move.attemptId }),
+    rejectedAfterAdmission,
+  };
 }
 
 interface StreamNotificationAttempt {
@@ -5575,12 +5580,17 @@ function buildChatSessionStore(
     }
   };
   let ownerCloses: WeakMap<FatalErrorDetails, FatalErrorDetails> | null = null;
-  const recordFatalClose = ({
-    status,
-    reason,
-  }: ChatStreamStatus): FatalErrorDetails | null => {
+  const recordFatalClose = (
+    { status, reason }: ChatStreamStatus,
+    admitted: boolean,
+  ): ChatFatalClose | null => {
     if (status !== "closed" || reason?.kind !== "fatalError") return null;
-    const { details } = reason;
+    const details = servingClose(
+      servingHostId,
+      options.userId,
+      reason,
+      admitted,
+    );
     if (details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE || !namedOwner) {
       return details;
     }
@@ -18138,6 +18148,7 @@ function buildChatSessionStore(
       readonly applyStatus: (
         event: ChatStreamStatus,
         poolCopyRefusal: PoolChatCopyRefusal | null,
+        admitted: boolean,
       ) => void;
     } = {
       onSnapshot: (frame) => {
@@ -20429,10 +20440,10 @@ function buildChatSessionStore(
               )),
         }));
       },
-      applyStatus: (event, poolCopyRefusal) => {
+      applyStatus: (event, poolCopyRefusal, admitted) => {
         if (disposed) return;
         const { status, reason, retryCause, continuity, poolHandshake } = event;
-        const receivedFatalClose = recordFatalClose(event);
+        const receivedFatalClose = recordFatalClose(event, admitted);
         const keepsPoolCopyRefusal =
           status === "closed" && reason?.kind !== "fatalError";
         const lostConnection =
@@ -20760,15 +20771,31 @@ function buildChatSessionStore(
           return false;
         }
       };
+      // A warm stream still processes the close. Only its notification is
+      // redundant when we dispatched the move out of this team.
+      const expectedDeparture = (reason: StreamCloseReason) =>
+        liveViewDemand === 0 &&
+        reason.kind === "fatalError" &&
+        reason.details.doorReason === "host_claimed" &&
+        Array.from(useMoveActivities.getState().values()).some(
+          (move) =>
+            move.hostId === servingHostId &&
+            move.userId === options.userId &&
+            move.direction.startsWith("team_to_") &&
+            move.acceptanceId !== null &&
+            !move.stopped &&
+            !move.silent,
+        );
       const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
         attempt.mayNotify &&
+        !expectedDeparture(reason) &&
         !get().poolChatIdentityMismatch &&
         options.fatalCloseNotification !== "silent" &&
         !closeHasOwnSurface(reason);
       let admitted = false;
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
-        noteServingClose(servingHostId, options.userId, event, admitted);
+        const wasOpen = admitted;
         const { status, reason, poolHandshake } = event;
         admitted = status === "open";
         recordConnectionChange(event);
@@ -20807,7 +20834,7 @@ function buildChatSessionStore(
               );
           }
         }
-        callbacks.applyStatus(event, poolCopyRefusal);
+        callbacks.applyStatus(event, poolCopyRefusal, wasOpen);
         if (session && status === "open") requestPlannedHydration();
       };
       return {

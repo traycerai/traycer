@@ -24,13 +24,10 @@ export function retirePlacementRead(source: PlacementQuery) {
 }
 
 export async function afterPlacement<T>(
-  source: PlacementQuery | { retire(): void } | undefined,
+  source: PlacementQuery | undefined,
   start: () => T | Promise<T>,
 ): Promise<T> {
-  if (source && "retire" in source) {
-    // Live activity retires its stream epoch synchronously.
-    source.retire();
-  } else if (source) {
+  if (source) {
     const pending = retirePlacementRead(source);
     if (pending) await pending;
   }

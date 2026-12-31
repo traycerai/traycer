@@ -102,12 +102,6 @@ const MOVE_DONE_REREAD_MS = 500;
 const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 const LATER_TEAM_BINDING_RETRY_MS = 2000;
 
-type LaterTeamBindingVerdict =
-  | "not_needed"
-  | "waiting"
-  | "matched"
-  | "displaced";
-
 /**
  * The accepted move's progress, from the moment the computer took the
  * acceptance: that it runs, with no count; once the computer runs Personal,
@@ -231,42 +225,15 @@ export function MoveProgressDialogBody(props: {
   const describeProgress =
     target.attemptId === undefined ? hostSettingsCardState : moveProgressState;
   const state = data === null ? null : describeProgress(data);
+  // One-plan moves finish only when their placement observer verifies them.
+  const legacy = target.commitGeneration === undefined;
   const onDestination =
+    legacy &&
     data !== null &&
-    computerOnDestination(
-      data,
-      destinationKind,
-      destinationLabel,
-      target.commitGeneration ?? null,
-    );
-  const { verdict: laterTeamBinding, bindingCurrent } =
-    useKnownTeamLaterBinding({ target, destinationKind, client, data });
-  // An unknown execute is settled by PendingMoveWatch alone. A different
-  // acceptance can move the computer to another team at the same generation.
+    runsDestination(data, destinationKind, destinationLabel);
   const moved = useFinishSeen(
-    targetMoveFinished({
-      target,
-      onDestination,
-      laterTeamBinding,
-      state,
-      data,
-    }),
+    target.verified === true || (onDestination && moveSettled(state, data)),
   );
-  useEffect(() => {
-    // A layout effect can revoke a binding after render. Verify it before
-    // latching Done or closing the opening that requested the read.
-    if (
-      moved ||
-      useMoveProgressDialogStore.getState().target !== target ||
-      (bindingCurrent !== null && !bindingCurrent())
-    )
-      return;
-    if (laterTeamBinding === "displaced") onClose();
-    if (laterTeamBinding === "matched")
-      useMoveProgressDialogStore.setState({
-        target: { ...target, verified: true },
-      });
-  }, [bindingCurrent, laterTeamBinding, moved, onClose, target]);
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -316,18 +283,11 @@ export function MoveProgressDialogBody(props: {
       clearInterval(interval);
     };
   }, [awaitingCount, queryClient, statusHash]);
-  // The legacy sheet has no commit generation. Only a return to Local
-  // after seeing the move can retire it. A one-plan move instead needs a
-  // settled placement at a later generation to prove displacement.
+  // Only a return to Local after seeing the legacy move can retire it.
   const pastAccept = useRef(false);
   const kind = state?.kind ?? null;
   useEffect(() => {
-    if (
-      target.commitKnown === false ||
-      target.commitGeneration !== undefined ||
-      destinationKind !== "personal"
-    )
-      return;
+    if (!legacy || destinationKind !== "personal") return;
     if (kind === "moving" || kind === "move_stopped") {
       pastAccept.current = true;
       return;
@@ -339,15 +299,7 @@ export function MoveProgressDialogBody(props: {
       !onDestination
     )
       onClose();
-  }, [
-    target.commitKnown,
-    target.commitGeneration,
-    destinationKind,
-    kind,
-    moved,
-    onDestination,
-    onClose,
-  ]);
+  }, [legacy, destinationKind, kind, moved, onDestination, onClose]);
   const lineProps: OverviewCardLineProps | null =
     client === null || data === null
       ? null
@@ -407,44 +359,6 @@ interface MoveAway {
   readonly scope: HostScope;
   /** Reads the computer again. */
   readonly retry: () => void;
-}
-
-/**
- * Whether the computer runs the environment this move goes to, whatever steps
- * are still owed.
- *
- * A committed one-plan move names the sharing generation its commit produced
- * (`commitGeneration`), and only a host that supports one-plan moves runs it.
- * For a Personal or team destination the computer has taken the move once it
- * reports that generation and is bound to that kind of environment with no
- * step owed (`moveDestination`: a generation alone can read Done for a move
- * that has since moved on). A null generation is never that: such a host
- * answers null before its first binding answer and, after a team return, until
- * a status read answers again. A Local destination is judged by the computer
- * being on its own planes with nothing owed, whatever the generation says: a
- * computer returned to Local may not have enrolled again, and never will if
- * nobody is signed in on it.
- *
- * A move opened without its commit (the move sheet's) is judged by what the
- * status shows of where the computer runs.
- */
-function computerOnDestination(
-  data: EnvironmentStatusResponseV14,
-  destinationKind: "local" | "personal" | "team",
-  destinationLabel: string,
-  commitGeneration: number | null,
-): boolean {
-  if (commitGeneration === null)
-    return runsDestination(data, destinationKind, destinationLabel);
-  if (data.moveDestination !== null) return false;
-  if (destinationKind === "local") return localRowCohort(data).kind === "local";
-  if (destinationKind === "personal" && localRowCohort(data).kind !== "none") {
-    return false;
-  }
-  const reached =
-    data.sharingGeneration !== null &&
-    data.sharingGeneration >= commitGeneration;
-  return reached && data.principal?.kind === destinationKind;
 }
 
 /** A single decision controls both the Done view and any delayed navigation. */
@@ -559,154 +473,6 @@ function sharingGenerationOf(binding: EnvironmentHostBinding): number | null {
     typeof binding.sharingGeneration === "number"
     ? binding.sharingGeneration
     : null;
-}
-
-function evaluateLaterTeamBinding(input: {
-  readonly hostId: string;
-  readonly targetEnvironmentId: string;
-  readonly statusGeneration: number;
-  readonly binding: EnvironmentHostBinding;
-}): "waiting" | "matched" | "displaced" {
-  const { hostId, targetEnvironmentId, statusGeneration, binding } = input;
-  if (binding.hostId !== hostId) return "waiting";
-  if (!binding.explicit || binding.environment.ownerKind !== "organization") {
-    return "waiting";
-  }
-  const bindingGeneration = sharingGenerationOf(binding);
-  if (bindingGeneration !== null && bindingGeneration !== statusGeneration) {
-    return "waiting";
-  }
-  return binding.environment.environmentId === targetEnvironmentId
-    ? "matched"
-    : "displaced";
-}
-
-interface LaterTeamBindingSpec {
-  readonly targetEnvironmentId: string;
-  readonly statusGeneration: number;
-  readonly subject: string;
-}
-
-function laterTeamBindingSpec(input: {
-  readonly target: MoveProgressDialogTarget;
-  readonly destinationKind: "local" | "personal" | "team";
-  readonly data: EnvironmentStatusResponseV14 | null;
-}): LaterTeamBindingSpec | "displaced" | null {
-  const { target, destinationKind, data } = input;
-  const { commitGeneration, targetEnvironmentId } = target;
-  const statusGeneration = data?.sharingGeneration ?? null;
-  if (
-    target.attemptId !== undefined ||
-    target.commitKnown === false ||
-    target.verified === true ||
-    typeof commitGeneration !== "number" ||
-    statusGeneration === null ||
-    statusGeneration <= commitGeneration
-  ) {
-    return null;
-  }
-  const actual = settledActualPlacement(data ?? undefined);
-  if (actual === null) return null;
-  if (actual !== destinationKind) return "displaced";
-  if (actual !== "team" || typeof targetEnvironmentId !== "string") return null;
-  return {
-    targetEnvironmentId,
-    statusGeneration,
-    subject: JSON.stringify([
-      target.acceptanceId ?? target.planId ?? target.hostId,
-      targetEnvironmentId,
-      statusGeneration,
-    ]),
-  };
-}
-
-function resolveLaterTeamBindingVerdict(input: {
-  readonly spec: LaterTeamBindingSpec | "displaced" | null;
-  readonly hostId: string;
-  readonly answer: {
-    readonly data: EnvironmentHostBinding;
-    readonly isCurrent: () => boolean;
-  } | null;
-}): LaterTeamBindingVerdict {
-  const { spec, hostId, answer } = input;
-  if (spec === null) return "not_needed";
-  if (spec === "displaced") return "displaced";
-  if (answer === null || !answer.isCurrent()) return "waiting";
-  return evaluateLaterTeamBinding({
-    hostId,
-    targetEnvironmentId: spec.targetEnvironmentId,
-    statusGeneration: spec.statusGeneration,
-    binding: answer.data,
-  });
-}
-
-/**
- * On a known commit, a status settled at a higher sharing generation may
- * already reflect a subsequent move. The status distinguishes Local and
- * Personal, but only a current binding can distinguish two teams.
- */
-function useKnownTeamLaterBinding(input: {
-  readonly target: MoveProgressDialogTarget;
-  readonly destinationKind: "local" | "personal" | "team";
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly data: EnvironmentStatusResponseV14 | null;
-}): {
-  readonly verdict: LaterTeamBindingVerdict;
-  readonly bindingCurrent: (() => boolean) | null;
-} {
-  const { target, client } = input;
-  const spec = laterTeamBindingSpec(input);
-  const userId = useAuthStore(signedInUserId);
-  const active =
-    spec !== null &&
-    spec !== "displaced" &&
-    userId !== null &&
-    userId.length > 0;
-  const placement = useEnvironmentHostReadQuery(client, target.hostId, active);
-  const query = placement.kind === "binding" ? placement.query : null;
-  const answer = useBindingAnswer(
-    active ? query : null,
-    active ? spec.subject : null,
-    target.hostId,
-    userId,
-  );
-  const verdict = resolveLaterTeamBindingVerdict({
-    spec,
-    hostId: target.hostId,
-    answer,
-  });
-  const refetch = query?.refetch;
-  const shouldRetry =
-    active &&
-    verdict === "waiting" &&
-    query?.isFetching === false &&
-    (query.isError || answer !== null);
-  useEffect(() => {
-    if (!shouldRetry || refetch === undefined) return;
-    const timer = setTimeout(
-      () => void refetch({ cancelRefetch: false }),
-      LATER_TEAM_BINDING_RETRY_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [shouldRetry, refetch]);
-  return { verdict, bindingCurrent: answer?.isCurrent ?? null };
-}
-
-function targetMoveFinished(input: {
-  readonly target: MoveProgressDialogTarget;
-  readonly onDestination: boolean;
-  readonly laterTeamBinding: LaterTeamBindingVerdict;
-  readonly state: HostSettingsCardState | null;
-  readonly data: EnvironmentStatusResponseV14 | null;
-}): boolean {
-  if (input.target.verified === true) return true;
-  if (input.target.attemptId !== undefined) return false;
-  if (input.laterTeamBinding !== "not_needed") return false;
-  return (
-    input.target.commitKnown !== false &&
-    input.onDestination &&
-    moveSettled(input.state, input.data)
-  );
 }
 
 function settledActualPlacement(

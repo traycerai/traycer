@@ -7,7 +7,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   beginMove,
-  claimDisposition,
   updateMove,
   useMoveActivities,
   useMoveActivityBridge,
@@ -94,55 +93,16 @@ it("restores an abandoned press with the original deadline and rejects late call
   expect(useMoveActivities.getState().size).toBe(1);
 });
 
-it("recognizes only the moved generation on a claim cover after placement", () => {
-  const entry = {
-    ...press(),
-    direction: "team_to_personal",
-    sourceEnvironmentId: "team",
-  } as const;
-  const claim = {
-    hostId: entry.hostId,
-    computerName: entry.hostName,
-    claimantName: "Sam",
-    claimedAt: new Date().toISOString(),
-    endedGeneration: 2,
-  };
-  beginMove(entry);
-  updateMove(entry.attemptId, { committed: true, commitGeneration: 3 });
-  updateMove(entry.attemptId, null);
-  expect(claimDisposition(entry.userId, "team", claim)).toBe("own");
-  expect(
-    claimDisposition(entry.userId, "team", { ...claim, endedGeneration: 3 }),
-  ).toBe("tell");
-  expect(claimDisposition("other", "team", claim)).toBe("tell");
-});
-
-it("releases the claim on silence and ignores the old acceptance after another press", () => {
+it("resumes a quiet move but ignores its late answers after a new press", () => {
   const view = mount();
-  const entry: MoveActivity = {
-    ...press(),
-    direction: "team_to_personal",
-    sourceEnvironmentId: "team",
-    acceptanceId: "first",
-  };
-  const disposition = () =>
-    claimDisposition(entry.userId, "team", {
-      hostId: entry.hostId,
-      computerName: entry.hostName,
-      claimantName: "Sam",
-      claimedAt: new Date().toISOString(),
-      endedGeneration: 1,
-    });
+  const entry = { ...press(), acceptanceId: "first" };
   act(() => beginMove(entry));
-  expect(disposition()).toBe("defer");
   act(() => {
     vi.advanceTimersByTime(60_000);
   });
   expect(view.result.current).toBeNull();
-  expect(disposition()).toBe("tell");
   act(() => updateMove(entry.attemptId, { lastAnswer: Date.now() }));
   expect(view.result.current).toBe(entry.attemptId);
-  expect(disposition()).toBe("tell");
   act(() => {
     vi.advanceTimersByTime(60_000);
   });
@@ -153,17 +113,13 @@ it("releases the claim on silence and ignores the old acceptance after another p
   });
   expect(view.result.current).toBe(later.attemptId);
   expect(useMoveActivities.getState().has(entry.attemptId)).toBe(false);
-  expect(disposition()).toBe("tell");
 });
 
 it("rereads the live sibling record instead of playing back a stale storage event", () => {
   const view = mount();
   const entry = press();
   act(() => beginMove(entry));
-  const key = Object.keys(window.localStorage).find((item) =>
-    item.endsWith(entry.attemptId),
-  );
-  if (!key) throw new Error("missing move record");
+  const key = scopedPersistKey("moving", entry.userId, entry.hostId);
   const newValue = window.localStorage.getItem(key);
   window.localStorage.removeItem(key);
   act(() => {
@@ -177,29 +133,87 @@ function siblingDispatch() {
   const key = scopedPersistKey(
     "moving",
     encodeURIComponent(entry.userId),
-    entry.attemptId,
+    entry.hostId,
   );
-  const progress = key + ":progress";
   const notify = (name: string, newValue: string | null) => {
     window.dispatchEvent(new StorageEvent("storage", { key: name, newValue }));
   };
-  window.localStorage.setItem(
-    key,
-    JSON.stringify({ ...entry, acceptanceId: null }),
-  );
-  window.localStorage.setItem(progress, JSON.stringify(entry));
-  act(() => notify(progress, JSON.stringify(entry)));
+  window.localStorage.setItem(key, JSON.stringify(entry));
+  act(() => notify(key, JSON.stringify(entry)));
   expect(useMoveActivities.getState().get(entry.attemptId)?.committed).toBe(
     false,
   );
   const accepted = JSON.stringify({ ...entry, committed: true });
-  window.localStorage.setItem(progress, accepted);
-  return { entry, key, progress, accepted, notify };
+  window.localStorage.setItem(key, accepted);
+  return { entry, key, accepted, notify };
 }
+
+it.each([true, false])(
+  "refreshes the sibling owner after a stored return commits and retires before its events arrive (saw press %s)",
+  (sawPress) => {
+    const client = new QueryClient();
+    const entry = {
+      ...press(),
+      direction: "team_to_local",
+      sourceEnvironmentId: "team",
+      targetEnvironmentId: null,
+      destinationKind: "local",
+      committed: true,
+    } as const;
+    const key = scopedPersistKey("moving", entry.userId, entry.hostId);
+    const owner = authQueryKeys.hostOwnership({}, entry.userId, entry.hostId);
+    client.setQueryData(owner, { owner: "old" });
+    const view = renderHook(
+      () => {
+        useMoveActivityBridge("viewer");
+        useRefreshMovedHostOwnership("viewer");
+        return useMovingHost(entry.hostId);
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    if (sawPress) {
+      const newValue = JSON.stringify({ ...entry, committed: false });
+      window.localStorage.setItem(key, newValue);
+      act(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+      });
+      expect(view.result.current).toBe(entry.attemptId);
+      window.localStorage.removeItem(key);
+    }
+    const accepted = JSON.stringify(entry);
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: accepted }),
+      );
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, oldValue: accepted }),
+      );
+    });
+    expect(client.getQueryData(owner)).toBeUndefined();
+    expect(view.result.current).toBeNull();
+    view.unmount();
+    client.clear();
+  },
+);
+
+it("ignores an abandoned press that already expired before opening the window", () => {
+  const entry = press();
+  window.localStorage.setItem(
+    scopedPersistKey("moving", entry.userId, entry.hostId),
+    JSON.stringify(entry),
+  );
+  vi.advanceTimersByTime(60_000);
+  mount();
+  expect(useMoveActivities.getState().size).toBe(0);
+});
 
 it("preserves the local stop when older progress arrives from a sibling", () => {
   const view = mount();
-  const { entry, progress, notify } = siblingDispatch();
+  const { entry, key, notify } = siblingDispatch();
   act(() =>
     updateMove(entry.attemptId, {
       stopped: true,
@@ -207,8 +221,8 @@ it("preserves the local stop when older progress arrives from a sibling", () => 
     }),
   );
   const older = JSON.stringify(entry);
-  window.localStorage.setItem(progress, older);
-  act(() => notify(progress, older));
+  window.localStorage.setItem(key, older);
+  act(() => notify(key, older));
   expect(view.result.current).toBeNull();
   expect(useMoveActivities.getState().get(entry.attemptId)?.stopped).toBe(true);
 });
@@ -226,7 +240,7 @@ it("publishes this window's verdict before the delayed event and retires its own
       ),
     },
   );
-  const { entry, key, progress, accepted, notify } = siblingDispatch();
+  const { entry, key, accepted, notify } = siblingDispatch();
   const owner = authQueryKeys.hostOwnership({}, entry.userId, entry.hostId);
   client.setQueryData(owner, { owner: "old" });
   const notifyOwner = vi.spyOn(client, "resetQueries");
@@ -241,11 +255,12 @@ it("publishes this window's verdict before the delayed event and retires its own
     act(() => updateMove(entry.attemptId, { committed: true }));
     expect(observe).toHaveBeenCalledTimes(1);
     expect(writes).not.toHaveBeenCalled();
-    expect(window.localStorage.getItem(progress)).toBe(accepted);
+    expect(window.localStorage.getItem(key)).toBe(accepted);
     act(() => updateMove(entry.attemptId, null));
     expect(client.getQueryData(owner)).toBeUndefined();
+    expect(window.localStorage.getItem(key)).toBe(accepted);
     act(() => {
-      notify(progress, accepted);
+      notify(key, accepted);
       notify(key, null);
     });
     expect(notifyOwner).toHaveBeenCalledTimes(1);
@@ -258,34 +273,29 @@ it("publishes this window's verdict before the delayed event and retires its own
   }
 });
 
-it("keeps observing a sibling's dispatch when both storage keys disappear before its commit event", () => {
+it("keeps observing a sibling's dispatch when the record disappears before its commit event", () => {
   const view = mount();
-  const { entry, key, progress, accepted, notify } = siblingDispatch();
+  const { entry, key, accepted, notify } = siblingDispatch();
   window.localStorage.removeItem(key);
-  window.localStorage.removeItem(progress);
   act(() => {
-    notify(progress, accepted);
+    notify(key, accepted);
     notify(key, null);
-    notify(progress, null);
   });
   expect(view.result.current).toBe(entry.attemptId);
   act(() => updateMove(entry.attemptId, { committed: true }));
   expect(useMoveActivities.getState().get(entry.attemptId)?.committed).toBe(
     true,
   );
-  expect(window.localStorage.getItem(progress)).toBeNull();
+  expect(window.localStorage.getItem(key)).toBeNull();
   act(() => updateMove(entry.attemptId, null));
   expect(view.result.current).toBeNull();
 });
 
-it("keeps the pressing window on its own reads when a sibling settles first, without restoring shared state", () => {
+it("does not recreate an externally removed record while the pressing window keeps watching", () => {
   const view = mount();
   const entry = { ...press(), acceptanceId: "accepted" };
   act(() => beginMove(entry));
-  const key = Object.keys(window.localStorage).find((item) =>
-    item.endsWith(entry.attemptId),
-  );
-  if (!key) throw new Error("missing move record");
+  const key = scopedPersistKey("moving", entry.userId, entry.hostId);
   window.localStorage.removeItem(key);
   act(() => {
     window.dispatchEvent(new StorageEvent("storage", { key }));
@@ -295,6 +305,28 @@ it("keeps the pressing window on its own reads when a sibling settles first, wit
   expect(window.localStorage.getItem(key)).toBeNull();
   act(() => updateMove(entry.attemptId, null));
   expect(view.result.current).toBeNull();
+});
+
+it("keeps working in the pressing window when storage blocks writes", () => {
+  const view = mount();
+  const entry = { ...press(), acceptanceId: "accepted" };
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Storage blocked");
+    });
+  try {
+    act(() => beginMove(entry));
+    expect(view.result.current).toBe(entry.attemptId);
+    act(() => updateMove(entry.attemptId, { committed: true }));
+    expect(useMoveActivities.getState().get(entry.attemptId)?.committed).toBe(
+      true,
+    );
+    act(() => updateMove(entry.attemptId, null));
+    expect(view.result.current).toBeNull();
+  } finally {
+    storage.mockRestore();
+  }
 });
 
 it("retires the origin's unsubmitted press on an account switch before dispatch", () => {

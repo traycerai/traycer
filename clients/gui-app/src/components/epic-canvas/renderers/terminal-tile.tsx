@@ -62,10 +62,7 @@ import type {
 import { TerminalLoadingSkeleton } from "./terminal-loading-skeleton";
 import { TerminalGridMeasureProbe } from "./terminal-grid-measure-probe";
 import { TerminalDeadTileBanner } from "./dead-tile-banner";
-import {
-  TerminalConnectionOverlay,
-  type TerminalConnectionOverlayProps,
-} from "./terminal-connection-overlay";
+import { TerminalConnectionOverlay } from "./terminal-connection-overlay";
 import { resolveTerminalOverlayState } from "./terminal-connection-overlay-state";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -117,6 +114,8 @@ export function TerminalTile(props: TerminalTileProps) {
   const taskMove = useTaskComputerMove();
   const reachability = useHostReachability(hostId);
   const sandboxEnd = useHostSandboxEnd(hostId);
+  const movingTile =
+    (moving !== null || taskMove?.hostId === hostId) && sandboxEnd === null;
   const sandboxStopped = sandboxEnd?.kind === "stopped";
   // A member destroyed it: the banner says so, and nothing is raised.
   const sandboxDestroyed = sandboxEnd?.kind === "destroyed";
@@ -217,7 +216,7 @@ export function TerminalTile(props: TerminalTileProps) {
   // lifecycle overlays so a reattachable remote session never becomes a
   // permanent dead tile because its presence lease changed.
   useEffect(() => {
-    if (reachability.status !== "unreachable") return;
+    if (movingTile || reachability.status !== "unreachable") return;
     // The BASIS gates the notification, not just the copy. This
     // verdict also arrives from a starting host that overran its budget, and
     // that is the UI's patience expiring, not proof the PTY died - the tile
@@ -245,6 +244,7 @@ export function TerminalTile(props: TerminalTileProps) {
       },
     });
   }, [
+    movingTile,
     reachability.status,
     reachability.hostLabel,
     reachability.basis,
@@ -258,8 +258,7 @@ export function TerminalTile(props: TerminalTileProps) {
     props.tileId,
     props.viewTabId,
   ]);
-  if ((moving || taskMove?.hostId === hostId) && sandboxEnd === null)
-    return <TerminalStartingTile tileId={props.tileId} moving />;
+  if (movingTile) return <TerminalStartingTile tileId={props.tileId} moving />;
   if (reachability.status === "unreachable") {
     return (
       <TerminalDeadTileBanner
@@ -557,7 +556,6 @@ function UnattachedLegacyTerminal(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const hostId = useTabHostId();
-  const moving = useMovingHost(hostId);
   // A missing row cannot authorize recreating setup. Keep the tab available
   // for attachment if a cached list catches up; only an observed exit in the
   // parent closes it automatically.
@@ -597,7 +595,7 @@ function UnattachedLegacyTerminal(props: {
           onMeasured={props.onMeasured}
         />
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-sm text-muted-foreground">
-          {moving ? "Moving…" : "Starting terminal session…"}
+          Starting terminal session…
         </div>
       </div>
     </div>
@@ -790,7 +788,6 @@ function TerminalStartingTile(props: {
   readonly probe?: ReactNode;
   readonly moving?: boolean;
 }) {
-  const moving = useMovingHost(useTabHostId()) || props.moving;
   return (
     <div
       className="flex h-full w-full min-h-0 flex-col bg-canvas"
@@ -799,7 +796,7 @@ function TerminalStartingTile(props: {
       <div className="relative min-h-0 flex-1">
         {props.probe ?? null}
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-sm text-muted-foreground">
-          {moving ? "Moving…" : "Starting terminal session…"}
+          {props.moving ? "Moving…" : "Starting terminal session…"}
         </div>
       </div>
     </div>
@@ -857,23 +854,6 @@ interface TerminalLiveProps {
     readonly sessionId: string;
     readonly closeSelf: () => void;
   } | null;
-}
-
-function TerminalStatusOverlay({
-  hostId,
-  ...props
-}: TerminalConnectionOverlayProps & { readonly hostId: string }) {
-  const moving = useMovingHost(hostId);
-  if (moving && props.state === "reconnecting")
-    return (
-      <div
-        role="status"
-        className="absolute inset-0 flex items-center justify-center bg-canvas/85 text-ui-sm"
-      >
-        Moving…
-      </div>
-    );
-  return <TerminalConnectionOverlay {...props} />;
 }
 
 function TerminalLive(props: TerminalLiveProps) {
@@ -1062,8 +1042,7 @@ function TerminalLive(props: TerminalLiveProps) {
           paneRef={paneRef}
         />
         {overlayState !== null ? (
-          <TerminalStatusOverlay
-            hostId={hostId}
+          <TerminalConnectionOverlay
             state={overlayState}
             onReconnect={props.recovery.onManualReconnect}
             testId={`terminal-connection-overlay-${props.tileId}`}

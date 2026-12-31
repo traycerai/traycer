@@ -692,29 +692,49 @@ function openOnePlan(input: {
       ...target,
       acceptanceId,
     };
-    if (input.commitKnown === false && input.commitGeneration !== undefined) {
+    if (input.commitGeneration !== undefined) {
       const picks = useSettingsEnvironmentPickStore.getState();
-      watchMove({
-        verdict: verdict ?? "committed",
+      const move = {
+        hostId: HOST_ID,
+        hostName: named.hostName,
+        acceptanceId,
+        direction: (
+          {
+            team: "team_to_team",
+            local: "personal_to_local",
+            personal: "team_to_personal",
+          } as const
+        )[input.destinationKind],
+        sourceEnvironmentId:
+          input.destinationKind === "local" ? ENVIRONMENT_ID : "env-a",
+        targetEnvironmentId:
+          input.destinationKind === "local"
+            ? null
+            : (input.targetEnvironmentId ?? ENVIRONMENT_ID),
+        destinationKind: input.destinationKind,
+        commitGeneration: input.commitGeneration,
+      };
+      const pending = {
         userId: "user-me",
         act: picks.startMove(HOST_ID),
         onLocal,
-        move: {
-          hostId: HOST_ID,
-          hostName: "Old laptop",
-          acceptanceId,
-          direction:
-            input.destinationKind === "local"
-              ? "personal_to_local"
-              : "team_to_personal",
-          sourceEnvironmentId:
-            input.destinationKind === "local" ? ENVIRONMENT_ID : "env-a",
-          commitGeneration: input.commitGeneration,
-          destinationKind: input.destinationKind,
-          targetEnvironmentId:
-            input.destinationKind === "local" ? null : ENVIRONMENT_ID,
-        },
-      });
+      };
+      if (input.commitKnown !== false) {
+        const live = { ...move, attemptId: ATTEMPT_ID };
+        beginMove({
+          ...live,
+          userId: pending.userId,
+          committed: true,
+          stopped: false,
+          lastAnswer: Date.now(),
+        });
+        picks.waitForMove({ ...pending, move: live, committed: true });
+        useMoveProgressDialogStore
+          .getState()
+          .openDialog({ ...named, attemptId: ATTEMPT_ID });
+        return;
+      }
+      watchMove({ ...pending, move, verdict: verdict ?? "committed" });
     }
     useMoveProgressDialogStore.getState().openDialog(named);
   });
@@ -897,6 +917,27 @@ it("shows the reported count without inferring a destination from the principal"
 });
 
 describe("<MoveProgressDialog />", () => {
+  function teamBinding(
+    environmentId: string,
+    label: string,
+    sharingGeneration: number | null,
+  ): EnvironmentHostReadResponseV11 {
+    return {
+      hostId: HOST_ID,
+      environment: {
+        environmentId,
+        ownerKind: "organization",
+        ownerId: `team-${environmentId}`,
+        roomId: `room-${environmentId}`,
+        label,
+      },
+      explicit: true,
+      canUnbind: false,
+      enrolledByUserId: "user-me",
+      sharingGeneration,
+    };
+  }
+
   const acceptedMove = {
     hostId: HOST_ID,
     hostName: "Atlas",
@@ -912,7 +953,11 @@ describe("<MoveProgressDialog />", () => {
   it.each(["running", "stalled"] as const)(
     "keeps a sibling watching from storage alone across silence and a %s reply",
     async (state) => {
-      const key = scopedPersistKey("moving", "user-me", "") + ATTEMPT_ID;
+      const key = scopedPersistKey(
+        "moving",
+        "user-me",
+        encodeURIComponent(HOST_ID),
+      );
       window.localStorage.setItem(
         key,
         JSON.stringify({
@@ -946,7 +991,7 @@ describe("<MoveProgressDialog />", () => {
       };
       await deliverSteadyStatusRead();
       await settle();
-      expect(window.localStorage.getItem(key)).toBeNull();
+      expect(window.localStorage.getItem(key)).not.toBeNull();
       expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
       expect(dialogIsGone()).toBe(true);
@@ -1388,6 +1433,7 @@ describe("<MoveProgressDialog />", () => {
     const harness = mount({
       ...teamStatus("Alpha", { stage: "moving_settings", state: "running" }),
       planes: LOCAL_PLANES,
+      sharingGeneration: 4,
       moveDestination: { kind: "team", teamName: "Beta" },
     });
     openOnePlan({
@@ -2962,6 +3008,7 @@ describe("<MoveProgressDialog />", () => {
     it("waits for the generation on a team → team move to a team of the same name, then is done", async () => {
       // The old team and the new one are both named Acme: the name cannot tell.
       const harness = mount(teamLanding("Acme"));
+      harness.feed.binding = teamBinding(ENVIRONMENT_ID, "Acme", 5);
       openOnePlan({
         planId: "plan-team-to-team",
         movedCount: 2,
@@ -2984,6 +3031,7 @@ describe("<MoveProgressDialog />", () => {
 
     it("is done on the generation whatever the destination's label reads", async () => {
       const harness = mount(teamLanding("Acme"));
+      harness.feed.binding = teamBinding(ENVIRONMENT_ID, "Acme (renamed)", 6);
       openOnePlan({
         planId: "plan-renamed",
         movedCount: 2,
@@ -3030,8 +3078,8 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
     });
 
-    it("is done on Local after a stale generation too", async () => {
-      mount(
+    it("waits past a stale Local status until the host drops its previous generation", async () => {
+      const harness = mount(
         environmentStatusFixture({
           planes: LOCAL_PLANES,
           setup: { stage: "done", state: "done" },
@@ -3046,6 +3094,9 @@ describe("<MoveProgressDialog />", () => {
         commitGeneration: 5,
       });
       await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      harness.feed.answer = { ...harness.feed.answer, sharingGeneration: null };
+      await deliverSteadyStatusRead();
       expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
     });
 
@@ -3109,14 +3160,15 @@ describe("<MoveProgressDialog />", () => {
       },
     );
 
-    it("is not done on the generation while a step is still owed, or on another kind of environment", async () => {
+    it("waits past the source placement and a later generation that still owes a step", async () => {
       const harness = mount(
         environmentStatusFixture({
           principal: { kind: "personal" },
           setup: { stage: "done", state: "done" },
-          sharingGeneration: 5,
+          sharingGeneration: 4,
         }),
       );
+      harness.feed.binding = teamBinding(ENVIRONMENT_ID, "Acme", 6);
       openOnePlan({
         planId: "plan-moved-on",
         movedCount: 2,
@@ -3125,7 +3177,6 @@ describe("<MoveProgressDialog />", () => {
         commitGeneration: 5,
       });
       await settle();
-      // The generation is reached but the computer runs Personal, not a team.
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
       harness.feed.answer = environmentStatusFixture({
@@ -3251,27 +3302,6 @@ describe("<MoveProgressDialog />", () => {
   });
 
   describe("a known team commit followed by a later team generation", () => {
-    function teamBinding(
-      environmentId: string,
-      label: string,
-      sharingGeneration: number | null,
-    ): EnvironmentHostReadResponseV11 {
-      return {
-        hostId: HOST_ID,
-        environment: {
-          environmentId,
-          ownerKind: "organization",
-          ownerId: `team-${environmentId}`,
-          roomId: `room-${environmentId}`,
-          label,
-        },
-        explicit: true,
-        canUnbind: false,
-        enrolledByUserId: "user-me",
-        sharingGeneration,
-      };
-    }
-
     function owedTeamStatus(
       teamName: string,
       sharingGeneration: number,
@@ -3817,27 +3847,6 @@ describe("<MoveProgressDialog />", () => {
   });
 
   describe("lost reply placement confirmation checks binding sharingGeneration", () => {
-    function teamBinding(
-      environmentId: string,
-      label: string,
-      sharingGeneration: number | null,
-    ): EnvironmentHostReadResponseV11 {
-      return {
-        hostId: HOST_ID,
-        environment: {
-          environmentId,
-          ownerKind: "organization",
-          ownerId: `team-${environmentId}`,
-          roomId: `room-${environmentId}`,
-          label,
-        },
-        explicit: true,
-        canUnbind: false,
-        enrolledByUserId: "user-me",
-        sharingGeneration,
-      };
-    }
-
     function settledTeam(
       teamName: string,
       sharingGeneration: number,

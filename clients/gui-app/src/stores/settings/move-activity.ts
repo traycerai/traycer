@@ -1,4 +1,3 @@
-import type { ClaimedComputer } from "@traycer-clients/shared/auth/claimed-computers";
 import { useLayoutEffect, useState, useEffect } from "react";
 import { z } from "zod";
 import { create } from "zustand";
@@ -21,265 +20,128 @@ const activitySchema = z.object({
   lastAnswer: z.number().int().nonnegative(),
   committed: z.boolean(),
   stopped: z.boolean(),
-  claimReleased: z.boolean().optional(),
 });
 
 export type MoveActivity = z.infer<typeof activitySchema>;
-// Only this window's presentation is time dependent. Neither the stored
-// acceptance nor its read-only observer has a silence deadline.
-export type DisplayedMove = MoveActivity & { readonly silent: boolean };
+export type DisplayedMove = MoveActivity & {
+  readonly silent: boolean;
+  readonly writer: boolean;
+};
 export const useMoveActivities = create<ReadonlyMap<string, DisplayedMove>>(
   () => new Map(),
 );
 
-// A team departure also appears in the claim history. Keep just the last
-// generation this viewer moved out of each team on this computer so a
-// subsequent, unrelated claim can still name its claimant on the cover.
-function departureKey(userId: string, environmentId: string, hostId: string) {
-  return scopedPersistKey(
-    "moved-from",
-    ...[userId, environmentId, hostId].map(encodeURIComponent),
-  );
-}
-
-function departureMatches(
-  entry: MoveActivity,
-  environmentId: string,
-  hostId: string,
-  generation: number,
-) {
-  return (
-    entry.direction.startsWith("team_to_") &&
-    entry.sourceEnvironmentId === environmentId &&
-    entry.hostId === hostId &&
-    entry.commitGeneration - 1 === generation
-  );
-}
-
-function rememberDeparture(entry: MoveActivity) {
-  if (
-    !entry.direction.startsWith("team_to_") ||
-    entry.sourceEnvironmentId === null
-  )
-    return;
-  try {
-    window.localStorage.setItem(
-      departureKey(entry.userId, entry.sourceEnvironmentId, entry.hostId),
-      String(entry.commitGeneration - 1),
-    );
-  } catch {
-    // A storage-restricted window still has the active move.
-  }
-}
-
-function prefix(userId: string): string {
+function prefix(userId: string) {
   return scopedPersistKey("moving", encodeURIComponent(userId), "");
 }
 
-function read(key: string): MoveActivity | null {
-  // Only a press can create the base key. Polls write a separate value so
-  // even a writer interrupted between read and write cannot undo retirement.
-  const original = window.localStorage.getItem(key);
-  if (original === null) return null;
-  const value = window.localStorage.getItem(key + ":progress") ?? original;
+function keyOf(move: MoveActivity) {
+  return prefix(move.userId) + encodeURIComponent(move.hostId);
+}
+
+function read(key: string, removed: string | null): MoveActivity | null {
   try {
-    const parsed = activitySchema.safeParse(JSON.parse(value));
-    if (
-      !parsed.success ||
-      key !== prefix(parsed.data.userId) + parsed.data.attemptId
-    )
-      return null;
-    // An earlier shared write cannot undo a dispatch or verdict already
-    // observed here, even if only the original press remains in storage.
-    const local = useMoveActivities.getState().get(parsed.data.attemptId);
-    if (!local?.acceptanceId) return parsed.data;
-    return mergeEvidence(parsed.data, {
-      acceptanceId: local.acceptanceId,
-      committed: local.committed,
-      lastAnswer: local.lastAnswer,
-      stopped: local.stopped,
-      commitGeneration: local.commitGeneration,
-    });
+    const live = window.localStorage.getItem(key);
+    const value = live ?? removed;
+    if (!value) return null;
+    const move = activitySchema.parse(JSON.parse(value));
+    if (keyOf(move) !== key) return null;
+    // A stored return commits and retires in the same turn. Only that
+    // terminal fact can be recovered from the deletion event.
+    if (!live && (!move.committed || move.acceptanceId !== null)) return null;
+    return move;
   } catch {
     return null;
   }
 }
 
-function publish(attemptId: string, value: MoveActivity | null): void {
+// One record per viewer and computer. Only the pressing window writes it.
+// A sibling may finish before the next progress event from that window.
+const finished = new Map<string, string>();
+
+function publish(move: MoveActivity, writer: boolean) {
   const entries = new Map(useMoveActivities.getState());
-  if (value === null) {
-    entries.delete(attemptId);
-    originating.delete(attemptId);
-    memoryOnly.delete(attemptId);
-  } else {
-    const previous = entries.get(attemptId);
-    const silent = Date.now() >= value.lastAnswer + SILENCE_MS;
-    if (previous?.silent === silent && sameEvidence(previous, value)) return;
-    entries.set(attemptId, { ...value, silent });
+  for (const prior of entries.values()) {
+    if (prior.userId === move.userId && prior.hostId === move.hostId)
+      entries.delete(prior.attemptId);
   }
+  entries.set(move.attemptId, {
+    ...move,
+    writer,
+    silent: Date.now() >= moveSilenceDeadline(move),
+  });
   useMoveActivities.setState(entries, true);
 }
 
-const originating = new Set<string>();
-const memoryOnly = new Set<string>();
-
-let listening = false;
-function observeRetirement(): void {
-  if (listening) return;
-  listening = true;
-  useAuthStore.subscribe((next, previous) => {
-    const viewer = previous.contextMetadata?.userId;
-    if (!viewer || next.contextMetadata?.userId === viewer) return;
-    for (const entry of useMoveActivities.getState().values()) {
-      if (entry.userId !== viewer) continue;
-      if (
-        next.status === "signed-out" ||
-        (entry.acceptanceId === null && originating.has(entry.attemptId))
-      )
-        updateMove(entry.attemptId, null);
-      else publish(entry.attemptId, null);
-    }
-  });
-}
-
-export function beginMove(entry: MoveActivity): void {
-  observeRetirement();
-  for (const prior of useMoveActivities.getState().values()) {
-    if (
-      prior.attemptId !== entry.attemptId &&
-      prior.userId === entry.userId &&
-      prior.hostId === entry.hostId
-    )
-      updateMove(prior.attemptId, null);
-  }
-  originating.add(entry.attemptId);
+function write(key: string, move: MoveActivity | null) {
   try {
-    window.localStorage.setItem(
-      prefix(entry.userId) + entry.attemptId,
-      JSON.stringify(entry),
-    );
+    if (move)
+      window.localStorage.setItem(
+        key,
+        JSON.stringify(activitySchema.parse(move)),
+      );
+    else window.localStorage.removeItem(key);
   } catch {
-    memoryOnly.add(entry.attemptId);
+    // The pressing window can finish from memory without shared storage.
   }
-  publish(entry.attemptId, entry);
 }
 
-/** Only the press creates a record. Late polls cannot recreate a retired attempt. */
+function retire(move: DisplayedMove) {
+  const key = keyOf(move);
+  if (move.writer) {
+    if (read(key, null)?.attemptId === move.attemptId) write(key, null);
+  } else if (move.acceptanceId || move.committed) {
+    finished.set(key, move.attemptId);
+  }
+  const entries = new Map(useMoveActivities.getState());
+  entries.delete(move.attemptId);
+  useMoveActivities.setState(entries, true);
+}
+
+useAuthStore.subscribe((next, previous) => {
+  const viewer = previous.contextMetadata?.userId;
+  if (!viewer || next.contextMetadata?.userId === viewer) return;
+  for (const move of useMoveActivities.getState().values()) {
+    if (move.userId !== viewer) continue;
+    // An accepted move can still be restored when the person switches back.
+    if (move.acceptanceId && next.status !== "signed-out")
+      retire({ ...move, writer: false });
+    else retire(move);
+  }
+  finished.clear();
+});
+
+export function beginMove(move: MoveActivity): void {
+  write(keyOf(move), move);
+  publish(move, true);
+}
+
 type MoveUpdate = Partial<
   Pick<
     MoveActivity,
     "lastAnswer" | "committed" | "acceptanceId" | "stopped" | "commitGeneration"
   >
 >;
+
 export function updateMove(attemptId: string, change: MoveUpdate | null): void {
-  updateCurrentMove(attemptId, change, null);
-}
-function updateCurrentMove(
-  attemptId: string,
-  change: MoveUpdate | null,
-  expiredAt: number | null,
-): void {
-  let entry: MoveActivity | undefined = useMoveActivities
-    .getState()
-    .get(attemptId);
-  if (!entry) return;
-  const key = prefix(entry.userId) + attemptId;
-  if (!memoryOnly.has(attemptId)) {
-    try {
-      const current = read(key);
-      if (!current && !keepLocalObserver(attemptId)) {
-        publish(attemptId, null);
-        return;
-      }
-      entry = current ?? entry;
-    } catch {
-      memoryOnly.add(attemptId);
-    }
-  }
-  if (expiredAt !== null && entry.lastAnswer + SILENCE_MS > expiredAt) {
-    publish(attemptId, entry);
+  const current = useMoveActivities.getState().get(attemptId);
+  if (!current) return;
+  if (!change) return retire(current);
+  if (change.lastAnswer !== undefined && change.lastAnswer < current.lastAnswer)
     return;
-  }
-  // Before dispatch nobody can reconcile an abandoned press. After
-  // dispatch, expire silence and release notices but keep the acceptance
-  // available to the pending watcher for a later authenticated answer.
-  let next: MoveActivity | null = null;
-  if (expiredAt !== null && entry.acceptanceId !== null) {
-    next = { ...entry, claimReleased: !entry.committed || entry.claimReleased };
-  } else if (change !== null) {
-    next = mergeEvidence(entry, change);
-  }
-  // Another window can write the same verdict before our storage event.
-  // Compare against storage for writes and against the local map for observers.
-  if (entry !== next) persistChange(key, attemptId, next);
-  publish(attemptId, next);
-}
-
-function mergeEvidence(entry: MoveActivity, change: MoveUpdate): MoveActivity {
-  const next = {
-    ...entry,
-    ...change,
-    lastAnswer: Math.max(entry.lastAnswer, change.lastAnswer ?? 0),
-    stopped:
-      change.lastAnswer !== undefined && change.lastAnswer < entry.lastAnswer
-        ? entry.stopped
-        : (change.stopped ?? entry.stopped),
-    committed: entry.committed || change.committed === true,
-    commitGeneration: Math.max(
-      entry.commitGeneration,
-      change.commitGeneration ?? 0,
-    ),
-  };
-  if (next.committed && !entry.committed && !entry.claimReleased) {
-    rememberDeparture(next);
-  }
-  return sameEvidence(entry, next) ? entry : next;
-}
-
-function sameEvidence(entry: MoveActivity, next: MoveActivity): boolean {
-  return (
-    next.claimReleased === entry.claimReleased &&
-    next.lastAnswer === entry.lastAnswer &&
-    next.stopped === entry.stopped &&
-    next.commitGeneration === entry.commitGeneration &&
-    next.committed === entry.committed &&
-    next.acceptanceId === entry.acceptanceId
-  );
-}
-
-function persistChange(
-  key: string,
-  attemptId: string,
-  next: MoveActivity | null,
-): void {
-  if (memoryOnly.has(attemptId)) return;
-  try {
-    if (!next) {
-      window.localStorage.removeItem(key);
-      window.localStorage.removeItem(key + ":progress");
-    } else {
-      window.localStorage.setItem(
-        key + ":progress",
-        JSON.stringify(activitySchema.parse(next)),
-      );
-      if (!window.localStorage.getItem(key)) {
-        window.localStorage.removeItem(key + ":progress");
-        memoryOnly.add(attemptId);
-      }
-    }
-  } catch {
-    memoryOnly.add(attemptId);
-  }
-}
-
-// A sibling may confirm first. Its deletion is neither a lost connection
-// nor this window's proof of placement. Let every observing window finish
-// against its own fenced reads without recreating the shared record.
-function keepLocalObserver(attemptId: string): boolean {
-  const entry = useMoveActivities.getState().get(attemptId);
-  if (!entry?.acceptanceId) return false;
-  memoryOnly.add(attemptId);
-  return true;
+  const next = { ...current, ...change };
+  if (
+    next.lastAnswer === current.lastAnswer &&
+    next.committed === current.committed &&
+    next.acceptanceId === current.acceptanceId &&
+    next.stopped === current.stopped &&
+    next.commitGeneration === current.commitGeneration
+  )
+    return;
+  const key = keyOf(current);
+  if (current.writer && read(key, null)?.attemptId === attemptId)
+    write(key, next);
+  publish(next, current.writer);
 }
 
 export function useMovingHost(hostId: string | null): string | null {
@@ -389,26 +251,52 @@ export function useReturningMove(
 export function useMoveActivityBridge(userId: string | null): void {
   useLayoutEffect(() => {
     if (userId === null) return;
-    observeRetirement();
     const start = prefix(userId);
+    const observe = (key: string, removed: string | null) => {
+      const move = read(key, removed);
+      const entries = useMoveActivities.getState();
+      if (!move) {
+        // Once dispatched, only this window's own verdict ends the wait.
+        for (const entry of entries.values()) {
+          if (keyOf(entry) === key && !entry.acceptanceId) retire(entry);
+        }
+        return;
+      }
+      if (finished.get(key) === move.attemptId) return;
+      const local = entries.get(move.attemptId);
+      if (local?.writer) return;
+      if (
+        !move.acceptanceId &&
+        !move.committed &&
+        moveSilenceDeadline(move) <= Date.now()
+      )
+        return;
+      // Each window follows the acceptance itself. A shared commit can
+      // start its placement read, but cannot replace a local answer.
+      if (local?.acceptanceId) {
+        if (move.committed)
+          updateMove(move.attemptId, {
+            committed: true,
+            commitGeneration: move.commitGeneration,
+          });
+        return;
+      }
+      publish(move, false);
+      if (move.committed && move.acceptanceId === null)
+        updateMove(move.attemptId, null);
+    };
     const sync = (event: StorageEvent) => {
-      if (!event.key?.startsWith(start)) return;
-      const key = event.key.replace(/:progress$/, "");
-      const id = key.slice(start.length);
-      const current = read(key);
-      if (current === null && keepLocalObserver(id)) return;
-      publish(id, current);
+      if (event.key?.startsWith(start))
+        observe(event.key, event.newValue === null ? event.oldValue : null);
     };
     window.addEventListener("storage", sync);
     try {
       for (let i = 0; i < window.localStorage.length; i++) {
         const key = window.localStorage.key(i);
-        if (!key?.startsWith(start) || key.endsWith(":progress")) continue;
-        const entry = read(key);
-        if (entry) publish(entry.attemptId, entry);
+        if (key?.startsWith(start)) observe(key, null);
       }
     } catch {
-      // Storage may be blocked. The pressing window still follows its own move.
+      // Shared storage may be blocked.
     }
     return () => window.removeEventListener("storage", sync);
   }, [userId]);
@@ -419,8 +307,9 @@ export function useMoveActivityBridge(userId: string | null): void {
     const check = () => {
       const now = Date.now();
       for (const entry of useMoveActivities.getState().values()) {
-        if (moveSilenceDeadline(entry) <= now)
-          updateCurrentMove(entry.attemptId, null, now);
+        if (entry.silent || moveSilenceDeadline(entry) > now) continue;
+        if (entry.acceptanceId) publish(entry, entry.writer);
+        else retire(entry);
       }
     };
     const timer = window.setTimeout(check, Math.max(0, deadline - Date.now()));
@@ -434,52 +323,14 @@ export function useMoveActivityBridge(userId: string | null): void {
   }, [deadline]);
 }
 
-export function moveSilenceDeadline(entry: DisplayedMove): number {
-  // An already expired record restored from storage still has to release
-  // its provisional notice, or be dropped if it never reached dispatch.
-  if (
-    entry.silent &&
-    entry.acceptanceId &&
-    (entry.committed || entry.claimReleased)
-  )
-    return Infinity;
+export function moveSilenceDeadline(entry: MoveActivity): number {
   return entry.lastAnswer + SILENCE_MS;
 }
 
 function nextDeadline(entries: ReadonlyMap<string, DisplayedMove>): number {
   let deadline = Infinity;
   for (const entry of entries.values())
-    deadline = Math.min(deadline, moveSilenceDeadline(entry));
+    if (!entry.silent)
+      deadline = Math.min(deadline, moveSilenceDeadline(entry));
   return deadline;
-}
-
-export function claimDisposition(
-  userId: string,
-  environmentId: string,
-  claim: ClaimedComputer,
-): "own" | "defer" | "tell" {
-  if (claim.endedGeneration === undefined) return "tell";
-  try {
-    const generation = window.localStorage.getItem(
-      departureKey(userId, environmentId, claim.hostId),
-    );
-    if (generation === String(claim.endedGeneration)) return "own";
-  } catch {
-    // Use the live record while storage is unavailable.
-  }
-  for (const entry of useMoveActivities.getState().values()) {
-    if (
-      !entry.claimReleased &&
-      !entry.silent &&
-      entry.userId === userId &&
-      departureMatches(
-        entry,
-        environmentId,
-        claim.hostId,
-        claim.endedGeneration,
-      )
-    )
-      return entry.committed ? "own" : "defer";
-  }
-  return "tell";
 }

@@ -3,7 +3,7 @@ import { composeRequestAbort, untilAborted } from "./request-abort";
 
 // Kept 30 days by authn; a non-member reads 404 `environment_not_found`.
 function claimedComputersPath(environmentId: string): string {
-  return `api/v3/environments/${encodeURIComponent(environmentId)}/claimed-computers?includeEndedGeneration=1`;
+  return `api/v3/environments/${encodeURIComponent(environmentId)}/claimed-computers`;
 }
 
 const claimedComputerSchema = z.object({
@@ -12,7 +12,7 @@ const claimedComputerSchema = z.object({
   /** The claimant's display name; authn sends no user id of theirs. */
   claimantName: z.string(),
   claimedAt: z.iso.datetime(),
-  endedGeneration: z.number().int().nonnegative().optional(),
+  own: z.boolean().optional(),
 });
 const claimedComputersSchema = z.object({
   claims: z.array(claimedComputerSchema),

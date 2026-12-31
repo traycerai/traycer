@@ -6,7 +6,7 @@ import {
   type DisplayedMove,
 } from "@/stores/settings/move-activity";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { chatCloseEvidence, isTaskRefusal } from "./task-access";
+import { isTaskRefusal } from "./task-access";
 
 type Answer = "waiting" | "refused" | "ready";
 interface Observation {
@@ -139,7 +139,7 @@ class TaskMove {
         state.fatalClose !== previous.fatalClose &&
         state.fatalClose &&
         (isTaskRefusal(state.fatalClose.code) ||
-          chatCloseEvidence(state.fatalClose)?.rejectedAfterAdmission)
+          state.fatalClose.rejectedAfterAdmission)
       )
         this.refuse();
     });
