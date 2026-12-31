@@ -36,10 +36,7 @@ function stagedDirFor(environment: Environment): string {
   return join(hostHomeFor(environment), "staged");
 }
 
-// Lets one test force `unlink`/`rm` to fail for a specific path (the exact
-// two operations round-1's aside-invalidation depended on entirely), while
-// every other path proxies straight through to the real implementation -
-// see the "forced double failure" test below.
+// Fail selected paths while forwarding other calls to the real filesystem.
 const mocks = vi.hoisted(() => ({
   forceRenameFailureForPath: null as string | null,
   forceUnlinkFailureForPath: null as string | null,
@@ -268,7 +265,7 @@ describe("aside invalidation authority", () => {
     // existing resets live in `reconcileHostStage`'s hooks below, which
     // never run for this suite. Reset explicitly immediately before the
     // call under test so this assertion is not merely riding the module's
-    // zero-valued initial state (CodeRabbit review of PR #1480).
+    // zero-valued initial state.
     mocks.unlinkCalls = 0;
     mocks.rmCalls = 0;
     await expect(
@@ -846,16 +843,8 @@ describe("reconcileHostStage", () => {
   });
 
   it("invalidates a pure-litter aside even when the sidecar unlink AND the recursive removal both fail", async () => {
-    // Round-1's aside cleanup depended entirely on unlink+rm succeeding -
-    // if BOTH failed (e.g. a Windows open-file handle blocking both), a
-    // fully valid, restorable aside was left behind. Round-2's fix makes
-    // the rename-to-`.dead-*` the PRIMARY defense: it runs first and, on
-    // success, the candidate is already structurally invisible to step
-    // 4's restore path before unlink/rm are ever reached - so forcing
-    // exactly the two operations that were round-1's whole defense to
-    // fail no longer matters. `rename` itself is deliberately left real
-    // (not forced to fail) so this proves the NEW primary layer's success
-    // path, not the deepest accepted-residual fallback.
+    // Leave the rename real. Moving to `.dead-*` first prevents restoration
+    // even if an open Windows handle blocks both unlink and rm.
     await writeInstall("1.0.0", {});
     await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     const asideDir = `${stagedDirFor(ENV)}.old-${Date.now()}`;
@@ -885,9 +874,7 @@ describe("reconcileHostStage", () => {
     // sweep in `reconcileHostStage`, never by a call site nested inside
     // `reconcileStagedAside`'s own pure-litter branch. No `.old-*`
     // candidates at all is the ORDINARY case once a prior pass has
-    // already invalidated them - the call site this replaces was
-    // unreachable on exactly this path, so `.dead-*` trees accumulated
-    // forever across every completed replacement.
+    // already invalidated them.
     await writeInstall("1.0.0", {});
     await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     const deadDir = `${stagedDirFor(ENV)}.dead-${Date.now()}`;

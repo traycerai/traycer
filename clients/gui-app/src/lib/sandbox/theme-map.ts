@@ -87,11 +87,9 @@ export function sandboxThemeVariables(
  *
  * A page blends into the transcript: the app's color scheme, and the
  * transcript surface as its root background. An MCP App applies the standard
- * variables from its host context itself. A wireframe keeps the look
- * it had as a srcdoc frame - a light canvas whatever the app theme - because
- * wireframes written before this change rely on default black text over
- * their own white panels. It still gets the variables, for wireframes that
- * opt in to them.
+ * variables from its host context itself. Keep wireframes light because
+ * some rely on default black text over white panels. Supply the theme
+ * variables for wireframes that opt in.
  */
 export function sandboxTheme(
   kind: "page" | "wireframe" | "app",

@@ -28,7 +28,6 @@ import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 const EMPTY_BOX_PLACEHOLDER = "Write your next message";
 const SEND_OFF_REASON = "You can send once your first message is delivered";
 
-/** The first message, as it was sent. */
 export interface FirstMessage {
   readonly messageId: string;
   readonly content: JsonContent;
@@ -169,7 +168,6 @@ function OpeningMessage(props: {
   );
 }
 
-/** The first message, drawn from here as the delivered chat will draw it. */
 function firstMessageRows(message: FirstMessage, userId: string): OpeningRows {
   const { messageId, content, annotations, settings, createdAt } = message;
   return {

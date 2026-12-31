@@ -13,8 +13,7 @@
  *     non-null (env var validated as a bare variable name);
  *   - `costUsd`: the latest non-null, drawn only when above 0 (zeroed token
  *     counts, no optional token keys);
- *   - `profileLabel`: drawn from `turnProfile.labelSnapshot`, else `profileId`
- *     null gives `"Terminal account"` and non-null gives `"profile"`.
+ *   - `profileLabel` uses `profileLabelFromSnapshot` for fallback labels.
  * - `messageId`, `turnId`, `startedAt`; image resolutions referenced by visible replies.
 - A credential variable keeps any variable name at any length; one that is not
   a name makes the whole copy `null` (the row is sent whole).

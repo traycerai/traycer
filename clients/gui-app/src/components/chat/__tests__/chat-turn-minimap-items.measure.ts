@@ -210,7 +210,7 @@ async function measureScenario(
   chatTurnMinimapItems({
     rows: initialStep.rows,
     window: initialStep.window,
-    senderFirst: false,
+    teammateChat: false,
     cache,
   });
 
@@ -226,7 +226,7 @@ async function measureScenario(
       chatTurnMinimapItems({
         rows: step.rows,
         window: step.window,
-        senderFirst: false,
+        teammateChat: false,
         cache,
       });
       durationsMs[i] = performance.now() - startedAt;

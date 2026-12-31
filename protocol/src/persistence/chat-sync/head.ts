@@ -347,9 +347,8 @@ export const CHAT_SYNC_UNATTENDED_DENIAL_READER_FLOOR = {
  * stamp.
  *
  * `1.6` is the minor whose `row-order.ts` gained
- * {@link autoJudgeNoticeRowSource}, riding that still-unreleased minor on the
- * rule `version.ts` records (`host-v1.3.0` shipped chat-sync 1.3). Same case
- * as {@link CHAT_SYNC_UNATTENDED_DENIAL_READER_FLOOR}: the notice is an
+ * {@link autoJudgeNoticeRowSource}. The same rule applies here
+ * as for {@link CHAT_SYNC_UNATTENDED_DENIAL_READER_FLOOR}. The notice is an
  * ordinary `permission.blocked` every reader parses, and a reader whose own
  * projection predates the row draws the chat with the notice silently missing
  * - the line that tells the user their judge moved to another account's
@@ -362,26 +361,10 @@ export const CHAT_SYNC_AUTO_JUDGE_NOTICE_READER_FLOOR = {
 
 // ## No floor for `providerHistory: "excluded"`, and it is not an omission
 //
-// A user message carrying that marker used to stamp a `1.6` floor, on the
-// reading that an older reader would show a row it did not understand. It was
-// withdrawn with the lifecycle the marker belongs to, because both halves of
-// that reading turned out to be wrong.
-//
-// An older reader does not ACT on the marker - it renders an ordinary user
-// message, which is exactly what the row is and exactly what a newer reader
-// draws. The marker's only consumer is the host, which uses it to keep the row
-// out of the provider's history. Nothing a reader can do with it is wrong, so
-// `minReaderVersion`'s documented trigger - "a change that would make an old
-// reader act on a chat WRONGLY" - is simply not met. Contrast
-// `CHAT_SYNC_UNATTENDED_DENIAL_READER_FLOOR` above, where the old reader
-// projects NO row and a refusal silently disappears.
-//
-// And the cost was not confined to the row. A floor gates the whole
-// publication, so an opening message - the FIRST row of a chat - would have
-// walled every older app out of that chat for as long as the marker was there,
-// which was the entire time a chat was being set up. The strictly better answer
-// is what ships: the row is projected honestly to every client version, and the
-// versions that cannot draw its delivery state are simply not told about it.
+// The host excludes a marked opening message from provider history. An
+// older reader can still show the user row without its delivery state.
+// A reader floor would block the entire publication over that one row.
+// See the minReaderVersion policy in gateChatHeadVersion.
 
 export const CHAT_SYNC_CANVAS_ANNOTATION_READER_FLOOR: SchemaVersion = {
   major: 1,
@@ -469,11 +452,11 @@ function higherReaderFloor(
     : a;
 }
 
-/** Canvas evidence (1.10) and Slack messages (1.13) change the known user
- * payload, so older readers cannot decode it; this answers the higher floor
- * the messages demand. The publisher combines it with the event floor before
- * writing HEAD; gating at HEAD prevents every shard fetch on an incompatible
- * reader. */
+/**
+ * Take the highest floor from {@link readerFloorForUserPayload} and combine it
+ * with the event floor at publication. Gating at HEAD spares incompatible
+ * readers every shard fetch.
+ */
 export function chatSyncReaderFloorForTranscriptMessages(
   messages: Iterable<unknown>,
 ): SchemaVersion | null {
@@ -519,10 +502,9 @@ export function chatSyncReaderFloorForTranscriptEvents(
 ): SchemaVersion | null {
   let floor: SchemaVersion | null = null;
   for (const event of events) {
-    // An unaccepted prompt may exist only in a queue event. Its payload
-    // requires the same floor as a transcript message: canvas evidence,
-    // regardless of whether it has a crop, or a Slack message. Either is
-    // higher than both judge-row floors.
+    // An unaccepted prompt may exist only in the queue. Apply the same payload
+    // floor as for transcript messages, even for canvas evidence without a
+    // crop.
     const metadata = event.metadata;
     if (metadata !== null) {
       floor = higherReaderFloor(floor, readerFloorForQueuedItem(metadata.item));
@@ -548,17 +530,10 @@ export function chatSyncReaderFloorForTranscriptEvents(
 }
 
 /**
- * Writer shape for the registered 1.1 contract: CDC params and per-cohort
- * seq ranges plus membership are required. The reader shape above stays
- * additive so a 1.0 head still opens.
- *
- * `minReaderVersion` is deliberately NOT narrowed here. It inherits the
- * shared shape's nullable default, because `null` is the value a correct 1.1
- * publisher stamps: the floor belongs to a change an older reader cannot
- * safely INTERPRET, and a nullable inheritance is also what keeps the next
- * additive minor publishable - a literal pin on this build's own version
- * would make `toChatHeadRecord`'s own stamp unparseable the moment
- * `CHAT_SYNC_SCHEMA_VERSION` moves to 1.2.
+ * Since 1.1, writers must supply CDC parameters, sequence ranges and cohort
+ * membership. Readers still accept 1.0 heads without those fields. Keep
+ * minReaderVersion nullable across additive bumps. Set a floor only when older
+ * readers would interpret the publication incorrectly.
  */
 export const chatHeadWriterRecordShape = {
   ...chatHeadRecordShape,
@@ -885,11 +860,8 @@ export type ChatHeadRecord = {
   readonly minReaderVersion: SchemaVersion | null;
   readonly cdc?: ChatHeadCdcParams;
   readonly core: ChatHeadCore;
-  // Array element types match what Zod infers from the registered schema
-  // exactly, not a `readonly` narrowing of it: `chat-sync-record-shape.test.ts`
-  // asserts the mirror and the registered value are MUTUALLY assignable, and a
-  // `readonly T[]` is not assignable to a `T[]`. The properties are readonly,
-  // which is the part callers see.
+  // Keep arrays mutable on readonly properties for mutual assignability with
+  // the Zod reader, checked by chat-sync-record-shape.test.ts.
   readonly messageShards: ChatHeadPart[];
   readonly events: PreservedChatEvent[] | null;
   readonly eventShards: ChatHeadPart[];
@@ -994,14 +966,7 @@ function encodeSimpleLevel(level: {
 // beside `serializeChatHeadDocument` is a trap: both return canonical bytes of
 // a head, only one is stored, and hashing the wrong one produces a lineage
 // digest naming bytes nobody has - a publisher that chained on it would report
-// a fork on its own next sync. The first version of this module had one, with a
-// comment saying not to hash it, and this package's own fixture chained on it
-// anyway. So the misuse is removed structurally rather than warned about: there
-// is exactly one way to turn a head into bytes, and it is the right one.
-//
-// Payload-level assertions (canonical key order, lossless re-emission) compose
-// `canonicalJsonStringify(encodeChatHead(record))` explicitly, which reads as
-// the deliberate act it is.
+// a fork on its own next sync. Keep a single serializer for stored bytes.
 
 /** Every part a head names, in the order assembly consumes them. */
 export function listChatHeadParts(head: {
@@ -1315,9 +1280,6 @@ export type ChatHeadVersionGate =
  * case. Reserve the minimum for a change that would make an old reader act on
  * a chat WRONGLY; when a writer sets it, the gate turns strict for that
  * publication alone.
- *
- * There is no ref-kind check to make: v2 has exactly one publication layout,
- * so the tagged-union gate the v1 design needed has nothing left to decide.
  */
 export function gateChatHeadVersion(
   head: {

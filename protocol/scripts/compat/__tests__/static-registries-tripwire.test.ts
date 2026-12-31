@@ -185,9 +185,6 @@ function isImportOrExportSpecifierNode(node: ts.Node): boolean {
 
 function isDeclarationName(node: ts.Identifier): boolean {
   const parent = node.parent;
-  if (parent === undefined) {
-    return false;
-  }
   if (
     (ts.isFunctionDeclaration(parent) ||
       ts.isFunctionExpression(parent) ||
@@ -219,9 +216,6 @@ function isDeclarationName(node: ts.Identifier): boolean {
 
 function isCallCalleeName(node: ts.Identifier): boolean {
   const parent = node.parent;
-  if (parent === undefined) {
-    return false;
-  }
   if (ts.isCallExpression(parent) && parent.expression === node) {
     return true;
   }
@@ -325,16 +319,8 @@ function findFactoryNameViolationsInSource(
   return violations;
 }
 
-// Only 13 of the repo's 4,578 tracked TS/JS files contain any of the four
-// factory names at all, so parsing every file to look for them is nearly
-// all wasted work. A plain substring check is enough EXCEPT for a factory
-// name written with a unicode identifier escape (`defineVersionedRpcRegistry`
-// spelled with a `R` in place of an `R`, say): `node.text` is the
-// UNESCAPED name, so the AST finders see it fine, but a substring check on
-// the raw source would not - which would make the prefilter unsound rather
-// than merely approximate. Catching any `\u` escape anywhere in the file
-// keeps it sound at the cost of 94 extra files getting parsed - still ~50x
-// fewer parses than the full file set.
+// TypeScript unescapes identifier names, so a raw substring search can miss
+// factory names. Parse files with Unicode escapes as well as literal hits.
 const FACTORY_NAME_LIST = [...FACTORY_NAMES];
 
 function needsParse(text: string): boolean {
@@ -351,9 +337,7 @@ type ProductionScanResult = {
   readonly parsedCount: number;
 };
 
-// One listing, one read, one parse per file - shared by both production
-// tests below, which used to each run the full walk (list + read + parse)
-// independently over the same 4,578 files.
+// Share the file listing, reads and prefilter across the production checks.
 function scanProduction(
   gitRoot: string,
   relativeTo: string,
@@ -980,17 +964,8 @@ describe("static registry tripwire", () => {
   });
 
   describe("production scan (shared pass)", () => {
-    // Measured directly on this development machine (logged once while
-    // developing this shared pass, then the log removed): the single
-    // list+read+parse-filtered pass over the repo's 4,578 tracked files
-    // completed in 500-950 ms across three runs, replacing two independent
-    // ~2.9-3.9 s passes (each parsing every file). The suite's OLD per-test
-    // cost (no shared pass, no prefilter) measured ~4 s on this machine and
-    // 8.3-9.2 s on the CI runner - a ~2.2x slowdown factor. Applying that
-    // factor to the high end of the NEW shared-pass measurement gives an
-    // expected CI cost of ~950 ms * 2.2 ~= 2,090 ms for the one pass both
-    // tests now share. The hook timeout below is 5x that expectation,
-    // rounded, for headroom.
+    // The shared scan took up to 950 ms locally. Use the measured CI/local
+    // ratio from the full scan, then allow five times that estimate.
     const MEASURED_LOCAL_SHARED_SCAN_MS = 950;
     const CI_SLOWDOWN_FACTOR = 2.2;
     const EXPECTED_CI_SHARED_SCAN_MS = Math.round(
@@ -1035,15 +1010,9 @@ describe("static registry tripwire", () => {
       );
     });
 
-    it("the prefilter is safe to trust: it parses a small minority of files, and yields the same sites/violations the two tests above already pinned", () => {
+    it("the prefilter parses a small minority of files", () => {
       expect(scan.parsedCount).toBeGreaterThan(0);
       expect(scan.parsedCount).toBeLessThan(scan.files.length * 0.05);
-      expect(scan.violations).toEqual([]);
-      const expected = STATIC_REGISTRIES.map((entry) => ({
-        sourceFile: entry.sourceFile,
-        kind: entry.kind,
-      }));
-      expect(sortedSiteKeys(scan.sites)).toEqual(sortedSiteKeys(expected));
     });
   });
 });

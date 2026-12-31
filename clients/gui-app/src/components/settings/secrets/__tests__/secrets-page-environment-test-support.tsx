@@ -176,7 +176,6 @@ export interface HarnessState {
    * the server gives no secret to computers, or when not asked for.
    */
   computers: Map<string, SandboxSecretComputers>;
-  /** The connectors the configuration declares. */
   connectors: EnvironmentMcpServerDeclaration[];
   /** Each bulk Remove's secrets, as its body carried them. */
   removeBodies: SecretRemoveTarget[][];
@@ -194,19 +193,14 @@ export interface HarnessState {
   destroyRefused: boolean;
   /** A destroy answers that only an older value went, and the key stays listed. */
   destroyedOlderOnly: boolean;
-  /** A destroy waits for this before it answers. */
   destroyGate: Promise<void> | null;
-  /** The plain list read waits for this before it answers. */
   plainListGate: Promise<void> | null;
   /** Each `include=access` read waits for this before it answers. */
   accessGate: Promise<void> | null;
-  /** The capabilities read waits for this before it answers. */
   capabilitiesGate: Promise<void> | null;
   /** `environment.list`, which names the environment, waits for this. */
   environmentListGate: Promise<void> | null;
-  /** The plain list read answers with a server failure. */
   plainListFailing: boolean;
-  /** The capabilities read answers with a server failure. */
   capabilitiesFailing: boolean;
   /** The server has no capabilities read: the released form. */
   capabilitiesAbsent: boolean;
@@ -691,7 +685,6 @@ export function mountSecretsPage(options: {
       if (found === undefined) {
         return authnAnswer(404, { code: "secret_not_found", error: "Missing" });
       }
-      // A replace pinned to an older value is refused, however often it is sent.
       if (body.expectedVersionId !== found.versionId) {
         return authnAnswer(409, {
           code: "secret_version_stale",

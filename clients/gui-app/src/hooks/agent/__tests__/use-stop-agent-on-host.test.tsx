@@ -212,9 +212,7 @@ describe("useStopAgentOnHost", () => {
     });
     await waitFor(() => expect(agentStopRequests).toHaveLength(1));
 
-    // The window re-points to a DIFFERENT host while the stop is still in
-    // flight - the same host-swap race `use-host-notifications-set-config-
-    // mutation.test.tsx` drives for the identical invariant.
+    // Switch hosts while the stop is still in flight.
     act(() => {
       hostClient = spine.createRequester(hostB);
     });

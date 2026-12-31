@@ -25,15 +25,9 @@ import {
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
- * Default stale window for the title/context readers of
- * `epic.getTaskContexts`. Most callers render a Task title next to an id,
- * so a fetch per mount buys nothing. History explicitly refetches its mounted
- * batches while reconciling an off-page activity key. This default is much
- * longer than the existence reconciler's window
- * (`epic-tab-existence-reconciler.tsx`), which checks destructive existence.
- * A rename still lands promptly:
- * the epic's own Y.Doc drives every surface that shows a live title, and this
- * batch only backfills ids no cloud-tasks page has cached.
+ * Title backfills can stay fresh longer than destructive existence checks.
+ * Live titles follow the open session. History explicitly refetches
+ * mounted batches when reconciling off-page activity.
  */
 export const TASK_CONTEXT_TITLE_STALE_TIME_MS = 5 * 60_000;
 
@@ -51,18 +45,9 @@ export interface EpicTaskContexts {
   /** Individual query batches so shared History scopes can dedupe by key. */
   readonly refetchBatches: readonly EpicTaskContextRefetchBatch[];
   /**
-   * The subset of `tasksById` the host marked local-homed - `@1.3`'s
-   * `localHomedTaskIds` sibling.
-   *
-   * Carried rather than dropped because `tasks` is a `z.record`, so the home
-   * marker could NOT be added to the row itself (the additivity gate treats a
-   * record's value schema as opaque). A consumer that projects only
-   * `response.tasks` therefore loses the one fact the minor was added to
-   * carry, and a context-only search hit - a local epic matched by branch,
-   * path, or PR - reads as cloud-backed.
-   *
-   * Empty means the host said nothing (an older host, or an `@1.0`
-   * negotiation), which reads as cloud-or-unknown and never as local.
+   * Keep localHomedTaskIds alongside tasks so local search hits retain
+   * their home. A response such as the pool's can omit the list. Check
+   * homeAnsweredTaskIds to distinguish unknown from known non-local.
    */
   readonly localHomedTaskIds: ReadonlySet<string>;
   /**
@@ -98,19 +83,9 @@ type CombinedTaskContexts = Omit<EpicTaskContexts, "refetchBatches"> & {
 export interface UseEpicGetTaskContextsOptions {
   readonly hostId?: string | null | undefined;
   /**
-   * Whether this caller may SPEND the account's cloud capability on the batch.
-   *
-   * Required, and deliberately not derived here from the auth store: `userId`
-   * below is an ADMISSION fact (`admitsLocalPlane` resolves one for an
-   * `unverified` session, off this device's credentials file), and reading it
-   * as an authorization is exactly the conflation this parameter exists to
-   * break. `epic.getTaskContexts` reaches the account's servers for every id it
-   * cannot answer locally, so a caller that passes a widened identity has to
-   * state the cloud half separately - the value is
-   * `authorizesCloudCapability(status)` at every current call site.
-   *
-   * A caller that has already gated its whole surface on the verdict passes
-   * `true`; what is not available is omitting the question.
+   * Require cloud authorization separately. An unverified session may have
+   * a local user ID, but getTaskContexts can contact the account's servers
+   * for any ID it cannot resolve locally. Already gated callers pass true.
    */
   readonly enabled: boolean;
 }
@@ -123,9 +98,7 @@ export interface UseEpicGetTaskContextsOptions {
  * across account switches; the hook stays disabled until a user is known.
  * An older host without the method degrades to an empty map, not an error.
  *
- * `options.enabled` is the cloud-authorization half and is ANDed with the two
- * intrinsic gates below rather than replacing either - a known user and a
- * non-empty id list are still required of an authorized caller.
+ * Enable only with cloud authorization, a known user and a nonempty ID list.
  */
 export function useEpicGetTaskContexts(
   taskIds: readonly string[],

@@ -221,7 +221,6 @@ export interface DraftMirrorSink {
     },
   ): Promise<void | "rejected">;
   heldDraftIds(): ReadonlySet<string>;
-  /** The drafts held for `hostId`. */
   heldDraftsForHost(hostId: string): readonly HeldMirroredDraft[];
   /** Counts a held draft from the revision of another place. */
   renumber(draftId: string, renumbering: DraftRenumbering): void;
@@ -804,9 +803,8 @@ export class DraftMirrorSession {
       this.clearTimer(draftId);
     }
     await this.upsertDirty(ids, signal);
-    // Host treats `draftIds: []` as "publish every dirty draft". Never send
-    // that sentinel from a client with nothing pending (the host half is being
-    // made a no-op too; both sides stay defensive).
+    // Never send an empty list. Older hosts may interpret it as a request
+    // to publish every dirty draft. The current host ignores it.
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
     // Asked after the save: a draft can be sent while its images upload.
     const saved = ids.filter(
@@ -1290,14 +1288,10 @@ export class DraftMirrorSession {
     // `forgetBlobUnsupportedHost` is the whole blob-side reset (confirmations,
     // the withholds-the-methods flag, and the per-hash unbridgeable formats),
     // and the cloud-payload memo is its sibling for the read this host pipes.
-    // Acquisition already calls both on exactly this reasoning - "a new session
-    // is a new host connection, and a host that upgraded mid-lifetime must not
-    // stay short-circuited" - and this is the path acquisition does not cover:
-    // the reconnect handler re-lists without re-acquiring, which is both when a
-    // restarted host has silently LOST its blob store and when it has come back
-    // on a build that GAINED the methods. Being wrong here costs one refused
-    // RPC per reconnect; not clearing costs a draft whose images can never be
-    // fetched until the tile hierarchy unmounts.
+    // Reconnect re-lists without re-acquiring. A restarted host can lose its
+    // blob store or gain methods after an upgrade. Recheck host-backed
+    // drafts even if another RPC may be refused, or image reads can stay
+    // blocked until unmount.
     if (!this.keptInCloud()) {
       forgetBlobUnsupportedHost(this.hostId);
       forgetCloudDraftPayloadUnsupportedHost(this.hostId);
@@ -1442,14 +1436,8 @@ export class DraftMirrorSession {
     signal: AbortSignal,
   ): Promise<void> {
     // The ACCOUNT this bootstrap belongs to, captured before the first await.
-    //
-    // Closing is how a sign-out or a user switch is SUPPOSED to reach this
-    // session, and it does - eventually. The teardown is asynchronous, so
-    // between the switch and the close this session is still open, still on its
-    // original generation, and still applying rows: account A's drafts land in
-    // account B's window with every existing guard answering "yes, carry on".
-    // Neither `closed` nor the generation can see that, because the thing that
-    // moved is neither.
+    // Sign-out teardown is asynchronous. Check the owner to keep drafts out
+    // of another account’s window before `closed` or the generation changes.
     const bootOwner = this.sessionOwner;
     // A sibling can Clear without changing the signed-in account. Keep the
     // original grant through list, blob reads, installation and acknowledgement.
@@ -1504,12 +1492,9 @@ export class DraftMirrorSession {
     ) {
       return;
     }
-    // AWAITING the loop is itself a suspension point, whatever the loop did.
-    // Its own guard fires after each row's apply, so it cannot answer for the
-    // hop this `await` opens on the way out - and that hop is the whole story
-    // when the loop had nothing to await: an empty listing, or one whose rows
-    // are all dirty, still yields here, and a close landing in that window
-    // reached the tombstones and the absence sweep below.
+    // Awaiting the loop yields even for empty or all-dirty listings. Check
+    // again before tombstones and the absence sweep in case the session closed
+    // after the last row guard.
     if (!stillCurrent()) return;
     const holding = this.sink.heldDraftIds();
     this.applyListedTombstones(
@@ -3519,22 +3504,11 @@ export class DraftMirrorSession {
    *
    * Each apply awaits its own blob read, and this session can be closed - by a
    * sign-out, a user switch, or an ordinary release - inside any one of them.
-   * The loop used to simply carry on: the interrupted row was dropped by the
-   * apply's own guard and the NEXT row then captured whatever identity now held
-   * the window, installing one account's private draft under another. A guard
-   * inside the apply cannot see that, because by then it is a fresh call with a
-   * fresh capture.
-   *
-   * ONE check, immediately after the await, covers both halves - and it is
-   * placed there rather than at the top of the iteration on purpose. That
-   * await is the only one in this loop that resumes (a recorded failure only
-   * stops it), so between the end of one iteration and
-   * the start of the next nothing else can run; a check at the top of the body
-   * could never observe anything this one had not already observed, which makes
-   * it an inert guard that reads as load-bearing. Stopping here also stops the
-   * caller, which is the half that was missing: closing during the LAST row
-   * reached `rememberIncomingSynced`, the tombstones and the absence sweep,
-   * with the apply itself correctly abandoned.
+   * Check after each awaited `queueUpsert` so a closed session cannot apply
+   * private drafts to another account. Nothing yields between rows. A check
+   * only at the start of each row would miss closure during the last read.
+   * Stop the loop and its caller here. Both acknowledgements and the caller's
+   * tombstone and absence sweeps also check that the session is current.
    *
    * The loop waits for each row's reads, not its install, so the rows land
    * together rather than one install after another: the listing installs the

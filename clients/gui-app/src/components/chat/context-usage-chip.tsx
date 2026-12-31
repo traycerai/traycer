@@ -58,27 +58,16 @@ type ContextUsageMeterStyle = CSSProperties & {
 };
 
 /**
- * The arc's travel when the reading moves. 240ms is the longest value in the
- * app's timing family that is still a UI response rather than a decay cue, and
- * a sweep needs the extra frames a digit roll does not: the eye follows a ring
- * around its whole circumference.
- *
- * Gated rather than written with `motion-reduce:`, because the class-level
- * variant sees only the OS query and this app also has its own "Panel
- * animations" switch - the exact gap `AnimatedPinnedInteger` shipped with.
+ * Allow 240 ms to follow the arc around the ring. Use the motion hook
+ * because motion-reduce alone misses Panel animations and pane visibility.
  */
 const RING_ARC_TRANSITION_CLASS_NAME =
   "transition-[stroke-dashoffset] duration-240 ease-spring";
 
 /**
- * Whether this chip puts anything on screen.
- *
- * ONE predicate, because two callers ask it: {@link ContextUsageChipView}'s own
- * early return, and {@link ContextUsageChip}'s guard on whether to mount a
- * context-menu root at all. A copy of the rule in the parent is a copy that
- * stops agreeing the day the view gains a third reason to draw nothing - and
- * the parent would then wrap a `display: contents` trigger around an empty
- * subtree, which answers a right-click meant for whatever is behind it.
+ * Share the usage and editing checks with the context menu. An empty
+ * `display: contents` trigger can intercept clicks meant for the layer
+ * behind it. The placeholder ring alone needs no menu.
  */
 function contextUsageChipDraws(
   usage: TokenUsage | null,
@@ -102,19 +91,14 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
     regionId: "contextUsage",
     instanceId: tileId,
   });
-  // Layout ▸ Chat ▸ Context usage can hide the chip (the switch had no
-  // reader). A hidden chip still materialises while the editor points at it
-  // (L-14), the same rule every hideable control follows.
+  // Show even a hidden chip when the layout editor points at it.
   const shown = useRegionShown("contextUsage") || ghost;
   if (!shown) return null;
   const chip = (
     <ContextUsageChipView {...props} ref={ref} contextEditing={editing} />
   );
-  // L-144: every pointable region offers its verbs on right-click. The one
-  // case that gets no menu root is the one with nothing to point AT - the
-  // chip hides itself outside an editing session when no turn has carried a
-  // usable rollup, and a `display: contents` trigger around nothing would
-  // still answer a press landing on whatever is behind it.
+  // No menu root when the chip draws nothing to point at; the editor ghost
+  // still gets one.
   if (
     !providerReading(props.providerUsage) &&
     !contextUsageChipDraws(props.usage, editing)
@@ -227,17 +211,8 @@ export function ContextUsageChipView({
       />
     );
 
-  // The chip ONLY renders when we can compute a reliable percent from the
-  // harness's real SDK data (`contextTokens` + `contextWindow` both
-  // sourced from the SDK, no hardcoded fallbacks). For harnesses where
-  // either signal is missing - Cursor today, since its SDK exposes no
-  // public context-window surface - the chip stays hidden. Raw token
-  // counts on their own would mislead without a denominator, so we don't
-  // show them.
-  //
-  // `computeEffectiveContextUsage` already answers null for a null `usage`, so
-  // the second half of this test decides nothing at runtime: it is what tells
-  // the compiler that the rows below have a usage to read.
+  // Use the reported window size. Raw token counts alone can mislead.
+  // Null usage implies a null result. Check both to narrow usage below.
   if (effective === null || usage === null) {
     if (!contextUsageChipDraws(usage, contextEditing)) {
       return awaitingFirstUsage &&

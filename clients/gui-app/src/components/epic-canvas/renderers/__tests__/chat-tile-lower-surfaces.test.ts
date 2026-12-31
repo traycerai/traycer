@@ -104,20 +104,8 @@ describe("humanActionableApprovals", () => {
   });
 });
 
-/**
- * Revised (the runtime
- * half previously mounted a hand-copied structural twin of the measurement
- * effect, which could not fail for a real production lifecycle defect -
- * only for a change to the twin itself). The measurement is now extracted
- * into `src/hooks/ui/use-measured-element-height.ts`, which `chat-tile.tsx`
- * and its `ChatTileOnScreen` actually import and call - its own
- * `__tests__/use-measured-element-height.test.tsx` is the REAL runtime
- * coverage (attach/detach, rounding, non-positive-reading guard, all against
- * the production hook, not a copy). This file pins only that `chat-tile.tsx`
- * wires that hook's output into `composerOverlayHeight` - full
- * `ChatTileSessionView` mount (session store + stream + composer) is still
- * out of scope for this gap-fill.
- */
+// These source checks cover wiring. The production hook's lifecycle is tested
+// in hooks/ui/__tests__/use-measured-element-height.test.tsx.
 describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rider)", () => {
   it("wires the measured dock height into ChatSessionMessagesSurface as composerOverlayHeight", () => {
     const here = dirname(fileURLToPath(import.meta.url));

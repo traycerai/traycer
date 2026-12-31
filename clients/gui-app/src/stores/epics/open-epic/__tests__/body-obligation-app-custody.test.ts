@@ -67,11 +67,10 @@ function createRig(initialUpdate: Uint8Array | undefined): Rig {
 }
 
 function createMultiParagraphBodyUpdate(
-  artifactId: string,
   paragraphs: readonly string[],
 ): Uint8Array {
   const doc = new Y.Doc();
-  const fragment = doc.getXmlFragment(artifactBodyFragmentName(artifactId));
+  const fragment = doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
   fragment.insert(
     0,
     paragraphs.map((value) => {
@@ -157,13 +156,12 @@ function editParagraphAsIndependentClient(
 }
 
 function replaySource(
-  sourceDocGuid: string,
   includedLocalSequence: number,
   baseUpdate: Uint8Array,
   localUpdate: Uint8Array,
 ): ArtifactBodyReplaySource {
   return {
-    sourceDocGuid,
+    sourceDocGuid: "guid-body-obligation",
     includedLocalSequence,
     baseUpdate,
     localUpdate,
@@ -248,12 +246,6 @@ async function flushMicrotasks(): Promise<void> {
 
 async function retryArtifactBody(handle: BodyStoreHandle): Promise<void> {
   const state = handle.store.getState();
-  if (
-    !("retryArtifactBody" in state) ||
-    typeof state.retryArtifactBody !== "function"
-  ) {
-    throw new Error("store does not expose Tile Reload for artifact bodies");
-  }
   state.retryArtifactBody(ARTIFACT_ID);
   await flushMicrotasks();
 }
@@ -364,7 +356,7 @@ describe("named body custody in the app", () => {
   });
 
   it("combines admitted A and C around renderer-owned B without duplicating edits", async () => {
-    const baseUpdate = createMultiParagraphBodyUpdate(ARTIFACT_ID, [
+    const baseUpdate = createMultiParagraphBodyUpdate([
       "base-A",
       "base-B",
       "base-C",
@@ -461,22 +453,12 @@ describe("named body custody in the app", () => {
         {
           artifactId: ARTIFACT_ID,
           cutId: "worker-cut-A",
-          source: replaySource(
-            "guid-body-obligation",
-            cutA.sequence,
-            baseUpdate,
-            editA.localUpdate,
-          ),
+          source: replaySource(cutA.sequence, baseUpdate, editA.localUpdate),
         },
         {
           artifactId: ARTIFACT_ID,
           cutId: "worker-cut-C",
-          source: replaySource(
-            "guid-body-obligation",
-            cutC.sequence,
-            baseForC,
-            workerLocalForC,
-          ),
+          source: replaySource(cutC.sequence, baseForC, workerLocalForC),
         },
       ],
     };

@@ -317,7 +317,6 @@ function pinnedLandingRecords(
 
 /** What a landing may first take of the first openable artifact. */
 export interface LandingFirstOpenableOffer {
-  /** The answer on offer, or `null` while there is none to take. */
   readonly fetching: boolean;
   readonly offered: AutoOpenFirstOpenable | null;
   /**

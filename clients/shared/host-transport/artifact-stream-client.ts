@@ -2,11 +2,8 @@
  * Typed wrapper over the doc lane, `artifact.subscribe@1` - one artifact
  * body, bidirectionally synced, opened per open tile and closed with it.
  *
- * The only lane that carries binary payloads. Three server frames arrive with
- * bytes (`doc`, `docUpdate`, `awareness`) and three without (`docAck`,
- * `unavailable`, and `@1.1`'s `bodySync`); the contract declares which per
- * frame, and a payload that contradicts the declaration is dropped rather than
- * reinterpreted.
+ * The contract specifies which frames carry bytes. Drop frames whose
+ * payload contradicts that declaration to avoid misinterpreting the data.
  *
  * Parse with the negotiated minor so a field outside that minor has no effect
  * on the document. `@1.3` adds `readOnly` to the `doc` frame.

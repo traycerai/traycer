@@ -79,7 +79,7 @@ export type HostEffectiveCliSelection = z.infer<
   typeof hostEffectiveCliSelectionSchema
 >;
 
-/** All 6 cloud-synced `CLI & Args` option groups (`provider_options`). */
+/** Cloud-synced `CLI & Args` option groups (`provider_options`). */
 export const hostEffectiveProviderOptionsSchema = lazySchema(() =>
   z.object({
     nativeSubagents: z.boolean().optional(),

@@ -1,8 +1,3 @@
-/**
- * Every pane opener destination opens into the invoking pane: the nine
- * category pages, Office and Deleted artifacts (the grid's layout and
- * keyboard contract is `pane-opener-grid.test.tsx`).
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";

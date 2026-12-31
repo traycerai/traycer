@@ -8,13 +8,7 @@ import {
   isEpicArtifactCommentsDirName,
 } from "../artifact-path";
 
-/**
- * The single home for the `epics/<epicId>/artifacts/<chain>/index.md`
- * root-agnostic scanner (TKT-03). Previously copy-pasted in the host (the
- * external Traycer Host) and the gui-app's `artifact-link-path.ts`; both
- * now consume this, so resolution semantics MUST stay identical across the host
- * RPC resolver and the client pre-check.
- */
+// Host RPC resolution and the GUI link pre-check must agree on artifact paths.
 
 const EPIC = "epic-abc";
 
@@ -38,9 +32,6 @@ describe("deriveArtifactPathLayoutRootAgnostic - pinned epicId (host RPC)", () =
   });
 
   it("keys on the folder segment, not a human slug - a renamed slug with a stable id folder still resolves to that id", () => {
-    // Artifact folders on disk are named by the STABLE id; renaming the
-    // displayed slug never touches the folder, so the scanner returns the
-    // stable id verbatim as the folderName.
     expect(
       deriveArtifactPathLayoutRootAgnostic(
         `/x/epics/${EPIC}/artifacts/art_01HSTABLEID/index.md`,
@@ -197,12 +188,6 @@ describe("artifactLayoutFromChain", () => {
     },
   );
 
-  /**
-   * The widening is case ONLY. A near-miss is a genuinely different directory
-   * on every platform, so it stays a resolvable artifact - the same
-   * do-not-strand-a-disk-ingested-folder constraint that kept the gate one
-   * name wide to begin with.
-   */
   it.each([".comments-old", ".comments2", "comments", ".comment"])(
     "still resolves the near-miss %s, which is a distinct directory everywhere",
     (name) => {
@@ -213,23 +198,9 @@ describe("artifactLayoutFromChain", () => {
     },
   );
 
-  /**
-   * The reservation is exactly one name wide, and these two cases are why.
-   *
-   * An earlier revision rejected EVERY dot-prefixed segment, on the stated
-   * ground that folder names are minted as `^[a-z0-9]` slugs so nothing
-   * legitimate could be dot-prefixed. Minting is not the only way in: a
-   * folderName that arrived by disk ingest is stored as a bare `z.string()`,
-   * so a `.draft/` artifact can already exist in a live epic. The wide gate
-   * silently stranded it - the GUI link pre-check stopped resolving it, and
-   * edits to its `index.md` stopped being ingested and were reverted by the
-   * next projection pass.
-   *
-   * `images` is the mirror image: a name the gate must NOT take, because
-   * `slugify("Images")` mints it, so reserving it would break a legitimately
-   * named artifact. The `images/` collision predates this gate and is
-   * deliberately left as it was.
-   */
+  // Reserve only aliases of .comments. Disk ingest accepts dot-prefixed
+  // folders like .draft, and slugify can mint images. Reserving either
+  // would break links and let projection overwrite unrecognized edits.
   it("still resolves an unrelated dot-prefixed folder (a pre-existing `.draft` artifact keeps working)", () => {
     expect(artifactLayoutFromChain([".draft"])).toEqual({
       folderName: ".draft",
@@ -284,10 +255,7 @@ describe("deriveArtifactPathLayoutRootAgnostic - the reserved `.comments` segmen
     ).toEqual({ epicId: EPIC, folderName: "auth", parentSegments: [] });
   });
 
-  // This is the surface that made the wide gate a regression rather than a
-  // theoretical one: the GUI's artifact-link pre-check
-  // (`artifact-link-path.ts`) resolves hrefs through this exact function with
-  // a null epicId, so a `null` here is a link that stops opening.
+  // The GUI link pre-check passes a null epicId. A null result blocks the link.
   it("still resolves a pre-existing dot-prefixed artifact through the GUI link pre-check path", () => {
     expect(
       deriveArtifactPathLayoutRootAgnostic(

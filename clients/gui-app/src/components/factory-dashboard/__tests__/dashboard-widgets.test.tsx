@@ -57,7 +57,6 @@ function renderTab(
     ...DASHBOARD_DEFAULTS,
     tabs: [ownTab("charts", "Charts", widgets)],
     overrides,
-    methods: [...DASHBOARD_METHODS, "host.factory.metrics.custom"],
   });
 }
 
@@ -117,9 +116,7 @@ describe("a tab's work charts", () => {
       {},
     );
 
-    expect(
-      screen.getByTestId("factory-widget-headlineDeliveries"),
-    ).toBeDefined();
+    screen.getByTestId("factory-widget-headlineDeliveries");
     expect(screen.queryByTestId("factory-widget-inputs")).toBeNull();
   });
 
@@ -128,7 +125,7 @@ describe("a tab's work charts", () => {
 
     const row = await screen.findByTestId("factory-bar-pull_request");
     // Two of the week's seven pull requests have a confirmed defect.
-    expect(within(row).getByText("2/7 · 28.6%")).toBeDefined();
+    within(row).getByText("2/7 · 28.6%");
   });
 
   it("switches the messages chart to internal traffic without asking again", async () => {
@@ -173,9 +170,7 @@ describe("a tab's work charts", () => {
     );
 
     expect(screen.queryByTestId("factory-bar-human")).toBeNull();
-    expect(
-      within(screen.getByTestId("factory-bar-a2a_internal")).getByText("2"),
-    ).toBeDefined();
+    within(screen.getByTestId("factory-bar-a2a_internal")).getByText("2");
     expect(metrics).toHaveBeenCalledTimes(asked);
   });
 });
@@ -265,9 +260,7 @@ describe("recent work", () => {
 
     await user.click(await screen.findByRole("button", { name: title }));
 
-    expect(
-      await screen.findByRole("region", { name: `History of ${title}` }),
-    ).toBeDefined();
+    await screen.findByRole("region", { name: `History of ${title}` });
   });
 
   it.each([
@@ -428,8 +421,8 @@ describe("a custom metric chart", () => {
       expect(screen.getByTestId("factory-stat-value").textContent).toBe(
         `${String(total)} min`,
       );
-      expect(within(target).getByText("Target at most 30 min")).toBeDefined();
-      expect(within(target).getByText(verdict)).toBeDefined();
+      within(target).getByText("Target at most 30 min");
+      within(target).getByText(verdict);
     },
   );
 
@@ -474,11 +467,9 @@ describe("a custom metric chart", () => {
     await user.click(await screen.findByRole("button", { name: "About" }));
 
     const about = screen.getByRole("region", { name: "About tickets" });
-    expect(within(about).getByText("tickets, version 2")).toBeDefined();
-    expect(
-      within(about).getByText("Duration: the mean of observations"),
-    ).toBeDefined();
-    expect(within(about).getByText("Labels: team, area")).toBeDefined();
+    within(about).getByText("tickets, version 2");
+    within(about).getByText("Duration: the mean of observations");
+    within(about).getByText("Labels: team, area");
   });
 
   it("states a refusal without offering to try again", async () => {
@@ -488,9 +479,7 @@ describe("a custom metric chart", () => {
       },
     });
 
-    expect(
-      await screen.findByText("No metric tickets v2 in this task."),
-    ).toBeDefined();
+    await screen.findByText("No metric tickets v2 in this task.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
@@ -606,9 +595,7 @@ describe("a label filter", () => {
 
     await filterBySandboxes(user);
 
-    expect(
-      await within(cost).findByText("Not available by label"),
-    ).toBeDefined();
+    await within(cost).findByText("Not available by label");
     await waitFor(() => expect(metrics).toHaveBeenCalledTimes(asked + 1));
     expect(
       metrics.mock.lastCall?.[0].queries.map((query) => [
@@ -653,7 +640,7 @@ describe("a label filter", () => {
 
     await filterBySandboxes(user);
 
-    expect(await within(tickets).findByText(ignored)).toBeDefined();
+    await within(tickets).findByText(ignored);
     await waitFor(() =>
       expect(
         labelsSent(metrics.mock.calls, "work.firstDeliveries").at(-1),

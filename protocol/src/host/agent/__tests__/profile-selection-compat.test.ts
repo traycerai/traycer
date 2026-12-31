@@ -81,9 +81,6 @@ describe("ProfileSelection / ConcreteProfileSelection schemas", () => {
   });
 
   it("rejects the reserved ambient sentinel as a managed profileId, but keeps normal ids and the explicit ambient arm valid", () => {
-    // The contradictory shape a direct RPC caller could otherwise construct:
-    // a "profile" arm naming the "ambient" sentinel instead of using the
-    // dedicated { kind: "ambient" } arm (batch-2 review finding).
     expect(
       profileSelectionSchema.safeParse({
         kind: "profile",
@@ -342,9 +339,6 @@ describe("agent.listProviderProfiles / agent.getProviderProfileRateLimits / agen
   });
 
   it("has no independent kind field that could disagree with the selection - a contradictory kind is never trusted", () => {
-    // `selection.kind` is the sole ambient-vs-managed discriminant; there is
-    // no separate `kind` property left on the schema for a caller to set
-    // inconsistently (batch-1 review correction).
     expect(agentProviderProfileSummarySchema.shape).not.toHaveProperty("kind");
 
     const summary = agentProviderProfileSummarySchema.parse({
@@ -461,9 +455,7 @@ describe("agent.listProviderProfiles / agent.getProviderProfileRateLimits / agen
   });
 
   it("has no independent providerId field that could disagree with rateLimits.provider", () => {
-    // The provider identity lives solely on `rateLimits.provider` (every arm,
-    // including `available: false`, carries it); there is no outer field for
-    // a caller to set inconsistently (batch-1 review correction).
+    // Even unavailable rate limits carry the provider.
     expect(
       agentGetProviderProfileRateLimitsResponseSchema.shape,
     ).not.toHaveProperty("providerId");
@@ -590,25 +582,9 @@ describe("optional-method capability negotiation", () => {
       split.manifest["agent.getProviderProfileRateLimits"],
     ).toBeUndefined();
     expect(split.manifest["agent.configure"]).toBeUndefined();
-    // All three now sit on the v6.0 line, and the history is the point: major
-    // 4 shipped in the v1.2.0 tags, which ended the "4 has never shipped"
-    // reasoning that had let these absorb ids in place, and `reasonix` opened
-    // major 5. Major 5 then shipped in the 1.3.0 tags - cut from a branch that
-    // predates `antigravity` - so the SAME sentence retired again one release
-    // later, and `antigravity` opened major 6 with fail-closed v6->v5 bridges.
-    //
-    // Two releases, one mistake: a line is safe to grow in place only while it
-    // is unreleased, and "newest major" is not a synonym for that.
-    //
-    // `supportedMajors` is every major the line INSTALLS, so opening major 6
-    // widens it to [1..6] on all three. It is not a restatement of `major`:
-    // `major` is the canonical one a peer picks by default, `supportedMajors`
-    // is the set it can still be talked down to.
-    // `commandcode` then opened major 7 over the frozen 6.0 on all three, with
-    // parse-or-refuse v7->v6 bridges, so the installed set is [1..7]. The
-    // 1.5.1 tags then shipped 7.0, and the Kimi rate-limit arm opened
-    // `agent.getProviderProfileRateLimits@8.0` alone (the other two carry no
-    // rate-limit union).
+    // Freeze released ID sets even on the newest major. The v7 to v6
+    // bridges refuse unsupported IDs. Only rate limits need v8 for Kimi.
+    // Peers default to major and can negotiate versions in supportedMajors.
     expect(split.optionalManifest["agent.listProviderProfiles"]).toEqual({
       major: 7,
       minor: 1,
@@ -1247,13 +1223,8 @@ describe("agentConfigureResponseCanCarryPermissionMode", () => {
   // before the response failed to reparse, and a red pre-flight over a bridge
   // that would have passed refuses a configure that was always fine.
   //
-  // The bridge under test is `V60ToV10`, not `V20ToV10`: the live major is the
-  // only one whose response TYPE can carry `auto` at all, which is the whole
-  // finding restated - a v1.0 caller reaches this code by having its request
-  // upgraded, and the response it gets back is built on the live line and
-  // downgraded from there. Building a V2 response around an `auto` it cannot
-  // spell would take a cast, and the cast would be the test asserting against
-  // its own fiction rather than against the path the host walks.
+  // Use the v6 to v1 bridge. A v2 response cannot model auto without
+  // a cast, so it cannot exercise that refusal with a valid input.
   const v10Major = agentConfigureV10.schemaVersion.major;
   const liveSettings = {
     harnessId: "claude" as const,

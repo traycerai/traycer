@@ -88,11 +88,8 @@ import "@/index.css";
 /**
  * NEW TASK FROM THE KEYBOARD: the shortcut, then typing at once.
  *
- * The real `KeybindingProvider` hears the chord on the window and dispatches
- * `epic.new` through the real router adapter, the tab navigation controller
- * and the tab command coordinator; the real `TopLevelTabHost` mounts the new
- * Start Page through the draft tab module, and its composer builds its editor
- * and takes focus through the app shell's primary focus coordinator.
+ * `KeybindingProvider` dispatches `epic.new`. `TopLevelTabHost` mounts the
+ * Start Page and the shell's primary focus coordinator handles editor focus.
  * `TabNavigationRouteBridge` marks the controller hydrated, as the root route
  * does once a window is admitted. `NewTaskActionHost`, which the app shell
  * mounts once, publishes where a new task starts: the shortcut goes through
@@ -507,9 +504,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
 };
 
 /**
- * Every ownership read this window starts stays in flight until a spec
- * settles it. Only the authn round trip is replaced: the era the read is
- * taken under names the fixture's signed-in user, as a verified session's
+ * Use the signed-in user's identity for the auth era, as a verified session
  * would.
  */
 function holdOwnershipReads(auth: AuthService, userId: string): void {
@@ -524,11 +519,6 @@ function holdOwnershipReads(auth: AuthService, userId: string): void {
 /** Set once the window's ownership answer is in place; the app mounts after. */
 const useOwnershipPrepared = create<boolean>(() => false);
 
-/**
- * The local host's ownership: cached, as a window that has opened a Start
- * Page before holds it, or (`?ownership=held`) read afresh by every composer
- * and held in flight.
- */
 export function OwnershipAnswer(props: {
   readonly children: ReactNode;
 }): ReactElement | null {

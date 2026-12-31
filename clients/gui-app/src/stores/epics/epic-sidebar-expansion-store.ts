@@ -3,12 +3,8 @@
  * local state so expansion survives panel remount (header tab switches,
  * epic navigation).
  *
- * Scope: state is keyed by `(tabId, panelId)`, NOT `tabId` alone. The chats
- * and artifacts panels render under the same tab but are independent trees;
- * keying by tab alone made "Collapse all" in one panel wipe the other's
- * expansions (it cleared the whole tab's expanded set) and let one panel's
- * overrides seed the other's effective set. Each panel now owns its own
- * scope.
+ * Scope overrides by tab and panel so collapsing the chats tree cannot
+ * reset or change expansion in the artifacts tree.
  *
  * Derivation model: the store records only USER overrides - explicit
  * expansions beyond the implicit set, and explicit collapses overriding
@@ -18,8 +14,7 @@
  * React's "setState during render" guard whenever multiple
  * left-panel instances were mounted concurrently.
  *
- * Not persisted: transient UI state. If we ever want expansion to
- * survive app restart, wrap with `persist` middleware.
+ * Expansion lasts for this session only.
  */
 import { useMemo } from "react";
 import { create } from "zustand";
@@ -267,27 +262,10 @@ export function useEpicSidebarEffectiveExpanded(
 ): ReadonlySet<string> {
   const userExpanded = useEpicSidebarUserExpanded(tabId, panelId);
   const userCollapsed = useEpicSidebarUserCollapsed(tabId, panelId);
-  // Memoize the derived Set on its inputs. Without this, `deriveEffectiveExpanded`
-  // allocates a fresh `Set` on every render, so the expansion controller built
-  // from it gets a new identity every render and defeats memoized tree nodes.
-  // ...but memoizing on the INPUTS is not enough, because `rootIds` is ORDERED
-  // and this result is not.
-  //
-  // The projector sorts roots by recency (`makeNodeComparator(DEFAULT_SORT_MODE)`),
-  // so a body-write burst that stamps `updatedAt` on some artifacts genuinely
-  // reorders `rootIds` while leaving its membership alone. That reorder is a
-  // real change and the list must re-render in the new order - but this
-  // derivation only ever ADDS those ids to a Set, where order carries no
-  // meaning. Left keyed on the array, an order-only difference re-mints the
-  // set, which re-mints `toggleExpanded` and the `expansion` controller, and
-  // every memoized row in the panel re-renders. Rows keyed by id should MOVE on
-  // a reorder, not re-render.
-  //
-  // So depend on the MEMBERSHIP rather than post-filtering the output: a
-  // canonical key, and a members array rebuilt only when that key changes.
-  // Holding the previous Set behind a ref would work too, but React's rules
-  // rightly forbid reading a ref during render, and this states the actual
-  // invariant - the result is a function of which roots exist, not their order.
+  // A recency sort can move rows without changing which roots exist. Key
+  // the set by membership so the expansion controller stays stable and
+  // memoized rows can move without rerendering. A canonical key also
+  // avoids reading a previous result from a ref during render.
   const rootIdsKey = useMemo(
     () => [...rootIds].sort().join(ROOT_ID_KEY_SEPARATOR),
     [rootIds],

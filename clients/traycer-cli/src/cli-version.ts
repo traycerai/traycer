@@ -1,41 +1,21 @@
-// The CLI's own identity, as a LEAF module.
-//
-// This used to live in `index.ts`, which builds the whole Commander program
-// and therefore imports every command and the registry client. Anything in
-// `registry/` that needs to know which CLI is running - the host manifest's
-// client floor does - cannot import from there without a cycle. Nothing here
-// imports from inside this package; the one import below is the protocol
-// package, which is a leaf from the CLI's point of view (it is inlined at
-// build time) and so cannot reintroduce that cycle.
+// Keep CLI identity free of imports from this package. The registry needs
+// the client version, and importing index.ts would cycle through commands.
 
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
   type FirstPartyClientIdentity,
 } from "@traycer/protocol/framework/index";
-// One definition of the unreleased-build string, shared with the two policies
-// that must agree about it: this module's floor exemption in
-// `registry/client-floor.ts`, and the compatibility fence, which would
-// otherwise refuse a dev build as `cli-below-floor`. Shared is a leaf from
-// this package's point of view and imports nothing here, so the cycle this
-// module exists to avoid is not reintroduced.
+// The client floor and compatibility fence must recognize the same local
+// version. The protocol supplies the compatibility epoch independently.
 import { LOCAL_BUILD_VERSION } from "@traycer-clients/shared/host-version/non-release-identity";
 
 // Local/dev fallback when the build pipeline did not inject a version
 // (i.e. running under tsx / vitest or an unreleased local SEA build).
-// CI release workflows set `TRAYCER_CLI_VERSION` from the `cli-v<version>`
-// tag, and `build-cli-sea.cjs` bakes that value into the bundle via an
-// esbuild define - when that path runs, `process.env.TRAYCER_CLI_VERSION`
-// is a literal string in the emitted JS so this fallback is unreachable
-// from a published binary.
 export const LOCAL_CLI_VERSION = LOCAL_BUILD_VERSION;
 
 /**
- * Resolve the version Commander should advertise. SEA builds get the
- * release-injected value through an esbuild `define` on
- * `process.env.TRAYCER_CLI_VERSION`; everything else (tsx dev, vitest,
- * an unreleased local SEA built without the env var) falls back to
- * `0.0.0-local`. Exported so tests can pin the resolution matrix
- * without subprocess-spawning the binary.
+ * The SEA loader and npm shim set TRAYCER_CLI_VERSION before startup.
+ * An esbuild define alone misses reads through an alias of process.env.
  */
 export function resolveCliVersion(
   env: Readonly<Record<string, string | undefined>>,
@@ -50,7 +30,7 @@ export function resolveCliVersion(
  * (unary `/rpc` and long-lived `/stream`).
  *
  * Resolved ONCE at module load rather than per connection: the injected
- * version is an esbuild define in a published binary and the epoch is a
+ * version is set by the bootstrap before imports and the epoch is a
  * source-level constant, so every member is a process constant - which is
  * what lets each transport serialize it at construction.
  *

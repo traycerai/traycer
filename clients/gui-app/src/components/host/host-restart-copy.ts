@@ -176,9 +176,7 @@ export function busyRestartVerdictSentence(
  * `forceOffered` is REQUIRED rather than assumed, because the closing sentence
  * promises a control: force is a bridge respawn of THIS machine's host process,
  * so a remote host (or a machine with no CLI bridge) has no route to it and
- * gets the verdict reported with nothing to press. That rule used to live in
- * the Overview's busy banner, which is gone - it survives here so deleting the
- * banner could not quietly take it along.
+ * gets the verdict without a force control.
  */
 export function busyRestartMessage(
   verdict: HostRestartBusyVerdict,

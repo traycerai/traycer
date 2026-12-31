@@ -25,12 +25,6 @@ import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schem
 export type TombstonedProfileVerdict = {
   /** `labelSnapshot`, or a generic `"profile"` when the snapshot has none. */
   readonly label: string;
-  /**
-   * Whether this host's `providers.list` is entitled to call the profile
-   * removed - true only for an anchor MINTED here whose removal the list
-   * records. See the type doc above: otherwise the absence proves nothing, so
-   * the footer renders the provenance without the removal claim.
-   */
   readonly removedOnThisHost: boolean;
 };
 
@@ -72,11 +66,6 @@ export const TombstonedProfileContext =
  * whether that profile is STILL active on the provider today, so history can
  * render "Ran on <label> (removed)" for a since-tombstoned/removed profile
  * without ever mutating the anchor itself (see {@link TombstonedProfileVerdict}).
- *
- * Returns `null` for every case with nothing to show: no anchor, no
- * `TombstonedProfileProvider` mounted (context default), the ambient login
- * (`profileId: null`), an anchor minted on another host, or a profile that is
- * still active.
  */
 export function useTombstonedProfileLabel(
   sessionAnchor: ChatSessionAnchor | null,

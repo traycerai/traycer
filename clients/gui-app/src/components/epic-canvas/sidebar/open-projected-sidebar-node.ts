@@ -204,7 +204,6 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     const resolved = resolve();
     if (resolved.kind === "wait") return;
     if (resolved.kind === "open") open(resolved.node);
-    // Opened, or gone: `onUnavailable` fires only for a node not opened.
     teardown(args.onUnavailable);
   };
   bindSession(controller.readArtifactIndexSession(epicId));
@@ -245,7 +244,6 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     unsubscribeMounted();
     unsubscribeController();
   };
-  // The genuine give-up: fire `onUnavailable` so the caller can fall back.
   if (args.publication === undefined)
     timeoutId = window.setTimeout(
       () => teardown(args.onTimeout ?? args.onUnavailable),

@@ -10,25 +10,16 @@
  *
  * ## What drift actually costs, stated honestly
  *
- * Less than the uninstaller lockstep beside this one, and the difference is
- * worth writing down so nobody reads this test as load-bearing for the host's
- * heap. The plist launches `traycer host start`, and the supervisor spawns the
+ * The plist launches `traycer host start`, and the supervisor spawns the
  * host through `withHostNodeOptions`, which STRIPS the inherited
  * `--max-semi-space-size` and re-appends the canonical one. So a stale plist
  * mis-sizes the supervisor's own young generation and nothing else; the host
  * gets the right cap either way. That strip is deliberate and is what carries
  * a changed cap to machines nobody reinstalls.
  *
- * It is still worth pinning. A plist that disagrees with the source of truth is
- * what an operator sees in `launchctl print`, and a value that looks
- * authoritative while being ignored is a worse thing to debug than one that is
- * merely wrong. And the reasoning for the number lives in one place; a second
- * copy drifting away from that comment is how the number becomes folklore.
- *
- * This test lives in the CLI package rather than the desktop one because this
- * package owns the source of truth, and it reads the desktop's file by path (no
- * import) so it asserts against the REAL committed script rather than a copy of
- * its contents. Editing either side alone reddens it.
+ * A stale cap also misleads operators reading `launchctl print`. The CLI
+ * owns the flags and reads the committed desktop script by path to check
+ * both packages without adding a dependency.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -60,11 +51,7 @@ function readInjectScript(): string {
 /**
  * The plist's `NODE_OPTIONS` value, read out of the script's own declaration.
  *
- * Throws rather than returning null on a miss, because every caller here would
- * otherwise assert against `undefined` and report "expected undefined to be
- * --max-semi-space-size=16" - which reads as a drifted VALUE when the actual
- * failure is a renamed or restructured constant, and sends the reader to the
- * wrong file.
+ * Distinguish a missing declaration from a mismatched value.
  */
 function declaredHostNodeOptions(source: string): string {
   const declaration = /^const HOST_NODE_OPTIONS = "([^"]*)";$/m.exec(source);

@@ -146,8 +146,7 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => TAB_HOST_ID,
 }));
 
-// The attachment before a fork onto a team's host: passed straight through,
-// so every fork here goes on to `epic.createChat` as it did before.
+// Team host attachment succeeds immediately.
 vi.mock(
   "@/hooks/epic/use-epic-attach-environment-mutation",
   async (importOriginal) => ({

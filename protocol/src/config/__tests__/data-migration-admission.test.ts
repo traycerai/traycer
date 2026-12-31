@@ -394,7 +394,6 @@ describe("admitProcess", () => {
     });
     expect(admission.generation).toBeNull();
     expect(currentMigrationAdmission()).toBe(admission);
-    // The admission mutex is not left behind.
     expect(existsSync(join(f.bootstrapDir, ADMISSION_MUTEX_FILENAME))).toBe(
       false,
     );
@@ -1012,7 +1011,6 @@ describe("coordinator lock", () => {
     expect(
       await admissionErrorCode(Promise.resolve().then(() => lock.assertHeld())),
     ).toBe("coordinator-not-held");
-    // Releasing a lock it no longer owns removes nothing.
     await lock.release();
     expect(existsSync(coordinatorLockPath(f))).toBe(true);
   });
@@ -1278,7 +1276,6 @@ describe("journal changes", () => {
     ).toMatchObject({
       body: { revision: 2, activeMigrationId: second.id },
     });
-    // The first journal is kept as history.
     expect(existsSync(join(f.bootstrapDir, `migration-${first.id}.json`))).toBe(
       true,
     );

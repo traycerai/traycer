@@ -184,9 +184,8 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       // Watch a DECOY directory nothing ever touches. The store believes it
       // has a healthy watch, but no filesystem event for the credentials file
       // can ever be delivered - so the catch-up retry is the ONLY thing that
-      // can surface the snapshot. (Watching the real dir made this vacuous:
-      // the chmod that heals the read is itself an event in that dir, and it
-      // delivered the change even with the retry deleted.)
+      // can surface the snapshot. On the real directory the healing chmod
+      // would itself trigger a watch event.
       const decoyDir = realpathSync.native(
         mkdtempSync(join(tmpdir(), "traycer-watch-decoy-")),
       );

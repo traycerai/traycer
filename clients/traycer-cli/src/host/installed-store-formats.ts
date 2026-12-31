@@ -122,10 +122,7 @@ export async function readInstalledDeclaration(
   // this is the CLI counterpart, and every installed-side read goes through
   // here so the two ends cannot diverge.
   try {
-    // INSIDE the try, deliberately. A record whose `executablePath` is absent
-    // is outside `HostInstallRecord`'s type but is exactly what a truncated
-    // `install.json` looks like, and `isAbsolute(undefined)` throws - the
-    // same throw the catch below already existed to absorb.
+    // Keep `isAbsolute` inside the try because `isAbsolute(undefined)` throws.
     if (!isAbsolute(record.executablePath)) {
       logger.warn(
         "Host store-format floor: the install record's executable path is not absolute, so the installed tree declares nothing",

@@ -1893,6 +1893,33 @@ function ServerRowBadges(props: {
   );
 }
 
+// The controls at the end of a service row. With the phone's sign-in sentence
+// among them the group fills its line, so the controls end at the row's edge.
+function ServerRowActionGroup(props: {
+  readonly pending: boolean;
+  readonly signInHint: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex max-w-full shrink-0 flex-wrap items-center gap-1",
+        props.signInHint !== null && "grow",
+      )}
+    >
+      {props.pending ? <MutedAgentSpinner /> : null}
+      {props.signInHint === null ? null : (
+        // Takes what the controls leave, so the sentence wraps and the
+        // switch stays in their row.
+        <span className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground">
+          {props.signInHint}
+        </span>
+      )}
+      {props.children}
+    </div>
+  );
+}
+
 function ServerRowActions(props: {
   readonly serverName: string;
   readonly serverEnabled: boolean;
@@ -1917,20 +1944,7 @@ function ServerRowActions(props: {
   readonly onRemedy: () => void;
 }): ReactNode {
   return (
-    // On its own line the phone sentence's group fills the row, so the
-    // controls end at the right edge like a connected row's.
-    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1 has-[>[data-sign-in-hint]]:grow">
-      {props.pending ? <MutedAgentSpinner /> : null}
-      {props.signInHint === null ? null : (
-        // Takes what the controls leave, so the sentence wraps and the
-        // switch stays in their row.
-        <span
-          data-sign-in-hint
-          className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground"
-        >
-          {props.signInHint}
-        </span>
-      )}
+    <ServerRowActionGroup pending={props.pending} signInHint={props.signInHint}>
       {props.showLogin ? (
         <Button
           type="button"
@@ -2032,7 +2046,7 @@ function ServerRowActions(props: {
           }
         />
       ) : null}
-    </div>
+    </ServerRowActionGroup>
   );
 }
 

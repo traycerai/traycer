@@ -11,10 +11,8 @@ import { canvasSelectionIsCurrent } from "./use-canvas-edit-action";
 import { frameLocator } from "./canvas-element-locator";
 
 /**
- * Moves the selection to the selected element's nearest literal ancestor, the
- * way Shift+Enter does in design tools. The hit test picks the deepest element
- * under the pointer, so this is how a reader reaches the container it sits in.
- * Resolves `false` when the page changed underneath the request.
+ * Hit tests pick the deepest element. Select its nearest literal ancestor
+ * to reach the container. A stale selection or changed bridge returns false.
  */
 export async function selectCanvasParentElement(
   selection: CanvasSelection,

@@ -448,11 +448,8 @@ export class ArtifactServer {
         path,
         isStillToCome(document, file.entry) ? "failing" : "unreachable",
       );
-      // A page the folder HAS, whose bytes the host would not give up.
-      // Answering the frame with the status would put the wire reason on
-      // screen as the whole page — the reader is shown the bare word
-      // "failed" — so they get the stand-in that says the content could not
-      // be fetched and offers the read again.
+      // For host refusals, show a retry page so the wire reason does not become
+      // the whole document.
       if (
         document.reason !== READER_REFUSED &&
         !Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)
@@ -742,10 +739,7 @@ export class ArtifactServer {
       } catch (error) {
         // Disposal aborts the read: that is a cancellation, not a failure.
         this.readSignal.throwIfAborted();
-        // A read that threw delivered no bytes, exactly as when the host says
-        // it failed, so it takes the host's word and with it the stand-in
-        // page and its retry. Left to propagate, the shell answers the frame
-        // with a status whose body, the reason, is the whole page.
+        // Treat thrown reads like failed reads so the page can offer retry.
         const log = this.readLogLevel(file.page, error);
         appLogger[log]("[artifact] object read threw", {
           error: describeLogError(error),

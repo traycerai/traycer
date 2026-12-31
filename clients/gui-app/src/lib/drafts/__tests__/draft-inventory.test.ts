@@ -222,9 +222,7 @@ describe("landing rows", () => {
 });
 
 describe("chat rows", () => {
-  // Chat rows carry no scope of their own any more (H01/H02: the control
-  // that used to scope them to "this task" is gone) - they only ever show up
-  // under `all`, from every epic, filtered on completeness and content alone.
+  // Chat and new-chat rows from every epic are eligible only under `all`.
   it("excludes incomplete rows and empty content, under `all`", () => {
     const rows = list({
       scope: LANDING_SCOPE,
@@ -349,9 +347,6 @@ describe("chat rows", () => {
 });
 
 describe("new-chat rows", () => {
-  // Same as chat rows: no scope epic to exclude by any more, so every
-  // complete modal draft lists under `all`, from every epic, and none under
-  // `current`.
   it("lists every epic's modal draft under `all`, and none under `current`", () => {
     const newChat = {
       "epic-1": newChatPatch({ draftId: "draft-here" }),

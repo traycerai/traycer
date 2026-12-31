@@ -48,13 +48,7 @@ describe("atServiceSpawnEdge", () => {
 
 describe("atServiceInstallEdge", () => {
   it("is a no-op outside an armed scope: resolves, throws nothing, and calls no hook", async () => {
-    const publish = vi.fn(async () => {
-      throw new Error("publish must not run outside an armed scope");
-    });
-
     await expect(atServiceInstallEdge()).resolves.toBeUndefined();
-
-    expect(publish).not.toHaveBeenCalled();
   });
 
   it("inside an armed scope, publishes once and shares that one publication with later atServiceSpawnEdge() calls", async () => {

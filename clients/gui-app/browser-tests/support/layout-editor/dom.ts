@@ -120,10 +120,7 @@ export function violationLog(): ViolationLog {
   };
 }
 
-/**
- * A measurement the report keeps: what the driver printed as a note, kept as
- * an annotation on the running test instead of as console output.
- */
+/** Record a measurement in the test report. */
 export function note(text: string): void {
   test.info().annotations.push({ type: "measurement", description: text });
 }

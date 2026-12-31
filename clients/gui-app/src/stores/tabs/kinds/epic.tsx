@@ -96,12 +96,8 @@ export const epicTabModule: TabKindModule<"epic", EpicTabBuildSource> = {
       }),
     routeOptions: (intent) => ({
       ...epicTabRoute({ epicId: intent.epicId, tabId: intent.tabId }),
-      // `nestedFocus` is `null` for every plain tab-switch intent, in which
-      // case `buildNestedFocusSearchPatch` contributes `undefined` for both
-      // fields - identical to the old `search: intent.focus` literal, so
-      // wipe-then-canonicalize behavior is unchanged for ordinary switches.
-      // Only `existingEpicTabIntentWithNestedFocus` (cross-route openers)
-      // sets a real target, committing it in this same navigation.
+      // Plain switches clear both nested fields before canonicalization.
+      // Cross-route openers commit nested focus in the same navigation.
       search: {
         ...intent.focus,
         ...buildNestedFocusSearchPatch(intent.nestedFocus),

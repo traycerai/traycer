@@ -62,22 +62,10 @@ export function useTaskHosts(
 }
 
 /**
- * Re-asks the task-host reads a returning cloud verdict can change, each time
- * a session is promoted to one. A refusal is terminal (`retry` above), so a
- * consumer that stays mounted on one would otherwise never ask again after
- * the verdict that was missing returns. A mounted read fetches again; an
- * unmounted one fetches on its next mount.
- *
- * Two kinds of read are re-asked: those that failed, and those still in
- * flight, which were dispatched before the verdict (the preflight gates
- * dispatch on it) and whose answer would land stale - a refusal settling
- * after this reset would stay terminal. The in-flight ones are cancelled
- * first, silently and without reverting, so no late answer lands.
- *
- * Only reads keyed to the viewer the verdict names are touched. The reads are
- * ACL-filtered per viewer, so refetching another viewer's entry would store
- * this viewer's answer under that viewer's key and serve it fresh when they
- * return; their entries wait for their own verdict.
+ * On verification, reset this viewer's failed and in-flight task-host
+ * reads. Refusals skip automatic retries. Cancel silently without reverting
+ * first so a late refusal cannot stick. Active reads can refetch now.
+ * Keep ACL-filtered answers under the viewer who requested them.
  */
 export function subscribeTaskHostRefusalReset(args: {
   readonly requestContextProvider: Pick<

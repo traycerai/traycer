@@ -473,10 +473,7 @@ describe("BrowserCookieChangeObserver quiet timer and max-wait cap", () => {
 describe("BrowserCookieChangeObserver unrepresentable cookies", () => {
   it("still emits the scope's delta when the jar holds a cookie it cannot normalise", async () => {
     const source = new FakeCookieChangeSource();
-    // A domain the URL parser cannot place at all. It used to be enough for
-    // the domain merely to need normalising (an IDN, a trailing root dot, a
-    // capital); H11 made `readCookieDomain` normalise those the way Chromium's
-    // own jar does, so only a genuinely malformed one refuses now.
+    // Use a domain the URL parser cannot normalize.
     source.seed(
       makeCookie({ name: "malformed", domain: "ex ample.example.com" }),
     );
@@ -894,11 +891,8 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = makeObserver(source, deltas);
-    // Ten minutes in, and the cookie is persistent, so the CAUSE is the only thing standing between Chromium's
-    // per-host capacity GC and a witnessed logout - which is the 2026-08-31
-    // bug verbatim. (It broadcast a `primaryProfileEvict` back then; ticket 08
-    // retired that frame, and what a witnessed removal now reaches is this
-    // host's own live headless contexts.)
+    // Ten minutes in, only the cause distinguishes capacity eviction of a
+    // persistent cookie from a logout that reaches live headless contexts.
     await vi.advanceTimersByTimeAsync(600_000);
 
     source.removeWithCause(evicted, "evicted");
@@ -1403,7 +1397,6 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
 
     source.releaseRead();
     await flushing;
-    expect(flushed).toBe(true);
     expect(deltas).toHaveLength(1);
     const flushedDelta = deltas[0];
     if (flushedDelta === undefined) throw new Error("expected flushed delta");

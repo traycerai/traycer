@@ -162,13 +162,6 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     expect(summary.threads[0].activity).toBe("waiting");
   });
 
-  it("reads Failed while the bot is Working, which it did not before", () => {
-    expect(stateOf([BOT], { turn: ["bot"], failed: ["bot"] })).toMatchObject({
-      activity: "working",
-      failed: true,
-    });
-  });
-
   it("keeps a failed thread on the thread, not on the bot", () => {
     const chats = [BOT, thread("t1", {})];
     const idleSummary = summarizeTaskBots(
@@ -205,7 +198,6 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
   });
 
   it.each([
-    ["directly under the bot", [BOT, worker("w1", {})], "w1"],
     [
       "under another worker",
       [

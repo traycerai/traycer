@@ -106,7 +106,6 @@ describe("<ScriptsReviewDialog />", () => {
     );
 
     expect(screen.getByText("Manage setup and teardown scripts")).toBeTruthy();
-    // Nothing has changed yet.
     expect(
       screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
     ).toBe(true);

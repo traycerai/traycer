@@ -31,7 +31,6 @@ export function levelKey(
   return { position, sort };
 }
 
-/** The task root, by name. */
 export const ROOT_LEVEL: EpicIndexLevelKey = levelKey(
   { kind: "root" },
   SORT_BY_NAME,
@@ -48,7 +47,6 @@ export interface EntryFields {
 
 const SHA = "a".repeat(64);
 
-/** A live artifact; `overrides` change the fields a case cares about. */
 export function entryOf(
   id: string,
   overrides: Partial<EntryFields>,
@@ -130,7 +128,6 @@ export interface WireOptions {
   ) => string | null;
 }
 
-/** The factory a session or an adapter opens its stream client with, over `lane`. */
 export function indexStreamClientFactory(
   lane: FakeEpicIndexLane,
 ): EpicIndexStreamClientFactory {
@@ -138,7 +135,7 @@ export function indexStreamClientFactory(
     new EpicIndexStreamClient({ wsStreamClient: lane, epicId, callbacks });
 }
 
-/** An adapter over the real stream client, attached to `lane`. */
+/** Run the real stream client over the fake lane. */
 export function wireAdapter(
   lane: FakeEpicIndexLane,
   options: WireOptions,

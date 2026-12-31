@@ -115,18 +115,7 @@ const DUAL_HOST: ManifestMethodEntry = {
   nonCanonicalVersions: [{ major: 1, minor: V1_LATEST }],
 };
 
-interface Opened {
-  readonly sockets: StubSocket[];
-  readonly negotiated: () => SchemaVersion | null;
-  readonly provided: (SchemaVersion | null)[];
-  readonly fatal: { code: string | null };
-  readonly close: () => void;
-}
-
-function open(
-  minimum: SchemaVersion,
-  method: typeof STATE | typeof INDEX,
-): Opened {
+function open(minimum: SchemaVersion, method: typeof STATE | typeof INDEX) {
   const sockets: StubSocket[] = [];
   const factory: IStreamWebSocketFactory = {
     create: () => {

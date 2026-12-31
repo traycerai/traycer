@@ -23,9 +23,7 @@ function stubReducedMotion(reduced: boolean): void {
 }
 
 interface ReducedMotionListenerStub {
-  /** Flips what the stubbed MediaQueryList reports as `matches`. */
   readonly setMatches: (matches: boolean) => void;
-  /** Invokes every `change` listener the clock registered on the stub. */
   readonly fireChange: () => void;
 }
 
@@ -287,7 +285,6 @@ describe("Shimmer", () => {
     act(() => {
       vi.advanceTimersByTime(80);
     });
-    // The next tick wrote onto the NEW element.
     expect(parseFloat(node.style.backgroundPosition)).toBeLessThan(
       parseFloat(sweptPosition),
     );

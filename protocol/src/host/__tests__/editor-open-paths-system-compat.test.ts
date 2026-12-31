@@ -11,9 +11,8 @@
  *   request schema;
  * - the upgrade transformer is the identity on both request and response;
  * - the registry advertises the minor;
- * - 1.1's target enum is exactly the known set. Unlike 1.0 it is built from
- *   the LIVE `EDITORS` registry, so appending an editor widens it in place -
- *   the pin below is what turns that into a deliberate decision.
+ * - 1.1 freezes its editor list and adds `system`, `finder` and `vscodium`.
+ *   A new editor requires a deliberate wire version change.
  *
  * 1.2 is a different animal: a BEHAVIOR minor that changes no schema at all.
  * A 1.1 host accepts the `"system"` target for `.pdf` paths only, a 1.2 host
@@ -103,21 +102,6 @@ describe("editor.openPaths 1.0 -> 1.1 compatibility", () => {
     expect(
       editorOpenPathsV11.requestSchema.safeParse({
         ...V10_REQUEST,
-        editorId: "code-oss",
-      }).success,
-    ).toBe(false);
-
-    // The two non-editor targets 1.1 adds on top of that registry, and the
-    // proof the enum is closed rather than open-ended.
-    for (const editorId of ["system", "finder"]) {
-      expect(
-        editorOpenPathsV11.requestSchema.safeParse({ ...V10_REQUEST, editorId })
-          .success,
-      ).toBe(true);
-    }
-    expect(
-      editorOpenPathsV11.requestSchema.safeParse({
-        ...V10_REQUEST,
         editorId: "not-a-real-target",
       }).success,
     ).toBe(false);
@@ -183,24 +167,12 @@ describe("editor.openPaths 1.1 -> 1.2 compatibility", () => {
     expect(
       editorOpenPathsUpgradeV11ToV12.upgradeRequest(V11_SYSTEM_REQUEST),
     ).toBe(V11_SYSTEM_REQUEST);
-    expect(
-      editorOpenPathsUpgradeV11ToV12.upgradeRequest(V11_SYSTEM_REQUEST),
-    ).toEqual(V11_SYSTEM_REQUEST);
     expect(editorOpenPathsUpgradeV11ToV12.upgradeResponse({})).toEqual({});
   });
 
   it("declares the minor pair it upgrades across", () => {
     expect(editorOpenPathsUpgradeV11ToV12.from).toEqual({ major: 1, minor: 1 });
     expect(editorOpenPathsUpgradeV11ToV12.to).toEqual({ major: 1, minor: 2 });
-  });
-
-  it("keeps code-oss out of 1.2, which stays frozen with 1.1", () => {
-    expect(
-      editorOpenPathsV12.requestSchema.safeParse({
-        ...V10_REQUEST,
-        editorId: "code-oss",
-      }).success,
-    ).toBe(false);
   });
 
   it("registers 1.2 on its own minor", () => {

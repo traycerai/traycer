@@ -9,10 +9,7 @@ const OPEN_EPIC_ID = "epic-open";
 let mockHandle: {
   epicId: string;
   store: { getState: () => object; subscribe: () => () => void };
-} | null = {
-  epicId: OPEN_EPIC_ID,
-  store: { getState: () => ({}), subscribe: () => () => undefined },
-};
+} | null = null;
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => mockHandle,
@@ -27,43 +24,43 @@ vi.mock("@/components/epic-canvas/view-tab-context", () => ({
   useEpicViewTabId: () => "tab-for-open-epic",
 }));
 
-const navigate = vi.fn();
+const navigate = () => undefined;
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
 }));
 
-// `epicNodeTargetForNodeId` resolves a same-epic node id into a ref (or null). The
-// test maps a handful of known ids; everything else resolves to null.
-const epicNodeTargetForNodeId = vi.fn(
-  (_state: object, nodeId: string, fallbackHostId: string) => {
-    if (nodeId === "spec-1") {
-      return {
-        id: "spec-1",
-        type: "spec",
-        name: "Spec One",
-        hostId: fallbackHostId,
-      };
-    }
-    if (nodeId === "ticket-1") {
-      return {
-        id: "ticket-1",
-        type: "ticket",
-        name: "Ticket One",
-        hostId: fallbackHostId,
-      };
-    }
-    if (nodeId === "chat-1") {
-      return {
-        id: "chat-1",
-        type: "chat",
-        name: "Chat One",
-        hostId: fallbackHostId,
-      };
-    }
-    return null;
-  },
-);
+const epicNodeTargetForNodeId = (
+  _state: object,
+  nodeId: string,
+  fallbackHostId: string,
+) => {
+  if (nodeId === "spec-1") {
+    return {
+      id: "spec-1",
+      type: "spec",
+      name: "Spec One",
+      hostId: fallbackHostId,
+    };
+  }
+  if (nodeId === "ticket-1") {
+    return {
+      id: "ticket-1",
+      type: "ticket",
+      name: "Ticket One",
+      hostId: fallbackHostId,
+    };
+  }
+  if (nodeId === "chat-1") {
+    return {
+      id: "chat-1",
+      type: "chat",
+      name: "Chat One",
+      hostId: fallbackHostId,
+    };
+  }
+  return null;
+};
 
 // Only the node resolver is stubbed; the chat chip's live-title read is the
 // real hook, which finds no mounted task here.
@@ -75,9 +72,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 
 // The chip imports the canvas store and `@dnd-kit/core` at its module top, so
 // these spies must exist before those (hoisted) `vi.mock` factories run.
-// `vi.hoisted` guarantees that ordering; `resolveTabIdForEpic` is the pure,
-// non-side-effecting resolver the chip reads for its `viewTabId`, returning
-// a tab id for the open epic and `null` otherwise.
 const {
   openTile,
   resolveTargetTabForEpic,
@@ -123,9 +117,6 @@ vi.mock("@/stores/epics/canvas/store", () => {
         selector(canvasState),
       { getState: () => canvasState },
     ),
-    // Standalone pure resolver: the shared `useArtifactDragSource` hook
-    // reads `viewTabId` via `resolveTabIdForEpic(state, epicId)`. Delegate to the
-    // same spy by `epicId` so the existing single-arg call assertion holds.
     resolveTabIdForEpic: (_state: typeof canvasState, epicId: string) =>
       resolveTabIdForEpic(epicId),
   };
@@ -168,8 +159,6 @@ vi.mock("@/lib/tab-navigation", () => ({
     openOrFocusEpicIntent(input),
 }));
 
-// `vi.mock` factories are hoisted above these imports, so the components and
-// `TraycerMarkdown` bind to the mocked modules.
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import { TraycerSpecReference } from "@/markdown/components/traycer-spec-reference";
 import { TraycerTicketReference } from "@/markdown/components/traycer-ticket-reference";
@@ -205,8 +194,6 @@ beforeEach(() => {
   };
   mockActiveHostId = "active-host-1";
   setEffectiveHostId(mockActiveHostId);
-  navigate.mockClear();
-  epicNodeTargetForNodeId.mockClear();
   openTile.mockClear();
   resolveTargetTabForEpic.mockClear();
   resolveTabIdForEpic.mockClear();
@@ -271,7 +258,9 @@ describe("legacy traycer-* reference components", () => {
       </TraycerChatReference>,
     );
 
+    expect(useDraggableSpy).not.toHaveBeenCalled();
     clickRef("Chat One");
+    expect(openTile).toHaveBeenCalledTimes(1);
 
     expect(openTile).toHaveBeenCalledWith(
       {
@@ -304,6 +293,7 @@ describe("legacy traycer-* reference components", () => {
       </TraycerTicketReference>,
     );
 
+    expect(useDraggableSpy).not.toHaveBeenCalled();
     clickRef("Ticket Nine");
 
     expect(openTile).not.toHaveBeenCalled();
@@ -343,6 +333,7 @@ describe("legacy traycer-* reference components", () => {
       </TraycerEpicReference>,
     );
 
+    expect(useDraggableSpy).not.toHaveBeenCalled();
     const chip = screen.getByRole("button", { name: "Some Epic" });
     expect(chip.querySelector("svg.lucide-layers")).not.toBeNull();
     fireEvent.click(chip);
@@ -404,20 +395,6 @@ describe("legacy traycer-* reference components", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByText("Detached Bare")).toBeTruthy();
   });
-
-  it("renders plain text when a same-epic node does not resolve", () => {
-    render(
-      <TraycerSpecReference
-        data-epic-id={OPEN_EPIC_ID}
-        data-spec-id="spec-missing"
-      >
-        Missing Spec
-      </TraycerSpecReference>,
-    );
-
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText("Missing Spec")).toBeTruthy();
-  });
 });
 
 // ─── Inline-chip drag source ─────────────────────────────────────────────────
@@ -434,7 +411,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
       </TraycerSpecReference>,
     );
 
-    // Only the eligible chip mounts the draggable child and registers a source.
     expect(useDraggableSpy).toHaveBeenCalledTimes(1);
     const call = lastDraggableCall();
     expect(call.disabled).toBe(false);
@@ -497,24 +473,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     expect(setNodeRefSpy).toHaveBeenCalled();
   });
 
-  it("a cross-epic (navigate) ticket chip registers no draggable but still clicks", () => {
-    render(
-      <TraycerTicketReference
-        data-epic-id="epic-other"
-        data-ticket-id="ticket-9"
-      >
-        Ticket Nine
-      </TraycerTicketReference>,
-    );
-
-    // A click-only chip never touches the canvas store or dnd-kit.
-    expect(useDraggableSpy).not.toHaveBeenCalled();
-    // Click semantics are unchanged - it still navigates.
-    clickRef("Ticket Nine");
-    expect(navigateToTabIntent).toHaveBeenCalledTimes(1);
-    expect(openTile).not.toHaveBeenCalled();
-  });
-
   it("an inert (none) reference registers no draggable and stays plain text", () => {
     render(
       <TraycerSpecReference
@@ -528,30 +486,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     expect(useDraggableSpy).not.toHaveBeenCalled();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByText("Missing Spec")).toBeTruthy();
-  });
-
-  it("a same-epic chat chip registers no draggable (chat is out of scope)", () => {
-    render(
-      <TraycerChatReference data-epic-id={OPEN_EPIC_ID} data-chat-id="chat-1">
-        Chat One
-      </TraycerChatReference>,
-    );
-
-    expect(useDraggableSpy).not.toHaveBeenCalled();
-    // Click still opens the same-epic chat tile.
-    clickRef("Chat One");
-    expect(openTile).toHaveBeenCalledTimes(1);
-  });
-
-  it("an epic reference registers no draggable (navigate-only)", () => {
-    render(
-      <TraycerEpicReference data-epic-id="epic-other">
-        Some Epic
-      </TraycerEpicReference>,
-    );
-
-    expect(useDraggableSpy).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Some Epic" })).toBeTruthy();
   });
 });
 

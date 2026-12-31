@@ -197,8 +197,6 @@ describe("combineTaskPinnedStateResults", () => {
   });
 
   it("marks a row local when the host's localHomedTaskIds names it", () => {
-    // The populated arm: `localHomedTaskIds` is a real answer that must flip
-    // `home` to `"local"` for exactly the ids it names.
     const pinnedStates = combineTaskPinnedStateResults(
       [
         {
@@ -280,7 +278,6 @@ describe("combineTaskPinnedStateResults - unanswered vs still-in-flight", () => 
           isFetching: false,
           isPlaceholderData: false,
         },
-        // A whole chunk errored - settled, with no data at all.
         {
           data: undefined,
           status: "error",
@@ -370,13 +367,11 @@ describe("combineLocalPinReadings", () => {
       },
     ]);
 
+    // Cloud rows must be absent. Even a false reading would count as known.
     expect([...readings.entries()].sort()).toEqual([
       ["epic-local-pinned", true],
       ["epic-local-unpinned", false],
     ]);
-    // Not `false` for these - ABSENT, which is what keeps `pinnedKnown` false.
-    expect(readings.has("epic-cloud-unpinned")).toBe(false);
-    expect(readings.has("epic-cloud-pinned")).toBe(false);
   });
 
   it("ignores a row with no `home` at all", () => {
@@ -517,14 +512,9 @@ describe("keepAnsweredOverTransientUnknown", () => {
     expect(keepAnsweredOverTransientUnknown(previous, incoming)).toBe(incoming);
   });
 
-  // Follow-up fix: an `unknown` is not uniformly transient. `denied` and
-  // `not-found-or-not-permitted` are ACCESS answers - the account lost the
-  // task, or was never shown it - and keeping the earlier `found` over one of
-  // these would leave a live Pin control on a task the account can no longer
-  // write. `transport`/`server`/`auth`/`unexpected-response` stay
-  // transient and still keep the earlier `found`, which the first test in
-  // this describe already covers for `transport`; the third case here just
-  // pins that down alongside the two new ones for contrast.
+  // Denied and not-found-or-not-permitted must replace a found row or Pin
+  // stays enabled after access is lost. Transport, server, auth and
+  // unexpected-response failures preserve the earlier reading.
   it("takes the new `unknown(denied)` over an earlier `found` - an access answer, not a transient miss", () => {
     const previous = taskContexts(
       { row: { status: "found", task: listTaskLight("epic-a", true) } },
@@ -553,26 +543,6 @@ describe("keepAnsweredOverTransientUnknown", () => {
     const merged = keepAnsweredOverTransientUnknown(previous, incoming);
 
     expect(merged).toEqual(incoming);
-  });
-
-  it("keeps the earlier `found` when the incoming `unknown` reason is `transport`", () => {
-    const previous = taskContexts(
-      { row: { status: "found", task: listTaskLight("epic-a", true) } },
-      undefined,
-    );
-    const incoming = taskContexts(
-      { row: { status: "unknown", reason: "transport" } },
-      undefined,
-    );
-
-    const merged = keepAnsweredOverTransientUnknown(previous, incoming);
-
-    expect(merged).toEqual(
-      taskContexts(
-        { row: { status: "found", task: listTaskLight("epic-a", true) } },
-        undefined,
-      ),
-    );
   });
 });
 
@@ -624,10 +594,7 @@ describe("overlayLocalHomedPinnedStates", () => {
   });
 
   it("keeps the queried `pinned` value while overriding `home` to local, with pinnedKnown true", () => {
-    // `pinned` is a cloud-only preference the queried host answers correctly
-    // regardless of ownership - only `home` is ever overridden by the
-    // session's own answer. `pinnedKnown` is `true` here because the queried
-    // map ALREADY had this epic - the host resolved it.
+    // Without a local reading, keep the pin the queried host resolved.
     const queried: ReadonlyMap<string, TaskPinnedState> = new Map([
       [
         "epic-both",

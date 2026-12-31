@@ -192,7 +192,6 @@ interface AuthScenarioOptions {
   readonly providerId?: ProviderId;
   readonly serverTransport?: ProviderMcpServer["transport"];
   readonly hostId?: string;
-  readonly localHostId?: string;
   readonly methods?: readonly string[];
   readonly startResult?: NativeAuthResult;
   readonly awaitResults?: readonly NativeAuthResult[];
@@ -246,7 +245,6 @@ function configureAuthScenarioHost(
   options: AuthScenarioOptions,
 ): void {
   hostMock.activeHostId = hostId;
-  hostMock.localHostId = options.localHostId ?? "host-a";
   directoryMock.entries.clear();
   if (options.directoryEntry !== undefined) {
     directoryMock.entries.set(hostId, options.directoryEntry);
@@ -481,7 +479,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       action: "login" as const,
       button: "Sign in",
       authActions: ["login"] as const,
-      remoteMcpLoginAvailable: true,
       remoteMcpLoginResult: "denied" as const,
       serverStatus: undefined,
       serverConfigOnly: false,
@@ -492,7 +489,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       action: "forceReauth" as const,
       button: "Re-authenticate",
       authActions: ["login", "forceReauth"] as const,
-      remoteMcpLoginAvailable: true,
       serverStatus: undefined,
       serverConfigOnly: false,
     },
@@ -504,7 +500,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       authActions: ["login"] as const,
       serverStatus: "config_only" as const,
       serverConfigOnly: true,
-      remoteMcpLoginAvailable: true,
     },
     {
       name: "own cloud computer",
@@ -514,7 +509,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       authActions: ["login", "forceReauth"] as const,
       serverStatus: "needs_auth" as const,
       serverConfigOnly: false,
-      remoteMcpLoginAvailable: true,
     },
   ])("routes $action to $name through the runner host", async (entry) => {
     const scenario = renderAuthScenario({
@@ -523,7 +517,7 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       remoteMcpLoginResult: entry.remoteMcpLoginResult ?? "done",
       serverStatus: entry.serverStatus,
       serverConfigOnly: entry.serverConfigOnly,
-      remoteMcpLoginAvailable: entry.remoteMcpLoginAvailable,
+      remoteMcpLoginAvailable: true,
     });
     scenario.render();
     const button = await screen.findByRole("button", { name: entry.button });
@@ -1335,7 +1329,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     {
       name: "another computer",
       hostId: "remote-personal",
-      localHostId: "host-a",
       methods: [
         "providers.list",
         "providers.mcpAuth",
@@ -1347,7 +1340,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     {
       name: "a cloud computer",
       hostId: "cloud-host",
-      localHostId: "host-a",
       methods: [
         "providers.list",
         "providers.mcpAuth",
@@ -1359,7 +1351,6 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     {
       name: "a computer without auth polling",
       hostId: "host-a",
-      localHostId: "host-a",
       methods: ["providers.list", "providers.mcpAuth"],
       reason: "Update Traycer on this computer to sign in.",
       runnerHostAvailable: true,

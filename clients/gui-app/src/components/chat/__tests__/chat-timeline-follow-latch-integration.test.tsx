@@ -6,8 +6,7 @@
  * proves the latch itself is sound against a hand-constructed `LegendListRef`.
  * This file mounts the real `LegendList` via `ChatTimeline` and asserts the
  * production wiring at actual callback boundaries - especially the
- * no-rerender item/footer/viewport ordering that the rejected render-gated
- * design could not close.
+ * no-rerender item/footer/viewport ordering.
  *
  * Assertions target real DOM geometry (scrollTop at/away from the true end),
  * never `scrollToEnd` call counts. Production may skip a redundant
@@ -1085,8 +1084,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       const parked = detachReader(node, 180);
       expect(parked).toBe(180);
 
-      // CRITICAL: no rerenderMessages / no React commit between detach and
-      // setItemSize - this is the ordering the rejected gate tests avoided.
+      // No React commit between detach and setItemSize.
       onItemSizeChanged.mockClear();
       act(() => {
         listRef.current?.setItemSize("message-6", {

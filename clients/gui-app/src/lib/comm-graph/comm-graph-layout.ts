@@ -1,11 +1,6 @@
 /**
  * Layered auto-layout for the agents-only communication graph, via dagre.
  *
- * Replaces a hand-rolled "one row per lineage depth, columns in order" pass that
- * placed nodes without ever considering who talks to whom: conversing agents
- * landed at opposite ends of a row and read as unrelated, while the drawn edges
- * had to cross the whole canvas to reach them.
- *
  * TWO EDGE SETS GO IN, ONLY ONE COMES OUT ON SCREEN:
  *
  * - LINEAGE (`parentId` → child) is a layout constraint, never a drawn edge. It

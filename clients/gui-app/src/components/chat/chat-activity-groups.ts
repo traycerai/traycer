@@ -67,11 +67,8 @@ export type ActivitySegment =
 
 // Reasoning folds into the surrounding activity group for its whole life -
 // streaming AND completed - and its duration accumulates into the "Thought for
-// Xm Ys" summary clause. Admitting it unconditionally is the point: a block
-// that changed container the instant it stopped streaming (born standalone,
-// absorbed into a COLLAPSED group, so it vanished whole in one frame) is what
-// made #597 jarring enough to revert. Nothing here may depend on `isStreaming`
-// for placement - only for how the row renders itself.
+// Xm Ys" summary clause. Streaming affects presentation only. Moving a
+// completed block into a collapsed group would make it disappear.
 export type ActivityGroupDetailSegment = ActivitySegment | ReasoningSegment;
 
 export interface ActivityGroupModel {
@@ -157,12 +154,9 @@ interface TimelineCacheEntry {
   active: ReadonlyArray<ChatActivityTimelineItem> | null;
 }
 
-// Timeline is purely a function of `segments` and whether reasoning is hidden.
-// The base walk is turn-state independent - only the trailing-group "active"
-// marker differs - so we cache the base once per `segments` identity, one cache
-// per reasoning setting, and derive the active variant on demand. This avoids
-// re-walking the same segments tree when the same identity is queried for both
-// turn states across renders.
+// Cache by segment identity and reasoning visibility. Promotion can change
+// membership without changing either, so nonempty promotions bypass the
+// cache. Only the trailing active marker depends on turn state.
 const timelineCache = new WeakMap<
   ReadonlyArray<MessageSegment>,
   TimelineCacheEntry
@@ -232,23 +226,9 @@ function buildChatActivityTimelineImpl(
   let run: ActivityGroupDetailSegment[] = [];
   let openSandboxGroup: SandboxCreatedSegment[] | null = null;
 
-  // Every run becomes a group, including a run that is one lone reasoning
-  // block. #597 special-cased that to a standalone segment to avoid rendering
-  // "Thought for Xs" twice (group summary + the child's own header), but a
-  // standalone-vs-group decision that can flip mid-turn - the moment a tool
-  // call joins the lone block - is exactly the container change this design
-  // exists to eliminate.
-  //
-  // The duplicate IS suppressed for a run that is nothing but one reasoning
-  // block (`hidesSoleReasoningHeader`), where the group header's whole label is
-  // that block's label. Everywhere else the block keeps its own header: that
-  // header carries its label and its collapse on completion, and a group
-  // reading "Thought for 2s, ran 3 commands" is NOT standing in for it.
-  //
-  // Runs SHRINK as well as grow - promotion and suppression both remove members
-  // mid-turn, here and upstream in `buildAssistantSegments` - so that rule can
-  // flip back. This builder does not try to track it; the component that stays
-  // mounted across the shrink does. See `everHeaded` in `ActivityGroupSegment`.
+  // Group even a single visible reasoning block so a later tool can join
+  // without changing the block's container.
+  // ActivityGroupSegment handles header history when a group shrinks.
   const flushRun = (): void => {
     if (run.length === 0) return;
     // Reasoning never splits a run, so leaving it out here rather than before
@@ -427,36 +407,14 @@ function activitySummaryStepsOf(
 }
 
 /**
- * True when the group is NOTHING BUT one reasoning block, which then renders
- * without a header row of its own.
+ * A lone reasoning block can omit its duplicate header. A mixed group
+ * needs the block's own header and collapse control. Keep the group
+ * summary and reasoningSummaryLabel in sync.
  *
- * In that shape the group header's whole label is that block's label verbatim
- * ("Thinking" / "Thought for Xs") - the row said the same thing a second time,
- * one line lower, and kept saying it after the streaming stopped. The thinking
- * clause of `activitySummaryOf` and `reasoningSummaryLabel` are held to producing the same string for the same
- * block precisely so "verbatim" is a fact rather than an approximation.
- *
- * The "nothing but" is load-bearing, not defensive. Keying this on the reasoning
- * count alone also caught the far more common `[reasoning, tool, tool]` shape,
- * where the group header reads "Thought for 2s, ran 3 commands" and is NOT that
- * block's label - so dropping the row left a paragraph of thinking floating
- * between tool rows with no title on it at all. A block only loses its header
- * when the group header is unambiguously standing in for it.
- *
- * PURE FUNCTION OF THE CURRENT SHAPE, and it can flip in BOTH directions - runs
- * do not only grow. A run loses a segment when a command or tool is promoted to
- * the background, when a question tool's interview arrives, and - upstream of
- * this file entirely - when `buildAssistantSegments` suppresses a subagent spawn
- * tool or an edit tool call. The group id comes from the first segment, so
- * `[reasoning, X] -> [reasoning]` happens under an unchanged id.
- *
- * Nothing here tries to detect that. An earlier revision carried a `shrunk` flag
- * on the model and it was wrong twice over: it could not see the removals that
- * happen before the builder runs, and it could not tell "shrank under the
- * reader" from "loaded already this shape", so a message that merely STARTS with
- * a backgrounded command got the duplicate header back forever. The reverse flip
- * is a property of what a group has already SHOWN, so it is handled where that
- * outlives a render - `headedIds` on the activity-group open store.
+ * Promotion or suppression can remove other members without changing the
+ * group id, even upstream of this builder. The current shape cannot tell
+ * whether the reader already saw a header. The open store's headedIds
+ * preserves those headers across a shrink.
  */
 export function hidesSoleReasoningHeader(
   segments: ReadonlyArray<ActivityGroupDetailSegment>,
@@ -678,13 +636,9 @@ function shouldPromoteToolSegment(
   );
 }
 
-// A backgrounded command (Codex yields a long-running exec to the background
-// and keeps it alive past the turn that started it) stays a standalone card for
-// its whole life - running, settled, and after reload - on the same two signals
-// as a backgrounded tool call: the durable block marker, and the transient host
-// `backgroundItems` set that keeps the card live while the host tracks it.
-// There is no `backgroundOutput` fallback here - command stdout is never
-// persisted, so the marker is the only durable evidence.
+// Promote running and settled commands by their background marker or the
+// host's live set. Command segments have no background output to fall back
+// on, so the marker keeps the card separate after reload.
 function shouldPromoteCommandSegment(
   segment: CommandSegment,
   promotedToolBlockIds: ReadonlySet<string>,
@@ -841,14 +795,8 @@ function isSuppressedQuestionTool(
 }
 
 /**
- * The label a reasoning block shows for itself. Lives here, next to the group
- * clause it has to agree with, and is what `ReasoningSegment` draws in its
- * header, so both spellings of "how long did it think" come from one place.
- *
- * `Math.max(1, ...)` is why: a block that started and finished inside the same
- * millisecond has a real, measured duration of 0 and reads "Thought for 1s",
- * because "Thought for 0s" describes nothing. A block with no measurement at
- * all - persisted history, no `startedAt` - is `null` and reads "Thought".
+ * Match the group summary. A measured zero milliseconds rounds up to
+ * "Thought for 1s". Missing timing data yields just "Thought".
  */
 export function reasoningSummaryLabel(durationMs: number | null): string {
   if (durationMs === null) return "Thought";

@@ -14,21 +14,15 @@ import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import { viewStatus } from "./epic-durability-plane";
 
 /**
- * The paused-only remedies, the one part of the old durability badge that
- * stays an action (on the task's hover card and in its menu): an action a
- * person has to take is not a detail,
- * and a tooltip is not a place to click. Everything the badge used to SAY is
- * now a plane of the connection pill (`epic-durability-plane.ts`); this file
- * is only what a person can DO.
+ * For pauses that call for export, offer it in the task hover card and
+ * menu. The connection pill's tooltip has no clickable remedy.
  *
  * Renders nothing for every status but `paused`, and nothing for the paused
  * reasons that have no remedy.
  */
 export function EpicDurabilityRemedies() {
-  // The status is decided BEFORE any provider-bound hook runs: the child
-  // below reads the export mutation, which exists only under the app shell,
-  // and every task's hover card renders this component. The old badge reached that
-  // hook only on its paused arm, and so does this.
+  // A shown task can offer export in its hover card. Check the pause reason
+  // before mounting the child that reads the provider-bound mutation.
   if (!useExportIsTheRemedy()) return null;
   return <PausedRemedies />;
 }

@@ -113,7 +113,6 @@ function SavedStatus(props: {
   );
 }
 
-/** How the music stands, which is what the line says while nothing records. */
 interface MusicSituation {
   readonly on: boolean;
   readonly waitingForLock: boolean;

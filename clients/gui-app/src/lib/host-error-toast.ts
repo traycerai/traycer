@@ -59,11 +59,8 @@ import {
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
  *
- * Being unable to reach the host is a SESSION-WIDE condition, not a property
- * of whichever mutation happened to be in flight, so a flap that catches five
- * gestures must read as one line rather than five. `hostErrorDedupeKey` keys
- * by operation, which is right for genuine per-operation failures and wrong
- * here.
+ * A session outage can affect many gestures. Deduplicate across operations so
+ * one flap produces one pre-send notice.
  */
 const TRANSPORT_NOTICE_TOAST_ID = "host-transport-notice";
 
@@ -74,12 +71,8 @@ export function showPreSendTransportNotice(message: string): void {
 /**
  * The ambiguous arm gets its OWN id rather than sharing the one above.
  *
- * One id is right for one statement. "The host never saw it" and "the host may
- * have done it" are two, and the second is the one with consequences - a user
- * who reads it decides whether to check before repeating a delete. Sharing an
- * id would let a later pre-send notice replace it with the more reassuring
- * copy, which is the overclaim this split exists to remove, reintroduced by
- * the deduplication rather than by the wording. At most two lines per flap.
+ * A later pre-send notice must not replace advice to check before retrying
+ * a delete. Use distinct toast IDs to deduplicate each message separately.
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
@@ -145,16 +138,9 @@ function isTransportClassFailure(error: HostRpcError): boolean {
  * comes back negative. Every other caller keeps the notice, because for them
  * the ambiguity is real.
  *
- * NO CALLER YET, deliberately: the keyed `epic.create` dispatch and its poll
- * land together, and retiring the notice before the poll exists would trade a
- * vague sentence for silence. This is the seam they attach to.
- *
- * An abort is a caller-owned cancellation, not a network condition, so it is
- * never ambiguous. Every other failure is ambiguous exactly when
- * {@link mayHaveReachedHost} says the request may have reached the host, never
- * by its class: a session its caller closed before the request left ends it in
- * the class an unattested post-send drop has, and one that ends with a sent
- * request pending ends it in the class a refusal has.
+ * An abort belongs to the caller. Otherwise use {@link mayHaveReachedHost}
+ * because the same class can represent a pre-send close and a post-send drop,
+ * or a pending request and a refusal.
  */
 export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
   if (error instanceof HostRequestAbortedError) return false;
@@ -164,59 +150,16 @@ export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
 /**
  * The transport-class branch shared by both gesture-path helpers.
  *
- * Three things it deliberately does NOT do, each of which the reportable path
- * does and each of which was actively harmful for a transient network state:
- *
- *  - No Report Issue context. A flaky link is not a defect, and attaching a
- *    report affordance to one converts ordinary network weather into support
- *    tickets. We have already been burned by support issues minted by our own
- *    toasts; at ~158 call sites this was that shape at scale.
- *  - No `emitHostErrorNotification`. A blip must not deposit a host-error
- *    entry that outlives the condition that produced it.
- *  - Not `toast.error`. The condition is transient and self-healing, so it is
- *    stated as a condition rather than framed as a failure.
- *
- * It is also NOT silent, and that is the deliberate part. Silence is correct
- * for background work, and correct for a surface that disables its own
- * affordance (chat's composer gates on `connectionStatus === "open"`, so the
- * disabled composer IS the feedback). A generic mutation has no such
- * affordance: the user clicked, nothing happened, and with no notice at all
- * they either retry blindly or believe it worked.
- *
- * RESIDUAL GAP, stated rather than papered over: this covers every caller that
- * routes through these helpers, which is all ~158 of them, but it cannot
- * constrain a future caller that reaches for `reportableErrorToast` directly
- * with a host error. A lexical guard (grep/lint for the pairing) would look
- * like a fence and would not be one - the property is not lexically decidable.
- * The helper test is the real coverage; this paragraph is the rest.
+ * A gesture without disabled controls needs feedback to prevent blind retries
+ * or assumed success. Keep transient network failures out of error toasts,
+ * durable notifications and issue reports. Background work can stay silent.
+ * Calling reportableErrorToast directly bypasses these safeguards.
  */
 function transportNoticeToast(error: HostRpcError, fallback: string): void {
-  // The two arms are NOT stylistic variants of one message - they differ on
-  // whether the operation may already have happened.
-  //
-  // `mayHaveReachedHost` false is the transport's guarantee that the host never
-  // ran the request: the frame never made it onto the wire, or the host
-  // attested it did not dispatch the request. That is what makes "didn't go
-  // through" a true statement.
-  //
-  // Every other failure here has no such guarantee: the request may have been
-  // dispatched, executed, and had only its RESPONSE lost. Telling that user it
-  // did not go through invites them to do it again - and at ~158 gesture call
-  // sites the set of things being repeated includes deletes, revokes and
-  // archives.
-  //
-  // Neither arm narrates RECOVERY, and that is a correction rather than an
-  // omission. "Reconnecting" was false for two of the errors that reach here:
-  // a request-only unary timeout (`RemoteSession.unaryTimeoutError`) tombstones
-  // one stream and leaves the session `ready` with nothing redialling, and the
-  // host-attested no-dispatch timeout was ANSWERED by a healthy host. Worse,
-  // the two are not separable at this boundary - a genuine post-send socket
-  // drop, where a redial really is running, arrives as the same class with the
-  // same null `fatalDetails` as the unary timeout. With no fact available to
-  // tell them apart, the only honest copy is the one that claims neither, and
-  // telling a user to wait for a recovery that is not coming is the worse
-  // error of the two. Narrating the connection is the session-level
-  // affordance's job; this toast's job is the gesture's outcome.
+  // Only an unsent frame or a host guarantee of no dispatch rules out
+  // execution. A lost reply could hide a completed delete, revoke or archive.
+  // Leave recovery to session UI. Unary and host-attested timeouts can leave
+  // the connection healthy, and unary timeouts look like socket drops here.
   if (!mayHaveReachedHost(error)) {
     if (localShutdownRefusalSource(error) !== null) {
       showPreSendTransportNotice(
@@ -363,12 +306,8 @@ export function toastFromHostError(
   error: HostRpcError,
   fallback: string,
 ): void {
-  // Silent, and the abort deliberately BEFORE the transport branch: an aborted
-  // request is not a network condition at all - a caller-owned authority was
-  // replaced or disposed (tab closed, host rebound). Saying "reconnecting" for
-  // what was effectively a user navigation would be a NEW false statement, and
-  // saying "couldn't do X" for something they themselves cancelled is no
-  // better.
+  // Silence aborts before checking transport. Closing a tab or rebinding a
+  // host can cancel a request without a network failure.
   if (isSilentHostError(error)) return;
   if (error.cause instanceof GithubToolsRefusal) {
     toast.error(error.cause.message);
@@ -791,36 +730,13 @@ const SIGN_IN_AGAIN_MESSAGE = "Please sign in again.";
  * case whose real cause is NOT the `code` on the error. Returns `null` when it
  * does not apply and the ordinary code mapping should run.
  *
- * PRECONDITION: the error is not transport-class. Both exported callers return
- * on `isTransportClassFailure` before reaching the code mapping, which is what
- * makes the single check below sufficient - a retryable attestation matches
- * this branch's shape exactly (`RPC_ERROR` + a non-empty `reason`), so without
- * that guard the host's raw timeout text would render as a verdict and the
- * classifier fix would simply move the bug one layer down.
- *
- * That guard is not restated here. Re-testing the caller's precondition would
- * add a branch no test can reach, and an unreachable branch that looks like a
- * safety net is worse than none - the same call already made for
- * `HostRequestAbortedError` above, and for the same reason. The composition is
- * covered where it is observable instead: at the exported helpers, driven with
- * the real retryable-attestation shape.
- *
- * Split out from {@link hostErrorToastMessage} to keep that function under the
- * complexity ceiling, and because it reads the CLASS and `fatalDetails`, never
- * `code`.
+ * Handle transport failures before mapping verdicts. A retryable timeout
+ * can also carry RPC_ERROR and a reason, but that text is no verdict.
+ * Keep this helper separate to limit hostErrorToastMessage complexity.
  */
 function hostTerminalVerdictMessage(error: HostRpcError): string | null {
-  // A terminal verdict carried on a transport-class failure. Its wire `code`
-  // is the generic `RPC_ERROR` - the real one lives in `fatalDetails` - so
-  // every code-keyed branch would miss and the user would get the caller's
-  // fallback, which names an operation that was never attempted ("Couldn't
-  // load epics.") for a session that is closed for good.
-  //
-  // The verdict's own `reason` is used rather than new invented copy: it is
-  // host-authored, states the CONDITION ("Host access was revoked"), and is
-  // already what
-  // `emitHostErrorNotification` puts in the durable row's detail. Bounded,
-  // because host detail is unbounded by construction.
+  // For generic RPC_ERROR with a nonempty verdict reason, match the durable
+  // row's host-authored detail. Bound it because the host does not.
   const verdict = error.fatalDetails;
   if (verdict !== null && error.code === "RPC_ERROR" && verdict.reason !== "") {
     return truncateWithEllipsis(verdict.reason, HOST_ERROR_DETAIL_MAX_CHARS);
@@ -869,17 +785,8 @@ export const HOST_UNSUPPORTED_MESSAGE =
   "This needs a newer Traycer host. Update the host to continue.";
 
 /**
- * The host's epic role gates (`defineEditorResolver` / `defineOwnerResolver`)
- * state the missing role in a fixed phrase, so - like the AGENT_BUSY branches
- * below - the phrase is what we branch on. The copy is rewritten rather than
- * passed through: the raw host text names user and epic ids, which mean
- * nothing in a toast. Without this, someone clicking anything editor-gated
- * (cloning a shared agent, for one) got the bare generic, indistinguishable
- * from a bug.
- *
- * The editor gate refuses only a caller holding no role on the task, so the
- * line names the task, never a role: what distinguishes it from the generic
- * sentence below is that it is this TASK they cannot change.
+ * Match the fixed role-gate phrases and omit raw user and task IDs. The
+ * editor gate requires an editor or owner, so say the task cannot be changed.
  */
 function forbiddenToastMessage(message: string): string {
   if (message.includes(EDITOR_ACCESS_DENIED_PHRASE)) {
@@ -938,13 +845,9 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }
-  // Archive refusals. The host sends these as `RPC_ERROR` with a machine
-  // prefix rather than a dedicated wire code, so - like the last-owner case
-  // above - the prefix is what we branch on. Without a branch these fall to
-  // the bare fallback ("Couldn't archive agent."), which tells the user
-  // nothing and is indistinguishable from a permissions or missing-record
-  // failure. The copy is rewritten here rather than passed through: the raw
-  // host text is written for an agent reading a tool result.
+  // Archive refusals use machine prefixes on RPC_ERROR. Translate the
+  // agent-facing text so users can distinguish a busy agent from a permission
+  // or missing-record failure.
   if (error.message.startsWith("AGENT_BUSY:")) {
     // The host emits two arms and marks the one stop cannot clear with this
     // exact phrase (`archiveBlockedMessage` in `agent-archive.ts`, which pins
@@ -1150,33 +1053,18 @@ function hostErrorToastMessageWithDetail(
 /**
  * How much of one host detail line a toast will show before cutting it.
  *
- * Sized from the failure this exists for: a `git worktree add` refusal names
- * one branch, one absolute path and the git reason - around 190 characters
- * for a realistic worktree under a nested repo - and cutting THAT is what a
- * cap must not do, since the last clause ("a branch named 'x' already exists")
- * is the whole point. Anything materially longer is a diagnostic dump, not a
- * sentence, and the ellipsis is the honest thing to show for it.
+ * A typical git worktree add refusal needs about 190 characters for the
+ * branch, full path and final reason. Leave room for that last clause and
+ * truncate longer diagnostics with an ellipsis.
  */
 const HOST_ERROR_DETAIL_MAX_CHARS = 240;
 
 /**
  * Bound a free-form host message down to something a toast can be.
  *
- * Host detail is UNBOUNDED by construction, and the producer this helper's
- * `epic.createChat` caller targets is the clearest case: `worktreeCreateFailed`
- * joins ONE line per failed workspace, each carrying an absolute path plus raw
- * git stderr. Appended verbatim that is an arbitrarily tall toast full of local
- * paths and command diagnostics.
- *
- * So: the first non-empty line, character-capped, and an explicit count of what
- * was dropped. The count is not decoration - taking the first line silently
- * would hide that two other folders also failed, which is exactly the kind of
- * quiet omission this whole change set exists to remove. Blank lines are
- * dropped before counting so a trailing newline never claims a phantom entry.
- *
- * No details/expand affordance deliberately: the first line names the first
- * failing folder AND its reason, which is what someone acts on, and a
- * disclosure widget is a surface to design rather than a bound to enforce.
+ * Worktree failures can include long paths and multiline stderr. Cap the
+ * first nonempty line and count the rest so omitted detail stays visible
+ * without an expander. Ignore blank lines, including trailing newlines.
  */
 function summarizeHostErrorDetail(raw: string): string {
   const lines = raw
@@ -1204,13 +1092,9 @@ function isLastOwnerRevokeError(message: string): boolean {
 }
 
 /**
- * One connection-level cause produces one dedupe key, regardless of which
- * request tripped over it. Keying by `method:requestId` minted a fresh feed
- * entry and toast per failed call, so an auth outage (e.g. a JWKS fetch
- * failing) stacked identical "Please sign in again." rows as fast as
- * background calls hit it. With a cause key, the store's upsert and sonner's
- * id-replacement collapse repeats into one entry that resurfaces (unread,
- * fresh timestamp, latest detail) each time the cause fires again.
+ * Deduplicate by cause across requests. An auth outage should resurface one
+ * unread feed entry with the latest timestamp and detail, and replace one
+ * toast instead of stacking copies.
  */
 function hostErrorDedupeKey(error: HostRpcError): string | null {
   if (error.fatalDetails !== null) {

@@ -158,10 +158,6 @@ describe("SidebarDropdownMenuItems against real Radix", () => {
   });
 
   it("still opens the tooltip from the item itself", () => {
-    // The regression removing the wrapper could have caused: Radix `Slot` has
-    // to merge `TooltipTrigger`'s handlers into a menu item that defines its
-    // own. If they were dropped, the tooltip would never open and only an
-    // unmocked test would notice.
     renderMenu();
     expect(screen.queryByRole("tooltip")).toBeNull();
 

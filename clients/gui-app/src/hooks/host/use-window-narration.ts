@@ -75,11 +75,8 @@ export function useWindowNarration(): WindowNarrationReading {
   const updateCandidate = useHostDirectoryEntry(
     effectiveHostId ?? targetHostId,
   );
-  // The NULL-TOLERANT read, deliberately: this hook mounts at the app root,
-  // and the throwing `useRunnerHost` is exactly the RunnerHostProvider
-  // coupling that once cost two root-route suites their whole tree (see
-  // `NarratingWindowHostModal`'s doc). Outside a provider - web, harnesses -
-  // there is no local host to expect, which is also the correct answer.
+  // This mounts at the root, where useRunnerHost can throw. Outside
+  // RunnerHostProvider, assume no local host is expected.
   const localHostExpected = useRunnerHostOrNull()?.hasLocalHost ?? false;
   // WHICH host is this machine's, which `hasLocalHost` cannot answer: it is a
   // statement about the SHELL and stays true while the target is a remote. The

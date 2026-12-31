@@ -403,7 +403,6 @@ function htmlViewerBootstrap(): void {
       :where(body, body *)::-webkit-scrollbar-corner { background: transparent; }
     `;
       document.head.appendChild(style);
-      // A page can take another title while it is read.
       new MutationObserver(() => {
         if (document.title !== reportedTitle) notifyZoom();
       }).observe(document.head, {

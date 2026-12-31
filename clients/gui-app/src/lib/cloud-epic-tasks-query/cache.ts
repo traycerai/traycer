@@ -1165,9 +1165,8 @@ export function setEpicPinnedInCloudTaskCaches(
     queryClient,
     // The pin READING cache is enrolled here, which covers the optimistic patch
     // and its rollback in one place - `onError` inverts the bit through this
-    // same function. Without it a local-homed row's rendered pin came from a
-    // cache no write ever touched: the glyph kept the pre-click state after a
-    // SUCCESSFUL write, and `staleTime: Infinity` meant nothing refetched it.
+    // same function. With `staleTime: Infinity`, a missed write can leave the
+    // rendered pin stale.
     (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
       epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),

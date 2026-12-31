@@ -50,15 +50,8 @@ export const terminalCreateV10 = defineRpcContract({
   responseSchema: createTerminalResponseSchema,
 });
 
-// `scope: { kind: "independent" }` requests a landing-scope (epic-less)
-// session - the feature gate. `scope` replacing `epicId` is a breaking
-// change to the request shape (the unary framework's minor-additivity
-// checker rejects a field rename within a minor line - see
-// `terminalScopeSchema`'s comment in `unary-schemas.ts`), so this rides a
-// new major, mirroring the `providers.list@2.0` precedent (registry.ts
-// ~585-690): `terminalCreateUpgradeV10ToV20` bridges an old peer up to
-// canonical, `terminalCreateDowngradeV20ToV10` bridges canonical back down
-// for an old peer.
+// Independent sessions have no epic. Replacing epicId with scope needs a
+// new major because the unary checker forbids renames within a minor line.
 export const terminalCreateV20 = defineRpcContract({
   method: "terminal.create",
   schemaVersion: { major: 2, minor: 0 } as const,
@@ -66,11 +59,7 @@ export const terminalCreateV20 = defineRpcContract({
   responseSchema: createTerminalResponseSchemaV20,
 });
 
-// A v1.0 peer's plain `epicId` string is always epic-scoped, so it folds
-// into `{ kind: "epic", epicId }` on both the request and the response's
-// echoed session info. The newer side runs this when bridging a v1.0 peer
-// up to canonical (host: inbound v1.0 request; client: inbound v1.0
-// response).
+// Fold v1.0 epicId into epic scope on the request and echoed session.
 export const terminalCreateUpgradeV10ToV20 = defineUpgradePath<
   typeof terminalCreateV10,
   typeof terminalCreateV20
@@ -87,11 +76,7 @@ export const terminalCreateUpgradeV10ToV20 = defineUpgradePath<
   },
 });
 
-// `kind: "epic"` folds back to a plain `epicId` string for a v1.0 peer;
-// `kind: "independent"` has no v1.0 representation - that absence, surfaced
-// as a structured `DOWNGRADE_UNSUPPORTED` result, IS the feature gate
-// (mirrors `unsupportedProviderStateDowngrade`/`downgradeProviderStateForV10`
-// in `registry.ts`).
+// Only epic scope fits v1.0. Refuse independent sessions explicitly.
 function downgradeTerminalScopeForV10(
   scope: TerminalScope,
 ): DowngradeResult<string> {
@@ -136,11 +121,8 @@ export const terminalCreateDowngradeV20ToV10 = defineDowngradePath<
   },
 });
 
-// Additive request-side `themeHint` (spawning client's resolved terminal
-// appearance, for host-side OSC 10/11 replies); request otherwise unchanged,
-// response identical to `@2.0`. A v2.1 peer projects onto a v2.0 host by
-// re-parsing through the (non-strict) v2.0 request schema, which strips
-// `themeHint` on the wire - so no same-major downgrade path is needed.
+// The v2.0 request schema strips the spawner's themeHint when reparsed,
+// so no same-major downgrade is needed. The response is unchanged.
 export const terminalCreateV21 = defineRpcContract({
   method: "terminal.create",
   schemaVersion: { major: 2, minor: 1 } as const,
@@ -148,9 +130,7 @@ export const terminalCreateV21 = defineRpcContract({
   responseSchema: createTerminalResponseSchemaV20,
 });
 
-// A v2.0 request carries no spawner theme, so the upgrade fills the "no hint"
-// default and the host answers OSC 10/11 with its fixed dark fallback. The
-// response is byte-identical, so its upgrade is the identity.
+// A null theme hint selects the fixed dark fallback for OSC 10/11 replies.
 export const terminalCreateUpgradeV20ToV21 = defineUpgradePath<
   typeof terminalCreateV20,
   typeof terminalCreateV21
@@ -161,10 +141,8 @@ export const terminalCreateUpgradeV20ToV21 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-// Major 2's latest bridge to v1.0. Strip `themeHint` - a v1.0 host predates
-// host-side OSC replies entirely, so dropping the hint loses nothing - then
-// apply the frozen scope-to-epic fold, keeping the independent-scope failure
-// gate.
+// v1.0 has no host-side OSC replies. Drop the hint and retain the epic-only
+// scope check.
 export const terminalCreateDowngradeV21ToV10 = defineDowngradePath<
   typeof terminalCreateV21,
   typeof terminalCreateV10
@@ -203,8 +181,7 @@ export const terminalListV20 = defineRpcContract({
   responseSchema: listTerminalsResponseSchemaV20,
 });
 
-// Additive `homeCwd` on the response; request is identical to `@2.0`.
-// Canonical for major 2 after this minor lands.
+// Only the response gains homeCwd.
 export const terminalListV21 = defineRpcContract({
   method: "terminal.list",
   schemaVersion: { major: 2, minor: 1 } as const,
@@ -300,9 +277,8 @@ export const terminalListUpgradeV22ToV23 = defineUpgradePath<
   }),
 });
 
-// Bridges from v2.1 (major 2's latest) down to the frozen v1.0 - not from
-// v2.0, since v2.1 supersedes it as major 2's latest. Strips `homeCwd` by
-// projecting only sessions, and keeps the independent-scope failure gate.
+// Project only sessions for v1.0, omitting homeCwd and refusing any
+// independent scope.
 export const terminalListDowngradeV21ToV10 = defineDowngradePath<
   typeof terminalListV21,
   typeof terminalListV10
@@ -336,8 +312,7 @@ export const terminalListDowngradeV21ToV10 = defineDowngradePath<
   },
 });
 
-// Major 2's latest bridge to v1.0. Project `currentCwd` away before applying
-// the frozen scope-to-epic downgrade; old peers continue seeing launch `cwd`.
+// Drop currentCwd so v1.0 peers keep seeing the launch cwd.
 export const terminalListDowngradeV22ToV10 = defineDowngradePath<
   typeof terminalListV22,
   typeof terminalListV10
@@ -406,9 +381,8 @@ export const terminalListDowngradeV23ToV10 = defineDowngradePath<
     }),
 });
 
-// Brand-new method - an older host simply lacks it, so the registry puts it
-// on the `degrade: unsupported` channel rather than the released floor. No
-// downgrade path exists or is needed: there is no earlier line to bridge to.
+// Older hosts lack this optional method. The registry reports unsupported
+// because there is no earlier version to bridge.
 export const terminalReadOutputV10 = defineRpcContract({
   method: "terminal.readOutput",
   schemaVersion: { major: 1, minor: 0 } as const,

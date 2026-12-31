@@ -77,7 +77,6 @@ export function adoptedTextAt(
     : null;
 }
 
-/** The board's adopted text while its revision matches the served `sha256`. */
 export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
   return adoptedTextAt(frame, frame.sha256);
 }
@@ -197,11 +196,7 @@ export class CanvasFrameRegistry {
   };
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
-  /**
-   * A board's text for looking elements up in: all who look in one text share
-   * one parse of it. Only the last text of each board in the view's order is
-   * kept here, so any other parse goes with whoever still holds it.
-   */
+  // Share the last parse per board and evict paths that leave the view order.
   parsedText(path: string, text: string): HtmlSource {
     const kept = this.parsedTexts.get(path);
     if (kept?.text === text) return kept;
@@ -219,7 +214,6 @@ export class CanvasFrameRegistry {
     this.reloads.set(path, reloads.add(reload));
     return () => reloads.delete(reload);
   }
-  /** Loads the board's page again from its file. */
   reload(path: string): void {
     this.reloads.get(path)?.forEach((reload) => reload());
   }

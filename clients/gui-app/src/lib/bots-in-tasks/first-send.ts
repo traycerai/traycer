@@ -618,7 +618,6 @@ async function saveDraftResult(
   }
 }
 
-/** Keeps the message a thread from one starts on, for the thread to show. */
 function keepStartMessage(draft: ChatDraft, chatId: string): void {
   if (!draft.startMessage || (draft.thread?.anchorMessageId ?? null) === null)
     return;

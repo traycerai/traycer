@@ -7,18 +7,11 @@
  *
  * ## The rationale this file used to give, and why it no longer holds
  *
- * It said the create paths' prompt "always travels inline, regardless of
- * `draftBlobBridgeSupported`, because there is no negotiated `chat.subscribe`
- * session yet to have decided that flag from". The premise is still true and
- * the conclusion no longer follows: `epic.create` / `epic.createChat` are UNARY
- * methods that negotiate their own `{major, minor}`, so `@1.2` gives a create
- * path a capability answer without any stream at all. The absence of a stream
- * rules out the STREAM's gate; it never ruled out a gate.
- *
- * So the claim is now narrower and conditional: a create path never reaches the
- * SEND gate, and its inlining pass is unconditional BELOW `epic.create@1.2`.
- * Above it, the modal subtracts what the host has confirmed holding - see
- * `new-conversation-modal-attachments-by-hash.test.tsx` for the behaviour.
+ * Each create method checks its own unary version for by-hash uploads
+ * starting at 1.2. Below that version both paths try to inline images.
+ * The modal can leave a copied image as a hash if the bytes are missing.
+ * With by-hash support, it skips hashes the host confirms it holds.
+ * See `new-conversation-modal-attachments-by-hash.test.tsx`.
  *
  * A source-level pin rather than a rendered one: both surfaces are large
  * components whose render harness would dwarf what this test needs to prove,
@@ -34,18 +27,12 @@ import { describe, expect, it } from "vitest";
 const GUI_APP_ROOT = join(import.meta.dirname, "..", "..");
 
 /**
- * The comment stripper `readSource` runs before any assertion sees a file.
- * `withoutComments` at the bottom is the entry point; the `stepIn*` arms above
- * it are one rule each.
- *
  * WHY THIS FILE STRIPS BEFORE IT SCANS. Every assertion below is a lexical
  * proxy for a semantic claim - "this surface never consults the STREAM's
  * gate" - and the proxy diverges from the claim in exactly one place: when
  * someone writes ABOUT the symbol instead of calling it. A comment explaining
  * why the modal must not ask `draftBlobBridgeSupported()` is evidence FOR the
- * claim, and matching it reds the pin for saying the right thing. That is not
- * a hypothetical - it is what happened, and rewording the prose would only
- * move the trap one edit further out.
+ * claim, so a lexical scan must exclude comments to avoid false positives.
  *
  * Strings are deliberately KEPT: a symbol reached through a string is still
  * a use (`import()`, a lookup by name), and one assertion below is about a
@@ -62,11 +49,6 @@ const GUI_APP_ROOT = join(import.meta.dirname, "..", "..");
 type StringMode = "single" | "double" | "template";
 type ScanMode = "code" | "line" | "block" | StringMode;
 
-/**
- * Where the scan is after one character: the mode it is now in, the index to
- * read next, and the text to keep. One arm per mode, so each stays small
- * enough to read as a rule rather than as control flow.
- */
 interface ScanStep {
   readonly mode: ScanMode;
   readonly index: number;
@@ -142,8 +124,7 @@ function stepInString(
  * the caller's `mode` does not help - it is already `let mode: ScanMode`, and
  * it is the narrowed type that is circular, not the declared one.
  *
- * And early returns rather than a ternary chain, because a four-way chain is
- * a nested ternary however it is formatted.
+ * Early returns avoid nesting ternaries for the four modes.
  */
 function stepFor(
   mode: ScanMode,
@@ -197,14 +178,8 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
     const source = readSource(
       "src/components/epic-canvas/sidebar/new-conversation-modal.tsx",
     );
-    // Counted, not merely present. The previous version of this case asserted
-    // `NO_HOST_HELD_HASHES` appeared somewhere and that SOME
-    // `draftImageInliningNeeded(x, NO_HOST_HELD_HASHES)` call existed - both of
-    // which stayed true after the surface grew a by-hash path, because the
-    // pre-flight seed still reads exactly that way. It passed while asserting
-    // something false. A count cannot do that: the constant may appear in the
-    // ONE pre-flight seed and nowhere else, so a change in either direction -
-    // a second unconditional call, or the seed becoming conditional - reds.
+    // Count exactly one unconditional preflight seed. Presence alone would
+    // miss a second unconditional call bypassing the live host check.
     const unconditional = source.match(
       /draftImageInliningNeeded\(\s*\w+,\s*NO_HOST_HELD_HASHES\s*\)/g,
     );
@@ -216,9 +191,7 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
       /draftImageInliningNeeded\([^)]*liveHostHeld\(\)/g,
     );
     expect(live?.length ?? 0).toBeGreaterThan(0);
-    // And the condition is the UNARY capability. If this surface ever consults
-    // the stream's flag it has acquired a dependency on a session it does not
-    // have, which is the confusion the docblock above exists to prevent.
+    // The modal has no stream yet, so only the unary capability applies.
     expect(source).toContain("createAttachmentsByHashSupported");
     expect(source).not.toContain("draftBlobBridgeSupported");
   });
@@ -234,12 +207,6 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
     expect(replayEnd).toBeGreaterThan(replayStart);
     const replay = whole.slice(replayStart, replayEnd);
     const source = whole.slice(0, replayStart) + whole.slice(replayEnd);
-    // The landing twin of the modal case above, and it needs the same
-    // treatment for the same reason: an assertion that the by-hash arm merely
-    // EXISTS stays true whichever gate opens it, so it would keep passing if
-    // this surface ever started reading the stream's flag. What is pinned here
-    // is which gate, and that the unconditional path is still reachable.
-    //
     // Initial creation rewrites the session, cold and mixed attachment paths.
     const rewrites = source.match(/inlineHashOnlyImageBytes\(/g);
     expect(rewrites).toHaveLength(3);
@@ -247,10 +214,7 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
       /(sessionBase64ByHash|resolveBase64ByHash)\(/g,
     );
     expect(byteResolvers?.length ?? 0).toBeGreaterThanOrEqual(2);
-    // The gate is the UNARY one, named for `epic.create` specifically. A
-    // surface that consulted the stream's flag would have acquired a
-    // dependency on a session it does not have - the confusion the docblock
-    // above exists to prevent.
+    // Initial creation uses the unary epic.create capability.
     expect(source).toContain(
       'createAttachmentsByHashSupported(hostId, "epic.create")',
     );

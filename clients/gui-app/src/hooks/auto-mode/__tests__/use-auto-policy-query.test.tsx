@@ -28,14 +28,8 @@ const PRESSED_ON: EnvironmentCloud = {
   onOriginSignIn: () => true,
 };
 
-// JOB 1: the account-policy cache is partitioned by signed-in
-// user. `useAutoPolicyQuery` now folds `viewerUserId` into its cache key
-// identity, and `useAutoPolicySetMutation`'s write-through addresses the same
-// per-viewer entry through `hostQueryKeys.autoPolicyForViewer` rather than the
-// bare method-scope prefix. Before the fix, `["host", hostId, "autoPolicy.get",
-// {}]` said nothing about who asked: after A signed out and B signed in on the
-// same instance, B's first render was served A's policy body SYNCHRONOUSLY,
-// with Edit enabled.
+// Reads and saves must share the viewer-specific autoPolicyForViewer key.
+// A host-only key could expose the prior account's editable policy on mount.
 //
 // Only the host client boundary is faked here (a real `HostClient` dispatching
 // through `MockHostMessenger`); the QueryClient and the auth store are real, so
@@ -233,10 +227,7 @@ describe("useAutoPolicyQuery - per-viewer cache partition", () => {
       wrapper: fixture.Wrapper,
     });
     // Synchronously after mount, before any await: B's key has never held
-    // data, so there is nothing to serve. RED before the fix - the shared
-    // `["host", hostId, "autoPolicy.get", {}]` key kept A's response cached
-    // there and TanStack would have returned it on B's very first render.
-    expect(second.result.current.data?.body).not.toBe("A's policy");
+    // data, so there is nothing to serve.
     expect(second.result.current.data).toBeUndefined();
 
     await waitFor(() => {
@@ -440,16 +431,9 @@ describe("useAutoPolicyQuery - per-viewer cache partition", () => {
   });
 });
 
-// FIX 1: "" is the ABSENCE of an identity - `useCloudChatViewerId()`
-// answers it whenever `contextMetadata` is absent (startup, and the gap
-// during an account transition), not a person. Before this fix the read ran
-// unconditionally, so the account that happened to be authenticated at the
-// HOST while the GUI's own viewer was still unresolved got cached under the
-// `""` partition - a bucket every account passes through on its way in, so
-// the NEXT account's own unresolved window could be served whatever the
-// FIRST one left there. None of these tests ever call `signInAs`, so
-// `useCloudChatViewerId()` reads the default signed-out `contextMetadata:
-// null` and answers `""` throughout, exactly like the unresolved window.
+// With no contextMetadata, useCloudChatViewerId returns "" during startup
+// or an account switch. Start signed out to model this shared unresolved
+// state. No account's policy may be cached there.
 describe('useAutoPolicyQuery / useAutoPolicySetMutation - the unattributed ("") viewer bucket', () => {
   it("does not fire the read while the viewer is unattributed - the query stays disabled and its data stays undefined", async () => {
     const fixture = createAutoPolicyFixture({
@@ -501,16 +485,8 @@ describe('useAutoPolicyQuery / useAutoPolicySetMutation - the unattributed ("") 
     expect(fixture.getCallCount()).toBe(1);
   });
 
-  // THE LEAK ITSELF (must have been red before the fix - see the falsification
-  // note in the report back to the assigning agent). Two mounts, BOTH while
-  // the viewer is unattributed (`""`), with the host's own bearer moved to a
-  // DIFFERENT account in between - modelling "every account passes through
-  // the same [\"\"] bucket on the way in". Pre-fix, mount #1's enabled read
-  // would have cached the first account's body under the `[\"\"]` key; mount
-  // #2, still keyed `[\"\"]`, would have been served that cached body
-  // SYNCHRONOUSLY (TanStack returns a cache hit before any await), with Edit
-  // enabled. The assertion is checked immediately after mount #2, before any
-  // `waitFor`, for exactly that reason - mirroring the sibling A/B case above.
+  // Change the host bearer between mounts while the viewer stays unresolved.
+  // Check the second mount before awaiting because cache hits are synchronous.
   it("does not serve one account's policy, landed while unattributed, to a later unattributed render after the host's bearer moves on", async () => {
     const fixture = createAutoPolicyFixture({
       [USER_A]: {
@@ -550,9 +526,6 @@ describe('useAutoPolicyQuery / useAutoPolicySetMutation - the unattributed ("") 
 
     // Checked SYNCHRONOUSLY, before any await: nothing was ever cached at
     // `[""]` under the fix, so there is nothing to serve.
-    expect(second.result.current.data?.body).not.toBe(
-      "A's policy, landed while the viewer was unattributed",
-    );
     expect(second.result.current.data).toBeUndefined();
   });
 

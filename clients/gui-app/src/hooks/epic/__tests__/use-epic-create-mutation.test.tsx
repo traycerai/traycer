@@ -76,10 +76,6 @@ import type {
   HostRequester,
 } from "@traycer-clients/shared/host-client/host-client";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import type {
-  RequestOfMethod,
-  RequiredHostMethodVersion,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 interface TaskWorkspaceInput {
@@ -150,18 +146,6 @@ interface CapturedMutationConfig {
     cause: unknown,
     variables: CapturedMutationVariables,
   ) => unknown;
-  readonly mapVariables: (
-    variables: CapturedMutationVariables,
-  ) => RequestOfMethod<HostRpcRegistry, "epic.create">;
-  readonly dispatchSignalFor: (
-    variables: CapturedMutationVariables,
-  ) => AbortSignal | undefined;
-  readonly idempotencyKey: (
-    variables: CapturedMutationVariables,
-  ) => string | null;
-  readonly requiredHostMethodVersion: (
-    variables: CapturedMutationVariables,
-  ) => RequiredHostMethodVersion | null;
 }
 
 const testState = vi.hoisted(() => ({
@@ -172,16 +156,6 @@ const testState = vi.hoisted(() => ({
   directoryEntries: [] as readonly HostDirectoryEntry[],
   capturedMapDispatchError: null as
     | ((cause: unknown, variables: CapturedMutationVariables) => unknown)
-    | null,
-  capturedMapVariables: null as CapturedMutationConfig["mapVariables"] | null,
-  capturedDispatchSignalFor: null as
-    | CapturedMutationConfig["dispatchSignalFor"]
-    | null,
-  capturedIdempotencyKey: null as
-    | CapturedMutationConfig["idempotencyKey"]
-    | null,
-  capturedRequiredHostMethodVersion: null as
-    | CapturedMutationConfig["requiredHostMethodVersion"]
     | null,
 }));
 
@@ -204,11 +178,6 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
       if (testState.useRealHostMutation) return actual.useHostMutation(args);
       testState.capturedOptions = args.options;
       testState.capturedMapDispatchError = args.mapDispatchError;
-      testState.capturedMapVariables = args.mapVariables;
-      testState.capturedDispatchSignalFor = args.dispatchSignalFor;
-      testState.capturedIdempotencyKey = args.idempotencyKey;
-      testState.capturedRequiredHostMethodVersion =
-        args.requiredHostMethodVersion;
       return { mutate: vi.fn(), isPending: false };
     },
   };
@@ -690,10 +659,6 @@ describe("useEpicCreateForClient", () => {
     testState.requestContextUserId = "user-1";
     testState.capturedOptions = null;
     testState.capturedMapDispatchError = null;
-    testState.capturedMapVariables = null;
-    testState.capturedDispatchSignalFor = null;
-    testState.capturedIdempotencyKey = null;
-    testState.capturedRequiredHostMethodVersion = null;
     testState.useRealHostMutation = false;
   });
 

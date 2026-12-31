@@ -131,8 +131,7 @@ export function useNotificationActivationWithNavigate(
   // which host the WINDOW was addressing across an activation (it must not
   // move) - that is a property of the window, not of whatever surface happens
   // to be on screen, and a scoped panel's host would report a move that never
-  // happened. Reading it off the spine stopped meaning anything when P4.2
-  // deleted the active slot, so it resolves the effective host id instead.
+  // happened.
   const client = useMemo(
     () => resolveAppWideHostClient(binding, effectiveHostId),
     [binding, effectiveHostId],
@@ -197,32 +196,9 @@ export function useNotificationActivationWithNavigate(
         !hostFeedStayedOnOrigin({
           feedId: input.feedId,
           beforeRouteHostId,
-          // READ LIVE, and that is the whole point of this line.
-          //
-          // The guard asks "did the app-wide pointer move while we were
-          // routing" (a notification activation must not switch the
-          // window's host). It used to ask the client twice, which worked
-          // only because `bind()` mutated one shared object between the two
-          // reads. `client` above is an id-pinned requester and CANNOT
-          // observe movement - both reads would return the id it was pinned
-          // to, so the comparison would be true by construction and this
-          // guard could never fire again on a user-visible failure mode.
-          //
-          // Read from the STORE, not through `getAppHostClientSnapshot()`,
-          // and the reason is FIXTURE REACHABILITY rather than layering. The
-          // one-blessed-read-path argument for the accessor is real; it loses
-          // here because the accessor lives in a module the activation suites
-          // do not mock, so every suite that exercises this guard would have
-          // to stub the accessor - and then the guard's second read comes
-          // from the stub, and no activation test could ever again catch a
-          // real pointer move. Seeding the store keeps this read REAL in
-          // every test: the fixture seeds what the guard asks about instead
-          // of stubbing what reads it.
-          //
-          // The same argument applies to `beforeRouteHostId` above: it also
-          // reads the store live rather than the render-scoped
-          // `effectiveHostId`, or a move landing between render and click
-          // would be invisible to this guard entirely.
+          // A pinned requester cannot see a host switch. Sample the store
+          // at click and after routing so changes since render are visible.
+          // Tests seed the store so they exercise both live reads.
           afterRouteHostId:
             client === null ? null : readEffectiveHostIdSnapshot(),
         })

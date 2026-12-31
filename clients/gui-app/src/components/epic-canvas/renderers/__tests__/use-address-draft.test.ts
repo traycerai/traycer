@@ -86,7 +86,6 @@ describe("useAddressDraft", () => {
     input.value = URL_A;
     document.body.appendChild(input);
 
-    // Nothing registered yet: must not throw, must not focus anything.
     act(() => {
       result.current.focusAddress();
     });

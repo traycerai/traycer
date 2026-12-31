@@ -49,7 +49,6 @@ function response(
   return {
     servedBy: "local",
     summary: {
-      // Three days ending on 2026-11-04 in UTC.
       window: {
         timezone: "UTC",
         windowDays: 3,

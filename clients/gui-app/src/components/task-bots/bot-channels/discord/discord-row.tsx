@@ -170,7 +170,6 @@ function DiscordServiceRow(
   );
 }
 
-/** What can be done about the row's line, as words. */
 function DiscordRowButtons(
   props: DiscordRowProps & { readonly onEnterCode: () => void },
 ): ReactNode {

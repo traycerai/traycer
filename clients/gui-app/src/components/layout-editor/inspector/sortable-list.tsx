@@ -32,10 +32,8 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 
 /**
  * Generic in its id, so each order group passes its OWN union - region ids for
- * the dock and the toolbars, provider ids for the usage list, ids-or-divider
- * ids for the rail. A reorder therefore hands the caller back exactly the ids
- * it put in, and the re-narrowing helper that used to sit on the other side of
- * a widened `string` is gone.
+ * the dock and toolbars, provider ids for usage, and panel, divider or stack
+ * ids for the rail. Reordering preserves the caller's id type.
  */
 export interface SortableListItem<Id extends string> {
   readonly id: Id;
@@ -364,10 +362,7 @@ export function SortableList<Id extends string>(
     // outside the pane that scrolls the list, they would make that box scroll
     // too.
     <div className="relative">
-      {/* Said before it is needed, not after: the instructions used to reach a
-          screen reader only once Space had already been pressed, which left
-          every row announced as an unnamed focusable group with no stated
-          operation. One static line, described by every row. */}
+      {/* Describe the rows before a screen reader user presses Space. */}
       {ordered ? (
         <p id={instructionsId} className="sr-only">
           {GRAB_INSTRUCTIONS}
@@ -552,27 +547,17 @@ function SortableRowHint(props: {
  * The row's one line: what a pointer picks up, what a key operates, and
  * whatever the host hung on the end of it.
  *
- * The line is a plain box and the OPERATION sits on the grab inside it
- * (`role="button"` on the name, the host's controls as its siblings). A
- * `role="button"` computes its accessible name from its contents and must not
- * contain interactive descendants, so a page row that carried its own Shown
- * radios, its Size and its revert read to a screen reader as one collapsed
- * button named "Agents Auto Shown Hidden", with three real controls unreachable
- * as controls. Putting the role on the whole line was that defect; the
- * split is what fixes it, and the line keeps the padding so the drag's hit area
- * is still the row rather than the words in it.
+ * Keep controls beside the grab button. Nesting them inside it would fold
+ * their names into its accessible name and hide their individual roles.
+ * Keep padding on the line to extend the mouse drag target past the name.
  *
  * The chevron stays OUTSIDE the grab, at the end of the line where a disclosure
  * belongs: it is `aria-hidden` decoration, `aria-expanded` is on the grab, and
  * the alternative was drawing it between the name and the controls.
  *
- * The presence rule is outside the grab too, and for the same reason one rung
- * down: a `role="button"` names itself from everything it contains, so the
- * Pull requests row was announced as a button called "Pull requests Auto -
- * appears when this repo has pull requests". It is pointed at by
- * `aria-describedby` beside the grab instructions, which is what a description
- * IS, and it is drawn by the ROW rather than by the line, because it belongs to
- * the disclosure now.
+ * The presence rule belongs to the disclosure. Keep it outside the grab
+ * and reference it through `aria-describedby` alongside the instructions
+ * so it stays out of the button's accessible name.
  */
 function SortableRowLine<Id extends string>(props: {
   readonly item: SortableListItem<Id>;
@@ -907,9 +892,8 @@ function SortableStackMembers(props: {
 
 /**
  * A control in the row, which a press or a key on it belongs to rather than to
- * the row. The row's own grab is a `<button>` too, and it IS the row: the grip,
- * the name and a divider's line are all inside it, so a test for any button
- * refused every drag that started where a hand would take hold.
+ * the row. Exclude the grab button so a mouse drag can start on the grip,
+ * name or divider line.
  */
 const ROW_CONTROL_SELECTOR = "button:not([data-row-grab])";
 

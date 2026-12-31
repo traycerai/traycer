@@ -8,7 +8,6 @@ export const LIST_HEAD =
   "hidden border-b border-border text-ui-xs text-muted-foreground @min-[36rem]:table-header-group";
 export const LIST_HEAD_CELL =
   "pb-2 pl-4 font-normal whitespace-nowrap first:pl-0";
-/** A narrow row gives its first cell what the second leaves. */
 export const LIST_ROW =
   "flex items-center border-b border-border last:border-b-0 @min-[36rem]:table-row";
 /**

@@ -1,8 +1,3 @@
-/**
- * The Triggers section held across sign-in, disconnect and undo, its scope
- * labels, its page, and save and conflict races. Over a fake
- * connector client (`bot-triggers-test-support.tsx`).
- */
 import {
   act,
   fireEvent,

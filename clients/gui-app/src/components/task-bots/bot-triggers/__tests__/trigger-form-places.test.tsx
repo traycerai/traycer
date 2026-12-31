@@ -1,7 +1,3 @@
-/**
- * The place list of a trigger's form and the numbers beside its events. Over a
- * fake connector client (`bot-triggers-test-support.tsx`).
- */
 import { act, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

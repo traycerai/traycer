@@ -3,12 +3,7 @@ import type { EpicRuntimeWorkerCore } from "../runtime/worker/epic-runtime-worke
 
 /**
  * A core with the fail-closed no-core answers, overridable per test.
- *
- * One helper rather than a literal per test, and that is the point:
- * `EpicRuntimeWorkerCore` MIRRORS the protocol's call kinds, so it grows every
- * time a call is added — and five separate literals meant five separate
- * compile errors the moment `body/*` landed. A single construction site turns
- * the next such addition into one failure in one place.
+ * Keep one stub because EpicRuntimeWorkerCore grows with the protocol.
  */
 export function stubCore(
   overrides: Partial<EpicRuntimeWorkerCore>,

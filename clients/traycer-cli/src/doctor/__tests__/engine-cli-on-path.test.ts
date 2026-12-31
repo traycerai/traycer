@@ -15,13 +15,7 @@ import { wellKnownCliBinaryPath } from "../../store/well-known-cli";
 import { runDoctor } from "../engine";
 import { DOCTOR_ISSUE_CODES, type DoctorIssue } from "../issues";
 
-// The 1.5.2 rc.2 pass measured `host status`, `host restart` and `host install
-// --from` on a Homebrew CLI at 1.0.0 that came first on PATH, and filed what
-// that old build did as findings against the release. Nothing on that machine
-// said which CLI a bare `traycer` was. The doctor says so, and these run it for
-// real: the engine, a PATH made of real directories, and small executables
-// standing in for each CLI, each leaving a mark when it is run.
-//
+// Each CLI leaves a `.ran` marker to show which executable ran under PATH.
 // POSIX only: the stand-ins are shell scripts.
 
 const ENVIRONMENT = "production";

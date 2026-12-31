@@ -79,10 +79,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 /**
- * Records every `applyKernelSnapshot` push into the store (P4.2: the bridge's
- * only remaining write path, now that `directory.selectById` is gone), the
- * same way the deleted `RecordingDirectory` fixture recorded every
- * `selectById` call - one entry per `apply`, in order.
+ * Record effective IDs in store notification order, including repeats.
  */
 function subscribeEffectiveHostIdPushes(): {
   readonly calls: Array<string | null>;
@@ -121,14 +118,8 @@ function buildAuthority(input: {
   const engine = new SelectionAuthorityEngineImpl({
     fleet,
     identity,
-    // A PROVISIONABLE local host. The `unavailable` port models a machine
-    // whose host cannot be started, and since P1.3's F3(b)/(c) rulings such a
-    // host honestly reads `dead` as soon as the engine's own ensure comes back
-    // unavailable (the ∅ definition made real). Every test below is
-    // about what the BRIDGE does with a derivation, so leaving that port in
-    // place would silently rewrite the derivation under each of them - the
-    // window lands on ∅ or on the remote, and the bridge assertions end up
-    // measuring the local host's provisionability instead of the seam.
+    // Keep local provisionable. An unavailable ensure marks it dead and
+    // changes the bridge input to no host or the remote.
     localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
     localOutage: inertLocalHostOutageSignal,
     clock,
@@ -449,16 +440,9 @@ describe("mountSelectionAuthorityBridge", () => {
   });
 
   it("(d) an event whose effectiveHostId equals its previousEffectiveHostId narrates nothing, even when its cause is failover/recovery", async () => {
-    // A REAL engine cannot currently produce this shape: on every path that
-    // tags a commit "failover" (ingestEvidence/attach/detach/local-outage/
-    // the deadline timer), `effectiveHostId` is the only field of the
-    // selection tuple those paths can move, so `selectionEquals` guarantees
-    // any event they emit has ALREADY changed it - `stage()` never queues an
-    // event otherwise. The CONTRACT still allows the shape (`SelectionChange`
-    // has no invariant tying `cause` to whether `effectiveHostId` moved), and
-    // this guard is what makes that legal-but-inert shape a no-op rather than
-    // a misfired `HostFailover`/`HostRecovered`. Isolated at the same fake
-    // `SelectionAuthorityClient` boundary as (e), for the same reason.
+    // SelectionChange permits equal IDs even on failover or recovery. The
+    // engine compares the whole selection, including the serving peer. Use
+    // a fake client to isolate the equal-ID guard for both notifications.
     const selectionListeners: Array<
       (event: SelectionRevisioned<SelectionChange>) => void
     > = [];

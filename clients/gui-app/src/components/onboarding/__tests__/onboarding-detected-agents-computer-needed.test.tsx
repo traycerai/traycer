@@ -1,8 +1,3 @@
-/**
- * The tour's "Choose your agents" with no computer to read providers from:
- * on Traycer cloud it offers a sandbox and a computer; with no host bound and
- * nothing serving, it keeps its plain line.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {

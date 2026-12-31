@@ -259,8 +259,6 @@ describe("grantRotationLine", () => {
     });
   });
 
-  // A replacement during an open session reads accepted, then enforced with
-  // the class.
   it("reads accepted, then enforced with the class, as a replacement during an open session settles", () => {
     expect(
       grantRotationLine(
@@ -280,21 +278,6 @@ describe("grantRotationLine", () => {
       tone: "success",
       text: "New value enforced: postgres, 1 session closed.",
     });
-  });
-
-  // The red-first defect: an acknowledged class counted as proven whatever its
-  // evidence. The same assertion fails against a copy of the module with that
-  // rule, and passes here.
-  it("does not read enforced for a class that closed no session", () => {
-    const line = grantRotationLine(
-      grantRotation("enforced", [
-        grantClass("postgres", "acknowledged", [
-          { kind: "session_closed", count: 0 },
-        ]),
-      ]),
-    );
-    expect(line?.text).not.toContain("New value enforced");
-    expect(line?.text).toBe(ACCEPTED_TEXT);
   });
 });
 

@@ -593,7 +593,6 @@ async function destroyedLinesOf(label: string): Promise<(string | null)[]> {
     .map((line) => line.textContent);
 }
 
-/** A group's line, as it reads. */
 function lineOf(label: string): string | null {
   return region(label).getByRole("button", { name: GROUP_LINE }).textContent;
 }
@@ -2046,7 +2045,6 @@ describe("a card of several sandboxes", () => {
         .map((cost) => cost.textContent),
     ).toEqual(["$0.019", "$0.018"]);
 
-    // The cost list drops a destroyed sandbox, so the rest are no total.
     serveList([row("a", {})]);
     await act(() => queryClient.refetchQueries());
     await waitFor(() => expect(names()).toEqual(["a", "stamped-b"]));

@@ -120,21 +120,16 @@ describe("matchesReportImageMagicBytes", () => {
   });
 
   it("rejects mismatched magic for a declared type", () => {
-    // PNG bytes declared as JPEG
     expect(matchesReportImageMagicBytes(PNG(), "image/jpeg")).toBe(false);
-    // JPEG bytes declared as PNG
     expect(matchesReportImageMagicBytes(JPEG(), "image/png")).toBe(false);
-    // GIF bytes declared as WEBP
     expect(matchesReportImageMagicBytes(GIF(), "image/webp")).toBe(false);
   });
 
   it("requires at least 12 bytes for WEBP (RIFF....WEBP)", () => {
-    // 11-byte buffer with a valid RIFF prefix still fails the length gate
     const tooShort = webpBytes(12).subarray(0, 11);
     expect(tooShort.length).toBe(11);
     expect(matchesReportImageMagicBytes(tooShort, "image/webp")).toBe(false);
 
-    // Exactly 12 bytes with correct RIFF....WEBP is enough
     expect(matchesReportImageMagicBytes(webpBytes(12), "image/webp")).toBe(
       true,
     );
@@ -182,7 +177,6 @@ describe("reportImagesExceedBudget", () => {
   });
 
   it("returns false for the maximum realistic attach total (3 x 5 MiB)", () => {
-    // 3 * 5 MiB + 4 * 512 KB + 16 * 64 KiB = 18_825_216, still under 20 MiB.
     const threeMaxImages = MAX_REPORT_IMAGES * MAX_REPORT_IMAGE_BYTES;
     expect(threeMaxImages).toBe(15_728_640);
     expect(threeMaxImages).toBeLessThan(maxFittingImageTotal);

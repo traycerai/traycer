@@ -5,28 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-/**
- * A chat composer and its queue actions keep the task they mounted with. A
- * path that rewrites a mounted tab's task in place must remount them first.
- *
- * Two things hold that line. The scans below: only the two sites named rewrite
- * a tab's task through `resolveTabEpicIdentity`, the raw setter that skips the
- * canvas guard is called only in `setGuardedCanvasState` and in
- * `resolveTabEpicIdentity`, and the epic-migration intent that would carry a
- * rewrite to a tab already open has no caller. And the guard itself: every
- * other write goes through `guardCanvasMutation`, which refuses a change of a
- * tab's task while that tab holds a tile whose `instanceId` the store already
- * holds: it throws in dev and test, and in production logs an error and drops
- * the write. A tab with no tiles, or a write that also replaces the tile's
- * `instanceId`, passes; neither leaves a mounted composer, since tiles mount
- * by `instanceId` (`stores/epics/canvas/tile-identity-invariant.ts`, pinned by
- * `stores/epics/canvas/__tests__/store-tile-identity-invariant.test.ts`). So
- * these scans together with that invariant cover a direct write that skips
- * `resolveTabEpicIdentity`; neither alone does. A new path is the moment to
- * remount: see
- * https://github.com/traycerai/traycer/pull/4418#discussion_r4737310765 and
- * https://github.com/traycerai/traycer/pull/4418#discussion_r4737310776.
- */
+// These scans restrict identity rewrites and bypasses of the canvas guard.
+// For other writes, guardCanvasMutation rejects a task change that retains
+// a stored tile instanceId. It logs violations and drops invalid writes.
+// Public setState also throws in development and tests, while hydration
+// keeps the previous state. Tiles mount by instanceId, so an empty tab
+// or fresh instanceIds leave no old composer attached to the new task.
+// See stores/epics/canvas/tile-identity-invariant.ts.
 const REMOUNT_RULE =
   "A chat composer and its queue actions keep the task they mounted with. A new path that rewrites a mounted tab's task in place must remount them first; see https://github.com/traycerai/traycer/pull/4418#discussion_r4737310765 and https://github.com/traycerai/traycer/pull/4418#discussion_r4737310776.";
 

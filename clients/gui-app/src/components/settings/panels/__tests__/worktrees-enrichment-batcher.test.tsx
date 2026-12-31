@@ -16,11 +16,10 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 
 /**
- * R2 coverage: the host answers a selection-mode row under
+ * The host answers a selection-mode row under
  * `path.resolve` of the requested spelling. A binding-sourced request that
  * still carries a trailing slash (an explicit `worktree.import` persists the
- * caller's raw string) gets the host's un-slashed row back - previously the
- * batcher's exact-string fan-out dropped it.
+ * caller's raw string) gets the host's un-slashed row back.
  */
 
 function hostRow(worktreePath: string, branch: string): WorktreeHostEntryV16 {

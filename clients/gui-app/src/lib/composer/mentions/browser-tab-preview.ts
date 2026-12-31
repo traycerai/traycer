@@ -1,14 +1,8 @@
 /**
- * Cross-host browser-tab picks.
- *
- * A tab living on another host can never be driven from this chat - browser
- * sessions are host-local for life - so picking one attaches CONTEXT instead
- * of a reference: a text line naming the host, title and url, plus the
- * screenshot the owning host captured, carried as an ordinary
- * `imageAttachment` node. That is the same carrier a pasted image uses, so it
- * reaches the model as an image with no new persistence field, no
- * `browserAnnotations` entry (which is `chat.subscribe@1.7`-gated and
- * persisted) and no new chat client-frame field.
+ * Browser sessions stay on their owning host. Attach the host, title and URL
+ * plus an optional screenshot as context for remote tabs. Reuse the pasted
+ * imageAttachment format to avoid new persistence or client-frame fields and
+ * the persisted, chat.subscribe@1.7-gated browserAnnotations path.
  */
 import { v4 as uuidv4 } from "uuid";
 import { captureBrowserTabPreview } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
@@ -43,10 +37,8 @@ export async function fetchBrowserTabPreviewImage(
     mimeType: "image/jpeg",
     size: null,
     b64content: preview.screenshotBase64,
-    // Nothing here has classified these bytes - they are whatever the owning
-    // host's capture produced, announced as JPEG. The composer's pending-image
-    // sweep picks this node up like any other inline one and re-stamps the flag
-    // from the preparer's verdict; until it does, inline is the safe answer.
+    // We label the capture JPEG before the preparer classifies its bytes.
+    // Keep them inline until the pending-image sweep sets eligibility.
     byHashEligible: false,
   };
 }

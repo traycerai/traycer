@@ -3,11 +3,6 @@ import { a2aReviewPrincipalLabel } from "@/lib/a2a-review/a2a-review-rows";
 
 const SHORT_TAIL = 4;
 
-/** The last `tail` characters of `id`, or the whole id when it is no longer. */
-function shortenWithTail(id: string, tail: number): string {
-  return id.length <= tail ? id : id.slice(-tail);
-}
-
 /**
  * A short handle for each of `ids`, distinct from every other's: the last four
  * characters, more where another id on screen would read the same, up to the
@@ -24,7 +19,7 @@ export function a2aReviewShortIds(
   for (let tail = SHORT_TAIL; pending.length > 0; tail += 1) {
     const byForm = new Map<string, string[]>();
     for (const id of pending) {
-      const form = shortenWithTail(id, tail);
+      const form = id.slice(-tail);
       byForm.set(form, [...(byForm.get(form) ?? []), id]);
     }
     pending = [];
@@ -61,9 +56,8 @@ export interface A2aReviewNaming {
   readonly shortIds: ReadonlyMap<string, string>;
 }
 
-/** `id` as the screen shows it. */
 export function a2aReviewShortId(naming: A2aReviewNaming, id: string): string {
-  return naming.shortIds.get(id) ?? shortenWithTail(id, SHORT_TAIL);
+  return naming.shortIds.get(id) ?? id.slice(-SHORT_TAIL);
 }
 
 /**

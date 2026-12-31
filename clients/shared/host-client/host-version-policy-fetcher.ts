@@ -5,24 +5,12 @@ import {
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * "Update now" / auto-policy toggle / "Apply now — ends N sessions"
- * (Architecture §13, T16). `updateHostVersionPolicyViaHttp` is the raw
- * `PATCH /api/v3/hosts/:hostId` call — transport-only, sibling to
- * `fetchRegisteredHostsViaHttp` in `remote-fetcher.ts`. Like the other host
- * HTTP helpers it may run wherever CORS permits: desktop runs it in Electron
- * main (renderer-origin CORS would otherwise block authn-v3), browser/dev
- * shells call it directly. The renderer reaches it through
- * `IRunnerHost.updateHostVersionPolicy(...)`.
+ * Desktop routes `IRunnerHost.updateHostVersionPolicy` through Electron
+ * main. The browser mock and mobile runner call this helper directly.
  *
- * This write is a registry-only mutation picked up by the host on its next
- * check-in — no live session to the host is required, which is the whole point
- * (it works even when the client and host have drifted apart).
- *
- * The latency moved and the UI copy tracks it: the pin used to ride the 20s
- * host→cloud heartbeat, which no longer exists. It now rides the host's token
- * refresh (~10 minutes), with a room-carried nudge that collapses that to
- * seconds for a host holding a live session. Anything user-facing should quote
- * the ~10-minute upper bound, since a client cannot tell which case it is in.
+ * Registry writes work without a live host session. Quote the token
+ * refresh interval (~10 minutes) in UI copy. A room nudge can shorten
+ * it to seconds for a live session, but clients cannot tell in advance.
  */
 
 /** Per-request budget, mirrors `HOST_LIST_FETCH_TIMEOUT_MS`. */
@@ -55,19 +43,9 @@ export type HostVersionPolicyResult = {
 };
 
 /**
- * Outcome of a `PATCH /api/v3/hosts/:hostId` call. A discriminated,
- * structured-clone-safe shape (mirrors `HostListFetchResult`) so it crosses
- * the Electron IPC boundary unchanged:
- *  - `ok`            — the applied policy, echoed back by the server.
- *  - `not-found`      — the host doesn't exist or isn't owned by the caller
- *                       (404; never leaks existence across owners).
- *  - `invalid`        — the request body failed server-side validation
- *                       (400) — should not happen once the caller validates
- *                       client-side, but surfaced distinctly rather than
- *                       folded into `network-error` so a genuine bug isn't
- *                       mistaken for a transient outage.
- *  - `unauthorized`   — the bearer was rejected (401/403).
- *  - `network-error`  — transient transport/timeout/5xx or a malformed body.
+ * Keep results structured-clone-safe for Electron IPC. A 404 hides other
+ * owners' hosts. Surface validation failures separately so caller bugs
+ * cannot look like outages. Malformed 2xx bodies count as network errors.
  */
 export type UpdateHostVersionPolicyFetchResult =
   | { readonly kind: "ok"; readonly result: HostVersionPolicyResult }

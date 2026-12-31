@@ -65,7 +65,6 @@ export async function readCanvasBoardDocument(
 
 type BoardTextFrame = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
 
-/** A revision of a board's file. */
 type BoardRevision = Pick<
   CanvasSelection,
   "artifactId" | "boardPath" | "servedSha256"
@@ -124,7 +123,6 @@ export async function readBoardText(
   throw new Error("The page changed. Select the text again.");
 }
 
-/** The hash a board's file has with this text. */
 export async function boardTextSha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -135,7 +133,6 @@ export async function boardTextSha256(text: string): Promise<string> {
   ).join("");
 }
 
-/** An edit as the host saved it. */
 export interface SavedSplices {
   readonly splices: readonly {
     readonly start: number;

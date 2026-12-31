@@ -171,10 +171,7 @@ describe("useSessionImportCheckStatus", () => {
 
     let currentBinding = binding("host-a", "stream-a");
     const rendered = renderHook(
-      () =>
-        // The hook result remains a complete UseQueryResult, so the test
-        // observes TanStack's real pending/success transitions.
-        useSessionImportCheckStatus(currentBinding, true),
+      () => useSessionImportCheckStatus(currentBinding, true),
       { wrapper: makeWrapper(queryClient) },
     );
 

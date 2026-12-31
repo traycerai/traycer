@@ -1139,11 +1139,8 @@ describe("host.getRateLimitUsage v4.0 Hugging Face freeze + downgrade bridges", 
   });
 });
 
-// OpenCode rides the SAME major as Hugging Face: the release collapsed the
-// unreleased v5.0 into v4.0, so there is no peer that negotiated one arm
-// without the other. The Hugging-Face-specific coverage and the major-4
-// registry assertions live in the v4.0 block above; only the OpenCode-specific
-// behaviour is asserted here.
+// OpenCode and Hugging Face negotiate together in v4.0. The Hugging Face
+// block above covers their shared registry assertions.
 describe("host.getRateLimitUsage v4.0 OpenCode arm + downgrade bridges", () => {
   const openCodeAvailable = {
     provider: "opencode" as const,
@@ -1706,10 +1703,8 @@ describe("host.getRateLimitUsage v5.0 antigravity arm + downgrade bridges", () =
       },
     });
 
-    // 5.0 -> 3.0 composes the same non-antigravity degrades the 4.0 -> 3.0
-    // bridge already applies (see the Hugging Face / OpenCode / Cursor block
-    // above) - a codex reading has none of those arms to degrade, so it
-    // passes through unchanged exactly as it did before antigravity existed.
+    // The 5.0 -> 3.0 bridge also applies the 4.0 -> 3.0 downgrades.
+    // None of those available-arm mappings apply to Codex.
     const toV3 =
       hostGetRateLimitUsageDowngradeV5ToV3.downgradeResponse(response);
     expect(toV3).toEqual({
@@ -1735,23 +1730,10 @@ describe("host.getRateLimitUsage v5.0 antigravity arm + downgrade bridges", () =
     ).toEqual(["1", "2", "3", "4"]);
   });
 
-  // The tests above cover only the AVAILABLE antigravity arm. The
-  // `available: false` arm is a separate code path: none of
-  // `degradeProviderRateLimitsToV30/V21/V12` touch it (their available-arm
-  // maps never match a `provider: "antigravity"` row), so it is never
-  // rewritten to `unsupported_provider` the way an available cursor/grok/
-  // Hugging-Face/OpenCode row is. The v4.0 frozen union
-  // (`providerRateLimitsSchemaV80`) pins `provider` to the pre-Antigravity
-  // enum, so it refuses an unavailable antigravity row exactly like the
-  // available one above - it has no way to name the provider at all. But the
-  // v3.0/v2.1/v1.2 lines' unavailable arm (`unavailableProviderRateLimitsSchemaV2`
-  // / `V1`) tags `provider` with the LIVE, ever-growing `providerIdSchema`
-  // enum rather than a frozen one, so `{ provider: "antigravity", available:
-  // false, ... }` parses cleanly there even though those lines predate
-  // Antigravity entirely. The bridges therefore check the provider id before
-  // parsing (`namesProviderNewerThanV40`); these tests pin that refusal on
-  // every line - without the check, 5 -> 3/2/1 passed the row through with
-  // `ok: true`.
+  // Unavailable rows bypass the available-arm mappings. The frozen v4.0
+  // provider enum rejects Antigravity, but earlier unavailable arms use
+  // the live provider enum. Check namesProviderNewerThanV40 before parsing
+  // so those bridges also refuse IDs the caller cannot name.
   describe("the antigravity UNAVAILABLE arm on the 5.0 -> N bridges", () => {
     const antigravityUnavailable = {
       provider: "antigravity" as const,
@@ -2210,8 +2192,6 @@ describe("host.getRateLimitUsage v6.0 kimi arm + downgrade bridges", () => {
       },
     );
 
-    // The degrade is Kimi-only: an arm the 1.0 line cannot represent still
-    // fails closed.
     it("still refuses an antigravity-available snapshot through the registry 4 -> 1", () => {
       expect(
         downgradeResponseAcrossMajors(

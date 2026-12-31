@@ -9,9 +9,8 @@
  * ({@link ZoomLevelField}). It follows every zoom the surface makes, pinch
  * and wheel included. The two anchors after the divider are the actions:
  * fit (to the stage, or to a page's width on a paged document) and actual
- * size, which is one content pixel per CSS pixel. Before this cluster
- * existed the image viewer labelled its actual-size action "100%", which
- * read as a zoom level that never moved - the confusion this file replaces.
+ * size, which is one content pixel per CSS pixel. Avoid labelling the
+ * action "100%" because it can look like a zoom level that never changes.
  *
  * Keyboard shortcuts live on the buttons themselves, so they work whenever
  * the cluster has focus: `+`/`-` step, `0` actual size, `F` fit.

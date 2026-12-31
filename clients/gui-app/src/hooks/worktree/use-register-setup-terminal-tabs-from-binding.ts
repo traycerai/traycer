@@ -62,8 +62,6 @@ export function useRegisterSetupTerminalTabsFromBinding(options: {
     // Never consume registration against an unrelated active pane.
     if (pane === undefined) return;
     binding.entries.forEach((entry) => {
-      // Only consider an actively-running setup, never a settled or historical
-      // entry whose `setupTerminalSessionId` the binding still carries.
       if (entry.setupState !== "running") return;
       const sessionId = entry.setupTerminalSessionId;
       if (sessionId === null || sessionId.length === 0) return;
@@ -72,10 +70,6 @@ export function useRegisterSetupTerminalTabsFromBinding(options: {
       // palette reopen consult the registry, not the canvas origin stamp.
       recordSetupTerminal({ hostId, sessionId });
 
-      // Exactly once per (view, session): `registerOnce` returns false on
-      // every call after the first, so a binding update or a remount while
-      // setup is still running cannot re-open a tab the user has closed.
-      // Keyed by `viewTabId` so the same owner in another view gets its own tab.
       if (!registerSetupTerminalOnce(`${viewTabId}:${sessionId}`)) return;
       // `instanceId` is per-tab-instance identity (the terminal session
       // registry keys stream handles by it); reusing the session id here

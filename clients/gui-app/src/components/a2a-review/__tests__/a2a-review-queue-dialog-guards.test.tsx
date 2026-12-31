@@ -230,7 +230,7 @@ describe("a target that changes under the reviewer", () => {
     await settle();
     expect(readerId()).toBeNull();
     expect(retargeted()).toBeNull();
-    expect(screen.getByTestId("a2a-review-queue-empty")).toBeTruthy();
+    screen.getByTestId("a2a-review-queue-empty");
   });
 
   it("shows the empty reader disarmed, with focus on Nothing waiting, when a poll empties the queue", async () => {
@@ -278,9 +278,7 @@ describe("a refusal of a decision", () => {
     await settled;
     await pollOnce();
 
-    expect(
-      screen.getByText("You're not an admin of this environment."),
-    ).toBeTruthy();
+    screen.getByText("You're not an admin of this environment.");
     expect(dialogText()).not.toContain("r1");
     expect(queue.listed).toHaveLength(listedBefore);
   });
@@ -300,7 +298,7 @@ describe("a selection the list does not show whole", () => {
     fireEvent.change(screen.getByTestId("a2a-review-queue-comment"), {
       target: { value: "keep me" },
     });
-    expect(decideButton("approve", 2)).toBeTruthy();
+    decideButton("approve", 2);
 
     // A row of page 1 left: page 1 now ends on another row, so page 2's
     // replacement asks for a cursor never answered, and is parked.
@@ -314,9 +312,7 @@ describe("a selection the list does not show whole", () => {
     await pollOnce();
     await settle();
     expect(queue.listed.length).toBeGreaterThan(served);
-    expect(
-      screen.getByTestId("a2a-review-queue-selection-incomplete"),
-    ).toBeTruthy();
+    screen.getByTestId("a2a-review-queue-selection-incomplete");
     expect(isDisabled(decideButton("approve", 1))).toBe(true);
     expect(isDisabled(decideButton("reject", 1))).toBe(true);
     fireEvent.click(decideButton("approve", 1));

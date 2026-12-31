@@ -286,7 +286,7 @@ let lastResumeCheckAtMs = 0;
 // be compared against a freshly requested mode to tell a real transition from a
 // preference write that changes nothing the updater does.
 let activeChannelMode: DesktopUpdateChannelMode = "stable-only";
-// Monotonic channel epoch, bumped by every `setAllowPrereleaseUpdates` call.
+// Advance the channel epoch only after persisting a channel change.
 // A channel change makes any discovery/candidate produced under a prior
 // generation stale: `checkForUpdatesNow` rejects a stale discovery before
 // touching the feed, the availability/download handlers ignore stale events,
@@ -483,8 +483,7 @@ function installWindowsSignatureTolerance(): void {
 
 // Applies the persisted channel, configures the update feed, and attaches every
 // electron-updater event listener. Extracted so `installAutoUpdater` can wrap it
-// in a single initialization boundary that always settles the readiness barrier
-// (cold-review finding 1).
+// in one initialization step that always settles the readiness barrier.
 async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   updaterDeps = deps;
   resolveInstallBlockedReason = deps.installBlockedReason;
@@ -546,7 +545,7 @@ async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   emitSnapshot({ allowPrerelease: autoUpdater.allowPrerelease });
   // Skip feed configuration entirely when the private config is invalid: the
   // startup check below is refused by the same guard, so we must not leave a
-  // partially-configured or packaged public feed in place (review amendment 2).
+  // partially configured feed or use the packaged public feed as fallback.
   if (
     !usesCdnDesktopUpdates() &&
     !autoUpdater.allowPrerelease &&
@@ -763,7 +762,7 @@ export async function checkForUpdatesNow(
   // Serialize behind updater initialization: a check reaching here in the window
   // phase (menu / IPC) before the deferred `installAutoUpdater` runs must wait
   // for the persisted channel, feed, and listeners to be authoritative rather
-  // than query electron-updater's implicit (build-derived) channel (finding 1).
+  // than query electron-updater's implicit (build-derived) channel.
   await updaterInitialized;
   if (updaterInitState === "failed") {
     // Initialization failed: never fall through to electron-updater's implicit
@@ -821,7 +820,7 @@ export async function checkForUpdatesNow(
   // repository coordinate must never fall through to the packaged/public
   // `app-update.yml`. Refuse every check (stable and RC) before any network
   // access rather than authenticate against, or move the build onto, the public
-  // feed (review amendment 2).
+  // feed.
   if (invalidPrivateConfig()) {
     log.warn(
       "[updater] refusing update check: VITE_TRAYCER_DESKTOP_UPDATE_TOKEN is set but VITE_TRAYCER_DESKTOP_UPDATE_REPO is not a valid owner/repo coordinate",
@@ -1074,17 +1073,10 @@ export type {
 export function setAllowPrereleaseUpdates(
   allowPrerelease: boolean,
 ): Promise<DesktopAppUpdateChannelChange> {
-  // Enqueue synchronously (no await before this line) so admission order equals
-  // call order: the entire operation below - idempotence, refusal, persistence,
-  // generation/feed/snapshot - runs serialized, and the last admitted request
-  // wins. Two windows requesting opposite channels can no longer interleave the
-  // idempotence check across the async persistence and strand the wrong value.
   pendingChannelChanges += 1;
   const run = channelChangeQueue.then(() =>
     performChannelChange(allowPrerelease),
   );
-  // Keep the chain alive regardless of this operation's outcome so a rejected
-  // persist can't wedge every subsequent channel change.
   channelChangeQueue = run.then(
     () => {
       pendingChannelChanges -= 1;
@@ -1101,7 +1093,7 @@ async function performChannelChange(
 ): Promise<DesktopAppUpdateChannelChange> {
   // Serialize behind updater initialization so a channel change can never race
   // ahead of the deferred `installAutoUpdater` and mutate a half-initialized
-  // feed/listener set (finding 1). The barrier always settles, so this never
+  // feed/listener set. The barrier always settles, so this never
   // hangs; the preference persistence below is independent of updater health.
   await updaterInitialized;
   // Staging is its own prerelease line, not a production RC preference.
@@ -1127,25 +1119,9 @@ async function performChannelChange(
       }),
     };
   }
-  // PAST HERE THE PREFERENCE MOVES, AND SO DOES THE EFFECTIVE MODE - always,
-  // and there is deliberately no third branch for "persisted moved, mode did
-  // not".
-  //
-  // Persisting intent and transitioning the channel are still two different
-  // things, and the code below keeps them ordered accordingly. They just cannot
-  // currently come apart: `resolveUpdateChannelMode(true, …)` is always
-  // `explicit-prerelease` and `resolveUpdateChannelMode(false, …)` never is, so
-  // a changed preference always crosses that boundary. A branch guarding the
-  // other case would be unreachable defensive code, and the cold review was
-  // right that shipping one - with a test that has to construct an impossible
-  // updater state to reach it - is worse than not having it.
-  //
-  // If the derivation ever gains a mode that BOTH preference values can select,
-  // this is the point that needs the split back: persist, re-emit, and return
-  // `unchanged` WITHOUT running any of the destructive choreography below (epoch
-  // bump, candidate invalidation, staged-artifact refusal/discard, feed
-  // replacement, quit-install disarm), none of which a change that selects no
-  // different candidate can justify.
+  // Only true selects explicit-prerelease. If both preferences can ever
+  // select the same mode, persist and re-emit that preference change as
+  // unchanged without touching the epoch, candidate, staged update or feed.
 
   // A DOWNLOAD IN PROGRESS refuses on every platform, and this half of the
   // guard is not negotiable: `startUpdateDownload` calls
@@ -1164,27 +1140,10 @@ async function performChannelChange(
       snapshot: emitSnapshot({}),
     };
   }
-  // A STAGED ARTIFACT is where the platforms diverge, and the divergence is a
-  // fact about electron-updater rather than a preference of ours.
-  //
-  // The original blanket refusal rested on two hazards: the artifact could
-  // still auto-install on quit, and it could be reused by a later download.
-  // On Windows/AppImage both are dissolved - `BaseUpdater`'s quit handler
-  // RE-READS `autoInstallOnAppQuit` at quit time, so lowering the flag now
-  // provably disarms it, and `DownloadedUpdateHelper` re-hashes the cached file
-  // against the current feed candidate, so an RC artifact can never be mistaken
-  // for the stable one it replaces. `discardStagedUpdate` performs exactly that
-  // disarm, which is what makes the switch admissible here rather than a
-  // hopeful one.
-  //
-  // On macOS neither is dissolved. Squirrel.Mac has already been handed the
-  // update by `MacUpdater.updateDownloaded`, it registers no quit handler and
-  // re-reads no flag, and no supported API withdraws a natively staged update.
-  // The refusal therefore STANDS, and it is not a transient one the user can
-  // wait out: the staged build applies at the next quit, and RC opt-in becomes
-  // reachable only after that hop. `resolveCompatRecovery` routes that case to
-  // `restart-to-clear-staged` so the dialog says so instead of offering a
-  // button that errors.
+  // Squirrel.Mac cannot withdraw a staged build. If the current candidate does
+  // not establish compatibility, resolveCompatRecovery directs the user to
+  // restart before switching. See canDiscardStagedUpdate and
+  // discardStagedUpdate for other platforms.
   if (updateArtifactStaged) {
     if (!canDiscardStagedUpdate()) {
       log.warn(
@@ -1211,8 +1170,7 @@ async function performChannelChange(
 
   // Any not-yet-downloading candidate the previous channel produced (an
   // "available"/"checking" result) no longer matches the selected channel, so
-  // drop it. Downloading/ready states never reach here - the guard above rejects
-  // a switch while an artifact exists. The caller (app-update IPC) follows this
+  // drop it. The caller (app-update IPC) follows this
   // with a check for the new channel; if a stale check is still resolving, that
   // check is queued via `pendingRecheck`.
   downloadInProgress = false;
@@ -1346,15 +1304,8 @@ const MAX_RC_RECOVERY_MANIFEST_FETCHES = 5;
  * reached and the blocking dialog sits on a spinner indefinitely - the one
  * outcome every arm of this surface is written to avoid.
  *
- * THE WHOLE PROBE, not per request, and deliberately: the two fetch helpers are
- * shared with the shipping discovery path (`resolveDesktopReleaseFeed`), and
- * threading a signal through them would change update behaviour well outside
- * this recovery flow. Racing the composed probe bounds the answer without
- * touching either.
- *
- * The loser of the race is abandoned rather than cancelled - its socket closes
- * when the runtime gives up - which is acceptable because the probe is
- * read-only and mutates nothing on timeout.
+ * One deadline covers the entire probe. On timeout, abort the probe and
+ * return null to allow manual recovery.
  */
 const RC_RECOVERY_PROBE_DEADLINE_MS = 15_000;
 
@@ -1698,7 +1649,7 @@ export function checkForUpdatesAfterResume(isDev: boolean): void {
  * call while already downloading is a no-op (re-asserts the state).
  */
 export function startUpdateDownload(): DesktopAppUpdateSnapshot {
-  // Readiness guard (finding 1): a download is only reachable once a candidate
+  // A download is only reachable once a candidate
   // has been surfaced as `available`, which requires initialization to have
   // completed and attached the listeners that produce that state. This synchronous
   // guard keeps the entry point (and its download/error UX) unchanged while making
@@ -1744,7 +1695,7 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   // Some installed updater implementations throw *synchronously* while resolving
   // the download (e.g. during file resolution) rather than returning a rejected
   // promise. Attaching `.catch` to the call result would miss that throw, leaving
-  // `downloadInProgress`/`downloading` stranded forever (finding 7). Wrapping the
+  // `downloadInProgress`/`downloading` stranded forever. Wrapping the
   // call in an async IIFE funnels both a synchronous throw and an async rejection
   // into the one `.catch`, so either way the download takes the single
   // reset/error transition in `handleUpdaterError`.
@@ -1800,7 +1751,7 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
 }
 
 export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
-  // Readiness guard (finding 1): install is only reachable once an artifact has
+  // Install is only reachable once an artifact has
   // reached "ready", which requires initialization. Refuse before init (or after
   // a failed init) rather than hand off to a not-yet-configured updater.
   if (updaterInitState !== "initialized") {
@@ -1964,11 +1915,9 @@ function configurePrivateGitHubUpdateFeed(): void {
   });
 }
 
-// Resolves the repository the update feed targets. Without a private token, an
-// unset/invalid coordinate falls back to the public production repo. WITH a
-// token, an invalid coordinate returns null so callers fail closed: a private
-// token must never authenticate against, or move the build onto, the public
-// feed (review finding 2).
+// Staging and any build with a private token require a valid repository.
+// Return null on invalid coordinates so a private token never reaches the
+// public fallback. Other builds can default to the public production repo.
 function resolveUpdateRepo(): GitHubRepoCoordinate | null {
   const parsed = parseGitHubRepoCoordinate(PRIVATE_UPDATE_REPO);
   if (
@@ -2089,7 +2038,7 @@ async function findNewestDesktopRelease(
   // first genuinely usable release wins; a broken, partial, or incompatible
   // newer release is skipped so an older applicable one is chosen instead of
   // committing the feed to a candidate that only fails once electron-updater
-  // parses its manifest (cold-review finding 4).
+  // parses its manifest.
   //
   // MODE FILTERS FIRST, and newest-first ordering is what gives the implicit
   // line its stable priority for free: the comparator ranks stable `X.Y.Z`
@@ -2857,28 +2806,9 @@ function handleUpdaterError(error: unknown, originErrorSettled: boolean): void {
 }
 
 /**
- * What a fire-and-forget masked-404 settlement carries across its own probe.
- *
- * `settleMasked404` is the ONLY path in this module that emits after the check
- * that produced its error has finished: `handleUpdaterError` is a synchronous
- * listener, so the probe is started and not awaited, and the check's `finally`
- * clears `checkInFlight` and `checkErrorEmitted` while the request is still
- * open. So the dedup guard - `checkInFlight && checkErrorEmitted` - was reading
- * flags that are false BY CONSTRUCTION by the time it ran: on the one path that
- * needed it, it could never fire.
- *
- * The check then published its outcome twice, its own `catch` first and the
- * settlement behind it. Worse for an AUTOMATIC check, which publishes nothing
- * when it fails and therefore leaves `currentSnapshot.lastCheckIntent` holding
- * whatever the user last did: the settlement resolved its intent from that
- * field - `checkIntent` being null by then - inherited `"manual"`, and
- * announced "Updates are not available for this build." to a user who had
- * asked for nothing.
- *
- * One captured boolean, and not a captured intent as well: suppressing the
- * emission answers both, and the extra field turned out to be mechanism whose
- * removal reddened no test, which is the honest measure of whether it was
- * carrying anything.
+ * The masked-404 probe can outlive the check and its deduplication flags.
+ * Capture whether a check owned the error so a late credential rejection
+ * cannot publish a second outcome using an earlier check's manual intent.
  */
 interface Masked404Settlement {
   /**
@@ -3007,7 +2937,7 @@ function emitOrdinaryUpdaterError(error: unknown): void {
 // superseded by a `setAllowPrereleaseUpdates` call. Used to drop a stale check's
 // terminal emission (its failure or "no stable release" outcome) so it cannot
 // overwrite the current channel's snapshot; the re-check queued for the new
-// channel owns the authoritative outcome (finding 8). Deliberately scoped to the
+// channel owns the authoritative outcome. Deliberately scoped to the
 // check path only - genuine current download/install errors carry no
 // `checkGeneration` and are never generation-gated, so they still surface.
 function isSupersededCheckGeneration(): boolean {
@@ -3023,7 +2953,7 @@ function emitCheckErrorFromCatch(
   }
   // The channel changed while this check was running: its failure belongs to a
   // superseded channel, so mark it handled (keeping the paired error-event/catch
-  // dedup coherent) but publish nothing (finding 8).
+  // dedup coherent) but publish nothing.
   if (isSupersededCheckGeneration()) {
     checkErrorEmitted = true;
     return;

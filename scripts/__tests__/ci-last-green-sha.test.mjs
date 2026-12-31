@@ -8,7 +8,6 @@ import { spawnSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 import {
   chmodSync,
-  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -23,9 +22,6 @@ import { recordWaits } from "./fixtures/fake-command.mjs";
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "ci-last-green-sha.sh");
 
-// Reads the canned workflow-runs JSON from $GH_STUB_RUNS, applies the `--jq`
-// expression it was given, and logs its argv. Its first GH_STUB_FAILURES calls
-// fail the way an API outage does.
 const GH_STUB = [
   "#!/bin/sh",
   'printf "%s\\n" "$*" >> "$GH_STUB_LOG"',
@@ -68,7 +64,6 @@ const run = (args, { runs = [], failures = 0 } = {}) => {
   const logFile = join(sandbox, "gh.log");
   writeFileSync(runsFile, runsJson(runs));
   writeFileSync(logFile, "");
-  // The helper the script runs `gh` through records its waits.
   const waits = recordWaits(sandbox);
   const result = spawnSync("bash", [SCRIPT, ...args], {
     cwd: repo,
@@ -115,7 +110,6 @@ afterAll(() => {
 describe("ci-last-green-sha.sh", () => {
   it("prints <before> when the previous push was green", () => {
     const [, c2, c3] = commits;
-    // Newest first, as the API returns them.
     const result = run(["test.yml", "main", c3], { runs: [c3, c2] });
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe(c3);
@@ -131,7 +125,6 @@ describe("ci-last-green-sha.sh", () => {
 
   it("prints the newest successful ancestor when the previous push was red", () => {
     const [c1, c2, , c4] = commits;
-    // c4 is the push before this one and it failed; c2 passed; c1 passed.
     const result = run(["test.yml", "main", c4], { runs: [c2, c1] });
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe(c2);
@@ -157,7 +150,6 @@ describe("ci-last-green-sha.sh", () => {
     expect(result.status).toBe(0);
     expect(result.waits).toEqual([2, 5, 10]);
     expect(result.stdout.trim()).toBe(ALL_ZERO);
-    expect(result.stdout).not.toContain(c3);
     expect(result.stderr).toContain("::warning::");
     expect(result.stderr).toContain(
       "could not read the successful push runs of test.yml on main; comparing everything.",
@@ -181,7 +173,6 @@ describe("ci-last-green-sha.sh", () => {
     const result = run(["test.yml", "main", c3], { runs: [c5] });
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe(ALL_ZERO);
-    expect(result.stdout).not.toContain(c3);
     expect(result.stderr).toContain("::warning::");
     expect(result.stderr).toContain(
       `no successful push run of test.yml on main is an ancestor of ${c3.slice(0, 12)}; comparing everything.`,
@@ -220,7 +211,6 @@ describe("ci-last-green-sha.sh", () => {
   });
 
   it("is executable, so a workflow step can run it by path", () => {
-    expect(existsSync(SCRIPT)).toBe(true);
     const result = spawnSync("test", ["-x", SCRIPT]);
     expect(result.status).toBe(0);
   });

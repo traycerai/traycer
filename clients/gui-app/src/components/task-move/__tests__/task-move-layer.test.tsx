@@ -251,7 +251,6 @@ describe("task move progress layer", () => {
       ),
     ).toBe(true);
 
-    // Completion / cancellation still runs cleanly while evicted and parked.
     harness.move = moveIn("cancelled", "cancelled");
     view.rerender(tree(client, false));
     expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
@@ -346,7 +345,6 @@ describe("task move progress layer", () => {
       foreignHostIds: new Set(["host-staying"]),
     });
 
-    // Park before done arrives with sourceHostId: null.
     harness.parked = true;
     harness.move = baseMove({
       state: "done",

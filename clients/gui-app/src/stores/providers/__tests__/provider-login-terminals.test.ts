@@ -386,9 +386,6 @@ describe("useProviderLoginTerminalsStore", () => {
 
       await useProviderLoginTerminalsStore.persist.rehydrate();
 
-      expect(() =>
-        providerLoginTerminalProviderId(HOST_A, "session-1"),
-      ).not.toThrow();
       expect(providerLoginTerminalProviderId(HOST_A, "session-1")).toBeNull();
       expect(useProviderLoginTerminalsStore.getState().recentKeys).toEqual([]);
       // The store is still usable afterwards - the guard degraded the payload,

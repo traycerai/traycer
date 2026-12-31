@@ -54,8 +54,7 @@ function createBindingFixture(args: {
   readonly fail: boolean;
 }) {
   const queryClient = createAppQueryClient();
-  let setupState = args.setupState;
-  let fail = args.fail;
+  const { setupState, fail } = args;
   let requestSeq = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -93,12 +92,6 @@ function createBindingFixture(args: {
     spine,
     queryClient,
     Wrapper,
-    setSetupState: (next: SetupState) => {
-      setupState = next;
-    },
-    setFail: (next: boolean) => {
-      fail = next;
-    },
   };
 }
 

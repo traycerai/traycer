@@ -316,7 +316,6 @@ describe("history search params", () => {
     });
     expect(parsed.chatHosts).toEqual(["host-a"]);
     expect(historySearchToParams(parsed).historyChatHosts).toEqual(["host-a"]);
-    // One id, so no match mode belongs in the URL either.
     expect(historySearchToParams(parsed).historyChatHostMode).toBeUndefined();
   });
 

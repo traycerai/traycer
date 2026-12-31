@@ -310,9 +310,7 @@ describe("AssistantMessageBody hides for the queue notice", () => {
     cleanup();
   });
 
-  // N1: session says the host protocol cannot carry a pause reason
-  // (`queuePauseReasonProtocolSupported === false`) - the ONE case the queue
-  // notice must draw.
+  // Only explicit lack of protocol support should expose the notice.
   it("N1: draws the queue notice when the session says the protocol is not supported", () => {
     sessionHarness.seed(defaultSessionSlice(false));
     renderBody(<Body segments={[QUEUE_NOTICE]} />, {
@@ -327,8 +325,6 @@ describe("AssistantMessageBody hides for the queue notice", () => {
     ).not.toBeNull();
   });
 
-  // N2: session says the protocol IS supported (a genuinely paused queue) -
-  // the notice stays hidden, same as today.
   it("N2: hides the queue notice when the session says the protocol is supported", () => {
     sessionHarness.seed(defaultSessionSlice(true));
     renderBody(<Body segments={[QUEUE_NOTICE]} />, {
@@ -442,8 +438,6 @@ describe("elapsed footer", () => {
     cleanup();
   });
 
-  // F1: a completed, failed turn whose segments are [error, cancellation
-  // notice] draws no elapsed footer.
   it("F1: draws no elapsed footer for [error, cancellation notice]", () => {
     const ERROR_SEGMENT: MessageSegment = {
       id: "error-f1",

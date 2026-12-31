@@ -101,13 +101,8 @@ export interface InterviewReviewModel {
   readonly searchableFields: ReadonlyArray<InterviewReviewSearchField>;
 }
 
-interface AssociatedAnswer {
-  readonly answer: InterviewAnswer;
-  readonly association: "selection" | "id" | "text";
-}
-
 interface AnswerAssociationResult {
-  readonly pages: ReadonlyArray<ReadonlyArray<AssociatedAnswer>>;
+  readonly pages: ReadonlyArray<ReadonlyArray<InterviewAnswer>>;
   readonly unassociated: ReadonlyArray<InterviewAnswer>;
 }
 
@@ -175,7 +170,7 @@ function associateAnswers(
   questions: ReadonlyArray<InterviewQuestion>,
   answers: ReadonlyArray<InterviewAnswer>,
 ): AnswerAssociationResult {
-  const byPage: AssociatedAnswer[][] = questions.map(() => []);
+  const byPage: InterviewAnswer[][] = questions.map(() => []);
   const questionIdCounts = countBy(questions, (question) =>
     stableQuestionId(question.questionId),
   );
@@ -200,7 +195,7 @@ function associateAnswers(
       selectionCanTargetQuestion(answer, question, index),
     );
     if (selectedIndex >= 0) {
-      byPage[selectedIndex]?.push({ answer, association: "selection" });
+      byPage[selectedIndex]?.push(answer);
       continue;
     }
 
@@ -210,7 +205,7 @@ function associateAnswers(
         ? undefined
         : questionIdIndices.get(answerQuestionId);
     if (idIndex !== undefined) {
-      byPage[idIndex]?.push({ answer, association: "id" });
+      byPage[idIndex]?.push(answer);
       continue;
     }
 
@@ -219,7 +214,7 @@ function associateAnswers(
         ? undefined
         : questionTextIndices.get(answer.question);
     if (textIndex !== undefined) {
-      byPage[textIndex]?.push({ answer, association: "text" });
+      byPage[textIndex]?.push(answer);
       continue;
     }
 
@@ -308,9 +303,9 @@ function inferredOptionIndices(
 }
 
 function notesFromAnswers(
-  answers: ReadonlyArray<AssociatedAnswer>,
+  answers: ReadonlyArray<InterviewAnswer>,
 ): ReadonlyArray<string> {
-  return answers.flatMap(({ answer }) => {
+  return answers.flatMap((answer) => {
     const note = meaningfulText(answer.notes);
     return note === null ? [] : [note];
   });
@@ -319,15 +314,12 @@ function notesFromAnswers(
 function pageFromAnswers(
   question: InterviewQuestion,
   questionIndex: number,
-  associated: ReadonlyArray<AssociatedAnswer>,
+  associated: ReadonlyArray<InterviewAnswer>,
   draft: boolean,
 ): InterviewReviewPage {
-  const values = associated.flatMap(({ answer }) => answer.values);
+  const values = associated.flatMap((answer) => answer.values);
   const notes = notesFromAnswers(associated);
-  if (
-    associated.length === 0 ||
-    (values.length === 0 && (!draft || notes.length === 0))
-  ) {
+  if (values.length === 0 && (!draft || notes.length === 0)) {
     return {
       question,
       fidelity: "no-answer",
@@ -350,7 +342,7 @@ function pageFromAnswers(
 
   const exact =
     associated.length === 1
-      ? exactSelectionFor(associated[0].answer, question, questionIndex)
+      ? exactSelectionFor(associated[0], question, questionIndex)
       : null;
   if (exact !== null) {
     return {
@@ -364,7 +356,7 @@ function pageFromAnswers(
   }
 
   const hasSelectionEvidence = associated.some(
-    ({ answer }) => answer.selection !== null,
+    (answer) => answer.selection !== null,
   );
   const inferred = !hasSelectionEvidence
     ? inferredOptionIndices(values, question)
@@ -702,7 +694,7 @@ export function deriveInterviewReviewModel(
     const draftForPage = drafts.pages[index] ?? [];
     const submittedForPage = submitted.pages[index] ?? [];
     return outcome === "skipped" &&
-      draftForPage.some(({ answer }) => hasMeaningfulAnswerContent(answer))
+      draftForPage.some((answer) => hasMeaningfulAnswerContent(answer))
       ? pageFromAnswers(question, index, draftForPage, true)
       : pageFromAnswers(question, index, submittedForPage, false);
   });

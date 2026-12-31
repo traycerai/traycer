@@ -1,7 +1,6 @@
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-/** The Environments page's search entry. */
 export const ENVIRONMENTS = defineSettingsSection("environments", {
   page: {
     availableWhen: alwaysAvailable,

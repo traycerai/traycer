@@ -29,18 +29,9 @@ import {
 } from "./selection-authority-harness";
 
 /**
- * F2 half B: the relay carries the pool's inventory across a kernel
- * replacement (redesign P1.3, review finding F2).
- *
- * COMPOSITION CLASS, and it has to be. Every piece here is individually
- * correct: the relay forwards, the kernel keeps an atomic attach inventory,
- * the engine suppresses death while a session is live. The hole is only
- * visible where they meet - a kernel that starts life AFTER the sessions
- * exist attaches with an empty inventory, because a pooled session announces
- * exactly once at its own ready boundary and a cache hit never re-runs the
- * factory. So these tests assert the ENGINE's verdict rather than the relay's
- * internals: what matters is that refusals do not kill a host that is
- * answering, and inventory content is only the mechanism that gets us there.
+ * A cache hit skips the factory. Replay live sessions to a replacement
+ * kernel so refusals cannot displace a host that is still answering.
+ * Check the engine's verdict to exercise that whole path.
  */
 
 const HOST_ID = "R";
@@ -198,10 +189,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     killHost(fixture.engine);
     await settle();
 
-    // THE PROPERTY. A live session anywhere in the app suppresses death
-    // accumulation entirely (invariant 5); without the replay the replacement
-    // kernel attaches empty, the engine believes nothing is live, and three
-    // refusals reach `dead` against a socket that is up.
+    // Without replay, the empty inventory lets three refusals kill the lease.
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
     fixture.dispose();
@@ -240,9 +228,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   it("carries a restart tombstone observed while UNBOUND - the window a remount opens is exactly when a restart is invisible", async () => {
     const fixture = buildFixture(false);
 
-    // No kernel bound: a host-runtime remount or an account switch. The host
-    // announces it is going down deliberately, and before this fix the report
-    // hit a `?.` and vanished.
+    // A remount or account switch can leave the relay temporarily unbound.
     fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
 
     const kernel = fixture.newKernel();
@@ -586,10 +572,8 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     await kernel.kernel.start();
     await settle();
 
-    // Both holders apply the same rule, so neither can hold a host the other
-    // knows is back. Without the kernel's half, the flush would fire straight
-    // after the attach and hold a healthy host out of selection for a full
-    // episode.
+    // Clear pending restart intent on proof of life before the kernel
+    // flushes it, or a ready host could be excluded from selection.
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
     fixture.dispose();
@@ -688,25 +672,17 @@ describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
   });
 
   it("T9: the NEWEST session leaving falls back to a surviving older one - the per-RPC unary episode must not blank the stream's name", () => {
-    // The unary transport opens a fresh socket per RPC and announces one
-    // session per connectivity episode, so non-overlapping RPCs open and close
-    // an episode EACH. The compat probe's own `host.status` established
-    // `rpc:s7` (newest wins), its socket closed in the caller's `finally`
-    // BEFORE the response was mapped, and the relay blanked the name - while
-    // `/stream`'s `stream:s1` was live the whole time (both are `local-ws`
-    // transports; the kind does not distinguish them, the session id does).
-    // The probe then read null at the one moment it reads, so every local-host
-    // compat verdict was unanchored and both D13 guards were inert.
+    // On a per-call socket the probe can lose its RPC session before
+    // mapping the response. Both sessions use local-ws, so fall back to
+    // the surviving stream's ID to anchor the verdict.
     const relay = new TransportEvidenceRelay();
     relay.sessionEstablished(HOST_ID, "stream:s1", "local-ws", undefined);
     relay.sessionEstablished(HOST_ID, "rpc:s7", "local-ws", undefined);
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("rpc:s7");
 
     relay.sessionLost(HOST_ID, "rpc:s7", "local-ws");
-    // Not null: the stream session is still live and is now the name.
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("stream:s1");
 
-    // And when THAT goes too, the name is genuinely gone.
     relay.sessionLost(HOST_ID, "stream:s1", "local-ws");
     expect(relay.currentSessionIdFor(HOST_ID)).toBeNull();
   });

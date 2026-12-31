@@ -141,6 +141,7 @@ function fakeEditor(
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
@@ -434,15 +435,8 @@ describe("useChatComposerSubmit draft images", () => {
     expect(editor.clearCount).toBe(1);
   });
 
-  // This case used to assert the send was ABANDONED here. It is the same
-  // question as "the user typed during the read", asked through the other
-  // carrier - the editor incarnation rather than the draft revision - and
-  // answering it differently is what left the two guards able to disagree.
-  // They are now asked together and both RE-ENTER: the submit re-runs against
-  // whatever the live editor holds, which is the only way a user who pressed
-  // Enter does not end up with nothing sent and no notice. The property the old
-  // assertion was protecting is unchanged and pinned below - the captured
-  // document is never what goes out, and nothing is cleared that was not sent.
+  // Retry against the new document so Enter still sends and only the
+  // submitted content is cleared.
   it("re-enters against the live editor when the incarnation changes mid-flight", async () => {
     const taskId = "chat-incarnation-change";
     let release: (() => void) | null = null;
@@ -574,12 +568,8 @@ describe("useChatComposerSubmit draft images - T5 send gate", () => {
   });
 
   it("flag true + UNCONFIRMED: the hash is re-inlined, not sent bare", async () => {
-    // The gate being armed is not enough - the memo has to actually claim this
-    // digest. Pre-T5 there was no gate at all so everything re-inlined; the
-    // failure this guards against is the opposite direction, a gate that fires
-    // on the flag alone and sends a bare hash the host was never given bytes
-    // for. Deliberately NOT seeded: same host, same owner, same flag as the
-    // passing case above, and the ONLY difference is the missing confirmation.
+    // Keep the same host, owner and flag but omit digest confirmation.
+    // A bare hash would reference bytes the host may never have received.
     const taskId = "chat-gate-unconfirmed";
     const hash = await putAndEnd(startImageWrite(), IMAGE_BYTES);
     resolveMocks.resolveDraftImageBytes.mockImplementation((requested) =>
@@ -601,8 +591,6 @@ describe("useChatComposerSubmit draft images - T5 send gate", () => {
     await waitFor(() => {
       expect(submit).toHaveBeenCalledTimes(1);
     });
-    // Resolution RAN - the positive control. An assertion that the node is
-    // inline would also pass if the send had simply not happened.
     expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalled();
     const atoms = collectImageAtoms(submit.mock.calls[0][0].content);
     expect(atoms[0]?.hash).toBeNull();
@@ -882,12 +870,7 @@ describe("useChatComposerSubmit draft images - F5 live capability", () => {
   });
 
   it("(8) a bridge flag flip DURING the annotation/image read is read live at the final decision, not captured at preparation-start", async () => {
-    // Pre-fix, `hostHeldFor`'s `bridgeSupported` was frozen wherever it was
-    // captured, so a downgrade mid-read went unseen: zero resolver calls, and
-    // the hash still travelled bare on a stream that could no longer bridge
-    // it. `hostHeldFor` reads `draftBlobBridgeSupportedRef.current` at EVERY
-    // call, including the final live re-read `prepareDraftImageInlining` does
-    // after this document's own resolution pass finds nothing left to do.
+    // Read the live bridge flag again after resolution to catch downgrades.
     const taskId = "chat-stale-bridge-submit";
     const hash = await seedConfirmedHash();
     let releaseCrop: (() => void) | null = null;
@@ -939,8 +922,6 @@ describe("useChatComposerSubmit draft images - F5 live capability", () => {
     await waitFor(() => {
       expect(submit).toHaveBeenCalledTimes(1);
     });
-    // The resolver DID run - the positive control that this is measuring a
-    // live re-decision, not a send that simply never happened.
     expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalled();
     const atoms = collectImageAtoms(submit.mock.calls[0][0].content);
     const draftAtom = atoms.find((atom) => atom.fileName === "screenshot.png");

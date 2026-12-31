@@ -6,7 +6,11 @@ import {
   MonitorUp,
   SquarePen,
 } from "lucide-react";
-import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import {
+  usePayerCredits,
+  type CreditsVisit,
+} from "@/hooks/sandboxes/use-payer-credits";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -16,11 +20,7 @@ import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { useOptionalHostClient } from "@/lib/host";
-import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
-import {
-  sandboxIsStagedInThisWindow,
-  useStagedSandboxInThisWindow,
-} from "@/lib/sandboxes/staged-sandbox-in-window";
+import { useStagedSandboxInThisWindow } from "@/lib/sandboxes/staged-sandbox-in-window";
 import { providerSetUp } from "@/components/onboarding/set-up-personal";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
@@ -70,7 +70,7 @@ const CARDS = [
 ] as const;
 
 export type GettingStartedCard = (typeof CARDS)[number];
-export type GettingStartedCardId = GettingStartedCard["id"];
+type GettingStartedCardId = GettingStartedCard["id"];
 
 export interface GettingStartedFacts {
   /**
@@ -83,7 +83,7 @@ export interface GettingStartedFacts {
   readonly hasSecret: boolean | null;
   /** Two hosts run Personal, computers or sandboxes. */
   readonly hasSecondHost: boolean;
-  readonly sandboxStaged: boolean;
+  readonly creditsPayer: AccountContext | null;
   readonly creditsAboveZero: boolean;
   /** Where this computer's own settings stand against Personal. */
   readonly thisComputersMove: ThisComputersMove;
@@ -97,6 +97,10 @@ export interface CardPresentation {
 }
 
 export interface GettingStartedEntry {
+  readonly credits?: {
+    readonly payer: AccountContext;
+    readonly visit: CreditsVisit;
+  };
   readonly card: GettingStartedCard;
   readonly presentation: CardPresentation;
 }
@@ -135,7 +139,7 @@ function cardApplies(
   card: GettingStartedCard,
   facts: GettingStartedFacts,
 ): boolean {
-  if (card.id === "credits") return facts.sandboxStaged;
+  if (card.id === "credits") return facts.creditsPayer !== null;
   if (card.id === "provider") return facts.providerSetUp !== null;
   if (card.id === "secret") return facts.hasSecret !== null;
   if (card.id === "move") {
@@ -163,20 +167,28 @@ function cardPresentation(
   };
 }
 
+interface GettingStartedSnapshot extends GettingStartedFacts {
+  readonly creditsVisit: CreditsVisit;
+}
+
 /** One entry per visible card, everything a card prints already derived. */
 function gettingStartedEntries(
-  facts: GettingStartedFacts,
+  facts: GettingStartedSnapshot,
 ): readonly GettingStartedEntry[] {
   return gettingStartedVisibleCards(facts).map((card) => ({
     card,
     presentation: cardPresentation(card, facts),
+    credits:
+      card.id === "credits" && facts.creditsPayer !== null
+        ? { payer: facts.creditsPayer, visit: facts.creditsVisit }
+        : undefined,
   }));
 }
 
 /**
  * Every fact the first steps are judged on.
  */
-export function useGettingStartedFacts(): GettingStartedFacts {
+export function useGettingStartedFacts(): GettingStartedSnapshot {
   const client = useOptionalHostClient();
   const providers = useProvidersListForClient(client, {
     enabled: client !== null,
@@ -210,8 +222,14 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   const countedHosts = running.hosts.filter(
     (host) => host.kind === "personal" || countedSandboxIds.has(host.hostId),
   );
-  const user = useAuthUser().data ?? null;
-  const staged = useStagedSandboxInThisWindow();
+  const configuration = useStagedSandboxInThisWindow()?.target.configuration;
+  let creditsPayer: AccountContext | null = null;
+  if (configuration !== undefined)
+    creditsPayer =
+      configuration.kind === "team"
+        ? { type: "TEAM", teamId: configuration.teamId }
+        : { type: "PERSONAL" };
+  const { figure, visit } = usePayerCredits(creditsPayer, "staged", undefined);
   // The move is about THIS computer, not the host this window happens to be
   // bound to: it is the computer whose settings the card offers to move, and
   // the one the sheet the card opens is for.
@@ -226,8 +244,9 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       ? null
       : secrets.data !== undefined && secrets.data.length > 0,
     hasSecondHost: countedHosts.length >= 2,
-    sandboxStaged: sandboxIsStagedInThisWindow(staged),
-    creditsAboveZero: (sandboxBalanceMc(user) ?? 0) > 0,
+    creditsPayer,
+    creditsVisit: visit,
+    creditsAboveZero: (figure?.remainingMc ?? 0) > 0,
     thisComputersMove,
   };
 }

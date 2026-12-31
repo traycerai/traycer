@@ -21,7 +21,6 @@ interface CapturedMenuItem {
 /** A click on the item in the open menu, as Electron passes it. */
 const MENU_CLICK = { triggeredByAccelerator: false };
 
-/** Menu actions that do nothing, which a test spreads and overrides. */
 const NO_ACTIONS: MenuBuildActions = {
   command: () => undefined,
   reloadKeyAllowed: () => true,

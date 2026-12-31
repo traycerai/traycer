@@ -58,13 +58,10 @@ export class BrowserViewWindowAttachment {
   }
 
   /**
-   * The host window itself (not any browser tile's own `webContents`) can
-   * reload or crash - a vite HMR full reload in dev, a renderer crash in
-   * production. When that happens every tile attached to this window keeps
-   * `desiredVisible: true` in this (main-process, reload-surviving) manager
-   * until the new renderer re-registers it. Streams also belong to that
-   * renderer, even without a tile. One listener per window, retained until
-   * the window closes.
+   * Watch for host reloads and crashes. Main keeps desiredVisible on
+   * surviving entries until the renderer updates them. Even a window without
+   * tiles can own streams. Keep one listener set per window until close or
+   * disposal.
    */
   ensureResetListener(windowId: string): void {
     if (this.hostWindowResetListenersByWindowId.has(windowId)) return;
@@ -138,12 +135,8 @@ export class BrowserViewWindowAttachment {
   }
 
   /**
-   * A guest whose tile or window is gone stops being viewed - and SAYS so.
-   *
-   * `viewed` on `electronTabState` is read straight off `desiredVisible`, and a
-   * silent hide left the host believing a tab was still on the user's screen
-   * for the rest of the session. Emitted only on the edge, because this runs
-   * over every entry on every visibility reconcile.
+   * Viewed requires both a surface and desiredVisible. Reconciliation visits
+   * every entry, so report only the transition to hidden.
    */
   private markDetached(entry: BrowserViewEntry): void {
     const wasVisible = entry.desiredVisible;

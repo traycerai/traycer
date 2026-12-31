@@ -41,7 +41,6 @@ interface ArtifactShareDialogProps {
   readonly returnFocusTo: HTMLElement | null;
 }
 
-/** Shares one artifact outside its task, on every surface that offers it. */
 export function ArtifactShareDialog(props: ArtifactShareDialogProps) {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
@@ -124,7 +123,6 @@ interface OpenedArtifactShare extends ArtifactShareRead {
    */
   readonly current: GetArtifactShareResponse | undefined;
   readonly changing: boolean;
-  /** The change this dialog waits for. */
   readonly pending: ArtifactShareChange | null;
   /** Answers `null` where the change failed, which the person has been told. */
   readonly change: (

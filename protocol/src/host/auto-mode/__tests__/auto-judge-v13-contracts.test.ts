@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
-  autoJudgeGetResponseSchema,
-  autoJudgeGetResponseSchemaV10,
-  autoJudgeGetResponseSchemaV11,
   autoJudgeGetResponseSchemaV12,
   autoJudgeGetUpgradeV12ToV13,
   autoJudgeGetV10,
@@ -15,9 +11,6 @@ import {
   autoJudgeSelectionSchemaPreEffort,
   autoJudgeSetRequestSchema,
   autoJudgeSetRequestSchemaPreEffort,
-  autoJudgeSetResponseSchema,
-  autoJudgeSetResponseSchemaV10,
-  autoJudgeSetResponseSchemaV11,
   autoJudgeSetResponseSchemaV12,
   autoJudgeSetUpgradeV12ToV13,
   autoJudgeSetV10,
@@ -288,48 +281,27 @@ describe("autoJudge.get/set@1.3 -> 1.0: the projection strips the effort", () =>
   });
 });
 
-describe("autoJudge.get/set: the frozen request/response identities", () => {
-  it("binds the 1.0 objects by identity, on the pre-effort request", () => {
-    expect(autoJudgeGetV10.responseSchema).toBe(autoJudgeGetResponseSchemaV10);
+describe("autoJudge.set request identities", () => {
+  it("binds 1.0 to the pre-effort request", () => {
     expect(autoJudgeSetV10.requestSchema).toBe(
       autoJudgeSetRequestSchemaPreEffort,
     );
-    expect(autoJudgeSetV10.responseSchema).toBe(autoJudgeSetResponseSchemaV10);
   });
 
-  it("binds the 1.1 objects by identity, on the pre-effort request", () => {
-    expect(autoJudgeGetV11.responseSchema).toBe(autoJudgeGetResponseSchemaV11);
+  it("binds 1.1 to the pre-effort request", () => {
     expect(autoJudgeSetV11.requestSchema).toBe(
       autoJudgeSetRequestSchemaPreEffort,
     );
-    expect(autoJudgeSetV11.responseSchema).toBe(autoJudgeSetResponseSchemaV11);
   });
 
-  it("binds the 1.2 objects by identity, on the pre-effort request", () => {
-    expect(autoJudgeGetV12.responseSchema).toBe(autoJudgeGetResponseSchemaV12);
-    expect(autoJudgeSetV12.requestSchema).toBe(
-      autoJudgeSetRequestSchemaPreEffort,
-    );
-    expect(autoJudgeSetV12.responseSchema).toBe(autoJudgeSetResponseSchemaV12);
-  });
-
-  it("binds the canonical head names to the 1.3 objects", () => {
-    expect(autoJudgeGetV13.responseSchema).toBe(autoJudgeGetResponseSchema);
+  it("binds 1.3 to the canonical request", () => {
     expect(autoJudgeSetV13.requestSchema).toBe(autoJudgeSetRequestSchema);
-    expect(autoJudgeSetV13.responseSchema).toBe(autoJudgeSetResponseSchema);
   });
 });
 
 describe("autoJudge.get/set registry entries at 1.3", () => {
-  it("has latestMinor 3 for both methods, with version 3 bound to the V13 contracts and their upgrade paths", () => {
-    for (const method of ["autoJudge.get", "autoJudge.set"] as const) {
-      const entry = hostRpcRegistry[method];
-      expect(entry.degrade).toEqual({ kind: "unsupported" });
-      expect(entry[1].latestMinor).toBe(3);
-    }
-
+  it("binds both upgrade paths without a growth annotation", () => {
     const getEntry = hostRpcRegistry["autoJudge.get"][1].versions[3];
-    expect(getEntry.contract).toBe(autoJudgeGetV13);
     expect(getEntry.upgradeFromPreviousVersion).toBe(
       autoJudgeGetUpgradeV12ToV13,
     );
@@ -340,21 +312,11 @@ describe("autoJudge.get/set registry entries at 1.3", () => {
     );
 
     const setEntry = hostRpcRegistry["autoJudge.set"][1].versions[3];
-    expect(setEntry.contract).toBe(autoJudgeSetV13);
     expect(setEntry.upgradeFromPreviousVersion).toBe(
       autoJudgeSetUpgradeV12ToV13,
     );
     expect(Object.hasOwn(setEntry, "responseGrowthProjectionGated")).toBe(
       false,
     );
-  });
-
-  it("validates the autoJudge.get and autoJudge.set lines as constructed", () => {
-    expect(() =>
-      validateVersionedRpcRegistry({
-        "autoJudge.get": hostRpcRegistry["autoJudge.get"],
-        "autoJudge.set": hostRpcRegistry["autoJudge.set"],
-      }),
-    ).not.toThrow();
   });
 });

@@ -131,7 +131,6 @@ export function useProviderUpdateForClient(
         );
       }),
   });
-  // A press belongs to the host it was made on.
   const ours = press.variables?.hostId === useRequesterHostId(client);
   const following = (ours ? press.data?.providerId : undefined) ?? null;
   const listed = useProvidersListForClient(client, {
@@ -162,7 +161,6 @@ export function useProviderUpdateForClient(
   };
 }
 
-/** What a press calls on: the host's client, the cache, and the two updates. */
 interface PressDeps {
   readonly client: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
@@ -172,9 +170,9 @@ interface PressDeps {
 }
 
 /**
- * One press: the check, the update, then one list read under a key of its
- * own, sent after the host answered the update and written into the list's
- * cache. A refused update rejects, as does a list read that keeps failing.
+ * Read the list under a fresh key after the update answers so the cache
+ * reflects the resulting install. Reject on an update refusal or a list
+ * failure that outlasts retries.
  */
 async function runPress(
   deps: PressDeps,
@@ -245,11 +243,6 @@ function installSlot(
   );
 }
 
-/**
- * The row's view of a press: its requests, or the list read after them, in
- * flight; the update refused (`refusal`); or the pressed provider's install
- * slot as the host's list presents it.
- */
 function presentPress(
   inFlight: boolean,
   refusal: string | null,

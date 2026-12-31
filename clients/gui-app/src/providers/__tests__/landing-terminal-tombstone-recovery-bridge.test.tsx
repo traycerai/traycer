@@ -1891,8 +1891,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
       const hostIds = ["host-1", "host-2", "host-3"];
       mocks.entries = hostIds.map(dialable);
       for (const hostId of hostIds) tombstoneBrowserTab(hostId);
-      // Nothing publishes an inventory: the fleet mock never calls
-      // `onBrowserSessions`, so every mounted device reads as silent.
+      // A null inventory signals silence, even on a mounted device.
       const view = render(<LandingTerminalTombstoneRecoveryBridge />);
       const settle = async (ms: number): Promise<void> => {
         await act(async () => {
@@ -1975,12 +1974,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
     /**
      * A device that answers and cannot discharge its tombstones: the
      * inventory still carries the tab, and the close is refused every time.
-     *
-     * The shape the whole lease turns on. Its close is REFUSED rather than
-     * left hanging because that is what the drain records permanently - the
-     * attempted mark is written against the ready generation, so a rejection
-     * leaves nothing to re-send until a new stream incarnation, and the only
-     * thing that produces one for a device holding a slot is this rotation.
+     * Reject promptly so the drain can retry independently of slot rotation.
      */
     function unclosable(
       hostId: string,

@@ -187,7 +187,6 @@ describe("TaskMoveSubmenu", () => {
     await openMenu({ teamId: null, permissionRole: "owner" });
     const trigger = screen.getByTestId("task-move-menu");
     expect(trigger.getAttribute("aria-disabled") ?? "").toBe("true");
-    expect(harness.asked.length).toBeGreaterThan(0);
     expect(new Set(harness.asked)).toEqual(new Set([null]));
   });
 });

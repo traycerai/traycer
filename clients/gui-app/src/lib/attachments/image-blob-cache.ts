@@ -25,9 +25,8 @@
  * Lifecycle is reference-counted: a `"grace"`-retention URL is revoked once
  * nothing holds it, after a short grace window so scroll/remount churn
  * reuses the live blob; a `"session"`-retention URL (an immutable git
- * object) is never revoked once created,
- * only ever dropped by a page reload. The same grace applies while a fetch
- * is still in flight, including `"session"`: last-ref drop schedules abort
+ * object) stays cached after its last release. The same grace applies
+ * during a fetch, including `"session"`. Last-ref drop schedules abort
  * instead of cancelling immediately, so a remount joins the live request,
  * and a transfer nobody re-acquires is cancelled. The `"while-mounted"`
  * policy aborts a pending fetch at last release and retains a resolved blob
@@ -334,13 +333,8 @@ export function createImageBlobCache(
     fetcher: ScopedImageBytesFetcher,
     retention: ImageBlobRetention,
   ): ImageBlobLease => {
-    // The map key is DERIVED here, never taken from the caller, and the byte
-    // source is asked for `subject` - the two roles used to share one `hash`
-    // parameter, and a caller that correctly passed a scoped key for the first
-    // role thereby asked its RPC for `["scope","sha256..."]` instead of the
-    // hash. Deriving it is what makes the two impossible to disagree: there is
-    // no argument that can carry a scope into the fetcher, and none that can
-    // reach the map without one.
+    // Scope the cache key here. The fetcher needs the original subject,
+    // since a scoped identity would send the wrong value over RPC.
     const identity = buildScopedImageCacheKey(fetcher.scopeKey, subject);
     let entry = entries.get(identity);
     if (entry === undefined) {
@@ -482,11 +476,7 @@ export function createImageBlobCache(
   };
 }
 
-/**
- * App-wide singleton. Blob URLs are process-global, so a single cache keyed by
- * content hash guarantees one blob per unique image across every tab, surface,
- * and message generation.
- */
+/** Shared cache keyed by scope and subject. */
 export const imageBlobCache: ImageBlobCache = createImageBlobCache(
   browserImageBlobOps,
   DEFAULT_REVOKE_GRACE_MS,

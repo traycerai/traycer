@@ -29,8 +29,10 @@ import type { TaskBotOrderEdit } from "@/hooks/organization/organization-bot-ord
 import {
   movedBotOrder,
   ownBotRankKey,
+  sortedDropBotOrder,
   teammateBotRankKey,
 } from "@/lib/bots-in-tasks/bot-order";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   botOrderDropAt,
   type BotOrderListBlock,
@@ -117,7 +119,8 @@ export interface BotOrderDropZoneProps {
  *
  * Where a drag lands is ONE computation (`landing`): from the mounted rows
  * (`botOrderDropAt`) and the order shown when the drag began
- * (`movedBotOrder`). The line is drawn from it as the pointer moves, and
+ * (`movedBotOrder`), or, on a list drawn in a sort, the bots as drawn
+ * (`sortedDropBotOrder`). The line is drawn from it as the pointer moves, and
  * again when the list's rows or what it takes change. A release saves the
  * place the line was showing, and only if a fresh look at the release point
  * lands there, inside the list: anything else cancels.
@@ -136,6 +139,8 @@ export function useBotOrderDropTarget(input: {
   readonly rowKeys: ReadonlyArray<string>;
   readonly edit: TaskBotOrderEdit | null;
   readonly liveEdit: TaskBotOrderEdit | null;
+  /** The ordering `blocks` are drawn in, kept for the whole drag. */
+  readonly ordering: BotsOrdering;
 }): {
   readonly setRegion: (element: HTMLDivElement | null) => void;
   /** What the list's live region says now. */
@@ -197,12 +202,16 @@ export function useBotOrderDropTarget(input: {
         y: point.y,
       });
       if (drop === null) return null;
-      const entries = movedBotOrder({
+      const move = {
         entries: current.edit.entries,
         shown: current.blocks.map((block) => block.rankKey),
         moved,
         before: drop.before,
-      });
+      };
+      const entries =
+        current.ordering === null
+          ? movedBotOrder(move)
+          : sortedDropBotOrder(move);
       return entries === null ? null : { drop, moved, entries };
     },
     [movedKey],
@@ -270,7 +279,11 @@ export function useBotOrderDropTarget(input: {
           say(REORDER_CANCELLED);
           return;
         }
-        current.liveEdit.save(current.edit, landed.entries);
+        current.liveEdit.save(
+          current.edit,
+          landed.entries,
+          current.ordering !== null,
+        );
         const placed = landed.entries.filter((key) =>
           current.blocks.some((block) => block.rankKey === key),
         );

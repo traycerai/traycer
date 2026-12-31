@@ -38,34 +38,24 @@ interface CanvasMovingLayerProps {
   /** The scale the content is drawn at: React Flow's zoom. */
   readonly zoom: number;
   /**
-   * Told whether the content is drawn in the canvas page. Each canvas says it
-   * for itself: one whose page could not be opened stays in the app's page
-   * even while another canvas has opened one.
+   * Each canvas reports its own placement. A failed lease keeps this
+   * canvas in the app even if another canvas has a separate page.
    */
   readonly onDrawnInCanvasPage: (drawn: boolean) => void;
   readonly children: ReactNode;
 }
 
 /**
- * Everything of a canvas that pans and zooms with it: React Flow and the
- * layer placed in canvas coordinates beside it. Where the device draws
- * canvases in a canvas page (`lib/canvas-page.ts`) it is drawn there, under
- * the app's page, and painted as finely as its zoom needs; everywhere else
- * it is the same box, in place.
+ * React Flow and its overlays move together. When drawn in a separate
+ * page beneath the app, they align with a transparent hole. Controls
+ * stay above them in the app.
  *
- * In the app's page it leaves a see-through box of its own size (the hole),
- * and the canvas page shows the same content in the same place on screen.
- * The controls drawn over the canvas stay in the app's page, above it.
- *
- * Two things about the installed app are relied on, and a change to either
- * needs work here first. Its canvases are view-only, so nothing in the moving
- * layer takes text: the checks around the canvas that ask whether a key, a
- * press or a paste belongs to a field compare with this page's `Element`, and
- * do not know a field of the canvas page. And it has no Expand control, so no
- * canvas is raised over another: a canvas behind a raised dialog keeps its
- * whole stage for the app's page (`unreachable`), which would take the touches
- * of a canvas raised over it, and every box holding a hole stops painting its
- * fill, the raised panel's header included.
+ * This layer assumes view-only canvases in the installed app. Key,
+ * press and paste checks use the app's Element constructor and miss
+ * fields from another document. Expand also needs work first. A canvas
+ * behind a dialog claims its stage for the app and could intercept
+ * touches meant for a raised canvas. Ancestors of holes lose their
+ * background fill, including a raised panel's header.
  */
 export function CanvasMovingLayer({
   className,
@@ -91,11 +81,9 @@ export function CanvasMovingLayer({
 }
 
 /**
- * At 80% and below a canvas is painted with this share of the pixels it is
- * shown with, in each direction. What it holds in memory falls with the
- * square of it, about two-thirds here, and text stays readable, a little
- * softer. From 80% to 100% the share is the zoom itself, so the sharpness
- * rises to full at 100% without a step.
+ * At up to 80% zoom, aim for 80% per axis subject to WebKit’s minimum.
+ * That share uses about two-thirds of the pixel memory and keeps text
+ * readable. Sharpness rises continuously to full resolution at 100%.
  */
 const ZOOMED_OUT_SHARE = 0.8;
 /** The least WebKit paints a page with. */
@@ -137,12 +125,9 @@ function InCanvasPage({
     null,
   );
   const shown = useTileBodyVisible();
-  // The hole reaching the app's page opens the canvas page and places the
-  // content there. Until then the content is not built at all: built in the
-  // app's page and moved, every board's frame would load twice. A page that
-  // cannot be opened leaves the canvas in the app's page, as elsewhere. Both
-  // ways return a cleanup: a ref that returns none is called again with null
-  // as the hole goes, which would lease the page for a hole that is gone.
+  // Wait for the hole before building content. Moving existing frames
+  // between pages would load them twice. Both paths return cleanup so
+  // React cannot call the ref with null and lease a page on removal.
   const holeRef = useCallback((hole: HTMLDivElement) => {
     const lease = leaseCanvasPage();
     if (lease === null) {
@@ -157,7 +142,7 @@ function InCanvasPage({
       setPlacement(null);
     };
   }, []);
-  // Before the content first paints: the commit that mounts it runs this.
+  // Set the initial zoom before the first paint.
   useLayoutEffect(() => {
     if (placement !== null && placement !== "app-page") placement.setZoom(zoom);
   }, [placement, zoom]);
@@ -188,10 +173,8 @@ function InCanvasPage({
 const HOLE_ATTRIBUTE = "data-canvas-hole";
 const HOLDS_HOLE_ATTRIBUTE = "data-holds-canvas-hole";
 /**
- * Marks a box of the app's page that changes on every frame of a gesture
- * without moving over the canvas, the zoom readout. Its changes wait for the
- * touch map's clock: taken at once, each frame of a pinch would walk the
- * whole app's page again.
+ * Defer measuring the zoom readout until the next map tick. Its box stays
+ * put and measuring each pinch frame would traverse the whole app document.
  */
 const ON_CLOCK_ATTRIBUTE = "data-touch-map-on-clock";
 
@@ -203,12 +186,9 @@ function changedOnClock(node: Node): boolean {
 }
 
 /**
- * Marks every box of the app's page that holds a hole on show, so that each
- * stops painting a fill (`canvas-moving-layer.css`) and the canvas page shows
- * through. The boxes are marked here rather than matched with `:has()`: on
- * every element, that is weighed again across the document whenever anything
- * in it changes. Marks that already stand are not written again, so a
- * measurement that changes nothing wakes no observer.
+ * Mark ancestors so canvas-moving-layer.css clears their fills. A global
+ * :has() would be reevaluated on each DOM change. Write only changed
+ * attributes to avoid waking our own observer on unchanged measurements.
  */
 function markBoxesHoldingHoles(): void {
   const holding = new Set<Element>();
@@ -223,35 +203,23 @@ function markBoxesHoldingHoles(): void {
 }
 
 /**
- * Keeps a box in the canvas page over the hole, and tells the page where its
- * touches are and how finely to paint.
+ * Align the canvas with its hole and update paint resolution and touches.
+ * While visible, check every `MAP_CLOCK_MS` for silent layout shifts from
+ * fonts, images, press styles or animations. Resizes and ordinary DOM
+ * changes schedule the next frame. Pans and pinches move content inside
+ * the box without requiring a measurement. Hidden tabs keep their boards
+ * but stop watching and claiming touches.
  *
- * Measured again on a clock, at least every `MAP_CLOCK_MS`, because a box of
- * the app's page can move over the canvas with nothing to say so: a font
- * swapping in, an image loading, a style taken on a press, an animation. A
- * change to the app's DOM (a menu opening, a drawer raised) and a change of
- * the canvas's own size are taken at once, in the next frame. A pan or pinch
- * moves only the content inside the box, in the canvas page, and the zoom
- * changes only how finely the page is painted, so neither measures anything.
- *
- * Only while the canvas is shown. A canvas in a tab that is not in front
- * keeps its boards, as everywhere, but watches nothing, measures nothing and
- * claims nothing of the screen.
- *
- * The box is the stage as the canvas page shows it, scrolling included. A
- * fullscreen board filling the width is taller than its stage, which then
- * scrolls; the finger scrolls the box in the canvas page, the canvas moves
- * the stage in the app's page, and each follows the other.
+ * A full-width fullscreen board can exceed the stage height. Mirror scroll
+ * both ways since fingers scroll the canvas page and the app moves its stage.
  */
 function placeInCanvasPage(
   hole: HTMLElement,
   lease: CanvasPageLease,
 ): Placement {
   const page = lease.page.document;
-  // The stage as the canvas page shows it: the box the hole is cut off in.
-  // It carries what the canvas inherits in the app's page: the canvas's
-  // background and text colour, and the canvas palette where the shared
-  // tokens are remapped to it (the dot grid takes `--border`).
+  // Recreate the stage's inherited background, text and palette tokens
+  // in this document. The dot grid uses the remapped --border.
   const clip = page.createElement("div");
   clip.className = cn(
     "bg-canvas text-foreground",
@@ -300,7 +268,6 @@ function placeInCanvasPage(
         overflowX: overflow.overflowX,
         overflowY: overflow.overflowY,
       });
-      // Where the hole sits in its stage's content, which scrolls with it.
       Object.assign(content.style, {
         left: `${own.left - box.left + stage.scrollLeft}px`,
         top: `${own.top - box.top + stage.scrollTop}px`,
@@ -328,10 +295,9 @@ function placeInCanvasPage(
   };
   const watch = (): (() => void) => {
     const clock = window.setInterval(schedule, MAP_CLOCK_MS);
-    // Taken at once: the canvas's own size, and any change to the app's DOM,
-    // which is how a menu, a toast, a sheet or the drawer's scrim comes and
-    // goes, so the map has them before the next touch. A box marked with
-    // `ON_CLOCK_ATTRIBUTE` waits for the clock.
+    // Schedule a frame for resizes and DOM changes so new controls can take
+    // the next touch. Mutations under ON_CLOCK_ATTRIBUTE alone need no
+    // extra frame. The periodic refresh will pick them up.
     const resized = new ResizeObserver(schedule);
     resized.observe(hole);
     resized.observe(stage);
@@ -360,12 +326,9 @@ function placeInCanvasPage(
     stage.addEventListener("scroll", stageScrolled, { passive: true });
     clip.addEventListener("scroll", clipScrolled, { passive: true });
     // The canvas pans and zooms by wheel (a trackpad or mouse on an iPad)
-    // from a listener on its stage in the app's page, and the wheel happens
-    // here, so it is handed on to the hole. A wheel over a board in play
-    // stays in the board's own document and never reaches this box. A wheel
-    // the app's page takes goes no further here, as in one page it goes no
-    // further than the stage: React Flow, in this page, would zoom by it a
-    // second time.
+    // through the app stage, so forward to the hole. A board in play
+    // handles wheels in its own document. Stop handled events here to
+    // prevent React Flow from zooming a second time.
     const wheelToHole = (event: WheelEvent): void => {
       if (!handOnWheel(event, hole)) return;
       event.preventDefault();
@@ -417,38 +380,24 @@ function followScroll(from: HTMLElement, to: HTMLElement): void {
 }
 
 /**
- * Where the app's page keeps the touches over a canvas whose stage is `box`.
+ * Reserve the whole stage when the canvas is unreachable. Otherwise
+ * the app page sits above the canvas page, so reserve visible, touchable
+ * boxes outside the canvas ancestry. Exclude clipped or scrolled-away
+ * content so it cannot steal a gesture.
  *
- * All of it while the app's page lets no touch reach the canvas (see
- * `unreachable`): the browser itself keeps every touch from the canvas then,
- * so the map says the same without measuring a box.
+ * Use no margin. WebKit can redirect taps just outside a control to that
+ * control and turn a pan into a press. The tradeoff is that a pseudo-element
+ * beyond the box (such as the 4-point overhang of a toast close button)
+ * yields those touches to the canvas.
  *
- * Otherwise every box of the app's page that is drawn over the canvas and
- * takes touches, wherever it comes from: the canvas's own controls, a menu, a
- * toast, a drawer's scrim. The canvas page is under the whole of the app's
- * page, so any box of it other than the ones the canvas sits in is above the
- * canvas. A box counts where it shows: content a clipping box hides (a long
- * code line in a chat's scroller, a list's rows scrolled away) takes no
- * touch, and leaves the canvas under it alone.
- *
- * A box counts no further than it shows. A touch the app's page gets just
- * beside a control, where nothing of the app's takes it, is pressed on the
- * nearest control by WebKit's own tap adjustment, so a margin around the
- * app's boxes would turn a pan started there into a press on the control.
- * The cost is the other way round and small: what a control takes past its
- * own box through a pseudo-element (a toast's close button, 4 points above
- * its card) goes to the canvas.
- *
- * Where this is coarser than the browser's own hit test, it gives the touch to
- * the app's page: a box's rounded corners count, and so does what is cut in
- * ways not followed here (a fixed box inside a transformed one, which the
- * browser cuts like an absolutely placed one; `contain: paint`; a clip path).
+ * Favor the app where the approximation is coarse. Count rounded corners
+ * and ignore clipping from transformed ancestors of fixed boxes,
+ * `contain: paint` and clip paths.
  */
 function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
   if (unreachable(hole)) return [area(box)];
   const found: ScreenArea[] = [];
   const visit = (element: Element, clips: Clips): void => {
-    // Nothing in an inert box takes a touch.
     if (element === hole || element.hasAttribute("inert")) return;
     const style = window.getComputedStyle(element);
     const holdsCanvas = element.contains(hole);
@@ -480,24 +429,19 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
   return found;
 }
 
-/** What of the canvas `box` a box at `rect`, cut to `clip`, shows over. */
 function claimOver(rect: DOMRect, clip: Edges, box: Edges): Edges | null {
   const shown = meet(rect, clip);
   return shown === null ? null : meet(shown, box);
 }
 
 /**
- * Whether the app's page lets no touch reach the canvas. Each kind of modal
- * layer the app has does that in a way the page can read: a modal menu or
- * dialog turns pointer events off around itself, a modal surface (the
- * navigation drawer) makes the rest of the page inert, and a raised dialog
- * (an expanded artifact) says it is modal. A raised dialog is known by what
- * it says of itself rather than by `:modal`, which older Safari lacks.
+ * Respect pointer suppression, inert ancestors and modal dialogs outside
+ * the canvas. Check the dialog's own attributes because older Safari
+ * lacks `:modal`.
  *
- * A non-modal layer that closes on any outside touch (the notification
- * center) lets touches through, but asks for the same with
- * `KEEPS_CANVAS_TOUCHES_ATTRIBUTE`: a touch the canvas page took would never
- * reach its outside-press handling, and it would stay open over the canvas.
+ * Non-modal layers such as the notification center can also request all
+ * touches via `KEEPS_CANVAS_TOUCHES_ATTRIBUTE`. A tap in the canvas page
+ * would bypass their outside-press handler and leave them open.
  */
 function unreachable(hole: HTMLElement): boolean {
   return (

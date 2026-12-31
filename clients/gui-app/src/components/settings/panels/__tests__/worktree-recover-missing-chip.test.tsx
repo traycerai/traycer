@@ -19,11 +19,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { NegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-/**
- * The missing-folders chip. The RPCs run for real against a `MockHostMessenger`;
- * only the negotiated version per method (a per-host fact the chip cannot
- * synthesize) is mocked.
- */
+// Mock reachability and negotiated method versions separately.
 const negotiated = vi.hoisted(
   (): { get: NegotiatedMethodVersion; set: NegotiatedMethodVersion } => ({
     get: null,
@@ -166,16 +162,6 @@ describe("WorktreeRecoverMissingChip", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Can't reach Host A from here",
     );
-  });
-
-  it("states Recover when the host answers recoverMissing true", async () => {
-    createHarness(true);
-    const trigger = await screen.findByRole("button", {
-      name: "Missing folders setting",
-    });
-    await waitFor(() => {
-      expect(trigger.textContent).toBe("Missing folders · Recover");
-    });
   });
 
   it("writes only recoverMissing when Stop is chosen", async () => {

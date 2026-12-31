@@ -66,7 +66,6 @@ const noSubscription = (): (() => void) => () => undefined;
 const openTabByTask = new Map<string, string>();
 
 interface StreamSession {
-  readonly method: string;
   readonly params: {
     readonly taskIds: readonly string[];
     readonly botOrderTaskIds?: readonly string[];
@@ -82,7 +81,6 @@ interface CommandCall {
 }
 
 interface DeferredRefresh {
-  readonly params: unknown;
   readonly resolve: (value: unknown) => void;
 }
 
@@ -111,9 +109,8 @@ const state = vi.hoisted(() => {
     };
   })();
   const makeStream = () => ({
-    subscribe: (method: string, params: StreamSession["params"]) => {
+    subscribe: (_method: string, params: StreamSession["params"]) => {
       const session: StreamSession = {
-        method,
         params: structuredClone(params),
         closed: false,
         callbacks: [],
@@ -151,7 +148,7 @@ const state = vi.hoisted(() => {
     ) {
       holdNextBotOrderRefresh.current = false;
       return new Promise<unknown>((resolve) =>
-        deferredRefreshes.push({ params: structuredClone(params), resolve }),
+        deferredRefreshes.push({ resolve }),
       );
     }
     return Promise.resolve(structuredClone(hostView.current));
@@ -407,6 +404,7 @@ function Probe() {
             edit?.save(
               { version: edit.version, entries: edit.entries },
               NEW_ENTRIES,
+              false,
             ) ?? null;
         }}
       >
@@ -419,6 +417,7 @@ function Probe() {
             usable?.save(
               { version: usable.version, entries: usable.entries },
               NEW_ENTRIES,
+              false,
             ) ?? null;
         }}
       >

@@ -82,10 +82,6 @@ describe("RestartHostConfirmDialog - navigation-close focus suppression", () => 
     await closeViaNavigationAndFlush(opener);
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    // Falsification: drop `navigationCloseRef` (or its `event.preventDefault()`
-    // call) in `restart-host-confirm-dialog.tsx` - `ConfirmDestructiveDialog`'s
-    // own `onCloseAutoFocus` would then run its default branch and refocus the
-    // still-connected opener.
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -98,17 +94,13 @@ describe("RestartHostConfirmDialog - navigation-close focus suppression", () => 
     await closeViaNavigationAndFlush(opener);
     expect(document.activeElement).toBe(document.body);
 
-    // Falsification: fail to reset `navigationCloseRef.current` to `false`
-    // after consuming it - this reopen's Cancel would then also skip
-    // restoring focus, showing the suppression was not actually one-shot.
+    // Cancel after reopening must restore focus. Suppression is one-shot.
     opener.focus();
     fireEvent.click(opener);
     fireEvent.click(screen.getByTestId("confirm-cancel"));
     // `waitFor` here (rather than an explicit flush) is fine: the assertion
     // is a state distinct from the pre-flush default (`opener`, not `body`),
-    // so a passing `waitFor` genuinely observed the deferred handler run -
-    // matches `confirm-destructive-dialog.test.tsx`'s convention for the same
-    // positive assertion.
+    // so success means the deferred handler ran.
     await waitFor(() => {
       expect(document.activeElement).toBe(opener);
     });

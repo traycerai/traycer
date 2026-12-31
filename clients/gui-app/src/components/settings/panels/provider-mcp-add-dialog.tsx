@@ -153,7 +153,7 @@ function computeEffectiveRemoteTransportType(
   return remoteTransports[0] ?? "http";
 }
 
-/** N1: prefill non-secret stdio env-var NAMES from the masked read; values
+/** prefill non-secret stdio env-var NAMES from the masked read; values
  * always start empty/masked. */
 function envRowsFromServer(
   server: ProviderMcpServer | null,
@@ -182,7 +182,7 @@ function remoteAuthFromServer(
   return server.transport.auth;
 }
 
-/** N1: prefill the non-secret header NAME from the masked read; only the
+/** prefill the non-secret header NAME from the masked read; only the
  * first row is recoverable — the read model masks additional header rows. */
 function headerRowsFromAuth(auth: ProviderMcpAuthRead | null): SecretRow[] {
   if (auth !== null && auth.type === "header") {

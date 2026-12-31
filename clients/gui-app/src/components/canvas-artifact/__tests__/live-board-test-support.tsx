@@ -510,7 +510,6 @@ export interface LiveBoards {
     text: string,
     on: { readonly noteId: string; readonly quote: string } | null,
   ) => Promise<void>;
-  /** Closes this tile. */
   readonly close: () => void;
   /** Opens the closed tile again; its pages load until `serve`. */
   readonly reopen: () => Promise<void>;

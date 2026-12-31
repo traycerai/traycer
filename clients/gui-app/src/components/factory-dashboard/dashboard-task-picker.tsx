@@ -160,7 +160,6 @@ function TaskList(props: {
   );
 }
 
-/** What stands under the rows: more on the way, a failed read, or none at all. */
 function ListStatus(props: {
   readonly loading: boolean;
   readonly retry: (() => void) | null;

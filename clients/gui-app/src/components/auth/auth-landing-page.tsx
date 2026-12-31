@@ -20,21 +20,12 @@ const SIGN_IN_LANE_CLASS =
  * The sentence for a session the STATUS would have admitted and the SHELL
  * could not - one per refusal reason, keyed by the reason.
  *
- * Three things each sentence has to do, and the order is the reading order: name
- * what is wrong with the session (the sign-in is unconfirmed, not rejected), say
- * why that is fatal HERE and not on a laptop (nothing on this device to fall back
- * to), and leave the user with the one action that helps. It deliberately does
- * NOT claim the account is signed out - it is not - nor that the network is
- * down, which may be perfectly false.
+ * For relay-only devices, explain that sign-in is unconfirmed, there is
+ * no local host to fall back to, and signing in again reconnects. Avoid
+ * claiming the session ended or the network failed in that case.
  *
- * A `Record` over the union rather than a `switch`, and for the same purpose the
- * switch had: `Record<ShellAdmissionRefusal, string>` is exhaustive BY TYPE, so
- * adding a refusal reason fails to compile here until someone writes its
- * sentence - which is the whole reason the reason is a union rather than a
- * boolean. The switch expressed that too, but while the union has exactly one
- * member its single `case` compares two identical literal types, which
- * `no-unnecessary-condition` reports; a mapped type has no comparison in it to be
- * unnecessary, and keeps the guarantee at one member or ten.
+ * A Record requires copy for every refusal. Even if only one reason remains,
+ * it avoids a single-case comparison that trips `no-unnecessary-condition`.
  */
 const REFUSAL_MESSAGES: Record<ShellAdmissionRefusal, string> = {
   "unverified-relay-only":
@@ -73,14 +64,9 @@ export function AuthLandingPage(props: {
     >
       <PhotoBloom />
 
-      {/* The content layer of a full-bleed surface: the backdrop above is
-          meant to run under the status bar and the sensor housing, and this is
-          not. Each edge takes its own gutter or the device inset, whichever is
-          larger - `max()` rather than a sum, so a device with no inset renders
-          the layout unchanged. Stated per edge rather than left to the gutters
-          being generous enough: they are today, by margins small enough that
-          retuning one would silently put the sign-in control under the
-          housing. */}
+      {/* The backdrop extends under the status bar and sensor housing.
+          Use the larger of gutter and inset at the top and sides to keep
+          controls clear without adding extra space on other devices. */}
       {/* `inert` while the splash, or a launch's own logo, is opaque, not just `pointer-events: none`
           on the layer above: hiding a control from the pointer says nothing
           about the focus order, so a keyboard or a switch could still reach
@@ -95,11 +81,7 @@ export function AuthLandingPage(props: {
           <h1 className="mb-2 text-[clamp(2rem,5vw,2.75rem)] font-semibold leading-[clamp(2.25rem,5.5vw,3rem)] tracking-tight">
             Welcome to Traycer
           </h1>
-          {/* Above the button, not below it: this is the reason the button is
-              being shown at all, and a reader who has already pressed it has
-              no use for the explanation. Sized as body copy on the artwork's
-              own scale rather than as an alert - the session is intact and
-              nothing here is an error state. */}
+          {/* Explain why sign-in is needed before the reader can act. */}
           {props.refusal === null ? null : (
             <p
               data-testid="auth-landing-refusal"
@@ -114,12 +96,9 @@ export function AuthLandingPage(props: {
         </div>
       </section>
 
-      {/* Pinned to the corner the home indicator shares, and in landscape the
-          corner a right-side sensor housing shares too. */}
-      {/* Last child, so it stacks over the page without needing a higher
-          z-index than the surface it covers. */}
       {covered ? <AuthBrandSplash /> : null}
 
+      {/* The footer clears the home indicator and right-side notch. */}
       <footer className="pointer-events-none absolute right-0 bottom-0 z-10 flex items-center justify-end px-[clamp(1.25rem,4vw,4rem)] pr-[max(clamp(1.25rem,4vw,4rem),var(--safe-area-inset-right))] pb-[max(clamp(1rem,3vh,2rem),var(--safe-area-inset-bottom))] font-mono text-overline text-white/[0.42]">
         <span>{getClientAppVersionLabel()}</span>
       </footer>

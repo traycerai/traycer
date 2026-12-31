@@ -98,12 +98,8 @@ function listed(
 }
 
 function deferredAnswer() {
-  let answer: (result: SandboxListFetchResult) => void = () => {
-    throw new Error("the request has not started");
-  };
-  const promise = new Promise<SandboxListFetchResult>((resolve) => {
-    answer = resolve;
-  });
+  const { promise, resolve: answer } =
+    Promise.withResolvers<SandboxListFetchResult>();
   return {
     promise,
     answer: (response: SandboxListResponse) => answer({ kind: "ok", response }),

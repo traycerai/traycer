@@ -2,22 +2,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// `TRAYCER_HOME` is `homedir()`-derived and nothing redirects it under vitest
-// (no `setupFiles`, no env override), so a test that executes
-// `buildHostUpdateCommand` unmocked reads the developer's REAL
-// `~/.traycer/host/pid.json`. Since the activation-debt half landed, that
-// read is not merely a leak: an install record ahead of the live version
-// classifies the developer's own host as debt and the command RESTARTS it -
-// from a unit test. CI never sees the hazard (`~/.traycer` does not exist
-// there), so a green CI run proves nothing about it.
-//
-// This gate is the enforceable half of that discipline. It does not install a
-// default mock from a setup file on purpose: a suite-wide mock of
-// `host/pid-metadata` would replace the module under test for its own three
-// suites and relocate the invariant to a file no reader of the command test
-// ever opens. The mock belongs beside the command it protects, and this test
-// asserts it is there - across the whole `src` tree, not only this directory,
-// because a caller one directory over is exactly the one a local grep misses.
+// In addition to the per-file temporary home, require local mocks across
+// src. Real PID metadata can trigger a host restart, and real paths let
+// the command write to the host home. A global PID mock would also
+// replace the module in tests of PID metadata itself.
 
 const SRC_ROOT = resolve(__dirname, "..", "..");
 
@@ -36,23 +24,12 @@ function testFilesUnder(dir: string): string[] {
   return found;
 }
 
-// The cutover MOVED the hazard this gate exists for. `readActivationState`
-// now lives in `host/update-run.ts`, so `runHostUpdate` is the function that
-// reads the real `pid.json` and can restart a developer's own host; the
-// command file is a thin shell that calls it. Both entry points are therefore
-// scanned, and the pid-metadata mock is recognised at either depth
-// (`../../host/pid-metadata` from `commands/__tests__`, `../pid-metadata`
-// from `host/__tests__`).
+// Both the command and its runner can reach activation checks. Accept
+// local PID metadata mocks at either import depth.
 const EXECUTES = ["buildHostUpdateCommand(", "runHostUpdate("];
 
-// The THIRD way in, and the one neither function marker sees: a registration
-// suite reaches exactly the same code through
-// `program.parseAsync(["host", "update", ...])`. That is the caller "one
-// directory over" this gate exists for, and it was missed until a
-// package-wide run under a redirected HOME caught the suite writing into the
-// host home. Anchored on `parseAsync` on purpose - the bare literal also
-// appears in a `findByPath(program, ["host", "update"])` lookup and in an
-// argv FIXTURE that is never parsed, neither of which executes anything.
+// Registration tests can execute the command through parseAsync. A bare
+// argv literal also matches inert fixtures and command lookups.
 const EXECUTES_VIA_ARGV = /parseAsync\([^)]*"host",\s*"update"/s;
 
 // A file that mocks - or stubs out - the module under test never executes the
@@ -106,11 +83,7 @@ describe("every test that executes host update mocks host/pid-metadata", () => {
   });
 
   it("the gate sees the files it guards", () => {
-    // A predicate that matches nothing passes vacuously; pin that the scan
-    // reaches BOTH entry points' own suites, so an empty offender list means
-    // "every caller mocks", not "no caller was found". The legacy
-    // `commands/__tests__/host-update.test.ts` this used to name was retired
-    // by the executor cutover and its pins live in `update-run.test.ts`.
+    // Pin all three entry points so an empty scan cannot pass.
     const guarded = testFilesUnder(SRC_ROOT)
       .filter((path) => {
         const source = readFileSync(path, "utf8");

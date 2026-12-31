@@ -18,12 +18,8 @@ const GIT_HOST_RETRY_TIMEOUT_MS = 10_000;
  * panel resolves to - overwhelmingly, a host that went offline while the panel
  * was pinned to it.
  *
- * It exists because the branch that produced this screen used to render
- * `NoGitWorktrees`, which says "Add a folder to see changes".
- * That is the right nudge for a host that answered and has no git folders,
- * and the wrong one for a host that never answered: it names a remedy on the
- * wrong machine, and it is indistinguishable from the genuinely-empty case, so
- * a user cannot tell "you have nothing here" from "we could not ask".
+ * A host that never answers may still have git folders. Suggesting a new
+ * folder would hide the connection failure and point to the wrong remedy.
  *
  * Both actions are the panel's own, and NEITHER waits on the selection
  * authority. Retry re-dials; "Use default host" clears the surface pin so the

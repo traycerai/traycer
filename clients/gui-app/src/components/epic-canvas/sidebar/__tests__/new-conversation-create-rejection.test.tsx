@@ -30,19 +30,10 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
 /**
  * The in-Epic new-agent modal's CREATE-REJECTED path.
  *
- * Staging finding, 2026-08-19: a "New worktree" whose branch name already
- * existed made the host hard-fail `epic.createChat` (409, the `git worktree
- * add` reason on the message). The eager-opened "Untitled agent" tab then sat
- * there - "Loading this agent from <host>…", then, once the 15s tile budget
- * elapsed, "That host hasn't answered." The host HAD answered; it refused.
- *
- * The mechanism that takes such a tab down already existed - a `failed` handoff
- * is terminal, which releases `pendingCreateArtifactIds` and lets the record
- * sweep close the tile - but the modal marked the failure from `mutate`'s
- * per-call `onError`, and TanStack Query v5 drops those once the observer has
- * no listeners. This modal closes itself SYNCHRONOUSLY on submit, so that
- * callback could never run: the handoff stayed non-terminal until the 60s
- * orphan deadline, which is a backstop written for a host that says nothing.
+ * Submitting can unmount the modal before the host answers, so per-call
+ * mutation callbacks can be lost. Handle the promise to fail the handoff
+ * and close the eager tab on a confirmed refusal. An unknown outcome
+ * leaves the tab open.
  *
  * So the assertions here are about the handoff reaching `failed` DESPITE the
  * unmount. The harness reproduces the unmount exactly as the real dialog does
@@ -178,6 +169,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -697,11 +689,8 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     expect(testState.closeTiles).not.toHaveBeenCalled();
   });
 
-  // The symmetric case. `markInitialTurnStarted` was
-  // dead for the SAME observer-unmount reason as the failure arm: the host has
-  // already kicked the provider turn from `initialMessage`, and this is what
-  // tells the handoff driver not to send it again. A regression leaves the
-  // handoff short of `sending` and costs a redundant round trip.
+  // Record a turn the host already started even after unmount so the
+  // handoff driver does not send the initial message twice.
   it("marks the initial turn started when the create resolves after the modal has closed", async () => {
     testState.createChat.mockResolvedValue({ initialTurnStarted: true });
     renderModal();

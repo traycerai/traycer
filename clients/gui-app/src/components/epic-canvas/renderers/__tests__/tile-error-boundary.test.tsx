@@ -39,9 +39,7 @@ vi.mock("@/lib/logger", async (importOriginal) => ({
 
 afterEach(() => {
   cleanup();
-  // restoreAllMocks() puts back console.error (and any other spyOn target)
-  // even when an assertion threw before a per-test restore could run; the
-  // module mocks still need their call history cleared explicitly.
+  // Restore spies even after failures. Module mocks need separate clearing.
   vi.restoreAllMocks();
   captureReportIssueError.mockClear();
   errorSummary.mockClear();
@@ -88,7 +86,6 @@ describe("<TileErrorBoundary />", () => {
     const alert = screen.getByRole("alert");
     expect(alert.getAttribute("data-testid")).toBe("tile-error-tile-1");
     expect(screen.getByText("This tab hit an error.")).not.toBeNull();
-    // The sibling tile is untouched - one crash does not blank the canvas.
     expect(screen.getByTestId("tile-body").textContent).toBe("ok");
 
     expect(captureReportIssueError).toHaveBeenCalledTimes(1);

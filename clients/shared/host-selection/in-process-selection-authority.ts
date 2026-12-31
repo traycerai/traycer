@@ -2,15 +2,9 @@
  * Browser/dev binding for the selection authority (P1.1): the SAME engine
  * module mounted in the single window, behind an in-process transport.
  *
- * The contract's topology note is the whole design here - "Browser/dev: same
- * engine in-window behind an in-process adapter (constant reporterId, seq
- * from the same `allocateAttachSeq`, identical claim + atomic-inventory
- * rules)". So this module adds no rules of its own: it forwards to the engine
- * with a fixed reporter id and reuses
- * {@link BufferedSelectionAuthorityClient} for the attach choreography, which
- * is what keeps the two topologies from drifting. Multi-window without a main
- * process is not a supported topology, so one constant reporter id is exact
- * rather than a simplification.
+ * Browser/dev supports a single window, so one reporter ID suffices.
+ * Reuse {@link BufferedSelectionAuthorityClient} to keep attach and
+ * inventory handling consistent with desktop.
  *
  * There is no wire, so no parser runs here: the values already have their
  * contract types. `refuseMalformedAttach` likewise has no caller - a typed

@@ -270,18 +270,13 @@ const pipCaptureStartSchema: z.ZodType<PipCaptureStartInput> =
     quality: z.number().int().min(0).max(100),
   });
 
-/** The saved-logins toggle's new value. */
 const saveLoginsSchema = z.boolean();
 
 /**
  * The renderer-supplied resource scope, DERIVED from the protocol's own union
  * rather than restated here.
  *
- * The restatement it replaces was a second definition of an authorization
- * scope, which is the thing `host/resource-scope.ts` exists to prevent: the
- * field is typed `HostResourceScope`, so a scope kind added there would
- * type-check at every call site in this process and then be rejected at
- * runtime by this parser alone - a mismatch no compile can see.
+ * A local copy could silently reject new protocol scope kinds at runtime.
  *
  * The 128-character bound survives as a refinement instead of a re-typed
  * member, because the reason for it is local to this file and not a protocol

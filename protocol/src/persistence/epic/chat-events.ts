@@ -431,9 +431,6 @@ export function importedProvenance(
  * Same shape of contract as `chatImportedMetadataSchema` above, for the same
  * reason: `metadata` is an untyped bag on the wire, so this schema is the parse
  * contract the writer and every reader agree on rather than a wire shape.
- * Nothing about the WIRE changes to carry this - the event, its broadcast and
- * its snapshot replay all already exist. What did not exist is one definition
- * of what the bag holds.
  *
  * `code` is deliberately an open `string` and NOT an enum. This bag already
  * carries the host's other preparation-failure codes, so a closed enum here

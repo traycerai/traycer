@@ -28,7 +28,6 @@ import {
 } from "@/stores/epics/open-epic/runtime/artifact-body-tier";
 import type { EpicSessionFacts } from "@/stores/epics/open-epic/runtime/session-facts";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
-import type { EpicOutboundRequest } from "@/stores/epics/open-epic/runtime/epic-runtime-events";
 import { HOT_DOCS_MAX_MATERIALIZED } from "@/stores/replica-memory/budget-limits";
 import {
   createHotDocBudgetBook,
@@ -150,9 +149,6 @@ interface BudgetedHarness {
   readonly chargeProvisional: Mock<(id: string, bytes: number) => void>;
   readonly demoteOutcomes: HotDocEvictionOutcome[];
   readonly runtime: ProcessMemoryRuntime;
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly runtimeToken: string;
 }
 
 const disposers: (() => void)[] = [];
@@ -220,12 +216,10 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
       );
     },
   };
-  const sent: EpicOutboundRequest[] = [];
   const tier = createArtifactBodyTier({
     environment,
     session,
-    send: (request) => {
-      sent.push(request);
+    send: () => {
       return { kind: "sent" };
     },
     onDivergenceChanged: () => undefined,
@@ -269,9 +263,6 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
     chargeProvisional,
     demoteOutcomes,
     runtime,
-    hostId,
-    epicId,
-    runtimeToken,
   };
 }
 
@@ -306,7 +297,6 @@ describe("hot-doc holder identity", () => {
   });
 
   it("is injective - a `:` inside one segment must not fold two distinct tuples onto the same holder id", () => {
-    // THE REDDENING ONE.
     expect(hotDocHolderId("host:a", "b", "t", "room")).not.toBe(
       hotDocHolderId("host", "a:b", "t", "room"),
     );
@@ -418,9 +408,6 @@ describe("hot-doc byte budget with a real tier", () => {
 
     expect(harness.tier.peek("room-pinned")).not.toBeNull();
     expect(harness.demote).toHaveBeenCalled();
-    // Asserted rather than guarded: the index type is not nullable, so the old
-    // `=== undefined` branch was unreachable and proved nothing. This says the
-    // same thing where it can actually fail.
     expect(harness.demoteOutcomes.length).toBeGreaterThan(0);
     const outcome = harness.demoteOutcomes[harness.demoteOutcomes.length - 1];
     expect(

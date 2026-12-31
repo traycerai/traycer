@@ -25,7 +25,6 @@ export function useTaskHostGroups(
   const client = useEpicSessionHostClient();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  // The person's teams, projected from their team subscriptions at sign-in.
   const shareableTeams = useEpicShareableTeams();
   const collaborators = useEpicCollaboratorsQuery(epicId, {
     client,

@@ -17,10 +17,6 @@ import { cn } from "@/lib/utils";
  * than read here so the gate is asked once per rail rather than once per
  * divider (see {@link useRailDividersEditing}).
  *
- * One component for both rails - the epic sidebar's and the sample
- * workspace's - because it draws the same fact about `arrangement.rail` in
- * both.
- *
  * It is a member of the rail's order without being a region, so it carries the
  * member id the drop places by rather than a `data-layout-region`. A region's
  * NAME outlives the session (L-129); a divider has none to outlive it with,
@@ -60,9 +56,7 @@ export function LeftPanelRailDivider(props: {
         orientation === "vertical" ? "h-2 w-full" : "h-full w-2",
       )}
     >
-      {/* The prototype's `.rail-div i` at the app's own scale: a short rule,
-        lit rather than hairline, so it reads as something to pick up next to
-        the icons it spaces apart. */}
+      {/* Keep the rule bright enough to look draggable beside the icons. */}
       <span
         className={cn(
           "rounded-full bg-muted-foreground/50",

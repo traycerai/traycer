@@ -238,7 +238,6 @@ export function supportEnvironmentRotations(
   );
 }
 
-/** Builds the section from the selected host's reads, field by field. */
 export function supportEnvironmentSection(
   reads: SupportEnvironmentReads,
 ): SupportEnvironmentSection {

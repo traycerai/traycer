@@ -30,8 +30,6 @@ export type MajorKeyedLineRegistry = Readonly<
 /**
  * Returns the canonical `{ major, minor }` the side should advertise for a
  * method - the highest installed minor of the highest installed major.
- * Numeric keys are filtered defensively because `Object.keys` returns
- * strings; `Number.isInteger` rejects the validator brand symbols.
  */
 export function canonicalForMethodVersionLine(
   methodRegistry: MajorKeyedLineRegistry,

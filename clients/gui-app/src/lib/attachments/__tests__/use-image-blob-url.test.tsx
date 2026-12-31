@@ -34,7 +34,6 @@ function makeLease(promise: Promise<ImageBlobResolution>): ImageBlobLease {
   return { promise, release: vi.fn() };
 }
 
-/** A resolution whose media type is whatever the caller declared. */
 function resolvedAs(url: string): ImageBlobResolution {
   return { url, mediaType: "image/png" };
 }
@@ -331,7 +330,6 @@ describe("useImageBlobUrlState", () => {
     // Every key still CONTAINS the hash - the entries are distinct because of
     // the subject, not because the hash was dropped.
     for (const key of keys) expect(key).toContain(sharedHash);
-    // ...and each subject resolved its own entry rather than sharing one.
     expect(first.result.current.url).not.toBe(second.result.current.url);
 
     first.unmount();

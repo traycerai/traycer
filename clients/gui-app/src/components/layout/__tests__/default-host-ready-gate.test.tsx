@@ -213,24 +213,10 @@ function renderGateWithCli(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  // THE LATCH LIVES IN THE PROVIDER NOW, so this harness has to model it.
-  //
-  // It used to be `useState` inside the gate, and simply rendering `ready` once
-  // set it. It moved to `HostReadinessController` because the window modal needs
-  // to read it too (see `gateCardReadiness`), and this suite hand-supplies that
-  // context - so a harness that always reported `false` would leave the gate
-  // blocking for ever and every post-latch pin below would fail against a
-  // correct gate.
-  //
-  // Modelled statefully rather than passed per call so the existing tests keep
-  // their semantics - render `ready`, then flip - instead of each one having to
-  // know about the flag. Monotonic, exactly like the provider: set once, never
-  // cleared.
-  //
-  // What this harness therefore does NOT prove is that the REAL provider
-  // latches. That is `app-stays-mounted-across-host-switch.test.tsx`, the only
-  // suite in the tree mounting the production chain, where a broken latch
-  // unmounts the app across a switch and reddens it.
+  // Model the shared readiness latch for the gate and window modal. Once
+  // ready, it stays set across flips.
+  // `app-stays-mounted-across-host-switch.test.tsx` checks that the production
+  // provider actually latches.
   let hasBeenReady = readiness.kind === "ready";
   const tree = (
     next: SurfaceReadiness,

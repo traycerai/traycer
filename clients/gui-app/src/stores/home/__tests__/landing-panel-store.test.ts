@@ -455,8 +455,6 @@ describe("fulfillPlaceholder", () => {
       null,
     );
 
-    // The tab landed - the device opened it - but at the end of the strip,
-    // not in the chooser's row.
     expect(instanceIds(useLandingPanelStore.getState().tabs)).toEqual([
       "instance-1",
       "instance-2",
@@ -510,7 +508,6 @@ describe("fulfillPlaceholder", () => {
       "instance-2",
       "instance-3",
     ]);
-    // The keyboard stayed with the choice the reader actually made last.
     expect(useLandingPanelStore.getState().activeInstanceId).toBe("instance-2");
   });
 

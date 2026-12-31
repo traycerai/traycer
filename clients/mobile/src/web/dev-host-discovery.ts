@@ -117,10 +117,8 @@ export function buildDevHostDiscovery(
  * One discovery read, for the directory (behind its era check above) and for
  * the selection fleet (whose caller fences the account itself).
  *
- * Never `failed`: a registry read that does not answer (authn down, a 401)
- * keeps the freshly read dev host and this account's last good registry rows.
- * `failed` carried no dev host, so an authn outage took the dev
- * GUI's own loopback host out of the directory and the fleet.
+ * If the registry fails, keep fresh dev entries and the account's last
+ * good rows only if both account and bearer still match.
  */
 export async function readDevHostDiscovery(
   devHostFetch: () => Promise<RemoteHostFetchOutcome>,

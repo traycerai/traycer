@@ -2,18 +2,9 @@
  * The ambient capabilities the replica runtime is allowed to use.
  *
  * Everything the runtime needs from "the platform" arrives through this
- * object, and nothing else. That is not testing hygiene, it is the placement
- * decision made executable: the runtime is scheduled to move into a dedicated
- * Web Worker per renderer window, where `window`, `document`, React, and the
- * GUI's `appLogger` do not exist. A module that reaches for `window.setTimeout`
- * compiles today and throws the moment it is imported from a worker entry, and
- * the failure surfaces as a blank pane rather than as a build error - so the
- * boundary has to be a value that is passed in, not a global that happens to be
- * present.
- *
- * The chat plane already pays for this: `ChatSessionRegistry` calls
- * `window.setTimeout` / `window.clearTimeout` directly, which is exactly the
- * line the unified registry cannot carry across the worker boundary.
+ * object. The runtime worker has no window, document, React or GUI logger.
+ * Direct access to those dependencies can compile and still fail at runtime,
+ * leaving a blank pane.
  */
 
 /**
@@ -21,9 +12,7 @@
  *
  * Separate from {@link RuntimeScheduler} because the two are faked
  * independently: a suite can advance timers without moving the clock, and a
- * suite can move the clock without letting a timer fire. Bundling them into one
- * object made both fakes one fake in the existing registries and is why some of
- * their TTL tests assert on the timer rather than on the elapsed time.
+ * suite can move the clock without letting a timer fire.
  */
 export interface RuntimeClock {
   /** Milliseconds since the epoch. Only ever compared, never formatted here. */
@@ -50,8 +39,7 @@ export interface RuntimeScheduler {
    * legal and expected (a busy worker, a throttled background tab); firing
    * EARLIER is not, and nothing in the runtime may depend on a fired timer
    * meaning "exactly `delayMs` has elapsed" - re-check against
-   * {@link RuntimeClock.now} instead. `ChatSessionRegistry.evictIfIdle` already
-   * does this and it is the pattern the unified registry inherits.
+   * {@link RuntimeClock.now} instead.
    */
   schedule(delayMs: number, callback: () => void): RuntimeTimer;
   /**
@@ -100,10 +88,7 @@ export interface RuntimeEnvironment {
 /**
  * A strictly increasing counter with no relationship to time.
  *
- * The recency ordering behind every LRU in this runtime, and deliberately not a
- * clock read. `OpenEpicSessionRegistry` and the artifact-room hot tier both
- * already use a counter, with the reason recorded on the latter: "a counter
- * rather than a clock so eviction order is deterministic under fake timers".
+ * A counter keeps LRU eviction deterministic even under fake timers.
  * Two touches inside one millisecond are indistinguishable to `Date.now()`, so
  * a clock-ordered LRU evicts arbitrarily under exactly the conditions a test
  * creates.

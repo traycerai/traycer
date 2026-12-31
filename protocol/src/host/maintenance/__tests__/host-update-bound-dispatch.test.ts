@@ -27,9 +27,8 @@ import {
   hostUpdateBoundDispatchResponseSchema,
 } from "../schemas";
 
-// The two BOUND update dispatches (D9/D16/D19): `host.update.activate` and
-// `host.update.continue`, brand-new at 1.0, sharing one request and one
-// response schema of their own - deliberately NOT `host.update.install`'s.
+// Activate and continue share bound request and response schemas separate
+// from those used by host.update.install.
 
 describe("hostUpdateBoundDispatchRequestSchema", () => {
   it("parses a non-empty attemptId and a boolean force", () => {
@@ -72,9 +71,8 @@ describe("hostUpdateBoundDispatchResponseSchema", () => {
   );
 
   it.each(["dispatch-indeterminate", "cli-failed"] as const)(
-    // Unlike `host.update.install`'s `cli-failed`, which carries no reason at
-    // all, a bound dispatch's `cli-failed` names why - most importantly "the
-    // CLI is too old to honour these bound options."
+    // Bound dispatch requires a nonempty reason even for `cli-failed`,
+    // including when the CLI is too old to honour the bound options.
     "parses %s with a non-empty reason",
     (outcome) => {
       expect(
@@ -148,24 +146,17 @@ describe.each([
     expect(REGISTRY.degrade).toEqual({ kind: "unsupported" });
   });
 
-  // ROW 1. `@1.0` binds the FROZEN request shape, and that identity is the
-  // whole mechanism: the dispatcher parses against the CALLER's schema, so a
-  // released peer cannot see `expected` at all. Binding `@1.0` to the LIVE
-  // schema instead would leave this method's shipped line growing every key a
-  // later minor adds - which is the ablation, and it reddens this row.
+  // Dispatch parses against the caller's schema. Freeze 1.0 so later
+  // additions like `expected` cannot change what a released peer sends.
   it("binds the FROZEN pre-`expected` request shape at 1.0 and the live one at 1.1", () => {
     expect(v10.requestSchema).toBe(
       hostUpdateBoundDispatchRequestSchemaPreExpectedIdentity,
     );
     expect(v11.requestSchema).toBe(hostUpdateBoundDispatchRequestSchema);
-    // Same object on both, at both minors: the response never changed.
     expect(v10.responseSchema).toBe(hostUpdateBoundDispatchResponseSchema);
     expect(v11.responseSchema).toBe(hostUpdateBoundDispatchResponseSchema);
   });
 
-  // ROW 1, from the parse rather than the wiring. The two assertions are not
-  // redundant: `toBe` above proves which object is bound, this proves what
-  // that binding DOES to a request carrying the key.
   it("strips `expected` structurally for a 1.0 peer, and keeps it at 1.1", () => {
     const sent = {
       attemptId: "attempt-1",
@@ -179,10 +170,8 @@ describe.each([
     expect(v11.requestSchema.parse(sent)).toEqual(sent);
   });
 
-  // ROW 4's protocol half. "Optional" is a type fact until something parses a
-  // request WITHOUT the key and shows it stays absent rather than defaulted -
-  // absence is the legacy signal the host branches on, and a default would
-  // erase the difference between "did not say" and "any position will do".
+  // Missing `expected` leaves dispatch unbound, as for legacy callers.
+  // A default would invent a position the caller never supplied.
   it("parses a 1.1 request WITHOUT `expected`, leaving the key absent rather than defaulted", () => {
     const parsed = v11.requestSchema.parse({
       attemptId: "attempt-1",
@@ -244,15 +233,9 @@ describe("hostUpdateBoundDispatchRequestSchema — `expected`", () => {
   });
 });
 
-// The barrel. Every other maintenance name reaches a client through
-// `@traycer/protocol/host/maintenance/index` (and `../index` re-exports that
-// wholesale as `@traycer/protocol/host`); the bound dispatch surface was the
-// one part of `./contracts` and `./schemas` it did not carry, so `expected`
-// was unreachable from the entrypoint its consumers already import.
+// Check both public entrypoints so direct imports cannot hide a missing export.
 describe("the maintenance barrel", () => {
   it("serves the bound dispatch surface from the entrypoint clients import", () => {
-    // Deliberately the barrel, not `../schemas`: the deep path never broke,
-    // so pinning it would pin the wrong thing.
     expect(publicRequestSchema).toBe(hostUpdateBoundDispatchRequestSchema);
     expect(publicIdentitySchema).toBe(
       hostUpdateBoundDispatchExpectedIdentitySchema,
@@ -266,10 +249,7 @@ describe("the maintenance barrel", () => {
     // entrypoints can disagree without anything here failing to compile.
     expect(hostBarrelRequestSchema).toBe(hostUpdateBoundDispatchRequestSchema);
 
-    // The TYPE too, whose absence sent a consumer to the
-    // `HostUpdateBoundDispatchRequest["expected"]` workaround. Only `compile`
-    // reads this annotation - which is the point, since the missing name
-    // failed at build time and never at run time.
+    // The annotation checks the public type export at compile time.
     const identity: HostUpdateBoundDispatchExpectedIdentity = {
       generation: 1,
       sequence: 1,
