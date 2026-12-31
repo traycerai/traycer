@@ -15,7 +15,6 @@ import {
   mirrorComputer,
 } from "@/lib/drafts/__tests__/listing-draft-host";
 import { setWebApp } from "@/lib/mobile-app";
-import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -91,22 +90,28 @@ it("finishes every list, opens the stream and does not ask again", async () => {
       1,
     );
     for (const id of CHATS) expect(words(id)).toContain(`${id} words`);
-    expect(notice()).toBeUndefined();
     release();
   }
 });
 
-it("saves and sends what the person types into a draft that did not fit", async () => {
+/** Past the 5 s after which a listed draft is saved, which is refused. */
+const untilRefused = () => vi.advanceTimersByTimeAsync(6_000);
+
+it("saves and sends what the person types into a draft that did not fit, once there is room", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const computer = computerWithChatDrafts();
   fillStorage();
   const { listed, session } = mirrorComputer(coordinator, computer);
   await listed;
+  await untilRefused();
+  expect(notice()).toBeDefined();
   window.localStorage.removeItem(FILLER);
 
   const address = { epicId: "epic-1", chatId: "chat-1" };
   useComposerDraftStore
     .getState()
     .setSnapshot(address, typed("chat-1 words and mine"), null);
+  await untilRefused();
   await session.flush(["chat-1"]);
 
   expect(notice()).toBeUndefined();
@@ -119,24 +124,31 @@ it("saves and sends what the person types into a draft that did not fit", async 
   expect(computer.rows.size).toBe(3);
 });
 
-it("tries what was typed in a chat again as the page is about to close", async () => {
-  const address = { epicId: "epic-1", chatId: "chat-1" };
-  const { setSnapshot } = useComposerDraftStore.getState();
-  setSnapshot(address, typed("old words"), null);
-  await withAccountStorageLock(() => undefined);
+it("shows a later version from the computer of a draft that did not fit, and keeps the others", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const computer = computerWithChatDrafts();
   fillStorage();
-  setSnapshot(address, typed("new words that do not fit"), null);
-  await withAccountStorageLock(() => undefined);
-  expect(notice()).toBeDefined();
-  expect(readStoredComposerDraftContent(address)).toEqual(typed("old words"));
-  window.localStorage.removeItem(FILLER);
+  const { listed, emitFrame } = mirrorComputer(coordinator, computer);
+  await listed;
+  await untilRefused();
 
-  const leaving = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(leaving);
-  await withAccountStorageLock(() => undefined);
+  const draft = computer.rows.get("chat-1");
+  if (draft?.kind !== "chat-composer") throw new Error("not a chat draft");
+  emitFrame({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    draftId: "chat-1",
+    revision: 2,
+    storeSeq: 100,
+    draft: {
+      ...draft,
+      revision: 2,
+      portable: { ...draft.portable, content: typed("later words") },
+    },
+  });
+  await untilRefused();
 
-  expect(readStoredComposerDraftContent(address)).toEqual(
-    typed("new words that do not fit"),
-  );
-  expect(notice()).toBeUndefined();
+  expect(words("chat-1")).toContain("later words");
+  expect(words("chat-2")).toContain("chat-2 words");
+  expect(words("chat-3")).toContain("chat-3 words");
 });

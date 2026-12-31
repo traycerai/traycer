@@ -30,9 +30,7 @@ import {
   syncDraftOwnerFromAuth,
 } from "@/lib/persist/draft-owner";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
-import { saveText, setRefusedTexts } from "@/lib/persist/phone-draft-commits";
-import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
-import type { JsonContent } from "@traycer/protocol/common/registry";
+import { setRefusedKeys } from "@/lib/persist/phone-draft-commits";
 import { isWebApp } from "@/lib/mobile-app";
 import {
   draftsServedByMainProcess,
@@ -487,83 +485,29 @@ function writeStoredDraft(
     return;
   }
   const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
-  const text = JSON.stringify(draft);
-  if (saveText(key, text)) refusedAnswers.delete(key);
-  else if (draft.generation > draft.syncedGeneration)
-    refusedAnswers.set(key, {
-      owner,
-      lifetime: window.localStorage.getItem(phoneDraftLifetimeKey),
-      address,
-      blockId,
-      draft,
-      text,
-    });
-  else {
-    refusedAnswers.delete(key);
-    // Its computer has this answer. An older one saved here would stand against
-    // it after a reload as an edit made here.
-    if (isWebApp()) window.localStorage.removeItem(key);
-  }
-  retryRefusedAnswers(owner);
-}
-
-interface RefusedAnswer {
-  readonly owner: string;
-  /** A clear of the local data ends it. */
-  readonly lifetime: string | null;
-  readonly address: ChatDraftAddress;
-  readonly blockId: string;
-  readonly draft: StoredInterviewDraft;
-  readonly text: string;
-}
-
-/** By saved key, the answers that storage refused and no computer has. */
-const refusedAnswers = new Map<string, RefusedAnswer>();
-
-function refusedAnswersOf(owner: string): [string, RefusedAnswer][] {
-  const lifetime = window.localStorage.getItem(phoneDraftLifetimeKey);
-  return [...refusedAnswers].filter(
-    ([, answer]) => answer.owner === owner && answer.lifetime === lifetime,
-  );
-}
-
-function retryRefusedAnswers(owner: string): void {
-  for (const [key, { text }] of refusedAnswersOf(owner))
-    if (saveText(key, text)) refusedAnswers.delete(key);
-  noteRefusedAnswers(owner);
-}
-
-function noteRefusedAnswers(owner: string): void {
-  if (!isWebApp()) return;
-  setRefusedTexts({
-    source: "answer",
-    owner,
-    texts: refusedAnswersOf(owner).map(([key, { draft, text }]) => ({
+  // Boundary: localStorage can throw when full or disabled in a hardened shell.
+  try {
+    window.localStorage.setItem(key, JSON.stringify(draft));
+    noteAnswer(key, "saved");
+  } catch (error) {
+    noteAnswer(
       key,
-      text,
-      box: { id: key, content: answersAsText(draft), annotations: 0 },
-    })),
-    save: () => {
-      if (currentDraftOwner() !== owner) return false;
-      retryRefusedAnswers(owner);
-      return true;
-    },
-  });
+      draft.generation > draft.syncedGeneration ? "refused" : "saved",
+    );
+    appLogger.warn("[interview-draft] persist write failed", {
+      error: describeLogError(error),
+    });
+  }
 }
 
-function answersAsText({ answers }: StoredInterviewDraft): JsonContent {
-  return {
-    type: "doc",
-    content: answers
-      .flatMap(({ selected, otherSelected, otherText }) =>
-        otherSelected ? [...selected, otherText] : selected,
-      )
-      .filter((text) => text !== "")
-      .map((text) => ({
-        type: "paragraph",
-        content: [{ type: "text", text }],
-      })),
-  };
+/** The answers that are only in this page: refused, and on no computer. */
+const refusedAnswers = new Set<string>();
+
+function noteAnswer(key: string, state: "saved" | "refused"): void {
+  if (!isWebApp()) return;
+  if (state === "refused") refusedAnswers.add(key);
+  else refusedAnswers.delete(key);
+  setRefusedKeys(INTERVIEW_RECORD_KEY, refusedAnswers);
 }
 
 function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
@@ -581,8 +525,7 @@ function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
     return;
   }
   const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
-  refusedAnswers.delete(key);
-  noteRefusedAnswers(owner);
+  noteAnswer(key, "saved");
   try {
     window.localStorage.removeItem(key);
   } catch (error) {
@@ -692,20 +635,16 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
   },
 }));
 
+function forgetRefusedAnswers(): void {
+  refusedAnswers.clear();
+  setRefusedKeys(INTERVIEW_RECORD_KEY, refusedAnswers);
+}
+
 // Rebuild the in-memory map from the per-draft keys. Runs at construction (cold
 // start) and again whenever another window mutates the shared storage.
 export function rehydrateInterviewDraftsFromStorage(): void {
-  const owner = currentDraftOwner();
-  // What storage refused is only here: it says nothing about these.
-  const refused = owner === null ? [] : refusedAnswersOf(owner);
-  useInterviewDraftStore.setState({
-    draftsByAddress: refused.reduce(
-      (drafts, [, { address, blockId, draft }]) =>
-        withStoredDraft(drafts, address, blockId, draft),
-      readAllStoredDrafts(),
-    ),
-  });
-  if (owner !== null) noteRefusedAnswers(owner);
+  forgetRefusedAnswers();
+  useInterviewDraftStore.setState({ draftsByAddress: readAllStoredDrafts() });
 }
 
 // Cross-window synchronized authority: another window's write/clear (or a
@@ -722,6 +661,7 @@ function handleInterviewDraftStorageEvent(event: StorageEvent): void {
 
 registerDraftOwnerParticipant(INTERVIEW_RECORD_KEY, {
   resetMemory: () => {
+    forgetRefusedAnswers();
     useInterviewDraftStore.setState({ draftsByAddress: {} });
   },
   rehydrate: () => {

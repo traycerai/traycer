@@ -1,11 +1,8 @@
 import { toast, type ExternalToast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { appLogger, describeLogError } from "@/lib/logger";
 import { isWebApp } from "@/lib/mobile-app";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { requireAccountStorageLock } from "./account-storage-lock";
-import type { UnsavedBox } from "./phone-draft-journal";
-import { phoneDraftLifetimeKey } from "./phone-draft-lifetime";
+import { storageIsFull } from "./setting-storage";
 
 // A grant can begin and end inside an asynchronous mirror read. Keep the
 // affected IDs only for collections still preparing or sending a snapshot.
@@ -19,6 +16,7 @@ export function observePhoneDraftCommits() {
 const pending = new Set<PhoneDraftCommits>();
 const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
 let displayed: DraftSaveFailure | null = null;
+let offersRetry = false;
 const failureToast = "phone-draft-save-failed";
 const listeners = new Set<() => void>();
 let noticeHolds = 0;
@@ -41,141 +39,35 @@ export function holdUnsavedNotice(): () => void {
   };
 }
 
-/** Also called when the account or the local data's lifetime changed. */
 export function tellUnsavedDraftsChange(): void {
-  for (const [id, { lifetime }] of refusedTexts)
-    if (lifetime !== storedLifetime()) refusedTexts.delete(id);
-  guardUnload();
-  updateNotice();
   for (const listener of [...listeners]) listener();
 }
 
 function preventLoss(event: BeforeUnloadEvent): void {
-  // Room can have come since. Refused texts save at once, so the page may go.
-  // A chat's draft waits for its turn: only when the person stays is it certain
-  // to come.
-  if (isWebApp()) retryUnsavedDrafts();
-  if (unsavedForThisPerson()) event.preventDefault();
-}
-function unsavedForThisPerson(): boolean {
-  return pending.size > 0 || textsOfThisPerson().length > 0;
+  event.preventDefault();
 }
 function guardUnload(): void {
-  if (unsavedForThisPerson())
+  if (pending.size > 0 || refusedKeys.size > 0)
     window.addEventListener("beforeunload", preventLoss);
   else window.removeEventListener("beforeunload", preventLoss);
+}
+
+/** By store of the website, the keys whose typed text Local Storage refused. */
+const refusedKeys = new Map<string, ReadonlySet<string>>();
+/**
+ * Replaces what `store` could not save and no computer has. Only the names: the
+ * text is in the store, which saves it with its next change.
+ */
+export function setRefusedKeys(store: string, keys: ReadonlySet<string>): void {
+  if (keys.size > 0) refusedKeys.set(store, keys);
+  else if (!refusedKeys.delete(store)) return;
+  if (keys.size > 0 && noticeWasClosed()) displayed = null;
+  guardUnload();
+  updateNotice();
 }
 /** Tries every edit that is not saved again. */
 export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
-  saveRefusedTexts();
-}
-
-/** Typed text that Local Storage refused, as it would be saved under `key`. */
-export interface RefusedText {
-  readonly key: string;
-  readonly text: string;
-  readonly box: UnsavedBox;
-}
-
-/** What one store of the website could not save for one person. */
-interface RefusedTexts {
-  readonly source: "start-page" | "answer";
-  readonly owner: string;
-  readonly texts: readonly RefusedText[];
-  /** Saves them through the store, or `false` when that person has left it. */
-  readonly save: () => boolean;
-}
-
-const refusedTexts = new Map<
-  string,
-  RefusedTexts & {
-    readonly lifetime: string | null;
-    /** What the storage held under each key when it refused the text. */
-    readonly before: ReadonlyMap<string, string | null>;
-  }
->();
-
-const storedLifetime = (): string | null =>
-  window.localStorage.getItem(phoneDraftLifetimeKey);
-
-/**
- * All that `source` now holds of `owner` and storage refused. It stays theirs:
- * when they leave, only the page they leave through shows it, and the next
- * person sees and is asked nothing.
- */
-export function setRefusedTexts(refused: RefusedTexts): void {
-  const id = `${refused.source}/${refused.owner}`;
-  if (refused.texts.length === 0) {
-    if (!refusedTexts.delete(id)) return;
-  } else {
-    refusedTexts.set(id, {
-      ...refused,
-      lifetime: storedLifetime(),
-      before: new Map(
-        refused.texts.map(({ key }) => [key, window.localStorage.getItem(key)]),
-      ),
-    });
-    if (noticeWasClosed()) displayed = null;
-  }
-  tellUnsavedDraftsChange();
-}
-
-export function refusedTextsOf(
-  theirs: (owner: string) => boolean,
-): readonly RefusedText[] {
-  return [...refusedTexts.values()].flatMap(({ owner, texts }) =>
-    theirs(owner) ? texts : [],
-  );
-}
-
-export function dropRefusedTexts(owner: string): void {
-  for (const [id, refused] of refusedTexts)
-    if (refused.owner === owner) refusedTexts.delete(id);
-}
-
-function textsOfThisPerson(): readonly RefusedText[] {
-  const person = useAuthStore.getState().contextMetadata?.userId ?? null;
-  return refusedTextsOf((owner) => person === null || owner === person);
-}
-
-function saveRefusedTexts(): void {
-  for (const refused of [...refusedTexts.values()]) {
-    if (refused.save()) continue;
-    // Its store is another person's by now. Another tab's later save stands.
-    setRefusedTexts({
-      ...refused,
-      texts: refused.texts.filter(
-        ({ key, text }) =>
-          window.localStorage.getItem(key) !== refused.before.get(key) ||
-          !saveText(key, text),
-      ),
-    });
-  }
-}
-
-/** Writes typed text to Local Storage. Whether it stayed; it never throws. */
-export function saveText(key: string, text: string): boolean {
-  try {
-    window.localStorage.setItem(key, text);
-    return window.localStorage.getItem(key) === text;
-  } catch (error) {
-    appLogger.warn("[drafts] storage refused typed text", {
-      error: describeLogError(error),
-    });
-    return false;
-  }
-}
-
-/** The most characters a browser keeps in Local Storage for one site. */
-const LOCAL_STORAGE_CHARACTERS = 5 * 1024 * 1024;
-
-function reportOfTexts(): readonly DraftSaveFailure[] {
-  const texts = textsOfThisPerson();
-  if (texts.length === 0) return [];
-  return texts.every(({ text }) => text.length > LOCAL_STORAGE_CHARACTERS)
-    ? [reportTooLarge]
-    : [reportFailure];
 }
 
 export type DraftSaveFailure = (options: ExternalToast) => void;
@@ -188,13 +80,17 @@ function retryOptions(): ExternalToast {
   return {
     id: failureToast,
     duration: Infinity,
-    action: {
-      label: "Retry",
-      onClick: (event) => {
-        event.preventDefault();
-        retryUnsavedDrafts();
-      },
-    },
+    // What is refused outside a queue is saved with the next change instead.
+    action:
+      failures.size === 0
+        ? undefined
+        : {
+            label: "Retry",
+            onClick: (event) => {
+              event.preventDefault();
+              retryUnsavedDrafts();
+            },
+          },
   };
 }
 
@@ -214,19 +110,18 @@ function reportFailure(options: ExternalToast): void {
   );
 }
 
-/** No Retry: only a computer, or a copy the person makes, can keep it. */
-function reportTooLarge(options: ExternalToast): void {
+/** The website's one notice for every box, with the words of the Drafts list. */
+function reportNoRoom(options: ExternalToast): void {
   reportableErrorToast(
-    "This draft is too large to save in this browser.",
+    "This browser is out of room.",
     {
       ...options,
-      action: undefined,
       description:
-        "It is lost if you close this tab. Copy it, or connect a computer.",
+        "What you typed may be lost if you close this page. Delete drafts you no longer need from Drafts.",
     },
     {
-      title: "A draft is too large to save",
-      message: "The draft is larger than the browser's storage.",
+      title: "This browser is out of room",
+      message: "Draft storage was full.",
       code: null,
       source: "Composer",
     },
@@ -241,21 +136,23 @@ function noticeWasClosed(): boolean {
 }
 
 // All writers share one Retry action. A specific warning stays visible
-// until that work clears, even if another writer fails in the meantime. A
-// draft that Retry cannot save gives way to work that it can.
+// until that work clears, even if another writer fails in the meantime.
 function noticeDue(): DraftSaveFailure | null {
-  const due = [...failures.values(), ...reportOfTexts()];
+  const due = [...failures.values()];
+  if (refusedKeys.size > 0) due.push(reportNoRoom);
   return (
-    due.find((show) => show !== reportFailure && show !== reportTooLarge) ??
-    due.find((show) => show === reportFailure) ??
+    due.find((show) => show !== reportFailure && show !== reportNoRoom) ??
+    due.find((show) => show === reportNoRoom) ??
     due.at(0) ??
     null
   );
 }
 function updateNotice(): void {
   const report = noticeHolds > 0 ? null : noticeDue();
-  if (report === displayed) return;
+  const retry = failures.size > 0;
+  if (report === displayed && retry === offersRetry) return;
   displayed = report;
+  offersRetry = retry;
   if (report === null) toast.dismiss(failureToast);
   else report(retryOptions());
 }
@@ -310,8 +207,8 @@ export class PhoneDraftCommits {
     this.hold({ commit, report: reportFailure }, ids);
     try {
       this.commitGranted();
-    } catch {
-      this.refuse();
+    } catch (error) {
+      this.refuse(error);
     }
     return completion;
   }
@@ -319,7 +216,7 @@ export class PhoneDraftCommits {
   // durable work, then let the mounted caller recheck the live request.
   deferRecovery(commit: () => void, ids: ReadonlySet<string>): void {
     this.hold({ commit, report: reportFailure }, ids);
-    this.refuse();
+    this.refuse(null);
   }
   private hold(item: Work, ids: ReadonlySet<string>): void {
     this.work.push(item);
@@ -361,9 +258,11 @@ export class PhoneDraftCommits {
     this.needsRefresh = false;
     this.finish(false);
   }
-  private refuse(): void {
+  private refuse(error: unknown): void {
     if (!this.unsaved) return;
-    const report = this.work[0]?.report ?? reportFailure;
+    const asked = this.work[0]?.report ?? reportFailure;
+    const full = isWebApp() && storageIsFull(error);
+    const report = asked === reportFailure && full ? reportNoRoom : asked;
     this.failed = true;
     failures.set(this, report);
     this.finish(false);
@@ -404,7 +303,7 @@ export class PhoneDraftCommits {
       try {
         this.commitGranted();
       } catch (error) {
-        this.refuse();
+        this.refuse(error);
         // Only a caller whose own write failed inline can catch the error.
         // A later enqueue or a Retry may be draining some earlier work.
         if (
@@ -419,8 +318,8 @@ export class PhoneDraftCommits {
               : new Error("Draft write failed", { cause: error });
       }
     };
-    void requireAccountStorageLock((turn) => turn("save", commit)).catch(() =>
-      this.refuse(),
+    void requireAccountStorageLock((turn) => turn("save", commit)).catch(
+      (error: unknown) => this.refuse(error),
     );
     inline = false;
     if (refused !== undefined) throw refused;

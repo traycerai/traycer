@@ -7,7 +7,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { setWebApp } from "@/lib/mobile-app";
-import { interviewDraftKeyPrefix } from "@/lib/persist/keys";
 import {
   readInterviewDraftSnapshot,
   useInterviewDraftStore,
@@ -21,7 +20,6 @@ import {
   FILLER,
   fillStorage,
   notice,
-  pressRetry,
   reset,
   signIn,
   stored,
@@ -42,7 +40,15 @@ afterEach(() => {
   setWebApp(false);
 });
 
-it("says that typed words are not saved, and saves them on Retry", () => {
+const NO_ROOM = { title: "This browser is out of room.", action: undefined };
+
+function pageMayGo(): boolean {
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  return !leaving.defaultPrevented;
+}
+
+it("says that typed words can be lost, and saves them with the next change", () => {
   drafts().createDraftWithId("one", null);
   type("one", "before");
   fillStorage();
@@ -50,15 +56,29 @@ it("says that typed words are not saved, and saves them on Retry", () => {
   type("one", "words that do not fit any more");
 
   expect(textOf("one")).toContain("do not fit any more");
-  expect(notice()).toMatchObject({ title: "Your draft hasn't been saved." });
-  const leaving = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(leaving);
-  expect(leaving.defaultPrevented).toBe(true);
+  expect(notice()).toMatchObject(NO_ROOM);
+  expect(pageMayGo()).toBe(false);
 
-  pressRetry();
-  expect(notice()).toBeDefined();
   window.localStorage.removeItem(FILLER);
-  pressRetry();
+  useSettingsStore.setState({ showGreeting: false });
+  expect(notice()).toMatchObject(NO_ROOM);
+
+  type("one", "words that did not fit before");
+
+  expect(stored("one")).toContain("did not fit before");
+  expect(notice()).toBeUndefined();
+  expect(pageMayGo()).toBe(true);
+});
+
+it("saves them with the room that deleting another draft makes", () => {
+  drafts().createDraftWithId("old", null);
+  type("old", "words ".repeat(1_000));
+  drafts().createDraftWithId("one", null);
+  fillStorage();
+  type("one", "words that do not fit any more");
+  expect(notice()).toMatchObject(NO_ROOM);
+
+  drafts().deleteDraft("old");
 
   expect(stored("one")).toContain("do not fit any more");
   expect(notice()).toBeUndefined();
@@ -101,20 +121,6 @@ it("sends the words to the connected computer, and then says nothing any more", 
   expect(stored("one")).not.toContain("do not fit any more");
 });
 
-it("saves the words as the page goes when room has come", () => {
-  drafts().createDraftWithId("one", null);
-  type("one", "before");
-  fillStorage();
-  type("one", "words that do not fit any more");
-  window.localStorage.removeItem(FILLER);
-
-  const leaving = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(leaving);
-
-  expect(leaving.defaultPrevented).toBe(false);
-  expect(stored("one")).toContain("do not fit any more");
-});
-
 const HUGE = `${"a line of a log. ".repeat(353_000)} and my outro`;
 
 it("keeps a draft that is larger than the whole storage on screen, and says so", () => {
@@ -124,25 +130,8 @@ it("keeps a draft that is larger than the whole storage on screen, and says so",
   type("one", `first line ${HUGE}`);
 
   expect(textOf("one")).toContain("and my outro");
-  expect(notice()).toMatchObject({
-    title: "This draft is too large to save in this browser.",
-    action: undefined,
-  });
+  expect(notice()).toMatchObject(NO_ROOM);
   expect(stored("one")).toContain("first line");
-
-  // Retry can save the second one, so it is offered while that one waits.
-  drafts().createDraftWithId("two", null);
-  type("two", "before");
-  fillStorage();
-  type("two", "words that do not fit any more");
-  expect(notice()).toMatchObject({ title: "Your draft hasn't been saved." });
-  window.localStorage.removeItem(FILLER);
-  pressRetry();
-  expect(stored("two")).toContain("do not fit any more");
-  expect(notice()).toMatchObject({
-    title: "This draft is too large to save in this browser.",
-    action: undefined,
-  });
 
   type("one", "short again");
   expect(stored("one")).toContain("short again");
@@ -200,26 +189,22 @@ const answers = (otherText: string) => ({
   answers: [{ selected: [], otherText, otherSelected: true }],
 });
 
-it("says that an answer is not saved, keeps it over another tab's save, and saves it on Retry", () => {
+it("says that an answer can be lost, and saves it with the next change", () => {
   const { saveDraft } = useInterviewDraftStore.getState();
   const chat = epic1Chat("chat-1");
   saveDraft(chat, "question", answers("before"));
   fillStorage();
 
   saveDraft(chat, "question", answers("an answer that does not fit any more"));
-  expect(notice()).toMatchObject({ title: "Your draft hasn't been saved." });
-
-  window.dispatchEvent(
-    new StorageEvent("storage", { key: `${interviewDraftKeyPrefix()}other` }),
-  );
+  expect(notice()).toMatchObject(NO_ROOM);
   expect(
     readInterviewDraftSnapshot(chat, "question")?.answers[0]?.otherText,
   ).toBe("an answer that does not fit any more");
 
   window.localStorage.removeItem(FILLER);
-  pressRetry();
+  saveDraft(chat, "question", answers("an answer that fits"));
   expect(JSON.stringify({ ...window.localStorage })).toContain(
-    "an answer that does not fit any more",
+    "an answer that fits",
   );
   expect(notice()).toBeUndefined();
 });

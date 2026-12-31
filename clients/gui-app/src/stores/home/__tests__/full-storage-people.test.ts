@@ -7,11 +7,6 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { setWebApp } from "@/lib/mobile-app";
-import {
-  discardLeavingDrafts,
-  leavingDraftsSettled,
-  readLeavingDrafts,
-} from "@/lib/persist/draft-owner";
 import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
 import {
   interviewDraftRememberSynced,
@@ -77,18 +72,7 @@ function typeWhileFull(): void {
   expect(notice()).toBeDefined();
 }
 
-const boxes = () => JSON.stringify(readLeavingDrafts().boxes);
-
-async function settled(leaving: Promise<void>): Promise<boolean> {
-  const waits = Symbol("waits");
-  const first = await Promise.race([
-    leaving,
-    new Promise((resolve) => setTimeout(() => resolve(waits), 20)),
-  ]);
-  return first !== waits;
-}
-
-it("shows and asks the next person nothing, and has the words when their writer is back", () => {
+it("shows and asks the next person nothing, and has the start-page words when their writer is back", () => {
   typeWhileFull();
 
   signIn("somebody-else");
@@ -100,78 +84,62 @@ it("shows and asks the next person nothing, and has the words when their writer 
 
   signIn(USER);
   expect(textOf("one")).toContain("start page words that do not fit");
-  expect(answerNow()).toBe("an answer that does not fit");
   expect(notice()).toBeDefined();
-});
-
-it("holds the page a person leaves through until their words are saved", async () => {
-  typeWhileFull();
-  signIn(null);
-
-  expect(readLeavingDrafts().state).toBe("refused");
-  expect(boxes()).toContain("start page words that do not fit");
-  expect(boxes()).toContain("an answer that does not fit");
-  const leaving = leavingDraftsSettled();
-  expect(await settled(leaving)).toBe(false);
-
-  window.localStorage.removeItem(FILLER);
-  await leavingDraftsSettled();
-  await leaving;
-
-  expect(readLeavingDrafts().state).toBe("none");
-  expect(leaveThePage()).toBe(true);
-  expect(stored("one")).toContain("start page words that do not fit");
-  signIn(USER);
-  expect(answerNow()).toBe("an answer that does not fit");
-});
-
-it("lets the person leave without the words, and keeps what was saved before", async () => {
-  typeWhileFull();
-  signIn(null);
-  const leaving = leavingDraftsSettled();
-
-  discardLeavingDrafts();
-  await leaving;
-
-  expect(leaveThePage()).toBe(true);
-  expect(stored("one")).toContain("before");
-});
-
-it("does not write over what another tab saved after the person left", () => {
-  typeWhileFull();
-  signIn(null);
-  window.localStorage.removeItem(FILLER);
-  const key = Object.keys(window.localStorage).find((name) =>
-    name.endsWith(":one"),
-  );
-  if (key === undefined) throw new Error("the draft has no row");
-  window.localStorage.setItem(key, "a later save of another tab");
-
-  void leavingDraftsSettled();
-
-  expect(window.localStorage.getItem(key)).toBe("a later save of another tab");
-  expect(boxes()).toContain("start page words that do not fit");
 });
 
 it.each([
   ["while they are signed in", USER],
-  ["on the page they leave through", null],
-])("ends with a clear of the local data %s", (_name, person) => {
-  typeWhileFull();
-  signIn(person);
-  const newValue = crypto.randomUUID();
-  window.localStorage.setItem(phoneDraftLifetimeKey, newValue);
-  window.dispatchEvent(
-    new StorageEvent("storage", { key: phoneDraftLifetimeKey, newValue }),
-  );
+  ["after they signed out", null],
+])(
+  "writes nothing back after a clear of the local data %s",
+  (_name, person) => {
+    typeWhileFull();
+    signIn(person);
+    window.localStorage.clear();
+    const newValue = crypto.randomUUID();
+    window.localStorage.setItem(phoneDraftLifetimeKey, newValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: phoneDraftLifetimeKey, newValue }),
+    );
 
-  expect(notice()).toBeUndefined();
-  expect(leaveThePage()).toBe(true);
-  expect(readLeavingDrafts().state).toBe("none");
+    expect(notice()).toBeUndefined();
+    expect(leaveThePage()).toBe(true);
+    signIn(null);
+    signIn(USER);
+    expect(textOf("one")).toBeUndefined();
+    expect(answerNow()).toBeUndefined();
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain("not fit");
+  },
+);
+
+it("leaves the draft and the answer that another tab saved meanwhile", () => {
+  typeWhileFull();
+  window.localStorage.removeItem(FILLER);
+  const saved = Object.keys(window.localStorage)
+    .filter((name) => name.endsWith(":one") || name.endsWith("question"))
+    .map((key) => {
+      const row: unknown = JSON.parse(window.localStorage.getItem(key) ?? "");
+      if (typeof row !== "object") throw new Error("not a saved draft");
+      const text = JSON.stringify({
+        ...row,
+        lastTouchedAt: Date.now() + 1_000,
+        ofAnotherTab: true,
+      });
+      window.localStorage.setItem(key, text);
+      return { key, text };
+    });
+  expect(saved).toHaveLength(2);
+  fillStorage();
+
+  const held = readInterviewDraftSnapshot(chat, "question");
+  if (held === null) throw new Error("the answer is gone");
+  interviewDraftRememberSynced(held.draftId, 1, held.generation, undefined);
+  window.localStorage.removeItem(FILLER);
+  leaveThePage();
   signIn(null);
-  signIn(USER);
-  expect(textOf("one")).toContain("before");
-  expect(answerNow()).toBe("before");
+
+  for (const { key, text } of saved)
+    expect(window.localStorage.getItem(key)).toBe(text);
 });
 
 it("shows the computer's later text after a reload when not one more byte fitted", async () => {
@@ -195,35 +163,6 @@ it("shows the computer's later text after a reload when not one more byte fitted
     "and a second one",
   );
   expect(drafts().drafts).toHaveLength(1);
-});
-
-it("does not bring back an answer that is older than its computer's", () => {
-  const { saveDraft } = useInterviewDraftStore.getState();
-  saveDraft(chat, "question", answer("first answer"));
-  fillStorage();
-  saveDraft(chat, "question", answer("a longer, second answer"));
-  const held = readInterviewDraftSnapshot(chat, "question");
-  if (held === null) throw new Error("the answer is gone");
-
-  interviewDraftRememberSynced(held.draftId, 1, held.generation, undefined);
-  expect(notice()).toBeUndefined();
-  expect(answerNow()).toBe("a longer, second answer");
-
-  signIn(null);
-  signIn(USER);
-  expect(answerNow()).toBeUndefined();
-});
-
-it("saves a refused answer with the next one", () => {
-  const { saveDraft } = useInterviewDraftStore.getState();
-  fillStorage();
-  saveDraft(chat, "question", answer("does not fit"));
-  window.localStorage.removeItem(FILLER);
-
-  saveDraft(chat, "another", answer("fits"));
-
-  expect(notice()).toBeUndefined();
-  expect(JSON.stringify({ ...window.localStorage })).toContain("does not fit");
 });
 
 function install(id: string, durability: LandingDraftDurability): boolean {

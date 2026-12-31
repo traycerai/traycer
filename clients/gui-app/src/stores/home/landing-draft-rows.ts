@@ -208,11 +208,12 @@ export class LandingDraftRows {
 
   /**
    * Saves the drafts this tab changed, and removes the ones it no longer has.
-   * A full storage throws, after every other draft was tried; what did not fit
-   * is tried again with the next change.
+   * A full storage throws, after every other draft was tried, and again with
+   * the room of the removed ones; what did not fit is tried again with the next
+   * change.
    */
   save(name: string, drafts: ReadonlyArray<LandingDraftTab>): void {
-    const failures: unknown[] = [];
+    let failures: unknown[] = [];
     const attempt = (run: () => void): void => {
       try {
         run();
@@ -221,10 +222,13 @@ export class LandingDraftRows {
       }
     };
     const held = new Set(drafts.map((draft) => draft.id));
+    const gone = [...this.seen].filter(([id]) => !held.has(id));
     for (const draft of drafts) attempt(() => this.saveDraft(name, draft));
-    for (const [id, seen] of this.seen) {
-      if (!held.has(id)) attempt(() => this.remove(name, id, seen));
-    }
+    const roomComes = failures.length > 0 && gone.length > 0;
+    if (roomComes) failures = [];
+    for (const [id, seen] of gone) attempt(() => this.remove(name, id, seen));
+    if (roomComes)
+      for (const draft of drafts) attempt(() => this.saveDraft(name, draft));
     if (failures.length > 0) throw failures[0];
   }
 

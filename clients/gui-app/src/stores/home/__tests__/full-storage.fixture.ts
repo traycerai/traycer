@@ -14,7 +14,6 @@ import {
 } from "@/lib/drafts/__tests__/listing-draft-host";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { landingDraftKey } from "@/lib/persist/keys";
-import { tellUnsavedDraftsChange } from "@/lib/persist/phone-draft-commits";
 import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -57,17 +56,6 @@ export function fillStorage(): void {
 
 export const notice = () => toast.getToasts().find(({ id }) => id === NOTICE);
 
-export function pressRetry(): void {
-  const shown = notice();
-  if (shown === undefined || !("action" in shown)) throw new Error("no notice");
-  const { action } = shown;
-  if (typeof action !== "object" || action === null || !("onClick" in action))
-    throw new Error("the notice has no Retry");
-  Reflect.apply(action.onClick, action, [
-    new MouseEvent("click", { cancelable: true }),
-  ]);
-}
-
 export const stored = (id: string): string =>
   window.localStorage.getItem(
     landingDraftRowKey(landingDraftKey(USER), id, false),
@@ -103,7 +91,6 @@ export function reset(): void {
   window.localStorage.clear();
   // As a clear of the local data does, this ends what earlier cases left.
   window.localStorage.setItem(phoneDraftLifetimeKey, crypto.randomUUID());
-  tellUnsavedDraftsChange();
   draftRuntimeRegistry.resetForTesting();
   signIn(null);
   resetLandingDraftsForTests();

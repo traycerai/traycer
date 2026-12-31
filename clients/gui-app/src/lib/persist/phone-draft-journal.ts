@@ -1057,19 +1057,6 @@ function onlyDeletes(changes: readonly Change[]): boolean {
   );
 }
 
-/**
- * The website has no room for drafts that a computer sent. It has them, and
- * they show in this tab: waiting for room, they would hold up what the person
- * types, and tell them that a draft of theirs is not saved.
- */
-function notWorthKeeping(batch: Batch, error: unknown): boolean {
-  return (
-    isWebApp() &&
-    storageIsFull(error) &&
-    batch.changes.every((change) => composerWrites.get(change) === "host")
-  );
-}
-
 /** Pending edits live in this document until the storage grant. A durable
  * operation must complete before any subsequent holder changes the row. */
 export class PhoneDraftJournal {
@@ -2239,7 +2226,7 @@ export class PhoneDraftJournal {
   /**
    * Records `changes` for {@link drain}. When the website has no room for that,
    * a deletion is made at once: it is what makes room. If the page ends half
-   * way, the draft's computer still has it and lists it again.
+   * way, a computer that has the draft can list it again.
    */
   private appendOrDelete(changes: Change[]): void {
     try {
@@ -2286,10 +2273,6 @@ export class PhoneDraftJournal {
             this.queued.delete(batch);
           }
           this.drain();
-        } catch (error) {
-          if (!notWorthKeeping(batch, error)) throw error;
-          if (durable) this.options.local.removeItem(this.activeKey);
-          this.queued.delete(batch);
         } finally {
           this.applying = false;
         }

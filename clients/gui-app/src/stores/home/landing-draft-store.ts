@@ -133,10 +133,7 @@ import {
   STORE_KEYS,
 } from "@/lib/persist";
 import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
-import {
-  setRefusedTexts,
-  type RefusedText,
-} from "@/lib/persist/phone-draft-commits";
+import { setRefusedKeys } from "@/lib/persist/phone-draft-commits";
 import { availablePhoneDraftLifetime } from "@/lib/persist/phone-draft-journal";
 import {
   completeLandingDraftDelete,
@@ -1254,33 +1251,13 @@ function writeLandingRows(name: string, owner: string): void {
       error: describeLogError(error),
     });
   }
-  setRefusedTexts({
-    source: "start-page",
-    owner,
-    texts: refused.flatMap((draft) => refusedText(name, draft)),
-    save: () => {
-      if (browserOwner !== owner) return false;
-      useLandingDraftStore.setState((state) => state);
-      return true;
-    },
-  });
+  setRefusedKeys(
+    START_PAGE,
+    new Set(refused.map(({ id }) => landingDraftRowKey(name, id, false))),
+  );
 }
 
-function refusedText(
-  name: string,
-  draft: LandingDraftTab,
-): readonly RefusedText[] {
-  const unsaved = landingDraftRows.unsaved(draft);
-  if (unsaved === null) return [];
-  const key = landingDraftRowKey(name, draft.id, draft.intro !== undefined);
-  return [
-    {
-      key,
-      text: unsaved.text,
-      box: { id: key, content: draft.content, annotations: 0 },
-    },
-  ];
-}
+const START_PAGE = "start-page";
 
 /** Nothing here is newer than what the draft's computer has confirmed. */
 function computerHas(draft: LandingDraftTab): boolean {
@@ -7670,6 +7647,7 @@ function keepSavedAfterEnd(id: string, text: string | null): void {
 
 /** This tab's account or its local data is gone: no row here stands for one. */
 function forgetLandingRows(): void {
+  setRefusedKeys(START_PAGE, new Set());
   landingDraftRows.reset();
   waitingRows.clear();
   takenInGenerations.clear();
