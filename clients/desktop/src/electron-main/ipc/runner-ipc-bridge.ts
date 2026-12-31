@@ -2096,13 +2096,18 @@ export class RunnerIpcBridge {
 
   private readonly registrationReaders = new WeakSet<object>();
 
-  registerDirectoryReader(frame: object): void {
+  setDirectoryReader(frame: object, capable: boolean): void {
+    if (!capable) {
+      this.registrationReaders.delete(frame);
+      return;
+    }
     this.registrationReaders.add(frame);
   }
 
   /** Subscribe the document, never the window id that survives a reload. */
   fanOutDirectory(channel: string, current: unknown, legacy: unknown): void {
     for (const record of this.windowRegistry.records()) {
+      if (record.window.isDestroyed()) continue;
       const frame = record.window.webContents.mainFrame;
       const payload =
         frame && this.registrationReaders.has(frame) ? current : legacy;

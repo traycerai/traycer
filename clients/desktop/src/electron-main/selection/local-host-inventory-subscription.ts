@@ -27,8 +27,8 @@ import {
  *
  * A personal computer reads its owner's hosts. A team computer reads only
  * its team's hosts, even on a stream opened for a person. Only the former
- * can replace the fleet's personal rows. The poll covers the whole account
- * in either case.
+ * can refresh previously confirmed personal status. The direct bearer
+ * read covers membership, ownership and keys for the whole account.
  *
  * ## Coverage is reported, and gates nothing
  *
@@ -45,11 +45,9 @@ import {
  *  - a session that drops, stalls past its heartbeat, or is closed by a host
  *    restart reports a non-`open` status;
  *  - a snapshot the host marks STALE means the host's own read failed and it
- *    is serving last-known rows. The rows are still adopted - they are the
- *    freshest anyone has - but they do not count as coverage, because the host
+ *    is serving last-known rows. These hints do not count as coverage. The host
  *    reads with a device credential and this process reads with the user's
- *    bearer: a host whose credential needs re-auth is stale in a way the poll
- *    is not;
+ *    bearer, which may still work after the host loses access.
  *  - a host that negotiated only @1.0 of the method (it predates sandboxes)
  *    sends the personal hosts alone, every sandbox row stripped. That is not
  *    the personal registry, so its snapshots are neither adopted nor counted
@@ -255,8 +253,8 @@ export function startLocalHostInventorySubscription(
      *
      * Two conditions, and they fail in different situations: the token catches
      * a stream that has been torn down or replaced, and the generation catches
-     * an account change that has not reached the teardown yet. Both forwarding and arming need this. `setPushActive(false)` never claims anything a retired
-     * stream could make untrue.
+     * an account change that has not reached the teardown yet. Check both
+     * before forwarding a hint or arming coverage.
      */
     const speaksForTheSubscription = (): boolean =>
       currentStreamToken === token &&

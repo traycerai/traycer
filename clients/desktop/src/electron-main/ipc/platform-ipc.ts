@@ -126,15 +126,16 @@ import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-c
  */
 export function registerPlatformIpc(
   bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId"> &
-    Partial<Pick<RunnerIpcBridge, "registerDirectoryReader">>,
+    Partial<Pick<RunnerIpcBridge, "setDirectoryReader">>,
 ): void {
   bridge.handleInvoke(
     RunnerHostInvoke.hostPqKeySignalsSnapshot,
     (event, capability) => {
       const signals = snapshotHostPqKeySignals();
-      if (capability !== CLIENT_CAPABILITY_HOST_RECOVERY) return signals;
+      const capable = capability === CLIENT_CAPABILITY_HOST_RECOVERY;
       if (event.senderFrame)
-        bridge.registerDirectoryReader?.(event.senderFrame);
+        bridge.setDirectoryReader?.(event.senderFrame, capable);
+      if (!capable) return signals;
       return [...snapshotRegistrations(), ...signals];
     },
   );

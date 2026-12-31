@@ -263,10 +263,8 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  *    FETCH STARTED, so a late account-A completion is rejected by the engine
  *    however high its revision is.
  *  - Rows are held and ordered PER SCOPE ({@link RegistryScope}). The local
- *    host's push speaks for the personal rows alone and replaces only those;
- *    the user-bearer read is the one reader of the team rows, and speaks for
- *    every row it returns. A push can displace a team row only by
- *    listing that same computer as personal.
+ *    host can refresh the status of equivalent personal rows. Changes to
+ *    membership, ownership or keys require a direct bearer read.
  *
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
@@ -679,16 +677,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
   }
 
-  /**
-   * One refresh, from a response this call fetches (`pushed === null`) or one
-   * the local host already read for us.
-   *
-   * The two share everything but the fetch, and that is the point: every race
-   * rule this port has - the generation captured before the local-identity
-   * read, `refreshSeq` ordering a push against a poll in flight, the
-   * signed-out and unverified branches, publishing before adopting - is a rule
-   * about ADOPTING registry rows, not about who read them.
-   */
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
@@ -1545,8 +1533,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       : { kind: "unavailable" };
   }
 
-  // A personal push can overlap a team poll for the same computer. Keep
-  // both observations so the team row reappears when the push omits it.
+  // A status refresh and a poll may win separate scopes. Show a host once
+  // while the next complete directory read confirms its owner.
   private mergedHosts(admitted: ScopedRows | null): HostListItem[] {
     const personal = admitted?.personal ?? this.rows.personal;
     const team = admitted?.team ?? this.rows.team;
