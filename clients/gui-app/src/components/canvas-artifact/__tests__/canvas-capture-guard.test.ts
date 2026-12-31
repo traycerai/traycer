@@ -26,17 +26,23 @@ describe("the photograph of a canvas region under a guard", () => {
       return Promise.resolve(BYTES);
     });
 
-    // An answer that never comes.
-    void captureUnder(captureRegion, {
+    const answer = createDeferred<boolean>();
+    const taken = captureUnder(captureRegion, {
       allows: () => {
         order.push("guard");
-        return new Promise<boolean>(() => undefined);
+        return answer.promise;
       },
       stillAllows: () => true,
     });
 
-    await vi.waitFor(() => expect(order).toHaveLength(3));
-    expect(order).toEqual(["photograph", "guard", "a turn later"]);
+    try {
+      await vi.waitFor(() => expect(order).toHaveLength(3));
+      expect(order).toEqual(["photograph", "guard", "a turn later"]);
+    } finally {
+      // Until it ends, a capture hides the selection for all that runs after.
+      answer.resolve(true);
+      await taken;
+    }
   });
 
   it.each<readonly [string, boolean, boolean, ArrayBuffer | null]>([
