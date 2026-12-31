@@ -22,9 +22,10 @@ import {
 } from "@/lib/drafts/cloud-draft-copy-sync";
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
 import {
-  hasDraftMirrorSession,
+  draftMirrorTakes,
   newChatBoundHostId,
   subscribeDraftMirrorSessions,
+  subscribeDraftSavesFailing,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { DEFAULT_DRAFT_MIRROR_TIMING } from "@/lib/drafts/draft-mirror-timing";
 import {
@@ -58,6 +59,7 @@ const LIST_AGAIN_AFTER_MS = 5 * 60_000;
  * belongs to another one, which is off.
  */
 function noComputerTakes({
+  id,
   taskId,
   ownerHostId,
   queued,
@@ -73,7 +75,7 @@ function noComputerTakes({
       ({ hostId, status }) =>
         status === "ready" &&
         homes.includes(hostId) &&
-        hasDraftMirrorSession(hostId),
+        draftMirrorTakes(hostId, id),
     );
 }
 
@@ -85,6 +87,7 @@ function subscribeDraftsToCopy(listener: () => void): () => void {
     usePendingSandboxSendStore.subscribe(listener),
     useSelectionAuthorityStore.subscribe(listener),
     subscribeDraftMirrorSessions(listener),
+    subscribeDraftSavesFailing(listener),
   ];
   return () => {
     for (const off of offs) off();

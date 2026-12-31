@@ -414,6 +414,9 @@ export interface DraftsStreamSubscribe {
   ): IStreamSession;
 }
 
+/** One failed save can be a passing fault, and is tried again a second later. */
+const FAILING_AFTER_SAVES = 2;
+
 /** `numberedBy` names the cloud when the drafts for `hostId` are kept there. */
 export interface DraftMirrorSessionOptions extends DraftNumbering {
   readonly hostId: string;
@@ -424,6 +427,8 @@ export interface DraftMirrorSessionOptions extends DraftNumbering {
   readonly now: (() => number) | undefined;
   readonly onListed?: () => void;
   readonly onStopped?: () => void;
+  /** {@link DraftMirrorSession.failsToSave} is true of another draft. */
+  readonly onSaveFailing?: () => void;
   /** The authenticated account this session was opened for, when known. */
   readonly sessionOwner?: string | null;
 }
@@ -682,6 +687,9 @@ export class DraftMirrorSession {
   private stopped = false;
   private readonly onListed: (() => void) | undefined;
   private readonly onStopped: (() => void) | undefined;
+  private readonly onSaveFailing: (() => void) | undefined;
+  /** By draft, its saves that failed since the last one that did not. */
+  private readonly failedSaves = new Map<string, number>();
   /** Ids saved or deleted since the running cloud listing began. */
   private touchedSinceListing: Set<string> | null = null;
   /** Targets reported gone since the running cloud listing began. */
@@ -728,6 +736,7 @@ export class DraftMirrorSession {
     this.now = options.now ?? Date.now;
     this.onListed = options.onListed;
     this.onStopped = options.onStopped;
+    this.onSaveFailing = options.onSaveFailing;
     this.explicitSessionOwner = options.sessionOwner;
     this.sessionOwner =
       this.explicitSessionOwner !== undefined
@@ -803,6 +812,20 @@ export class DraftMirrorSession {
    */
   hasStopped(): boolean {
     return this.stopped;
+  }
+
+  /** The host is reached, and still does not take what is typed in `draftId`. */
+  failsToSave(draftId: string): boolean {
+    return (
+      this.stopped ||
+      (this.failedSaves.get(draftId) ?? 0) >= FAILING_AFTER_SAVES
+    );
+  }
+
+  private noteFailedSave(draftId: string): void {
+    const failures = (this.failedSaves.get(draftId) ?? 0) + 1;
+    this.failedSaves.set(draftId, failures);
+    if (failures === FAILING_AFTER_SAVES) this.onSaveFailing?.();
   }
 
   private markStopped(): void {
@@ -3293,6 +3316,7 @@ export class DraftMirrorSession {
         latest = ready;
       });
       if (sent === null || !this.isCurrentWrite(signal)) return;
+      this.failedSaves.delete(draftId);
       if (sent.response.joined)
         await this.takeJoined(sent.ready, sent.response.draft, signal, storeId);
       else await this.acceptUpsert(sent.ready, sent.response, signal, storeId);
@@ -3302,6 +3326,7 @@ export class DraftMirrorSession {
         this.markUnsupported();
         return;
       }
+      this.noteFailedSave(draftId);
       const refusal = draftSaveRefusal(error, this.keptInCloud());
       if (refusal !== null) {
         if (storeId !== this.listedStoreId) {

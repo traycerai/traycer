@@ -102,6 +102,7 @@ import {
   bindNewChatDraftHost,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
@@ -2169,6 +2170,95 @@ describe("a draft that another open browser backed up", () => {
     await pendingPhoneDraftWrite(boxId());
     await savesToComputer([boxId()]);
     expect(texts).toEqual(new Map([[boxId(), doc("half, and more")]]));
+  });
+});
+
+describe("a draft whose computer is connected and cannot save it", () => {
+  const COMPUTER = "host-1";
+  let computerWorks: boolean;
+
+  beforeEach(() => {
+    computerWorks = true;
+    vi.useFakeTimers();
+    withPool(true);
+    registerPersonalDraftComputers(USER, [COMPUTER]);
+    bindLandingAdoptionHost(COMPUTER);
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: COMPUTER, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+    }).connectComputer(COMPUTER);
+  });
+  afterEach(() => {
+    resetDraftMirrorCoordinatorForTests();
+    forgetDraftComputers();
+  });
+
+  /** In steps, as what a step mounts starts its work only in the next one. */
+  async function pass(ms: number): Promise<void> {
+    for (let passed = 0; passed < ms; passed += 500)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+  }
+
+  async function connected(): Promise<FakeCloud> {
+    const cloud = fakeCloud();
+    local.client = cloud.peer.client;
+    vi.spyOn(cloud.peer.client, "getRequestContextUserId").mockReturnValue(
+      USER,
+    );
+    const storeId = checkedLandingHost(COMPUTER);
+    let revision = 0;
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: withDraftTestRequestMethods({
+        request: (
+          method: string,
+          { draft }: { readonly draft: LandingDocument },
+        ) => {
+          if (method !== "drafts.upsert")
+            return Promise.resolve({
+              drafts: [],
+              tombstones: [],
+              snapshotSeq: 0,
+              scopeId: null,
+              storeId,
+            });
+          if (!computerWorks)
+            return Promise.reject(new Error("no space left on device"));
+          revision += 1;
+          return Promise.resolve({
+            draft: { ...draft, ownerHostId: COMPUTER, revision },
+          });
+        },
+      }) as never,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    render(createElement(CloudDraftCopiesMount));
+    await pass(1_000);
+    return cloud;
+  }
+
+  it("is saved in the cloud with no further typing, until the computer has it", async () => {
+    const cloud = await connected();
+    create("d1", "one");
+    await pass(3_000);
+    expect(cloud.sent("save")).toEqual([]);
+
+    computerWorks = false;
+    type("d1", "one two");
+    await pass(5_000);
+
+    const copy = onlyCopy();
+    expect(cloud.holds(copy.copyId)).toEqual(doc("one two"));
+
+    computerWorks = true;
+    await pass(30_000);
+    expect(cloud.sent("delete")).toEqual([
+      { kind: "delete", draftId: copy.copyId },
+    ]);
   });
 });
 

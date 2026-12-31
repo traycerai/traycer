@@ -47,7 +47,7 @@ vi.mock("@/lib/drafts/draft-local-edits", async (importOriginal) => ({
 }));
 vi.mock("@/lib/drafts/draft-mirror-coordinator", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  hasDraftMirrorSession: (hostId: string) => cloud.sessions.includes(hostId),
+  draftMirrorTakes: (hostId: string) => cloud.sessions.includes(hostId),
   newChatBoundHostId: () => null,
 }));
 vi.mock("@/lib/drafts/cloud-draft-copy-sync", () => ({
