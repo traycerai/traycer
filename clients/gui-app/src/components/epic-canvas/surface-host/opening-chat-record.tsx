@@ -164,7 +164,7 @@ function OpeningChatDockOwner(
   }, [owner, environment?.presentation.readOnly, chat, initial, phone]);
   const offerChildren = useRef<((messageId: string) => boolean) | null>(null);
   const gate = useMemo(
-    () => (request ? { request, offerChildren } : null),
+    () => (request ? { confirm, offerChildren } : null),
     [request],
   );
   // A bot's working line stands on the box, and the queue's frame on it

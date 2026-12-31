@@ -112,7 +112,7 @@ async function pendingTask(text: string, caret: number) {
   ).taskReservationsSnapshot();
   const ids = reservation.get(draftId);
   if (ids === undefined) throw new Error("Expected this draft reservation");
-  holdPendingTaskText(ids.epicId, fixture.textDocument(text));
+  if (text) holdPendingTaskText(ids.epicId, fixture.textDocument(text));
   holdPendingTaskSelection(ids.epicId, { from: caret, to: caret });
   return {
     ids,
@@ -171,6 +171,7 @@ describe("a new task's opening box", () => {
       const task = await pendingTask("", 1);
       await showTask(task);
       const stop = screen.getByRole("button", { name: "Stop" });
+      await waitFor(() => expect(stop.closest("[inert]")).toBeNull());
       if (phone.active) {
         act(() => {
           vi.advanceTimersByTime(299);
@@ -184,11 +185,21 @@ describe("a new task's opening box", () => {
         expect(stop.hasAttribute("disabled")).toBe(false);
         vi.useRealTimers();
       }
+      fireEvent.pointerDown(stop);
       fireEvent.click(stop);
       if (phone.active) {
         const dialog = await screen.findByRole("dialog");
         fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
       }
+      const { useInitialChatHandoffStore } =
+        await import("@/stores/epics/initial-chat-handoff-store");
+      expect(
+        useInitialChatHandoffStore
+          .getState()
+          .openingStops.some(
+            ({ stop }) => stop.target.messageId === task.ids.messageId,
+          ),
+      ).toBe(true);
       expect(
         screen
           .getByRole("button", { name: "Stopping" })

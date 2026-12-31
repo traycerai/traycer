@@ -1191,7 +1191,7 @@ function landingEditMarkOf(
 }
 
 interface ManualSendAuthority extends StagedSendScope {
-  readonly stopDeadline: number | null;
+  readonly stopDeadline?: number | null;
   readonly press: WritePress;
   readonly current: () => boolean;
   readonly draftCurrent?: (() => boolean) | undefined;

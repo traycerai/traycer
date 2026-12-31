@@ -1486,12 +1486,13 @@ describe("useLandingComposerActions durable create intent", () => {
       stopOpening(target);
     });
     const chat = createLegacyChatSessionHarness(target);
+    const handle = { ...chat.handle, servingHostId: target.hostId };
     const existing = vi
       .spyOn(registry, "useExistingChatSessionHandle")
       .mockReturnValue(null);
     const follow = vi
       .spyOn(registry, "useFollowedChatSessionHandle")
-      .mockReturnValue(chat.handle);
+      .mockReturnValue(handle);
     onTestFinished(() => {
       chat.handle.dispose();
       existing.mockRestore();
@@ -1587,7 +1588,7 @@ describe("useLandingComposerActions durable create intent", () => {
     if (!saved) throw new Error("Expected retryable opening");
     expect(saved.opening?.committed).toBe(false);
     expect(saved.followUps).toEqual(queue);
-    existing.mockReturnValue(chat.handle);
+    existing.mockReturnValue({ ...chat.handle, servingHostId: target.hostId });
     opening.rerender(<MountedOpeningIntentStreams />);
     act(() => snapshot(false));
     expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);

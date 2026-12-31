@@ -6473,9 +6473,33 @@ function useChatTileSessionViewModel(
   const heldOpening = useInitialChatHandoffStore((state) =>
     openingStopFor(state, openingChat),
   );
-  const seed = useInitialChatHandoffStore((state) =>
+  const handoffSeed = useInitialChatHandoffStore((state) =>
     selectOpeningHandoff(state, openingChat),
   );
+  // The handoff can be consumed by a preparing delivery before the host
+  // publishes the turn ID. Retain only the address of this tile's first Send.
+  const [firstSeed] = useState(() =>
+    handoffSeed?.opensNewTask
+      ? {
+          userId: handoffSeed.userId,
+          chatId: handoffSeed.chatId,
+          hostId: handoffSeed.hostId,
+          epicId: handoffSeed.epicId,
+          opensNewTask: true,
+          messageId: handoffSeed.messageId,
+          clientActionId: handoffSeed.clientActionId,
+        }
+      : null,
+  );
+  const seed =
+    handoffSeed ??
+    (firstSeed &&
+    firstSeed.hostId === openingChat.hostId &&
+    firstSeed.epicId === openingChat.epicId &&
+    firstSeed.chatId === openingChat.chatId &&
+    firstSeed.userId === openingChat.userId
+      ? firstSeed
+      : null);
   useLayoutEffect(() => {
     if (
       heldOpening &&
@@ -7598,30 +7622,39 @@ function useChatTileSessionViewModel(
       (state.messageDelivery?.messageId === seed.messageId &&
         (state.messageDelivery.state.phase === "pending" ||
           state.messageDelivery.state.phase === "preparing")));
-  const requestOpeningStop = useCallback(() => {
+  const readOpeningTarget = useCallback(() => {
     if (!seed?.messageId || !seed.clientActionId || !openingChat.userId)
       return null;
     const current = selectOpeningHandoff(
       useInitialChatHandoffStore.getState(),
       openingChat,
     );
+    const live = handle.store.getState();
     if (
-      current?.messageId !== seed.messageId ||
-      current.clientActionId !== seed.clientActionId
+      current
+        ? current.messageId !== seed.messageId ||
+          current.clientActionId !== seed.clientActionId
+        : live.messageDelivery?.messageId !== seed.messageId ||
+          (live.messageDelivery.state.phase !== "pending" &&
+            live.messageDelivery.state.phase !== "preparing")
     )
       return null;
-    const live = handle.store.getState();
     if (live.activeTurn && live.activeTurn.userMessageId !== seed.messageId)
       return null;
-    const stop = stopOpening({
+    return {
       ...openingChat,
       userId: openingChat.userId,
       messageId: seed.messageId,
       clientActionId: seed.clientActionId,
-    });
-    live.adoptOpeningStop?.(stop);
-    return stop.id;
+    };
   }, [seed, openingChat, handle]);
+  const requestOpeningStop = useCallback(() => {
+    const target = readOpeningTarget();
+    if (!target) return null;
+    const stop = stopOpening(target);
+    handle.store.getState().adoptOpeningStop?.(stop);
+    return stop.id;
+  }, [handle, readOpeningTarget]);
   const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);
   const stopDisabled =
     turnStopBusy || (!stoppingSeed && !drawsOpening && stopUnavailable);
@@ -9850,7 +9883,7 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      openingStop: Boolean(stoppingSeed),
+      openingStop: stoppingSeed ? readOpeningTarget : null,
       onStopTurn: stoppingSeed
         ? requestOpeningStop
         : stopInert
@@ -9871,6 +9904,7 @@ function useChatTileSessionViewModel(
       getStopConfirmationTarget,
       stopDisabled,
       stoppingSeed,
+      readOpeningTarget,
       requestOpeningStop,
       stopInert,
       chatActions.stopTurn,

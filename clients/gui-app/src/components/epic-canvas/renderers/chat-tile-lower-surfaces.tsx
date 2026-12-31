@@ -1,3 +1,4 @@
+import type { OpeningTarget } from "@/stores/chats/opening-stop";
 import { OpeningStopContext } from "@/components/chat/opening-stop-context";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { OlderComputerNotice } from "./older-computer-notice";
@@ -444,7 +445,7 @@ function chatSendDisabledHint(
 }
 
 export interface ChatLowerTurnState {
-  readonly openingStop?: boolean;
+  readonly openingStop?: (() => OpeningTarget | null) | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /** Host-projected same-turn steering capability of the running turn's harness. */
   readonly steerCapable: boolean;
@@ -784,7 +785,11 @@ const ChatLowerInteractionSurfacesBody = memo(
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
-      if (early && phoneLayout && openingGate) return openingGate.request();
+      if (early && phoneLayout && openingGate) {
+        const target = early();
+        if (target) openingGate.confirm(target);
+        return null;
+      }
       const agentsAtOpen = activeAgentsRef.current;
       if (agentsAtOpen.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when

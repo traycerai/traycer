@@ -1148,6 +1148,7 @@ describe("<ChatTile />", () => {
   ] as const)(
     "keeps a new task Stop on its first message (%s)",
     async (scenario) => {
+      useComposerDraftStore.setState({ drafts: {} });
       registerInitialChatHandoff({
         hostId: HOST_ID,
         userId: "owner-1",
@@ -1186,7 +1187,15 @@ describe("<ChatTile />", () => {
           },
         });
       if (scenario === "preparing") act(snapshot);
-      fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+      const button = await screen.findByRole("button", { name: "Stop" });
+      expect(button.closest("[inert]")?.tagName).toBeUndefined();
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+      expect(
+        useInitialChatHandoffStore
+          .getState()
+          .openingStops.map(({ stop }) => stop.target.messageId),
+      ).toEqual(["msg-test"]);
       expect(
         screen
           .getByRole("button", { name: "Stopping" })
@@ -1202,7 +1211,6 @@ describe("<ChatTile />", () => {
         act(() => callbacks.onConnectionStatus("open", null, null, null));
         act(snapshot);
       }
-      await waitForChatTileLoaded();
       const turn = (userMessageId: string, turnId: string) =>
         act(() =>
           callbacks.onTurnStateChanged({
