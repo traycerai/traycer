@@ -129,7 +129,12 @@ import {
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { NO_FILES } from "@/lib/composer/message-files";
+import { useUnsentMessages } from "@/hooks/chats/use-unsent-messages";
+import {
+  keepUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
+import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -3088,6 +3093,92 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       expect(draft()).toEqual(content);
     },
   );
+
+  it("keeps a refused retry in the chat and the stopped upload only in the box after recovery", async () => {
+    const { chat, content, finish, view } = await interruptUpload(false);
+    await finish(true);
+    const other = textDoc("another message");
+    const messageId = "retry-in-the-same-chat";
+    onTestFinished(() => {
+      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+    });
+    expect(
+      keepUnsentMessage({
+        ...ADDRESS,
+        userId: USER_ID,
+        hostId: HOST_ID,
+        messageId,
+        content: other,
+        restoreContent: other,
+        browserAnnotations: [],
+        sender: { type: "user", userId: USER_ID },
+        settings: SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        deliveryPolicy: "auto",
+        worktreeIntent: null,
+        sentAt: 1,
+        reason: "original refusal",
+      }),
+    ).toBe(true);
+    await act(async () => {
+      await chat.handle.store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch, message) => {
+          const prompt = sendableContent(message.content, NO_FILES);
+          return prompt !== null && dispatch(prompt);
+        },
+      });
+    });
+    const retry = chat.sent.find((frame) => frame.kind === "send");
+    if (!retry) throw new Error("Expected the other message to retry");
+    expect(retry.messageId).toBe(messageId);
+    const storage = useUnsentMessageStore.persist.getOptions().storage;
+    if (!storage) throw new Error("Missing unsent message storage");
+    const write = vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
+      throw new Error("Cannot replace the saved retry");
+    });
+    onTestFinished(() => write.mockRestore());
+    act(() =>
+      chat.callbacks().onActionAck({
+        ...ADDRESS,
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        clientActionId: retry.clientActionId,
+        action: "send",
+        status: "rejected",
+        reason: "second refusal",
+        code: "not-owner",
+        backgroundStopTaskIds: [],
+        token: null,
+      }),
+    );
+    expect(write).toHaveBeenCalled();
+    view.unmount();
+    chat.handle.dispose();
+    await locks.idle();
+    await useUnsentMessageStore.persist.rehydrate();
+    await useInitialChatHandoffStore.persist.rehydrate();
+    await useComposerDraftStore.persist.rehydrate();
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE),
+    ).toBeNull();
+    const reopened = openChat();
+    mountSending(reopened.handle, CHAT_ID, supplyWithNoComputer);
+    const rows = renderHook(() =>
+      useUnsentMessages({
+        ...ADDRESS,
+        state: useStore(reopened.handle.store),
+        userId: USER_ID,
+      }),
+    );
+    expect(rows.result.current).toMatchObject([
+      { messageId, content: other, reason: "original refusal" },
+    ]);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(content);
+  });
 
   it("holds the interrupted upload and unsent suffix through refused draft writes and remount", async () => {
     desktopRelease.refuseRestore = true;
