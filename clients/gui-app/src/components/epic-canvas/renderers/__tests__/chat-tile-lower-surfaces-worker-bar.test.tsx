@@ -192,6 +192,16 @@ describe("the bar in a worker's chat", () => {
     expect(stop().hasAttribute("data-stop-turn")).toBe(true);
   });
 
+  it("holds only an empty second row when there is nothing to press", async () => {
+    const { rig } = await mountBar([worker], RESTING);
+    setRole(rig, null);
+
+    await waitFor(() => expect(buttons()).toEqual([]));
+    const parts = [...barElement().children];
+    expect(parts.map((part) => part.tagName)).toEqual(["svg", "SPAN", "DIV"]);
+    expect(parts[2].childNodes).toHaveLength(0);
+  });
+
   it("offers no Make thread while the worker has no place to be one", async () => {
     await mountBar(
       [{ ...bot, archived: true, archivedAt: 50 }, worker],

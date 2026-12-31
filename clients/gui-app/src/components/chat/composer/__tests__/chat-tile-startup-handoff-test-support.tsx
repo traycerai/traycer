@@ -25,6 +25,7 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import { restingSurfaceProps } from "./chat-lower-surfaces-resting-props";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -404,8 +405,6 @@ type FallbackModule =
 type TooltipModule = typeof import("@/components/ui/tooltip");
 type ReadyModule =
   typeof import("@/lib/composer/workspace-composer-availability");
-import { restingSurfaceProps } from "./chat-lower-surfaces-resting-props";
-
 type StartupChatTile = import("@/lib/composer/startup-keys").StartupChatTile;
 
 type SurfaceProps =
