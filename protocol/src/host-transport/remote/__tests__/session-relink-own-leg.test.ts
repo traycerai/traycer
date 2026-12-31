@@ -3856,6 +3856,52 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
   describe("relay permission", () => {
     for (const kind of ["dial", "claim"] as const) {
+      it.each(["permission", "factory", "dequeue", "never"])(
+        kind + " socket lifetime when close runs at %s",
+        async (at) => {
+          let queued = false;
+          const { relay, session } = await openFixture(
+            {
+              ...LIVE,
+              permit: (operation) => {
+                if (
+                  operation.kind === kind &&
+                  at === (queued ? "dequeue" : "permission")
+                )
+                  session.close();
+                return true;
+              },
+            },
+            kind === "claim",
+          );
+          const before = relay.legs.length;
+          const create = relay.factory.create;
+          vi.spyOn(relay.factory, "create").mockImplementationOnce(
+            (url, priority) => {
+              const socket = create(url, priority);
+              queued = true;
+              if (at === "factory") session.close();
+              return socket;
+            },
+          );
+          if (kind === "claim") relay.dropLeg(1006, "net");
+          await step(kind === "claim" ? RECONNECT_INITIAL_BACKOFF_MS : 0);
+          expect(session.isClosed()).toBe(at !== "never");
+          expect(
+            relay.legs
+              .slice(before)
+              .map(({ started, closed }) => ({ started, closed })),
+          ).toEqual(
+            at === "permission"
+              ? []
+              : [{ started: at === "never", closed: at !== "never" }],
+          );
+          expect(
+            kind === "claim" ? relay.resumes.length : relay.handshakes,
+          ).toBe(at === "never" ? 1 : 0);
+        },
+      );
+
       it("withholds the " + kind + " factory after mint", async () => {
         const fixture = await openFixture(
           { ...LIVE, permit: (operation) => operation.kind !== kind },

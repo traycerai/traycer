@@ -3783,6 +3783,7 @@ export class RemoteSession<
         grantJws: grant.grant,
         previousLeg: this.replacedLeg,
         resumeClaim: null,
+        dialCurrent: attachCurrent,
         permit: this.permit,
         attached: this.attached,
         webSocketFactory: this.options.webSocketFactory,
@@ -3960,6 +3961,7 @@ export class RemoteSession<
         this.withheldDetail = null;
         this.dialClaim(
           connection,
+          ownsSession,
           attachBaseUrl,
           provision.grant,
           grantRequestedAt,
@@ -3984,6 +3986,7 @@ export class RemoteSession<
 
   private dialClaim(
     connection: ActiveConnection,
+    ownsSession: () => boolean,
     attachBaseUrl: string,
     grant: AttachGrant,
     grantRequestedAt: number,
@@ -3995,6 +3998,7 @@ export class RemoteSession<
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
       resumeClaim: connection.relayClaim,
+      dialCurrent: ownsSession,
       permit: this.permit,
       attached: this.attached,
       webSocketFactory: this.options.webSocketFactory,
