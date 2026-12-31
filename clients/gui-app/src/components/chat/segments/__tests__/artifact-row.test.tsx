@@ -66,7 +66,6 @@ import {
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 
 const HEAD_BYTES_BASE64 = "aGVhZCBieXRlcw=="; // "head bytes"
 const HEAD_BYTES_LENGTH = 10;
@@ -1741,39 +1740,13 @@ describe("<ArtifactRow />", () => {
     return container;
   }
 
-  describe("on desktop", () => {
-    it("raises the same page instance when the reader presses a cut page", () => {
-      const container = renderLongPage();
-      const frame = screen.getByTestId("sandbox-frame-mock");
-      const cover = container.querySelector("button[aria-hidden]");
-      if (cover === null) throw new Error("the long page has no cover");
+  it("leaves a page longer than its card on desktop to take its own presses", () => {
+    const container = renderLongPage();
 
-      fireEvent.pointerDown(cover);
-      fireEvent.click(cover);
-
-      expect(screen.getByRole("dialog", { name: "My Artifact" })).toBeTruthy();
-      expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
-      expect(sandboxFrameMocks.mounts).toBe(1);
-      expect(expandMocks.openTile).not.toHaveBeenCalled();
-    });
-
-    it("keeps a cut-page press blocked when expansion is refused", () => {
-      const container = renderLongPage();
-      const cover = container.querySelector("button[aria-hidden]");
-      if (cover === null) throw new Error("the long page has no cover");
-      const release = holdFullscreenBlocker();
-      try {
-        fireEvent.pointerDown(cover);
-        fireEvent.click(cover);
-
-        expect(
-          screen.queryByRole("dialog", { name: "My Artifact" }),
-        ).toBeNull();
-        expect(expandMocks.openTile).not.toHaveBeenCalled();
-      } finally {
-        release();
-      }
-    });
+    expect(
+      screen.getByTestId("sandbox-frame-mock").closest("[inert]"),
+    ).toBeNull();
+    expect(container.querySelector("button[aria-hidden]")).toBeNull();
   });
 
   describe("on a phone", () => {
