@@ -11,9 +11,9 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { PortForwardRow } from "@/components/chat/port-forward-row";
 import { setMobileApp } from "@/lib/mobile-app";
+import { sandboxHostEntryWithoutOwner } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 
 const openLinkSpy = vi.fn();
@@ -54,34 +54,8 @@ function directoryEntry(over: Partial<HostDirectoryEntry>): HostDirectoryEntry {
   };
 }
 
-function sandboxEntry(hostId: string, label: string): RemoteHostDirectoryEntry {
-  return {
-    hostId,
-    label,
-    kind: "remote",
-    websocketUrl: `wss://example.invalid/${hostId}`,
-    version: "1.0.0",
-    transportDialability: "dialable",
-    owner: null,
-    remoteStatus: {
-      connectivity: "connectable",
-      viewerReachability: "ok",
-      clientCloud: "ok",
-      updateState: "current",
-      appVersion: null,
-      lastSeenAt: null,
-    },
-    publicKey: `public-${hostId}`,
-    pqPublicKey: null,
-    relayFuseGrace: false,
-    sandbox: {
-      state: "awake",
-      frozen: false,
-      profile: "agent",
-      ownerTeamName: null,
-      ownerTeamId: null,
-    },
-  };
+function sandboxEntry(hostId: string, label: string) {
+  return { ...sandboxHostEntryWithoutOwner(hostId), label };
 }
 
 function forward(over: Partial<ChatPortForward>): ChatPortForward {
@@ -118,7 +92,33 @@ function renderRow(input: {
   );
 }
 
+interface DeferredWrite {
+  readonly value: string;
+  readonly promise: Promise<void>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: () => void;
+}
+
+function deferredClipboardWrites(): {
+  readonly writes: DeferredWrite[];
+  readonly writeText: (value: string) => Promise<void>;
+} {
+  const writes: DeferredWrite[] = [];
+  const writeText = (value: string): Promise<void> => {
+    let rejectWrite: (reason: unknown) => void = () => undefined;
+    let resolveWrite: () => void = () => undefined;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveWrite = resolve;
+      rejectWrite = reject;
+    });
+    writes.push({ value, promise, reject: rejectWrite, resolve: resolveWrite });
+    return promise;
+  };
+  return { writes, writeText };
+}
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   vi.clearAllMocks();
   directoryData.current = undefined;
@@ -405,11 +405,10 @@ describe("<PortForwardRow />", () => {
       expect(screen.queryByRole("button", { name: /Stop|Clear/ })).toBeNull();
     });
 
-    it("keeps receiver and source IDs out of the installed app row and withholds copy for an unnamed receiver", () => {
+    it("keeps a receiver literally named the host and offers copy", () => {
       setMobileApp(true);
       directoryData.current = [
-        directoryEntry({ hostId: "host-listen", label: "host-listen" }),
-        directoryEntry({ hostId: "host-target", label: "host-target" }),
+        directoryEntry({ hostId: "host-listen", label: "the host" }),
       ];
       renderRow({
         forward: forward({
@@ -418,20 +417,51 @@ describe("<PortForwardRow />", () => {
             requestedPort: 5173,
             boundPort: 5174,
           },
-          target: { hostId: "host-target", port: 5173 },
         }),
         stoppable: true,
       });
       fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
 
       expect(document.body.textContent).toContain(
-        "another computer:5174 → another computer:5173",
+        "On the host · localhost:5174",
       );
-      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
-
-      expect(screen.queryByText("host-listen")).toBeNull();
-      expect(screen.queryByText("host-target")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Copy address" }),
+      ).not.toBeNull();
     });
+
+    it.each([
+      [" ", "host-target"],
+      ["host-listen", " "],
+    ] as const)(
+      "falls back for blank or ID labels on both endpoints (%s / %s)",
+      (listenLabel, targetLabel) => {
+        setMobileApp(true);
+        directoryData.current = [
+          directoryEntry({ hostId: "host-listen", label: listenLabel }),
+          directoryEntry({ hostId: "host-target", label: targetLabel }),
+        ];
+        renderRow({
+          forward: forward({
+            listen: {
+              hostId: "host-listen",
+              requestedPort: 5173,
+              boundPort: 5174,
+            },
+            target: { hostId: "host-target", port: 5173 },
+          }),
+          stoppable: true,
+        });
+        fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+
+        expect(document.body.textContent).toContain(
+          "another computer:5174 → another computer:5173",
+        );
+        expect(
+          screen.queryByRole("button", { name: "Copy address" }),
+        ).toBeNull();
+      },
+    );
 
     it("removes copy when a valid active forward becomes interrupted, unbound, or unavailable", () => {
       setMobileApp(true);
@@ -533,26 +563,121 @@ describe("<PortForwardRow />", () => {
       );
     });
 
+    it("reports a missing clipboard API and lets the person dismiss the error by collapsing", () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+      ];
+      Reflect.deleteProperty(navigator, "clipboard");
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: true,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Couldn't copy address.",
+      );
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it.each([
+      ["desktop", 1280],
+      ["narrow web", 390],
+    ] as const)("does not add copy controls to a %s row", (_surface, width) => {
+      vi.stubGlobal("innerWidth", width);
+      setMobileApp(false);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+      ];
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: true,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+      expect(document.body.textContent).toContain("Studio · Computer:5174");
+    });
+
+    it("ignores a failed copy after the row rebinds and copies only its new port", async () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+      ];
+      const { writes, writeText } = deferredClipboardWrites();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const view = renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: false,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+      await waitFor(() => expect(writes).toHaveLength(1));
+      const oldWrite = writes[0];
+
+      view.rerender(
+        <ul>
+          <PortForwardRow
+            forward={forward({
+              listen: {
+                hostId: "host-listen",
+                requestedPort: 5173,
+                boundPort: 5180,
+              },
+            })}
+            stoppable={false}
+          />
+        </ul>,
+      );
+      await act(async () => {
+        oldWrite.reject(new Error("old binding write failed"));
+        await oldWrite.promise.catch(() => undefined);
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(document.body.textContent).toContain("On Studio · localhost:5180");
+      expect(writes).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+      await waitFor(() => expect(writes).toHaveLength(2));
+      const newWrite = writes[1];
+      await act(async () => {
+        newWrite.resolve();
+        await newWrite.promise;
+      });
+      expect(writes[1]).toEqual(
+        expect.objectContaining({ value: "localhost:5180" }),
+      );
+    });
+
     it("does not show an older failed clipboard write after a later retry succeeds", async () => {
       setMobileApp(true);
       directoryData.current = [
         directoryEntry({ hostId: "host-listen", label: "Studio" }),
       ];
-      const writes: Array<{
-        readonly promise: Promise<void>;
-        readonly reject: (reason: unknown) => void;
-        readonly resolve: () => void;
-      }> = [];
-      const writeText = vi.fn(() => {
-        let rejectWrite: (reason: unknown) => void = () => undefined;
-        let resolveWrite: () => void = () => undefined;
-        const promise = new Promise<void>((resolve, reject) => {
-          resolveWrite = resolve;
-          rejectWrite = reject;
-        });
-        writes.push({ promise, reject: rejectWrite, resolve: resolveWrite });
-        return promise;
-      });
+      const { writes, writeText } = deferredClipboardWrites();
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
         value: { writeText },

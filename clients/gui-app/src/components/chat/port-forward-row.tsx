@@ -16,7 +16,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { usePortForwardStopFor } from "@/hooks/port-forward/use-port-forward-mutations";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useOpenLink } from "@/lib/links/open-link";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
@@ -212,11 +211,8 @@ function PortForwardDetail(props: { readonly forward: ChatPortForward }) {
   const endpoint = (hostId: string) => {
     const entry = directory?.find((candidate) => candidate.hostId === hostId);
     if (entry === undefined) return null;
-    if (
-      mobile &&
-      hostNameFromLabel(entry.label.trim(), hostId) === UNNAMED_HOST_LABEL
-    )
-      return null;
+    const label = entry.label.trim();
+    if (mobile && (label === "" || label === hostId)) return null;
     return entry;
   };
   const listener = endpoint(forward.listen.hostId);
