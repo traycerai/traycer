@@ -475,7 +475,8 @@ export class HostClient<
   }
 
   /**
-   * Resolve the selected id on every access. Null means no effective host.
+   * Keep the supplied id and look up its row on every access. A later
+   * selection does not change the id. Null means no effective host.
    * While the row is missing, getActiveHostId returns null. Requests that
    * require that host fail, but account-wide calls can still use the pool.
    * Unlike createRequester, this requester may start before its row exists.

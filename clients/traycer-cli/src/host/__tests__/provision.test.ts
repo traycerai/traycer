@@ -149,7 +149,7 @@ vi.mock("../busy-check", () => ({
 }));
 
 // A stubbed controller never spawns a child to acknowledge adoption.
-// Resolve the lease immediately to avoid the 30-second wait.
+// Resolve the lease immediately to avoid the spawn acknowledgement timeout.
 vi.mock("../host-start-adoption", () => ({
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,

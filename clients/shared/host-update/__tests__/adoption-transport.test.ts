@@ -46,8 +46,9 @@ async function publishUpdateAttemptAdoption(
   return writeAdoptionProof(adoption, hostHomeDir, nowMs);
 }
 
-// Nonce-named proofs are private, age-bounded and consumed once. Failures
-// resolve to `absent` so a solo CLI can use ordinary acquisition.
+// Nonce-named proofs are private, age-bounded and consumed once. Publishing
+// rejects on failure. `consumeUpdateAttemptAdoption` resolves failures to
+// `absent` so a solo CLI can use ordinary acquisition.
 
 const roots: string[] = [];
 
