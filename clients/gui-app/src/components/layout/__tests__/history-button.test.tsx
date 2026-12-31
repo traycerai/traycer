@@ -38,8 +38,11 @@ async function renderHistoryButton(initialPath: "/epics" | `/epics/${string}`) {
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 
+  // Loaded first, so the button is there when the render returns: nothing to
+  // poll for.
+  await router.load();
   render(<RouterProvider router={router} />);
-  return screen.findByTestId("history-button");
+  return screen.getByTestId("history-button");
 }
 
 describe("<HistoryButton />", () => {
