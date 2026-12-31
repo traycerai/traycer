@@ -1,5 +1,6 @@
 import { hostRegistrationOrderingCases } from "@traycer/protocol/framework/__tests__/host-registration-ordering-cases";
 import {
+  listAnswerDigest,
   LIST_CHECK_HEADER,
   LIST_CHECK_UNSUPPORTED,
 } from "@traycer/protocol/common/list-check";
@@ -332,6 +333,225 @@ describe("ordered directory delivery", () => {
     ]);
     expect(decision(result, "host-1").kind).toBe("withdrawn");
     expect(decision(result, "other").kind).toBe("withdrawn");
+  });
+
+  describe("ordered list reconstruction", () => {
+    const query = { include: "sandboxState,owner,pqKey,registrationRevision" };
+    const base = { hosts: [row("7")] };
+    const digest = (hosts: HostListItem[]) =>
+      listAnswerDigest("hosts", query, { hosts });
+    function seed() {
+      const response = jsonResponse(200, base);
+      response.headers.set(LIST_CHECK_HEADER, "hosts/1");
+      return response;
+    }
+    function patch(host: HostListItem) {
+      return jsonResponse(200, {
+        kind: "patch",
+        rev: 1,
+        base: digest(base.hosts),
+        digest: digest([host]),
+        order: [host],
+      });
+    }
+    function unchanged() {
+      const hash = digest(base.hosts);
+      return jsonResponse(200, {
+        kind: "unchanged",
+        rev: 1,
+        base: hash,
+        digest: hash,
+      });
+    }
+    function setup() {
+      const { authority, info } = reader();
+      const login = new AbortController();
+      const source = {
+        ...authority,
+        signal: login.signal,
+        coverage: "coherent" as const,
+      };
+      const send = vi.fn<typeof fetch>().mockResolvedValueOnce(seed());
+      vi.stubGlobal("fetch", send);
+      const current = () => !login.signal.aborted;
+      const check = {
+        reader: new ListCheckReader({ bytes: 65536, count: 4 }),
+        authority: ["person", 1],
+        current,
+        fallback: vi.fn(),
+      };
+      const read = { authority: source, info, current, check };
+      const list = () => fetchRegisteredHostsViaHttp(AUTHN, "jwt", read);
+      return { read, list, login, send };
+    }
+
+    it("partitions the retained host base by credential scope", async () => {
+      const { read, list, send } = setup();
+      send
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockResolvedValueOnce(unchanged());
+      await list();
+      const renewed = await fetchRegisteredHostsViaHttp(AUTHN, "renewed", {
+        ...read,
+        check: { ...read.check, authority: ["person", 2] },
+      });
+      expect(decision(renewed, "host-1").kind).toBe("present");
+      expect(decision(await list(), "host-1").kind).toBe("present");
+      expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "GET",
+        "POST",
+      ]);
+      expect(
+        new URL(String(send.mock.calls[1][0])).searchParams.get("include"),
+      ).toBe(query.include);
+    });
+
+    it("checks unchanged bytes against a newer independent floor and rejects a partial patch as a base", async () => {
+      const { send, list } = setup();
+      send
+        .mockResolvedValueOnce(reply(row("12")))
+        .mockResolvedValueOnce(unchanged())
+        .mockResolvedValueOnce(patch(row("9")))
+        .mockResolvedValueOnce(patch(row("15")));
+      await list();
+      await reader().list();
+      for (let n = 0; n < 2; n++)
+        expect(decision(await list(), "host-1")).toMatchObject({
+          kind: "withheld",
+          reason: "stale",
+        });
+      const latest = decision(await list(), "host-1");
+      expect(latest).toMatchObject({
+        kind: "present",
+        row: { registrationRevision: "15" },
+      });
+      for (const [, init] of send.mock.calls.slice(2)) {
+        const request: unknown = JSON.parse(String(init?.body));
+        expect(request).toMatchObject({
+          ...query,
+          check: { base: digest(base.hosts) },
+        });
+      }
+    });
+
+    it("discards a late checked patch when the original login ends", async () => {
+      const { send, list, login } = setup();
+      const held = Promise.withResolvers<Response>();
+      send.mockReturnValueOnce(held.promise);
+      await list();
+      const late = list();
+      expect(send.mock.calls[1][1]?.method).toBe("POST");
+      login.abort();
+      held.resolve(patch(row("19")));
+      expect(await late).toEqual({ kind: "discarded" });
+      expect(
+        memoryRegistrations.get(registry, "host-1")?.accepted
+          .registrationRevision,
+      ).toBe("7");
+    });
+
+    it("restarts a conditional attempt with fresh credentials within its remaining deadline", async () => {
+      const { send, list, read } = setup();
+      const previous = new AbortController();
+      let credential = { signal: previous.signal, bearer: "jwt" };
+      await list();
+      const old = Promise.withResolvers<Response>();
+      const next = Promise.withResolvers<Response>();
+      send.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+      vi.useFakeTimers();
+      try {
+        const pending = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+          ...read,
+          budgetMs: 100,
+          credential: () => credential,
+        });
+        await vi.advanceTimersByTimeAsync(70);
+        credential = {
+          signal: new AbortController().signal,
+          bearer: "renewed",
+        };
+        previous.abort();
+        await vi.advanceTimersByTimeAsync(30);
+        expect(await pending).toEqual({ kind: "failed", cause: "timeout" });
+        expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+          "GET",
+          "POST",
+          "GET",
+        ]);
+        expect(
+          new Headers(send.mock.calls[2][1]?.headers).get("Authorization"),
+        ).toBe("Bearer renewed");
+        old.resolve(patch(row("19")));
+        next.resolve(reply(row("15")));
+        expect(
+          memoryRegistrations.get(registry, "host-1")?.accepted
+            .registrationRevision,
+        ).toBe("7");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("spends one fresh demand on the maximum still-authorized hint after superseded checks", async () => {
+      const { send, list } = setup();
+      const a = Promise.withResolvers<Response>();
+      const b = Promise.withResolvers<Response>();
+      const latestReply = Promise.withResolvers<Response>();
+      send
+        .mockReturnValueOnce(a.promise)
+        .mockReturnValueOnce(b.promise)
+        .mockReturnValueOnce(latestReply.promise)
+        .mockRejectedValueOnce(new TypeError("offline"))
+        .mockResolvedValueOnce(unchanged());
+      await list();
+      const old = list();
+      const middle = list();
+      const latest = list();
+      a.resolve(patch(row("19")));
+      expect(await old).toEqual({ kind: "discarded" });
+      b.resolve(patch(row("7")));
+      expect(await middle).toEqual({ kind: "discarded" });
+      // A failed refresh casts no membership vote. Only the highest hint
+      // can make the next ordinary demand bypass the retained base.
+      latestReply.reject(new TypeError("interrupted"));
+      expect((await latest).kind).toBe("failed");
+      expect((await list()).kind).toBe("failed");
+      expect(send.mock.calls[4][1]?.method).toBe("GET");
+      expect(decision(await list(), "host-1").kind).toBe("present");
+      expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "POST",
+        "GET",
+        "POST",
+      ]);
+    });
+    it("returns to the retained base after one contradictory corrective GET", async () => {
+      const { send, list } = setup();
+      const conflict = { ...row("7"), publicKey: staticKeyHex("different") };
+      send
+        .mockResolvedValueOnce(patch(conflict))
+        .mockResolvedValueOnce(reply(conflict))
+        .mockResolvedValueOnce(unchanged());
+      await list();
+      expect(decision(await list(), "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "conflict",
+      });
+      expect(decision(await list(), "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "conflict",
+      });
+      expect(decision(await list(), "host-1").kind).toBe("present");
+      expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "POST",
+        "GET",
+        "POST",
+      ]);
+    });
   });
 
   it("distinguishes regression from unknown combined coverage", async () => {
