@@ -37,7 +37,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -48,7 +48,11 @@ import {
   vi,
 } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { useLayoutEffect, type ReactElement } from "react";
+import type {
+  ProviderCliState,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
@@ -111,6 +115,10 @@ import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { flattenLayoutRefs, tabRefKey } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { ClaudeSignInOnReturn } from "@/components/chat/composer/claude-sign-in-on-return";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { providersListQueryKey } from "@/lib/query-keys";
 
 describe("a landing composer with a sandbox staged", () => {
   it("writes the kept pick to its draft and not to the host's last-run settings, and shows it after a reload", async () => {
@@ -1151,6 +1159,126 @@ function seedSignedOutTerminal(): ChatRunSettings | null {
     .setGlobalRunSettings(HOST_ID, EMPTY_TERMINAL, 2);
   return lastRunSettings();
 }
+
+function setupReturnDraft(followsDefault: boolean) {
+  const account = createAccountHost({});
+  resources.accountHost = account;
+  host.placementHostId = account.hostId;
+  host.placementClient = account.client;
+  const draftId = followsDefault ? "return-default" : "return-picked";
+  useLandingDraftStore.getState().createDraftWithId(draftId, EMPTY_TERMINAL);
+  useLandingDraftStore
+    .getState()
+    .setDraftAccountFollowsDefault(draftId, followsDefault);
+
+  let workAvailable = false;
+  const list = (): ProvidersListResponse => ({
+    providers: [
+      claudeListing({
+        terminalSignedIn: false,
+        signedInProfileIds: workAvailable ? [WORK_PROFILE] : [],
+      }),
+    ],
+    native: null,
+  });
+  const initialData = list();
+  const read = vi.fn(() => Promise.resolve(list()));
+  let getReturnQueryState: () => unknown = () => undefined;
+  const original = providerReads.useList.getMockImplementation();
+  if (!original) throw new Error("Missing provider list fixture");
+  onTestFinished(() => {
+    providerReads.useList.mockImplementation(original);
+    host.returnBanner = null;
+    resources.accountHost = null;
+    account.spine.dispose();
+  });
+  providerReads.useList.mockImplementation(
+    function useReturnProviderList(_client, activity) {
+      return useQuery(
+        queryOptions({
+          queryKey: providersListQueryKey(account.hostId),
+          queryFn: read,
+          initialData,
+          enabled: activity.enabled,
+          subscribed: activity.subscribed,
+          retry: false,
+          staleTime: Infinity,
+        }),
+      );
+    },
+  );
+  function ReturnCheck(): ReactElement {
+    const hostId = useTabHostId();
+    const returnQueries = useQueryClient();
+    useLayoutEffect(() => {
+      getReturnQueryState = () =>
+        returnQueries.getQueryState(providersListQueryKey(hostId));
+    }, [hostId, returnQueries]);
+    return <ClaudeSignInOnReturn client={account.client} hostId={hostId} />;
+  }
+  host.returnBanner = ReturnCheck;
+  return {
+    draftId,
+    read,
+    getReturnQueryState: () => getReturnQueryState(),
+    makeWorkAvailable: () => {
+      workAvailable = true;
+    },
+  };
+}
+
+describe("landing Claude return picks", () => {
+  it.each([true, false])(
+    "only moves a default-following draft to Work after a new return (followsDefault=%s)",
+    async (followsDefault) => {
+      const { draftId, read, makeWorkAvailable, getReturnQueryState } =
+        setupReturnDraft(followsDefault);
+      mount(draftId, EMPTY_TERMINAL);
+
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(getReturnQueryState()).toMatchObject({ fetchStatus: "idle" }),
+      );
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      makeWorkAvailable();
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(getReturnQueryState()).toMatchObject({
+          fetchStatus: "idle",
+          data: {
+            providers: [
+              {
+                profiles: [
+                  { profileId: "terminal-login" },
+                  { profileId: WORK_PROFILE },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe(
+          followsDefault ? WORK_PROFILE : null,
+        ),
+      );
+      expect(host.submit).not.toHaveBeenCalled();
+    },
+  );
+});
 
 function typeFirstKeystroke(): void {
   const editContent = host.editContent;

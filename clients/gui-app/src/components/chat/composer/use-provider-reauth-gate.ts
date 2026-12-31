@@ -261,6 +261,24 @@ export function useRunReauthGate(
   });
 }
 
+// One outstanding sign-out per computer in this window. Each chat that
+// saw it keeps its token. A later sign-out gets a new token, so a kept
+// chat cannot consume a recovery belonging to a different episode.
+const claudeSignOuts = new Map<string, symbol>();
+
+function announceSignOut(providerId: ProviderId) {
+  reportableErrorToast(
+    `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
+    undefined,
+    {
+      title: "Provider signed out",
+      message: null,
+      code: null,
+      source: "Agent",
+    },
+  );
+}
+
 export function useProviderReauthGate(
   harnessId: GuiHarnessId,
   profileId: string | null,
@@ -290,75 +308,65 @@ export function useProviderReauthGate(
   });
   const { state, reason } = gate;
 
-  // Keep the sign-out through an inconclusive probe. A switch, even behind
-  // the screen, ends the local Claude notice. The entry names the tab's
-  // computer, including when the list is read by ChatComposerListReads.
   const { entryHash } = query;
-  const localClaude =
-    providerId === "claude-code" &&
-    profileId === null &&
-    active &&
-    state !== null &&
-    !query.computerNeeded &&
-    (!activity.enabled || query.isEnabled);
-  const providerUnauthenticated = reason === "provider_unauthenticated";
-  const providerAuthenticated =
-    state !== null && isProviderAmbientAuthenticated(state);
-  const pending = useRef<{ providerId: ProviderId; entryHash: string } | null>(
-    null,
-  );
-  const canAnnounce =
-    providerId !== "claude-code" || (localClaude && !query.isError);
-  // Switching back during an old read must not re-arm from its stale data.
-  const awaitingVerdict =
-    localClaude && providerUnauthenticated && query.isFetching;
+  const localClaude = providerId === "claude-code" && profileId === null;
+  const signedOut = reason === "provider_unauthenticated";
+  const signedIn = state !== null && isProviderAmbientAuthenticated(state);
+  const seen = useRef<{ entryHash: string; token: symbol } | null>(null);
+  const pending = useRef<ProviderId | null>(null);
+  const available =
+    !query.computerNeeded && (!activity.enabled || query.isEnabled);
+  const fetching = localClaude && query.isFetching;
+  const failed = localClaude && query.isError;
   useEffect(() => {
-    if (
-      pending.current?.providerId === "claude-code" &&
-      (!localClaude || pending.current.entryHash !== entryHash)
-    ) {
-      pending.current = null;
+    // Losing focus in a split is not a change of computer or account.
+    if (!localClaude || seen.current?.entryHash !== entryHash || !available) {
+      seen.current = null;
     }
-    if (!canAnnounce) return;
+    if (!active || providerId === null) return;
+    if (providerId !== "claude-code") {
+      return presence.during(() => {
+        if (signedOut && pending.current !== providerId) {
+          pending.current = providerId;
+          announceSignOut(providerId);
+        } else if (signedIn && pending.current === providerId) {
+          pending.current = null;
+          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
+        }
+        return undefined;
+      });
+    }
+    if (!localClaude || !available || failed) return;
     return presence.during(() => {
-      if (providerUnauthenticated && providerId !== null) {
-        if (!awaitingVerdict && pending.current?.providerId !== providerId) {
-          pending.current = { providerId, entryHash };
-          reportableErrorToast(
-            `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
-            undefined,
-            {
-              title: "Provider signed out",
-              message: null,
-              code: null,
-              source: "Agent",
-            },
-          );
-        }
-      } else if (
-        providerAuthenticated &&
-        providerId !== null &&
-        pending.current?.providerId === providerId
-      ) {
+      const token = claudeSignOuts.get(entryHash);
+      // Switching back during an old read must not arm from stale data.
+      if (signedOut && !fetching) {
         pending.current = null;
-        const message = `${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`;
-        if (localClaude) {
-          // Two visible views of this computer can observe the same answer.
-          toast.success(message, { id: `claude-reconnected-${entryHash}` });
-        } else {
-          toast.success(message);
+        const current = token ?? Symbol();
+        seen.current = { entryHash, token: current };
+        if (!token) {
+          claudeSignOuts.set(entryHash, current);
+          announceSignOut(providerId);
         }
+      } else if (signedIn && token) {
+        claudeSignOuts.delete(entryHash);
+        if (seen.current?.token === token) {
+          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
+        }
+        seen.current = null;
       }
       return undefined;
     });
   }, [
+    active,
     presence,
     entryHash,
     localClaude,
-    canAnnounce,
-    awaitingVerdict,
-    providerUnauthenticated,
-    providerAuthenticated,
+    available,
+    failed,
+    fetching,
+    signedOut,
+    signedIn,
     providerId,
   ]);
 

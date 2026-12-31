@@ -1,4 +1,5 @@
 import { renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderAuth,
@@ -6,6 +7,10 @@ import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  SurfacePresenceContext,
+  useProvidedSurfacePresence,
+} from "@/components/epic-tabs/surface-presence";
 
 // The gate's only collaborators are the tab-scoped providers query and its
 // force-refresh twin, plus a reconnect toast - stub all three so the test drives
@@ -21,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
 }));
+let nextEntryHash = 0;
 
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
   useTabProvidersList: () => ({
@@ -146,7 +152,8 @@ describe("useProviderReauthGate", () => {
     mocks.toastSuccess.mockClear();
     mocks.toastError.mockClear();
     mocks.providers = [];
-    mocks.entryHash = "host-1:computer-1";
+    nextEntryHash += 1;
+    mocks.entryHash = `host-1:computer-${nextEntryHash}`;
     mocks.isFetching = false;
   });
 
@@ -284,6 +291,63 @@ describe("useProviderReauthGate", () => {
     rerender({ profileId: null });
 
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat the signed-out notice when a local Claude pane loses and regains focus", () => {
+    mocks.providers = [claudeState(UNAUTH)];
+    const initialProps: { active: boolean } = { active: true };
+    const { rerender } = renderHook(
+      ({ active }: { active: boolean }) =>
+        useProviderReauthGate("claude", null, active, "authoritative"),
+      { initialProps },
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+    rerender({ active: false });
+    rerender({ active: true });
+
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("consumes a kept chat's recovery across another chat and permits a later recovery", () => {
+    mocks.providers = [claudeState(UNAUTH)];
+    let visibleA = true;
+    function KeptChat({ children }: { children: ReactNode }) {
+      const presence = useProvidedSurfacePresence(visibleA);
+      return (
+        <SurfacePresenceContext.Provider value={presence}>
+          {children}
+        </SurfacePresenceContext.Provider>
+      );
+    }
+    const a = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      { wrapper: KeptChat },
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+    visibleA = false;
+    a.rerender();
+    const b = renderHook(() =>
+      useProviderReauthGate("claude", null, true, "authoritative"),
+    );
+    mocks.providers = [claudeState(AUTHED)];
+    b.rerender();
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+
+    mocks.toastSuccess.mockClear();
+    visibleA = true;
+    a.rerender();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    mocks.providers = [claudeState(UNAUTH)];
+    a.rerender();
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+    mocks.providers = [claudeState(AUTHED)];
+    a.rerender();
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    a.unmount();
+    b.unmount();
   });
 
   it("does not announce local recovery from another computer's list", () => {

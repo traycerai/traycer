@@ -19,6 +19,7 @@ import {
 } from "@tanstack/react-query";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { SystemSuspendCause } from "@traycer-clients/shared/platform/runner-host";
 import type { ReportIssueContext } from "@/lib/report-issue-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -250,6 +251,7 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   reportContexts: new Array<ReportIssueContext>(),
   resumed: null as ((event: { readonly screenLocked: boolean }) => void) | null,
+  suspended: null as ((cause: SystemSuspendCause) => void) | null,
   hostKind: "local",
   realAwaitClient: null as HostClient<HostRpcRegistry> | null,
   useRealAwaitLogin: false,
@@ -466,6 +468,14 @@ vi.mock("@/providers/use-runner-host", async (importOriginal) => {
   return {
     ...actual,
     useRunnerHostOrNull: () => ({
+      onSystemSuspended: (handler: (cause: SystemSuspendCause) => void) => {
+        mocks.suspended = handler;
+        return {
+          dispose: () => {
+            mocks.suspended = null;
+          },
+        };
+      },
       onSystemResumed: (
         handler: (event: { readonly screenLocked: boolean }) => void,
       ) => {
@@ -744,6 +754,22 @@ function readyTabClient() {
     getRequestContextUserId: () => "user-1",
     getActiveHost: () => ({ websocketUrl: "ws://host-1" }),
   };
+}
+
+function renderLocalBanner(state: ProviderCliState) {
+  mocks.tabClient = readyTabClient();
+  return render(
+    <ProviderReauthBanner
+      epicId={null}
+      viewTabId={null}
+      providerId="claude-code"
+      state={state}
+      reason="provider_unauthenticated"
+      profileId={null}
+      profileLabel={null}
+      onContinueOnAmbient={null}
+    />,
+  );
 }
 
 async function makeRealKeyChangeRig(
@@ -1125,6 +1151,7 @@ describe("<ProviderReauthBanner />", () => {
     mocks.hostKind = "local";
     mocks.reportContexts.length = 0;
     mocks.resumed = null;
+    mocks.suspended = null;
   });
 
   it("offers the OAuth button on a local host", () => {
@@ -1743,7 +1770,7 @@ describe("<ProviderReauthBanner />", () => {
     expect(read).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(999);
+      await vi.advanceTimersByTimeAsync(29_999);
     });
     expect(read).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -1755,6 +1782,147 @@ describe("<ProviderReauthBanner />", () => {
     });
     expect(read).toHaveBeenCalledTimes(2);
 
+    unsubscribe();
+  });
+
+  it.each(["focus-resume", "resume-focus"] as const)(
+    "pairs delayed %s signals until a real blur and return",
+    async (order) => {
+      vi.useFakeTimers();
+      const state = claudeState(CLAUDE_CAP);
+      const read = vi.fn((): Promise<ProvidersListResponse> =>
+        Promise.resolve({ providers: [state], native: null }),
+      );
+      renderLocalBanner(state);
+      const { unsubscribe } = observeProviderList(state, read);
+      if (order === "focus-resume") await focusWindow();
+      else act(() => mocks.resumed?.({ screenLocked: false }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_100);
+      });
+      if (order === "focus-resume")
+        act(() => mocks.resumed?.({ screenLocked: false }));
+      else await focusWindow();
+      expect(read).toHaveBeenCalledTimes(1);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      await focusWindow();
+      expect(read).toHaveBeenCalledTimes(2);
+      unsubscribe();
+    },
+  );
+
+  it("starts a fresh check after the first follow-up and replaces its timer on a later trip with no checkedAt", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const read = vi.fn((): Promise<ProvidersListResponse> =>
+      Promise.resolve({ providers: [state], native: null }),
+    );
+    renderLocalBanner(state);
+    const { unsubscribe } = observeProviderList(state, read);
+    await focusWindow();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_999);
+    });
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(read).toHaveBeenCalledTimes(5);
+    unsubscribe();
+  });
+
+  it("waits for a pre-expiry refetch, then starts a new read after the deadline", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const pending = Promise.withResolvers<ProvidersListResponse>();
+    const read = vi.fn((): Promise<ProvidersListResponse> => {
+      if (read.mock.calls.length === 2) return pending.promise;
+      return Promise.resolve({ providers: [state], native: null });
+    });
+    renderLocalBanner(state);
+    const { queryClient, unsubscribe } = observeProviderList(state, read);
+    const key = providersListQueryKey("host-1");
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_900);
+    });
+    const earlier = queryClient.refetchQueries(
+      { queryKey: key, exact: true, type: "active" },
+      { cancelRefetch: false },
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    pending.resolve({ providers: [state], native: null });
+    await act(async () => {
+      await earlier;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+    unsubscribe();
+  });
+
+  it("does not arm a follow-up after a lost return read", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const read = vi.fn((): Promise<ProvidersListResponse> =>
+      Promise.reject(new Error("lost reply")),
+    );
+    renderLocalBanner(state);
+    const { unsubscribe } = observeProviderList(state, read);
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("cancels an armed follow-up when the computer wakes locked", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const read = vi.fn((): Promise<ProvidersListResponse> =>
+      Promise.resolve({ providers: [state], native: null }),
+    );
+    renderLocalBanner(state);
+    const { unsubscribe } = observeProviderList(state, read);
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => {
+      mocks.suspended?.("locked");
+    });
+    act(() => mocks.resumed?.({ screenLocked: true }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
     unsubscribe();
   });
 
@@ -1832,19 +2000,7 @@ describe("<ProviderReauthBanner />", () => {
     const state = claudeState(CLAUDE_CAP);
     const pending = Promise.withResolvers<ProvidersListResponse>();
     const read = vi.fn(() => pending.promise);
-    mocks.tabClient = readyTabClient();
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={state}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
+    renderLocalBanner(state);
     const { queryClient, unsubscribe } = observeProviderList(state, read);
     const key = providersListQueryKey("host-1");
 
