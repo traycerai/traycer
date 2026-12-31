@@ -4,7 +4,7 @@ import {
 } from "@traycer/protocol/common/list-check";
 import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { listVolume } from "@traycer/protocol/common/list-volume";
-import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
+import { pqKeyWire, staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostListItem,
@@ -33,6 +33,7 @@ import {
   type HostListFetchResult,
 } from "../remote-fetcher";
 import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
+import { clearRegistrations, memoryRegistrations } from "../host-registration";
 
 const AUTHN = "https://authn.example.test";
 
@@ -78,6 +79,7 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 afterEach(() => {
+  clearRegistrations();
   vi.unstubAllGlobals();
 });
 
@@ -207,6 +209,288 @@ describe("fetchRegisteredHostsViaHttp", () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
     );
+  });
+
+  it("control: keeps registrationRevision opt-in for an older unscoped caller", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, envelope()),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+
+    const [url] = fetchMock.mock.calls[0];
+    expect(
+      new URL(String(url)).searchParams.get("include")?.split(","),
+    ).not.toContain("registrationRevision");
+  });
+
+  it("parses the ordered GET projection and carries its exact revision into the dial entry", async () => {
+    const owner = { kind: "team", id: "team-1", name: "Team" } as const;
+    const row = {
+      ...onlineItem(),
+      publicKey: staticKeyHex("ordered-projection"),
+      pqPublicKey: null,
+      owner,
+      kind: "sandbox" as const,
+      registrationRevision: "9223372036854775807",
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, { hosts: [row] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const authority = {
+      userId: "viewer-1",
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    });
+
+    if (result.kind !== "ok")
+      throw new Error("expected an ordered directory response");
+    const [url] = fetchMock.mock.calls[0];
+    const [host] = result.response.hosts;
+    if (!host) throw new Error("expected the projected host");
+    expect(
+      new URL(String(url)).searchParams.get("include")?.split(","),
+    ).toContain("registrationRevision");
+    expect(result.response.hosts[0]).toMatchObject({
+      owner,
+      kind: "sandbox",
+      registrationRevision: "9223372036854775807",
+    });
+    expect(
+      hostListItemToDirectoryEntry(host, "wss://relay.test"),
+    ).toMatchObject({
+      registrationRevision: "9223372036854775807",
+      publicKey: staticKeyHex("ordered-projection"),
+    });
+  });
+
+  it("aborts the raw request signal and discards a response after authority withdrawal", async () => {
+    const authorityController = new AbortController();
+    const authority = {
+      userId: "user-1",
+      signal: authorityController.signal,
+      canAccess: () => true,
+    };
+    let resolveFetch: ((response: Response) => void) | undefined;
+    let resolveRequestSignal:
+      | ((signal: AbortSignal | null) => void)
+      | undefined;
+    const observedSignal = new Promise<AbortSignal | null>((resolve) => {
+      resolveRequestSignal = resolve;
+    });
+    const sent = new Promise<void>((resolve) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(
+          (_input, init) =>
+            new Promise<Response>((resolveResponse) => {
+              resolveRequestSignal?.(init?.signal ?? null);
+              resolveFetch = resolveResponse;
+              resolve();
+            }),
+        ),
+      );
+    });
+    const pending = fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    });
+    await sent;
+    authorityController.abort();
+    resolveFetch?.(
+      jsonResponse(200, {
+        hosts: [
+          {
+            ...onlineItem(),
+            owner: { kind: "user", id: "user-1" },
+            registrationRevision: "7",
+          },
+        ],
+      }),
+    );
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "network-error",
+      discarded: true,
+    });
+    expect((await observedSignal)?.aborted).toBe(true);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "host-1",
+      ),
+    ).toBeNull();
+  });
+
+  it("coalesces one clean GET after an equal-revision contradiction and preserves its neighbour", async () => {
+    const owner = { kind: "user", id: "user-1" } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const info = vi.fn();
+    const read = { authority, current: () => true, info };
+    const original = {
+      ...onlineItem(),
+      owner,
+      publicKey: staticKeyHex("reconcile-old"),
+      registrationRevision: "7",
+      pqPublicKey: pqKeyWire("reconcile-old"),
+    };
+    const neighbour = {
+      ...onlineItem(),
+      hostId: "neighbour",
+      owner,
+      publicKey: staticKeyHex("reconcile-neighbour"),
+      registrationRevision: "0",
+      pqPublicKey: null,
+    };
+    const conflict = {
+      ...original,
+      publicKey: staticKeyHex("reconcile-conflict"),
+    };
+    const current = {
+      ...original,
+      registrationRevision: "8",
+      publicKey: staticKeyHex("reconcile-current"),
+    };
+    const calls = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(200, { hosts: [original, neighbour] }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { hosts: [conflict, neighbour] }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { hosts: [current, neighbour] }),
+      );
+    vi.stubGlobal("fetch", calls);
+    const seed = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
+    expect(seed.kind).toBe("ok");
+
+    const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
+
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok")
+      expect(result.response.hosts.map(({ hostId }) => hostId)).toEqual([
+        "host-1",
+        "neighbour",
+      ]);
+    expect(calls).toHaveBeenCalledTimes(3);
+    expect(calls.mock.calls.slice(1).map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "GET",
+    ]);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "neighbour",
+      )?.accepted.registrationRevision,
+    ).toBe("0");
+    expect(info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=host-1"],
+    ]);
+  });
+
+  it("coalesces one current GET when a superseded higher observation arrives late", async () => {
+    const owner = { kind: "user", id: "user-1" } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const info = vi.fn();
+    const read = { authority, current: () => true, info };
+    const seed = {
+      ...onlineItem(),
+      publicKey: staticKeyHex("late-seed"),
+      pqPublicKey: pqKeyWire("late-seed"),
+      owner,
+      registrationRevision: "7",
+    };
+    const winner = {
+      ...seed,
+      publicKey: staticKeyHex("late-winner"),
+      pqPublicKey: pqKeyWire("late-winner"),
+      registrationRevision: "10",
+    };
+    const neighbour = {
+      ...onlineItem(),
+      hostId: "neighbour",
+      publicKey: staticKeyHex("late-neighbour"),
+      pqPublicKey: null,
+      owner,
+      registrationRevision: "0",
+    };
+    const higherButSuperseded = {
+      ...seed,
+      publicKey: staticKeyHex("late-suspect"),
+      pqPublicKey: pqKeyWire("late-suspect"),
+      registrationRevision: "19",
+    };
+    let resolveOld: ((response: Response) => void) | undefined;
+    let oldDispatched: (() => void) | undefined;
+    const oldStarted = new Promise<void>((resolve) => {
+      oldDispatched = resolve;
+    });
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, { hosts: [seed, neighbour] }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveOld = resolve;
+            oldDispatched?.();
+          }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { hosts: [winner, neighbour] }))
+      .mockResolvedValueOnce(jsonResponse(200, { hosts: [winner, neighbour] }));
+    vi.stubGlobal("fetch", send);
+    await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
+    const old = fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
+    await oldStarted;
+    const latest = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
+    resolveOld?.(
+      jsonResponse(200, { hosts: [higherButSuperseded, neighbour] }),
+    );
+
+    await expect(old).resolves.toMatchObject({
+      kind: "network-error",
+      discarded: true,
+    });
+    expect(latest.kind).toBe("ok");
+    if (latest.kind === "ok")
+      expect(latest.response.hosts.map(({ hostId }) => hostId)).toEqual([
+        "host-1",
+        "neighbour",
+      ]);
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "host-1",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "10",
+        publicKey: staticKeyHex("late-winner"),
+        pqPublicKey: pqKeyWire("late-winner"),
+      },
+      pending: null,
+    });
+    expect(info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=host-1"],
+    ]);
   });
 
   it("sends caller and reason in the registry header without putting them in the URL", async () => {

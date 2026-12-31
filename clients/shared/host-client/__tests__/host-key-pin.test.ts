@@ -23,8 +23,15 @@ import {
 } from "../host-key-pin";
 import {
   fetchRegisteredHostsViaHttp,
+  hostRegistryUrl,
   hostListItemToDirectoryEntry,
 } from "../remote-fetcher";
+import {
+  admitHostRegistrations,
+  isRegistrationCurrent,
+  memoryRegistrations,
+  type RegistrationRead,
+} from "../host-registration";
 
 const PIN_LOCATION = "/tmp/host-key-pins.json";
 
@@ -446,6 +453,942 @@ describe("host post-quantum identity key pin", () => {
       ["[host-key-pin] accepted changed key host=host-1"],
       ["[host-key-pin] accepted changed key host=host-1"],
     ]);
+  });
+
+  it("admits only unique, currently authorized personal, team, and sandbox rows", async () => {
+    const authority = {
+      userId: "viewer",
+      signal: new AbortController().signal,
+      canAccess: (_hostId: string, owner: { kind: string; id: string }) =>
+        owner.kind === "team"
+          ? owner.id === "team-visible"
+          : owner.id === "viewer",
+    };
+    const read: RegistrationRead = {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    };
+    const rows = [
+      {
+        ...item("personal", staticKeyHex("personal"), null),
+        owner: { kind: "user", id: "viewer" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("team", staticKeyHex("team"), null),
+        owner: { kind: "team", id: "team-visible", name: "Visible" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("personal-sandbox", staticKeyHex("personal-sandbox"), null),
+        kind: "sandbox" as const,
+        owner: { kind: "user", id: "viewer" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("team-sandbox", staticKeyHex("team-sandbox"), null),
+        kind: "sandbox" as const,
+        owner: { kind: "team", id: "team-visible", name: "Visible" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("foreign", staticKeyHex("foreign"), null),
+        owner: { kind: "user", id: "elsewhere" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("missing-owner", staticKeyHex("missing-owner"), null),
+        registrationRevision: "0",
+      },
+      {
+        ...item("claim-only", staticKeyHex("claim-only"), null),
+        registrationRevision: "0",
+      },
+      {
+        ...item("duplicate", staticKeyHex("duplicate-a"), null),
+        owner: { kind: "user", id: "viewer" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("duplicate", staticKeyHex("duplicate-b"), null),
+        owner: { kind: "team", id: "team-visible", name: "Visible" },
+        registrationRevision: "0",
+      },
+      {
+        ...item("neighbour", staticKeyHex("neighbour"), null),
+        owner: { kind: "user", id: "viewer" },
+        registrationRevision: "0",
+      },
+    ] satisfies HostListItem[];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json({ hosts: rows })),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+      read,
+    );
+
+    if (result.kind !== "ok")
+      throw new Error("expected an authorized directory response");
+    expect(result.response.hosts.map(({ hostId }) => hostId)).toEqual([
+      "personal",
+      "team",
+      "personal-sandbox",
+      "team-sandbox",
+      "neighbour",
+    ]);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "duplicate",
+      ),
+    ).toBeNull();
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "foreign",
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["same", "7", "7", "pk-7", "pk-7", "pq-7", "pq-7", 1],
+    ["skipped", "9", "15", "pk-9", "pk-9", "pq-9", "pq-15", 1],
+    [
+      "maximum",
+      "15",
+      "9223372036854775807",
+      "pk-15",
+      "pk-max",
+      "pq-15",
+      "pq-max",
+      1,
+    ],
+  ] as const)(
+    "orders valid decimal revisions (%s) through the directory reader",
+    async (
+      _name,
+      firstRevision,
+      nextRevision,
+      firstS,
+      nextS,
+      firstK,
+      nextK,
+      acceptedCount,
+    ) => {
+      const owner = { kind: "user", id: "user-a" } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const read: RegistrationRead = {
+        authority,
+        current: () => true,
+        info: vi.fn(),
+      };
+      const get = async (revision: string, s: string, k: string) => {
+        const row = {
+          ...item("revision-host", staticKeyHex(s), pqKeyWire(k)),
+          owner,
+          registrationRevision: revision,
+        };
+        vi.stubGlobal(
+          "fetch",
+          vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+        );
+        const result = await fetchRegisteredHostsViaHttp(
+          "https://authn.example.test",
+          "bearer",
+          read,
+        );
+        if (result.kind !== "ok")
+          throw new Error("expected a valid directory response");
+        return result.response.hosts;
+      };
+      expect(await get(firstRevision, firstS, firstK)).toHaveLength(1);
+      expect(await get(nextRevision, nextS, nextK)).toHaveLength(acceptedCount);
+      expect(
+        memoryRegistrations.get(
+          "https://authn.example.test/api/v3/hosts",
+          "revision-host",
+        )?.accepted.registrationRevision,
+      ).toBe(nextRevision);
+    },
+  );
+
+  it.each(["", "00", "01", "+1", "-1", " 1", "1 ", "9223372036854775808"])(
+    "control: rejects malformed registration revision %j before storing or publishing it",
+    async (revision) => {
+      const owner = { kind: "user", id: "user-a" } as const;
+      const read: RegistrationRead = {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: vi.fn(),
+      };
+      const row = {
+        ...item("bad-revision", staticKeyHex("bad"), null),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+
+      expect(result.kind).toBe("network-error");
+      expect(
+        memoryRegistrations.get(
+          "https://authn.example.test/api/v3/hosts",
+          "bad-revision",
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("holds K through a keyless successor in either response order and admits its completion", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    let read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    const fetchRow = async (revision: string, s: string, k: string | null) => {
+      const row = {
+        ...item("pending", staticKeyHex(s), k === null ? null : pqKeyWire(k)),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected directory response");
+      return result.response.hosts;
+    };
+    await fetchRow("7", "old-s", "old-k");
+    expect(await fetchRow("15", "new-s", null)).toHaveLength(0);
+    expect(
+      isRegistrationCurrent(
+        memoryRegistrations,
+        hostRegistryUrl("https://authn.example.test"),
+        read.authority,
+        {
+          ...item("pending", staticKeyHex("new-s"), null),
+          owner,
+          registrationRevision: "15",
+        },
+      ),
+    ).toBe(false);
+    expect(await fetchRow("11", "late-s", "late-k")).toHaveLength(0);
+    read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    expect(await fetchRow("15", "new-s", "new-k")).toHaveLength(1);
+    expect(
+      isRegistrationCurrent(
+        memoryRegistrations,
+        hostRegistryUrl("https://authn.example.test"),
+        read.authority,
+        {
+          ...item("pending", staticKeyHex("new-s"), pqKeyWire("new-k")),
+          owner,
+          registrationRevision: "15",
+        },
+      ),
+    ).toBe(true);
+    expect(await fetchRow("19", "higher-s", "higher-k")).toHaveLength(1);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "pending",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "19",
+        pqPublicKey: pqKeyWire("higher-k"),
+      },
+      pending: null,
+    });
+  });
+
+  it("permits an S-only rebind only for a host that has never held K", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    const offer = async (revision: string, s: string) => {
+      const row = {
+        ...item("never-keyed", staticKeyHex(s), null),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected directory response");
+      return result.response.hosts;
+    };
+
+    expect(await offer("7", "unkeyed-old")).toHaveLength(1);
+    expect(await offer("15", "unkeyed-new")).toHaveLength(1);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "never-keyed",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "15",
+        publicKey: staticKeyHex("unkeyed-new"),
+        pqPublicKey: null,
+      },
+      pending: null,
+    });
+  });
+
+  it("keeps a completed successor when the same revision is later keyless", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const read: RegistrationRead = {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    };
+    const offer = async (revision: string, s: string, k: string | null) => {
+      const row = {
+        ...item("reverse", staticKeyHex(s), k === null ? null : pqKeyWire(k)),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected directory response");
+      return result.response.hosts;
+    };
+
+    await offer("7", "old", "old-k");
+    expect(await offer("15", "new", "new-k")).toHaveLength(1);
+    expect(await offer("15", "new", null)).toHaveLength(0);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "reverse",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "15",
+        publicKey: staticKeyHex("new"),
+        pqPublicKey: pqKeyWire("new-k"),
+      },
+      pending: null,
+    });
+  });
+
+  it("replaces A→B→A only at a higher revision and emits one sanitized INFO per changed pair", async () => {
+    const owner = { kind: "user", id: "private-user@example.test" } as const;
+    const info = vi.fn();
+    const read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info,
+    };
+    const offer = async (revision: string, s: string, k: string) => {
+      const row = {
+        ...item("host/log", staticKeyHex(s), pqKeyWire(k)),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected directory response");
+      return result.response.hosts;
+    };
+
+    expect(await offer("7", "A", "K1")).toHaveLength(1);
+    expect(await offer("10", "B", "K1")).toHaveLength(1);
+    expect(await offer("15", "A", "K2")).toHaveLength(1);
+    expect(await offer("15", "A", "K2")).toHaveLength(1);
+    expect(await offer("19", "A", "K2")).toHaveLength(1);
+
+    expect(info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=host_log"],
+      ["[host-key-pin] accepted changed key host=host_log"],
+    ]);
+    expect(info.mock.calls.flat().join(" ")).not.toContain(owner.id);
+  });
+
+  it("does not let a withdrawn or newly authorized caller reuse the previous caller's response", async () => {
+    const firstAbort = new AbortController();
+    const owner = { kind: "team", id: "team-a", name: "Team A" } as const;
+    const firstRead: RegistrationRead = {
+      authority: {
+        userId: "user-a",
+        signal: firstAbort.signal,
+        canAccess: () => true,
+      },
+      current: () => !firstAbort.signal.aborted,
+      info: vi.fn(),
+    };
+    const row = {
+      ...item("caller", staticKeyHex("caller-s"), null),
+      owner,
+      registrationRevision: "7",
+    };
+    let finish: ((response: Response) => void) | undefined;
+    let sent: (() => void) | undefined;
+    const dispatched = new Promise<void>((resolve) => {
+      sent = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        () =>
+          new Promise<Response>((resolve) => {
+            finish = resolve;
+            sent?.();
+          }),
+      ),
+    );
+    const pending = fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "old-bearer",
+      firstRead,
+    );
+    await dispatched;
+    firstAbort.abort();
+    finish?.(Response.json({ hosts: [row] }));
+    await expect(pending).resolves.toMatchObject({
+      kind: "network-error",
+      discarded: true,
+    });
+
+    const secondRead: RegistrationRead = {
+      authority: {
+        userId: "viewer-b",
+        signal: new AbortController().signal,
+        canAccess: (_id, candidate) =>
+          candidate.kind === "team" && candidate.id === owner.id,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    const freshFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ hosts: [row] }),
+    );
+    vi.stubGlobal("fetch", freshFetch);
+    const fresh = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "new-bearer",
+      secondRead,
+    );
+
+    expect(fresh.kind).toBe("ok");
+    if (fresh.kind === "ok") expect(fresh.response.hosts).toHaveLength(1);
+    expect(freshFetch).toHaveBeenCalledTimes(1);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "caller",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "7",
+        publicKey: staticKeyHex("caller-s"),
+      },
+      pending: null,
+    });
+  });
+
+  it("keeps equivalent S and first K fills, rejects equal conflicts, and permits only an explicit surviving K", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const read: RegistrationRead = {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    };
+    const offer = async (revision: string, s: string, k: string | null) => {
+      const row = {
+        ...item("transition", s, k === null ? null : pqKeyWire(k)),
+        owner,
+        registrationRevision: revision,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [row] })),
+      );
+      const result = await fetchRegisteredHostsViaHttp(
+        "https://authn.example.test",
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected directory response");
+      return result.response.hosts;
+    };
+    const s1 = staticKeyHex("transition-s1");
+    const s2 = staticKeyHex("transition-s2");
+
+    expect(await offer("7", s1, null)).toHaveLength(1);
+    expect(await offer("7", s1.toUpperCase(), null)).toHaveLength(1);
+    expect(await offer("7", s1, "first-fill")).toHaveLength(1);
+    expect(await offer("7", s1, "first-fill")).toHaveLength(1);
+    expect(await offer("7", s1, "conflicting-fill")).toHaveLength(0);
+    expect(await offer("15", s2, "first-fill")).toHaveLength(1);
+    expect(await offer("15", s1, "other-k")).toHaveLength(0);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "transition",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "15",
+        publicKey: s2,
+        pqPublicKey: pqKeyWire("first-fill"),
+      },
+      pending: null,
+    });
+    expect(
+      isRegistrationCurrent(
+        memoryRegistrations,
+        hostRegistryUrl("https://authn.example.test"),
+        authority,
+        {
+          ...item("transition", s2, pqKeyWire("first-fill")),
+          owner,
+          registrationRevision: "15",
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it("does not let an unnumbered legacy row advance ordered history", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    const revisioned = {
+      ...item("legacy", staticKeyHex("legacy"), null),
+      owner,
+      registrationRevision: "7",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json({ hosts: [revisioned] })),
+    );
+    const first = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+      read,
+    );
+    expect(first.kind).toBe("ok");
+
+    const unnumbered = {
+      ...item("legacy", staticKeyHex("legacy-new"), null),
+      owner,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json({ hosts: [unnumbered] })),
+    );
+    const oldReader = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+      read,
+    );
+
+    expect(oldReader.kind).toBe("ok");
+    if (oldReader.kind === "ok") expect(oldReader.response.hosts).toEqual([]);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "legacy",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "7",
+        publicKey: staticKeyHex("legacy"),
+        pqPublicKey: null,
+      },
+      pending: null,
+    });
+  });
+
+  it("rechecks access before a delayed writer commits and keeps registries independent", async () => {
+    let allowed = true;
+    const authority = {
+      userId: "user-a",
+      signal: new AbortController().signal,
+      canAccess: () => allowed,
+    };
+    const read: RegistrationRead = {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    };
+    const row = {
+      ...item("scope", staticKeyHex("scope"), null),
+      owner: { kind: "user", id: "user-a" } as const,
+      registrationRevision: "7",
+    };
+    const delayedStore = {
+      has: memoryRegistrations.has.bind(memoryRegistrations),
+      get: memoryRegistrations.get.bind(memoryRegistrations),
+      async update(
+        registry: string,
+        hostId: string,
+        decide: Parameters<typeof memoryRegistrations.update>[2],
+      ) {
+        allowed = false;
+        await Promise.resolve();
+        return memoryRegistrations.update(registry, hostId, decide);
+      },
+    };
+    const refused = await admitHostRegistrations(
+      delayedStore,
+      "https://authn.example.test/api/v3/hosts",
+      [row],
+      read,
+      () => null,
+    );
+
+    expect(refused.hosts).toEqual([]);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "scope",
+      ),
+    ).toBeNull();
+    allowed = true;
+    const firstRegistry = await admitHostRegistrations(
+      memoryRegistrations,
+      "https://authn.example.test/api/v3/hosts",
+      [row],
+      read,
+      () => null,
+    );
+    const secondRegistry = await admitHostRegistrations(
+      memoryRegistrations,
+      "https://other.example.test/api/v3/hosts",
+      [row],
+      read,
+      () => null,
+    );
+    expect(firstRegistry.hosts).toHaveLength(1);
+    expect(secondRegistry.hosts).toHaveLength(1);
+    await admitHostRegistrations(
+      memoryRegistrations,
+      "https://authn.example.test/api/v3/hosts",
+      [
+        {
+          ...row,
+          registrationRevision: "15",
+          publicKey: staticKeyHex("scope-next"),
+        },
+      ],
+      read,
+      () => null,
+    );
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "scope",
+      )?.accepted.registrationRevision,
+    ).toBe("15");
+    expect(
+      memoryRegistrations.get(
+        "https://other.example.test/api/v3/hosts",
+        "scope",
+      )?.accepted.registrationRevision,
+    ).toBe("7");
+    expect(
+      memoryRegistrations.get(
+        "https://other.example.test/api/v3/hosts",
+        "scope",
+      ),
+    ).not.toBe(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "scope",
+      ),
+    );
+  });
+
+  it("decides delayed writers against the latest committed registration", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    let releaseFirst: (() => void) | undefined;
+    let firstStarted: (() => void) | undefined;
+    const firstIsWaiting = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let writes = 0;
+    const delayedStore = {
+      has: memoryRegistrations.has.bind(memoryRegistrations),
+      get: memoryRegistrations.get.bind(memoryRegistrations),
+      async update(
+        registry: string,
+        hostId: string,
+        decide: Parameters<typeof memoryRegistrations.update>[2],
+      ) {
+        writes += 1;
+        if (writes === 1) {
+          firstStarted?.();
+          await release;
+        }
+        await memoryRegistrations.update(registry, hostId, decide);
+      },
+    };
+    const row = (revision: string, s: string) => ({
+      ...item("delayed", staticKeyHex(s), null),
+      owner,
+      registrationRevision: revision,
+    });
+    const olderWrite = admitHostRegistrations(
+      delayedStore,
+      "https://authn.example.test/api/v3/hosts",
+      [row("11", "old")],
+      read,
+      () => null,
+    );
+    await firstIsWaiting;
+    const currentWrite = await admitHostRegistrations(
+      delayedStore,
+      "https://authn.example.test/api/v3/hosts",
+      [row("15", "current")],
+      read,
+      () => null,
+    );
+    releaseFirst?.();
+    const staleWrite = await olderWrite;
+
+    expect(currentWrite.hosts.map(({ publicKey }) => publicKey)).toEqual([
+      staticKeyHex("current"),
+    ]);
+    expect(staleWrite.hosts).toEqual([]);
+    expect(
+      memoryRegistrations.get(
+        "https://authn.example.test/api/v3/hosts",
+        "delayed",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "15",
+        publicKey: staticKeyHex("current"),
+      },
+      pending: null,
+    });
+  });
+
+  it("does not commit a registration after its caller listener goes stale in the writer", async () => {
+    let current = true;
+    const owner = { kind: "user", id: "user-a" } as const;
+    const read: RegistrationRead = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => current,
+      info: vi.fn(),
+    };
+    const staleStore = {
+      has: memoryRegistrations.has.bind(memoryRegistrations),
+      get: memoryRegistrations.get.bind(memoryRegistrations),
+      async update(
+        registry: string,
+        hostId: string,
+        decide: Parameters<typeof memoryRegistrations.update>[2],
+      ) {
+        current = false;
+        await memoryRegistrations.update(registry, hostId, decide);
+      },
+    };
+    const row = {
+      ...item("listener", staticKeyHex("listener"), null),
+      owner,
+      registrationRevision: "7",
+    };
+
+    const result = await admitHostRegistrations(
+      staleStore,
+      hostRegistryUrl("https://authn.example.test"),
+      [row],
+      read,
+      () => null,
+    );
+
+    expect(result.hosts).toEqual([]);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "listener",
+      ),
+    ).toBeNull();
+    expect(read.info).not.toHaveBeenCalled();
+  });
+
+  it("keeps registration history through a Give while requiring fresh access to the new owner", async () => {
+    const firstOwner = { kind: "user", id: "user-a" } as const;
+    const teamOwner = { kind: "team", id: "team-a", name: "Team A" } as const;
+    const authority = {
+      userId: firstOwner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const firstRead: RegistrationRead = {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    };
+    const row = (owner: typeof firstOwner | typeof teamOwner) => ({
+      ...item("give", staticKeyHex("give-s"), pqKeyWire("give-k")),
+      owner,
+      registrationRevision: "7",
+    });
+    const personal = await admitHostRegistrations(
+      memoryRegistrations,
+      hostRegistryUrl("https://authn.example.test"),
+      [row(firstOwner)],
+      firstRead,
+      () => null,
+    );
+    expect(personal.hosts).toHaveLength(1);
+
+    const viewerAbort = new AbortController();
+    const teamRead: RegistrationRead = {
+      authority: {
+        userId: "viewer",
+        signal: viewerAbort.signal,
+        canAccess: (_id, owner) =>
+          owner.kind === "team" && owner.id === "team-a",
+      },
+      current: () => true,
+      info: vi.fn(),
+    };
+    const team = await admitHostRegistrations(
+      memoryRegistrations,
+      hostRegistryUrl("https://authn.example.test"),
+      [row(teamOwner)],
+      teamRead,
+      () => null,
+    );
+    expect(team.hosts).toHaveLength(1);
+    expect(
+      isRegistrationCurrent(
+        memoryRegistrations,
+        hostRegistryUrl("https://authn.example.test"),
+        teamRead.authority,
+        row(teamOwner),
+      ),
+    ).toBe(true);
+    viewerAbort.abort();
+    expect(
+      isRegistrationCurrent(
+        memoryRegistrations,
+        hostRegistryUrl("https://authn.example.test"),
+        teamRead.authority,
+        row(teamOwner),
+      ),
+    ).toBe(false);
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "give",
+      ),
+    ).toMatchObject({
+      accepted: {
+        registrationRevision: "7",
+        publicKey: staticKeyHex("give-s"),
+        pqPublicKey: pqKeyWire("give-k"),
+      },
+      pending: null,
+    });
   });
 
   it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal", async () => {
