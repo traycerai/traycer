@@ -15,10 +15,10 @@ Use an unused browser test port if sharing the machine. Each test writes a JSON 
 
 The batch starts with 40 turns, adds one more, and samples the reading row at the top of the chat. Each scenario has 50 runs with normal browser delivery and three that intervene in event order. The changes in row height are synthetic. They stand in for a folding block and a growing reply. The fixture also streams actual text after the interaction to test whether the chat follows it.
 
-- **one** rolls up 20 px while an earlier message loses 60 px and another gains 30 px.
+- **one** rolls up 20 px while an earlier message is asked to lose 60 px and another gains 30 px.
 - **two** applies those sizes without input and grows the last reply by another 60 px.
 - **three** rolls up 200 px as two messages below the reader change by +90 and −60 px and another turn arrives.
-- **smooth** and **instant** roll up 510 px, return with the jump button or End key respectively, and change two rows for a net gain of 30 px.
+- **smooth** and **instant** roll up 510 px, return with the jump button or End key respectively, and change two rows for a requested net gain of 30 px.
 - **hide** changes the same rows and collapses the tile for two frames before showing it.
 
 In forced runs the test calls the list's measurement API after setting the DOM sizes. It can trigger layout, change sizes in wheel capture, or request a new turn or resize inside scroll capture. Check the trace for the order actually reached.
@@ -26,3 +26,10 @@ In forced runs the test calls the list's measurement API after setting the DOM s
 ## Trace columns
 
 Each record holds the event name, elapsed milliseconds, scrollTop, maximum scrollTop, list offset, lock key, lock position, command target, animation flag, source lock key, deferred size work flag, chat mode, reader report count, tracked row top, queued end flag, reader anchor flag, data length, data anchoring flag, last list write and clamp report flag. A `paint` is the final layout sample from the fixture's frame reader. Hidden geometry is zero. `settled` and `final` mark sample times before and after streaming. Verify stability from the frames around them.
+
+
+## Delayed history
+
+In the 40-turn fixture the short prompt can only shrink from 98 to 62 px with the existing padding. Treat the size tags in that experiment as requests. The recorded range can also change as the list revises estimates.
+
+Run `held.spec.ts` the same way for the 152-turn experiment. It chooses a taller reply to shrink and records the key, before and after heights and connected status of every resized element in `sizes`. The trace ends with an extra count of hydrated items. The fixture queues an older page of messages just above the hydrated tail and returns it during the interaction. The end then receives a stream of paragraphs. The case without input also uses actual streamed tokens for the second growth in the normal delivery trials. The spec serves the fixture HTML and bundled assets from the test build directory using Playwright routing to avoid interrupted asset loads.
