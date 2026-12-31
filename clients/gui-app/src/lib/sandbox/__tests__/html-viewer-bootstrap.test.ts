@@ -24,6 +24,8 @@ interface Page {
   readonly listenerCount: (type: string) => number;
   /** Runs every currently queued `requestAnimationFrame` callback once. */
   readonly flushAnimationFrames: () => void;
+  /** The root of the page's own scrollbars, which it keeps closed. */
+  readonly scrollbars: () => ShadowRoot;
 }
 
 const windows: DOMWindow[] = [];
@@ -89,6 +91,7 @@ function runViewerPage(): Page {
     held.get(type)?.delete(listener);
     removeListener(type, listener, options);
   };
+  const attach = vi.spyOn(window.Element.prototype, "attachShadow");
   const prelude = buildHtmlViewerPrelude();
   window.eval(prelude.slice("<script>".length, -"</script>".length));
   return {
@@ -120,6 +123,11 @@ function runViewerPage(): Page {
       const batch = [...frames.values()];
       frames.clear();
       for (const callback of batch) callback(0);
+    },
+    scrollbars: () => {
+      const made = attach.mock.results.at(0);
+      if (made?.type !== "return") throw new Error("Expected a scrollbar root");
+      return made.value;
     },
   };
 }
@@ -161,14 +169,10 @@ describe("the plain-page viewer prelude", () => {
     const page = runViewerPage();
     setViewport(page, 800, 600, true);
     const root = page.window.document.documentElement;
-    const attach = vi.spyOn(page.window.Element.prototype, "attachShadow");
     page.window.document.dispatchEvent(
       new page.window.Event("DOMContentLoaded"),
     );
-    const result = attach.mock.results[0];
-    attach.mockRestore();
-    if (result.type !== "return") throw new Error("Expected a scrollbar root");
-    const shadow = result.value;
+    const shadow = page.scrollbars();
     root.style.direction = "rtl";
     Object.defineProperty(root, "scrollWidth", {
       value: 1600,
