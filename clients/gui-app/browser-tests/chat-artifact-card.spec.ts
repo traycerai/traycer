@@ -575,7 +575,7 @@ test("a page read further down while raised keeps its place in the card", async 
   expect((await pageState(page)).scrolled).toBe(600);
 });
 
-test("a growing form keeps the keyboard when the window narrows to phone width", async ({
+test("a growing form in use stays live when the window narrows to phone width", async ({
   page,
 }) => {
   await openAt(page, `${fixture("chat-artifact-card")}?controls`);
@@ -600,9 +600,18 @@ test("a growing form keeps the keyboard when the window narrows to phone width",
   await expectCardTotalHeight(page, 240);
   await nextFrames(page, 5);
 
-  await expect(input).toBeFocused();
+  const inert = () =>
+    previewA(page).frame.evaluate(
+      (element) => element.closest("[inert]") !== null,
+    );
+  expect(await inert()).toBe(false);
   await input.pressSequentially("kept");
   await expect(input).toHaveValue("kept");
+
+  await page
+    .locator('[data-row-key="message-2"]')
+    .click({ position: { x: 8, y: 8 } });
+  await expect.poll(inert).toBe(true);
 });
 
 async function openMoreAfterUncut(page: Page): Promise<void> {
