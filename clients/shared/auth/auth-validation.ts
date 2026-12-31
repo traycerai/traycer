@@ -191,10 +191,14 @@ const AUTH_FETCH_RETRY_MAX_DELAY_MS = 4_000;
  * `AUTH_FETCH_MAX_ATTEMPTS` total invocations. Never throws: `attempt` is a
  * boundary helper that already maps every transport failure (including a fired
  * per-attempt timeout) to a typed outcome, so there is nothing to catch here.
+ *
+ * Aborting `signal` ends the wait between attempts and starts no further one;
+ * the caller gets the last attempt's outcome.
  */
 async function withAuthNetworkRetry<T>(
   attempt: () => Promise<T>,
   isTransient: (outcome: T) => boolean,
+  signal: AbortSignal | null,
 ): Promise<T> {
   let outcome = await attempt();
   for (
@@ -202,7 +206,7 @@ async function withAuthNetworkRetry<T>(
     retry < AUTH_FETCH_MAX_ATTEMPTS && isTransient(outcome);
     retry += 1
   ) {
-    await delayFor(authRetryDelayMs(retry));
+    if (!(await delayFor(authRetryDelayMs(retry), signal))) break;
     outcome = await attempt();
   }
   return outcome;
@@ -213,9 +217,22 @@ export function authRetryDelayMs(retry: number): number {
   return Math.min(candidate, AUTH_FETCH_RETRY_MAX_DELAY_MS);
 }
 
-function delayFor(ms: number): Promise<void> {
+/** Resolves `true` after `ms`, or `false` as soon as `signal` is aborted. */
+function delayFor(ms: number, signal: AbortSignal | null): Promise<boolean> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted === true) {
+      resolve(false);
+      return;
+    }
+    const abandon = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abandon);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", abandon, { once: true });
   });
 }
 
@@ -232,8 +249,9 @@ function delayFor(ms: number): Promise<void> {
 export function validateAuthTokenIdentityAccessOnly(
   authnBaseUrl: string,
   token: string,
+  signal: AbortSignal | null,
 ): Promise<AuthIdentityValidationResult> {
-  return validateAuthTokenIdentityFetch(authnBaseUrl, token);
+  return validateAuthTokenIdentityFetch(authnBaseUrl, token, signal);
 }
 
 /**
@@ -272,9 +290,10 @@ export async function validateAuthTokenIdentityAccessOnceAbortable(args: {
 async function validateAuthTokenIdentityFetch(
   authnBaseUrl: string,
   token: string,
+  signal: AbortSignal | null,
 ): Promise<AuthIdentityValidationResult> {
   return toIdentityValidationResult(
-    await fetchUserResponse(authnBaseUrl, token),
+    await fetchUserResponse(authnBaseUrl, token, signal),
   );
 }
 
@@ -386,15 +405,20 @@ type UserFetchResult =
 async function fetchUserResponse(
   authnBaseUrl: string,
   token: string,
+  signal: AbortSignal | null,
 ): Promise<UserFetchResult> {
-  return withAuthNetworkRetry(async () => {
-    const abort = composeRequestAbort(null, AUTH_FETCH_TIMEOUT_MS);
-    try {
-      return await fetchIdentityOnce(authnBaseUrl, token, abort.signal);
-    } finally {
-      abort.clear();
-    }
-  }, isUserFetchTransient);
+  return withAuthNetworkRetry(
+    async () => {
+      const abort = composeRequestAbort(null, AUTH_FETCH_TIMEOUT_MS);
+      try {
+        return await fetchIdentityOnce(authnBaseUrl, token, abort.signal);
+      } finally {
+        abort.clear();
+      }
+    },
+    isUserFetchTransient,
+    signal,
+  );
 }
 
 function isUserFetchTransient(result: UserFetchResult): boolean {

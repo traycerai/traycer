@@ -39,7 +39,7 @@ interface Site {
 const SITES: readonly Site[] = [
   {
     name: "auth-validation fetchUserResponse (validateAuthTokenIdentityAccessOnly)",
-    run: () => validateAuthTokenIdentityAccessOnly(AUTHN, "token"),
+    run: () => validateAuthTokenIdentityAccessOnly(AUTHN, "token", null),
   },
   {
     name: "auth-validation validateAuthTokenIdentityAccessOnceAbortable",

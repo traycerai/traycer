@@ -368,9 +368,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * routes any refresh through the locked `tokenStore.rotate` operation.
    * Desktop validates in Electron main so renderer CSP/CORS cannot turn a
    * valid OAuth callback into a false invalid-token result.
+   *
+   * Aborting `signal` stops the retries of an unreachable server.
    */
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult>;
 
   /**
