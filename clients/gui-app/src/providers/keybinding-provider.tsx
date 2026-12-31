@@ -303,6 +303,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     const cleanLeaderModifierFromEvent = (
       event: KeyboardEvent,
     ): LeaderModifier | null => {
+      if (isMac() && event.ctrlKey) return null;
       const modKeyHeld = hasPlatformModKey(event);
       const cleanMod = modKeyHeld && !event.altKey && !event.shiftKey;
       const cleanAlt = event.altKey && !modKeyHeld && !event.shiftKey;

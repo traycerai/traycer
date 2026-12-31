@@ -1,4 +1,7 @@
 import {
+  ACCEPTANCE,
+  expectRestarting,
+  finishRestart,
   MAC_NAME,
   expectNoDeadEnd,
   findSettingsElement,
@@ -15,6 +18,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { TEST_TEAM_B_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
@@ -30,7 +34,6 @@ import {
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -46,8 +49,14 @@ describe("Settings after the window's computer moved out of a team", () => {
       const from = route === "personal_to_team" ? "personal" : "team";
       const toPersonal = route === "team_to_personal";
       let generation = 2;
-      const { tree, refresh, freshCache, reviewMove, holdReturningBinding } =
-        mountShell(() => generation);
+      const {
+        tree,
+        readPlacement,
+        freshCache,
+        reviewMove,
+        holdReturningBinding,
+        installVerdict,
+      } = mountShell(() => generation);
       useAuthStore.setState({
         status: "signed-in",
         contextMetadata: { userId: "user-me", username: "user-me" },
@@ -107,90 +116,87 @@ describe("Settings after the window's computer moved out of a team", () => {
         });
         fireEvent.click(confirm);
       }
-      await waitFor(() =>
-        expect(useOnePlanMoveStore.getState().request).toBeNull(),
-      );
-      if (toPersonal) {
-        expect(useMoveProgressDialogStore.getState().target).toMatchObject({
-          commitKnown: true,
-          commitGeneration: 3,
-          destinationKind: "personal",
-        });
-        act(() => useMoveProgressDialogStore.getState().closeDialog());
-      }
-      // Confirm is no longer pending. The keyed configuration frame has
-      // replaced the original Overview, but its binding still names the source.
-      await waitFor(() => {
-        expect(
-          useSettingsEnvironmentPickStore.getState().pendingMoves,
-        ).toHaveLength(0);
-        expect(originalCard.isConnected).toBe(false);
-        const card = screen.queryByTestId("host-settings-source");
-        if (card === null) throw new Error("Waiting for the new Overview");
-        if (!toPersonal) expect(card.textContent).toContain("Team U");
-      });
-      expect(
-        screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain(toPersonal ? "Personal" : "Team U");
-      const press = useSettingsEnvironmentPickStore.getState();
-      expect(press.acts).toBe(press.moveActs.get(WINDOW_HOST_ID));
-      // Only now does the source list catch up with the commit. The host
-      // is still clearing when the person reloads this tab.
-      members.set(sourceId, from === "personal" ? [OTHER_HOST_ID] : []);
-      machine.place = toPersonal
-        ? { kind: "personal" }
-        : {
-            kind: "team",
-            environmentId: OTHER_TEAM_ID,
-            label: "Team U",
-          };
-      generation = 3;
-      await refresh();
+      await expectRestarting();
+      expect(picks).toEqual([]);
+      expect(originalCard.isConnected).toBe(true);
       const expected = toPersonal
         ? { kind: "personal" }
         : { kind: "team", environmentId: OTHER_TEAM_ID };
-      expect(picks).toEqual([expected]);
+      const press = useSettingsEnvironmentPickStore.getState();
+      expect(press.acts).toBe(press.moveActs.get(WINDOW_HOST_ID));
+      if (recovery === "reload") {
+        fireEvent.click(
+          within(screen.getByTestId("move-progress-dialog")).getByRole(
+            "button",
+            { name: "Close" },
+          ),
+        );
+        expect(picks).toEqual([]);
+        unsubscribe();
+        const environmentId = toPersonal ? PERSONAL_ENV : OTHER_TEAM_ID;
+        installVerdict(() => ({
+          state: "consumed",
+          acceptanceId: ACCEPTANCE,
+          result: {
+            targetKind: "one_plan",
+            commit: {
+              acceptanceId: ACCEPTANCE,
+              direction: route,
+              sharingGeneration: 3,
+              targetEnvironmentId: environmentId,
+              environmentId,
+            },
+          },
+        }));
+        reload(tree, freshCache);
+        await waitFor(() =>
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(1),
+        );
+        expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+      }
+      const binding = holdReturningBinding();
+      machine.place = toPersonal
+        ? { kind: "personal" }
+        : { kind: "team", environmentId: OTHER_TEAM_ID, label: "Team U" };
+      generation = 3;
+      await finishRestart();
+      await waitFor(() => expect(binding.requested()).toBe(true));
+      // Generation alone cannot distinguish two teams. Reload replaced the listener.
+      if (recovery === "reload")
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          press.pick,
+        );
+      else expect(picks).toEqual([]);
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      const frames = watchPage();
+      act(() => binding.release());
+      await readPlacement();
+      if (recovery !== "reload") {
+        const done = await screen.findByTestId("move-progress-dialog-done");
+        expect(picks).toEqual([]);
+        fireEvent.click(done);
+        expect(picks).toEqual([expected]);
+        expect(originalCard.isConnected).toBe(false);
+      }
+      const store = useSettingsEnvironmentPickStore;
+      await waitFor(() => expect(store.getState().pick).toEqual(expected));
+      expect(store.getState().pendingMoves).toHaveLength(0);
+      await showsMac("back in the destination");
+      expect(frames.notices()).toEqual([]);
+      expectNoDeadEnd();
       expect(savedHost()).toMatchObject({
         environment: toPersonal ? "personal" : `team:${OTHER_TEAM_ID}`,
         hostId: WINDOW_HOST_ID,
       });
+      members.set(sourceId, from === "personal" ? [OTHER_HOST_ID] : []);
       if (recovery === "ordinary catch-up") {
-        const binding = holdReturningBinding();
-        await act(async () => {
-          machine.restart?.resolve();
-          await machine.restart?.promise;
-        });
-        await waitFor(() => expect(binding.requested()).toBe(true));
-        // The generation alone cannot distinguish the two teams.
-        expect(
-          useSettingsEnvironmentPickStore.getState().confirmedMove,
-        ).toMatchObject({
-          act: press.acts,
-          commitGeneration: 3,
-          configuration: expected,
-        });
+        await waitFor(() => expect(store.getState().confirmedMove).toBeNull());
+        expect(store.getState().acts).toBe(press.acts);
         expect(picks).toEqual([expected]);
-        act(() => binding.release());
-        await waitFor(() =>
-          expect(
-            useSettingsEnvironmentPickStore.getState().confirmedMove,
-          ).toBeNull(),
-        );
-        expect(picks).toEqual([expected]);
-        expect(useSettingsEnvironmentPickStore.getState().acts).toBe(
-          press.acts,
-        );
-        unsubscribe();
-        reload(tree, freshCache);
-        await showsMac("after ordinary catch-up and reload");
-        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-          expected,
-        );
-        return;
       }
       if (recovery === "later move") {
-        // The Mac has already moved again. Generation 4 arrives before its
-        // binding, while the cached Team T and the intended Team U disagree.
         members.set("env-team-v", [WINDOW_HOST_ID]);
         machine.place = {
           kind: "team",
@@ -199,40 +205,21 @@ describe("Settings after the window's computer moved out of a team", () => {
         };
         generation = 4;
         const later = holdReturningBinding();
-        await act(async () => {
-          machine.restart?.resolve();
-          await machine.restart?.promise;
-        });
+        const reading = readPlacement();
         await waitFor(() => expect(later.requested()).toBe(true));
         expect(picks).toEqual([expected]);
         act(() => later.release());
+        await reading;
         const next = { kind: "team", environmentId: "env-team-v" };
-        await waitFor(() =>
-          expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next),
-        );
+        await waitFor(() => expect(store.getState().pick).toEqual(next));
         expect(picks).toEqual([expected, next]);
         unsubscribe();
         reload(tree, freshCache);
         await showsMac("after the later move and reload");
-        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next);
+        expect(store.getState().pick).toEqual(next);
         return;
       }
       unsubscribe();
-      const frames = watchPage();
-      reload(tree, freshCache);
-      if (toPersonal)
-        await findSettingsElement("personal-list-before-mac-status");
-      else await refresh();
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
-      expectNoDeadEnd();
-      await act(async () => {
-        machine.restart?.resolve();
-        await machine.restart?.promise;
-      });
-      await showsMac("back in the destination");
-      expect(frames.notices()).toEqual([]);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
-      expectNoDeadEnd();
       reload(tree, freshCache);
       await showsMac("another reload");
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);

@@ -674,6 +674,26 @@ describe("groupPrItemsByRepo stack blocks", () => {
       ).toEqual(["absent:2", 4, 3, "absent:1", 1]);
     });
 
+    it("keeps both PRs when a reorder temporarily gives them the same position", () => {
+      const first = pr(1, { stack: nativeStack(2, 2) });
+      const second = pr(2, { stack: nativeStack(2, 2), state: "merged" });
+      const groups = groupPrItemsByRepo([first, second]);
+      const gap = { kind: "absent", count: 1, topPosition: 1 };
+      expect(prStackRailEntries(asStack(groups[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        { kind: "layer", item: second },
+        gap,
+      ]);
+      const filtered = filterPrRepoGroups(
+        groups,
+        (row) => row.state === "open",
+      );
+      expect(prStackRailEntries(asStack(filtered[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        gap,
+      ]);
+    });
+
     it("spans the highest size and position its rows report", () => {
       // A stack that grew after one row's fact was fetched: the stale row
       // says size 2, the newer one sits at position 3 of 3.

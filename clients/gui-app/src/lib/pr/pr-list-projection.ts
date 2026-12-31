@@ -458,9 +458,7 @@ export function prStackRailEntries(
       .reverse()
       .map((item): PrStackRailEntry => ({ kind: "layer", item }));
   }
-  const byPosition = new Map(
-    block.layers.map((item) => [nativeStackPosition(item), item]),
-  );
+  const byPosition = Map.groupBy(block.layers, nativeStackPosition);
   const absent = new Set(block.absentPositions);
   const entries: PrStackRailEntry[] = [];
   let run = 0;
@@ -473,8 +471,9 @@ export function prStackRailEntries(
       entries.push({ kind: "absent", count: run, topPosition: position + run });
       run = 0;
     }
-    const item = byPosition.get(position);
-    if (item !== undefined) entries.push({ kind: "layer", item });
+    for (const item of byPosition.get(position) ?? []) {
+      entries.push({ kind: "layer", item });
+    }
   }
   if (run > 0) entries.push({ kind: "absent", count: run, topPosition: run });
   return entries;

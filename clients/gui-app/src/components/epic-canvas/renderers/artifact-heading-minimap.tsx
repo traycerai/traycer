@@ -70,9 +70,8 @@ export function ArtifactHeadingMinimap(props: ArtifactHeadingMinimapProps) {
 
   useEffect(() => {
     const region = regionRef.current;
-    if (region === null || !visible) return;
+    if (region === null || !visible || railHidden || isInert) return;
     const handleMouseEnter = (): void => {
-      if (isInert) return;
       setCursorIndex(currentIndex);
       setOpen(true);
     };
@@ -103,7 +102,7 @@ export function ArtifactHeadingMinimap(props: ArtifactHeadingMinimapProps) {
       region.removeEventListener("focusout", handleFocusOut);
       region.removeEventListener("keydown", handleKeyDown);
     };
-  }, [currentIndex, isInert, visible]);
+  }, [currentIndex, isInert, railHidden, visible]);
 
   const openAtCurrent = useCallback((): void => {
     if (isInert) return;

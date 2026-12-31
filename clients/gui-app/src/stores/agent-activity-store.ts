@@ -463,14 +463,40 @@ export interface OpenAgentActivityStreamInput {
 }
 
 /** One reopen per open activity stream, for {@link rereadAgentActivity}. */
-const liveStreamRereads = new Set<() => void>();
+const liveStreamRereads = new Map<(redial: boolean) => void, string>();
 
 /**
  * Reopens every open activity stream now, so each serving host sends a fresh
  * state frame: the person's Retry on `Couldn't check running tasks.`.
  */
 export function rereadAgentActivity(): void {
-  for (const reread of [...liveStreamRereads]) reread();
+  for (const reread of [...liveStreamRereads.keys()]) reread(true);
+}
+
+/** After placement only the affected stream must attest its state again. */
+export function refreshPlacedActivity(
+  hostId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const streams = [...liveStreamRereads].filter(([, id]) => id === hostId);
+  if (!streams.length) return Promise.resolve(true);
+  retireHostEpochHealthClaim(hostId);
+  for (const [reread] of streams) reread(false);
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      stop();
+      signal.removeEventListener("abort", cancel);
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    const check = () => {
+      const host = useAgentActivityStore.getState().byHost.get(hostId);
+      if (host?.stateFrameSeenThisEpoch) finish(true);
+    };
+    const stop = useAgentActivityStore.subscribe(check);
+    signal.addEventListener("abort", cancel, { once: true });
+    check();
+  });
 }
 
 /**
@@ -541,14 +567,15 @@ export function openAgentActivityStream(
   }
 
   openClient();
-  const reread = (): void => {
-    redialHostForRetry(hostId);
+  const reread = (redial: boolean): void => {
+    if (redial) redialHostForRetry(hostId);
     const client = currentClient;
     currentClient = null;
     client?.close();
+    retireHostEpochHealthClaim(hostId);
     openClient();
   };
-  liveStreamRereads.add(reread);
+  liveStreamRereads.set(reread, hostId);
   return () => {
     disposed = true;
     liveStreamRereads.delete(reread);

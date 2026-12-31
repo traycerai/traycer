@@ -320,6 +320,29 @@ function deferredPreviews(): DeferredPreviews {
 }
 
 describe("MembersView", () => {
+  it("keeps the invite form mounted for its closing animation", async () => {
+    const user = userEvent.setup();
+    const computed = window.getComputedStyle.bind(window);
+    using _styles = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((element, pseudo) => {
+        const style = computed(element, pseudo);
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () =>
+            element.getAttribute("data-state") === "closed"
+              ? "closing"
+              : "none",
+        });
+        return style;
+      });
+    renderView({ ...BASE, viewerRole: "admin", members: [ADMIN, EDITOR] });
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+    const email = await screen.findByTestId("members-invite-email");
+    await user.keyboard("{Escape}");
+    expect(email.closest('[data-state="closed"]')?.isConnected).toBe(true);
+  });
+
   it("shows an admin the header, seats link, Invite, role selects and Remove", () => {
     renderView({
       ...BASE,
@@ -882,6 +905,31 @@ describe("MembersView pending writes", () => {
     await waitFor(() => expect(submit.disabled).toBe(true));
     await host.settle({ outcome: "sent", seatDelta: null });
     await waitFor(() => expect(submit.disabled).toBe(false));
+  });
+
+  it("does not let a closed invite result replace the next opening's form", async () => {
+    const user = userEvent.setup();
+    const host = heldAnswer<EnvironmentMembersInviteResponse>();
+    renderWired({
+      members: [ADMIN, EDITOR],
+      handlers: { "environment.members.invite": host.answer },
+      send: () => undefined,
+    });
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+    await user.type(
+      await screen.findByTestId("members-invite-email"),
+      "first@acme.test",
+    );
+    await user.click(screen.getByTestId("members-invite-submit"));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+    const nextEmail = await screen.findByTestId("members-invite-email");
+    await user.type(nextEmail, "next@acme.test");
+
+    await host.settle({ outcome: "sent", seatDelta: null });
+
+    expect(screen.getByDisplayValue("next@acme.test")).toBe(nextEmail);
+    expect(screen.getByTestId("members-invite-submit")).toBeTruthy();
   });
 
   it("holds Remove while a remove request is pending, and frees it once the host answers", async () => {

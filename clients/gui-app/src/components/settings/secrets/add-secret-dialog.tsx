@@ -279,15 +279,13 @@ export function AddSecretDialog(props: {
   // The form's problem shows once Continue was pressed, never before the
   // person has typed anything.
   const [continuePressed, setContinuePressed] = useState(false);
-  // Which open of the dialog a check or save belongs to. A close ends the
-  // open, so a request that settles after it (the person closed and opened
-  // the dialog again) neither closes nor writes into the form now showing.
+  // Editing or closing invalidates checks and saves for the previous draft.
   const openGeneration = useRef(0);
 
   const close = (open: boolean): void => {
     if (open) return;
     openGeneration.current += 1;
-    // Closing drops the typed value with the rest of the form.
+    sent.current = null;
     setStep(initialStep);
     setVerifyNote(null);
     setSaveNote(null);
@@ -297,9 +295,15 @@ export function AddSecretDialog(props: {
     props.onOpenChange(false);
   };
 
+  const changeForm = (form: SecretFormState): void => {
+    openGeneration.current += 1;
+    setStep({ kind: "form", form });
+    setVerifyNote(null);
+  };
+
   const pick = (kind: DesktopSecretKind): void => {
     setContinuePressed(false);
-    setStep({ kind: "form", form: prefilledForm(kind, prefill) });
+    changeForm(prefilledForm(kind, prefill));
   };
 
   const continueToConfirm = (form: SecretFormState): void => {
@@ -308,11 +312,6 @@ export function AddSecretDialog(props: {
       return;
     }
     setStep({ kind: "confirm", form });
-  };
-
-  const changeForm = (form: SecretFormState): void => {
-    setStep({ kind: "form", form });
-    setVerifyNote(null);
   };
 
   const verify = async (form: SecretFormState): Promise<void> => {

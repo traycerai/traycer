@@ -588,6 +588,7 @@ export type ConfigurationConnectorServer =
     updatedAt: number | undefined;
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
     managedGithub?: AuthnMcpServer["managedGithub"];
+    omittedFromComputers?: true;
     oauthConnected: boolean;
     oauthPresent: boolean;
     ownCredential: boolean;
@@ -600,7 +601,7 @@ async function readMcpServers(
 ): Promise<AuthnMcpServer[]> {
   const answer = await readSettings(
     cloud,
-    `${environmentPath(environmentId)}/mcp-servers`,
+    `${environmentPath(environmentId)}/mcp-servers?include=delivery`,
     [GITHUB_CONNECT_CAPABILITY],
     null,
   );
@@ -634,6 +635,9 @@ export async function listConfigurationMcpServers(
         ...(server.managedGithub === undefined
           ? {}
           : { managedGithub: server.managedGithub }),
+        ...(server.omittedFromComputers && {
+          omittedFromComputers: true as const,
+        }),
         oauthPresent: server.credentials.oauth.present,
         oauthConnected: isMcpServerOAuthConnected(server),
         ownCredential: hasMcpServerOwnCredential(server),

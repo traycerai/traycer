@@ -1951,6 +1951,18 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(request.title).toBe("");
   });
 
+  it("waits for a separate Enter after confirming a title character", () => {
+    renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
+    const input = screen.getByRole("textbox", { name: "Fork agent title" });
+    fireEvent.change(input, { target: { value: "下" } });
+    expect(forkButton().disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "下書き" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(dialogMocks.createMutate.mock.calls[0][0].title).toBe("下書き");
+  });
+
   it("untitled source with a user-typed title still sends the typed title", async () => {
     renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
 

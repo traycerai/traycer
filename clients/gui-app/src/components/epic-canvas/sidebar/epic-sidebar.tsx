@@ -1922,6 +1922,7 @@ function fileTreePanelBody(input: {
   if (selection.failure !== null) {
     return (
       <FileTreeWorkspacesUnavailable
+        hostId={input.resolvedHostId}
         failure={selection.failure}
         hostName={input.resolvedHostName}
         onRetry={selection.retry}

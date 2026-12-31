@@ -17,12 +17,9 @@ interface AffectedTaskChat {
 
 export interface TaskProfileRateLimitSwitch {
   /**
-   * How many chats in this task (epic) a task-wide switch would move off the
-   * limited profile - every registry-backed chat on this tab's host whose
-   * persisted settings pin the same harness + profile, always counting this
-   * chat itself. `1`
-   * (just this chat) whenever the epic store is unavailable, so the banner
-   * simply hides the task-wide affordance on surfaces without an epic.
+   * Counts this chat even if archived, plus unarchived chats on this host
+   * that match its task, harness, profile and model. Without a task store,
+   * only this chat counts.
    */
   readonly affectedChatCount: number;
   /**
@@ -72,13 +69,9 @@ export function taskChatInheritsProfileSwitch(
 }
 
 /**
- * Task-wide counterpart of the composer's rate-limit switch prompt: finds the
- * registry-backed sibling chats of this task that are pinned to the SAME
- * limited profile so the banner can offer "switch all N chats in this task",
- * not just the current session. The record projection establishes which new
- * chats belong to this tab's host; authoritative run settings are then read
- * from that host. Legacy doc-only chats and chats on other hosts are outside
- * this operation by design.
+ * Finds unarchived registry chats on this tab's host that can switch with
+ * the current chat. Switching an archived chat makes the host load it back
+ * from the cloud.
  */
 export function useTaskProfileRateLimitSwitch(input: {
   readonly enabled: boolean;
@@ -119,7 +112,7 @@ export function useTaskProfileRateLimitSwitch(input: {
     return chatRecords.allIds
       .filter((candidateChatId) => {
         const chat = chatRecords.byId[candidateChatId];
-        return chat.hostId === tabHostId;
+        return chat.hostId === tabHostId && chat.archivedAt === null;
       })
       .toSorted((left, right) => left.localeCompare(right));
   }, [chatRecords, enabled, epicId, tabHostId]);

@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useEffect,
   useEffectEvent,
@@ -18,7 +19,7 @@ import {
   type FileDiffContentsLoader,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import {
   useResolvedTheme,
   type ResolvedTheme,
@@ -61,7 +62,7 @@ export interface DiffContentPrimitiveProps {
   readonly loadDiffFiles?: FileDiffContentsLoader;
   readonly editAdapter?: DiffClickToEditAdapter;
   readonly editSession?: {
-    readonly editorOptions: EditorOptions<undefined>;
+    readonly editorOptions: DiffEditorOptions;
     /**
      * Full baseline file contents, already fetched before this prop is ever
      * set. Hydrated into the parsed diff synchronously (see
@@ -179,7 +180,7 @@ export function DiffContentPrimitive(
   // so an earlier expansion cannot supply the wrong full file.
   const parseKey = props.editSession === undefined ? readKey : privateKey;
   const parsed = useMemo(
-    () => parsePatchFiles(props.patch, parseKey),
+    () => parsePatchFiles(props.patch, { cacheKeyPrefix: parseKey }),
     [props.patch, parseKey],
   );
   const load = props.loadDiffFiles;
@@ -354,6 +355,7 @@ function renderDiffContentBody(args: {
       <File
         file={emptyFileEditSession.newFile}
         edit
+        editStateKey={props.editAdapter?.editStateKey}
         editorOptions={emptyFileEditSession.editorOptions}
         options={{
           disableFileHeader: !props.fileHeaders,
@@ -379,6 +381,7 @@ function renderDiffContentBody(args: {
       // read-only instead and let the caller's own validation (see
       // `validateGitEditContents`) surface the unavailable state.
       edit={args.nonEmptyEditorReady ? !fileDiff.isPartial : false}
+      editStateKey={props.editAdapter?.editStateKey}
       editorOptions={
         !args.nonEmptyEditorReady || fileDiff.isPartial
           ? undefined

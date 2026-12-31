@@ -12,7 +12,6 @@
  * for now), so a deleted document shows its status with no open affordance.
  */
 import { useCallback, useMemo, type MouseEvent, type ReactNode } from "react";
-import { useDraggable } from "@dnd-kit/core";
 import type { GitFileStatus } from "@traycer/protocol/host";
 import { ExternalLink, FileTextIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,12 +23,10 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
 import {
-  getPaneScopedDndId,
-  getWorkspaceFileDragId,
   WORKSPACE_FILE_DND_TYPE,
   type EpicCanvasWorkspaceFileDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 
 export interface DocumentDiffViewProps {
@@ -116,15 +113,7 @@ export function DocumentDiffView(props: DocumentDiffViewProps): ReactNode {
     };
   }, [epicId, openRef, props.viewTabId]);
 
-  const dragDisabled = useDragSourceDisabled();
-  const { listeners, setNodeRef: dragRef } = useDraggable({
-    id: getPaneScopedDndId(
-      props.viewTabId,
-      getWorkspaceFileDragId(openRef?.id ?? `document-diff:${props.filePath}`),
-    ),
-    data: dragData ?? undefined,
-    disabled: openRef === null || dragDisabled,
-  });
+  const { listeners, setNodeRef: dragRef } = useTileDragSource(dragData);
 
   // Through the one resolver, not a hand-rolled tab open: placement settings,
   // grouping, dedupe, the route write and the analytics source all live there,

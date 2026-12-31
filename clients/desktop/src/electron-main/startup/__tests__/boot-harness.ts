@@ -457,13 +457,7 @@ vi.mock("../../app/screen-monitor", () => ({
 vi.mock("../../app/security", () => ({
   hardenDefaultSession: () => undefined,
 }));
-vi.mock("../../app/shortcuts", () => ({
-  getRegisteredAccelerator: () => null,
-  initGlobalShortcutsRegistry: () => undefined,
-  onGlobalShortcutsChange: () => () => undefined,
-  reconcileGlobalShortcuts: () =>
-    Promise.resolve({ sequence: 0, statuses: {} }),
-}));
+vi.mock("../../app/shortcuts", () => import("./boot-shortcuts"));
 vi.mock("../../app/global-shortcuts-preferences", () => ({
   hydrateGlobalShortcutIntents: () => Promise.resolve({}),
 }));

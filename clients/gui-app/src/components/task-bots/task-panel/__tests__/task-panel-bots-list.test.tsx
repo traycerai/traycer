@@ -1211,7 +1211,7 @@ describe("the Bots panel lists bots, threads and workers", () => {
 
   it("marks a thread that listens, once when it also came from that service", () => {
     botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
-    setGivenPlaces("botA", "slack", [
+    setGivenPlaces(EPIC_ID, "botA", "slack", [
       givenPlace("th-ext", {
         name: "#eng",
         level: "mentions",

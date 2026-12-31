@@ -1096,6 +1096,33 @@ describe("ArtifactLinkPopover", () => {
     expect(updates).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps title editing focused across an unrelated mapped document change", async () => {
+    const editor = makeEditor("<p>Create me</p>");
+    editor.commands.setTextSelection({ from: 1, to: 7 });
+    renderPopover(editor, true);
+    fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
+
+    const url = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Link URL",
+    });
+    const title = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Link display text",
+    });
+    fireEvent.change(url, { target: { value: "https://example.com" } });
+    title.focus();
+    fireEvent.change(title, { target: { value: "A useful title" } });
+
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+      );
+    });
+
+    expect(document.activeElement).toBe(title);
+    expect(title.value).toBe("A useful title");
+    expect(url.value).toBe("https://example.com");
+  });
+
   it("closes after a boundary insert follows an accepted interior edit", async () => {
     const { first, second } = makeCollaborativeEditors(
       "[Example](https://example.com)",

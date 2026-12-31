@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -11,6 +12,7 @@ import {
   type SurfaceHostPin,
   type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
 import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import {
@@ -106,6 +108,32 @@ export function useComposerSurfaceHostKey(): string {
   return surfaceKey;
 }
 
+// Keep this draft on the computer it showed at the press through a fleet
+// reset. Another draft or an explicit choice still takes effect immediately.
+function useShownDraftHost(
+  draftId: string | null,
+  selection: string | null,
+  current: string | null,
+) {
+  const [last, setLast] = useState({
+    draftId,
+    hostId: current,
+    selection,
+  });
+  const moving = useMovingHost(last.hostId);
+  const hold =
+    moving !== null && last.draftId === draftId && last.selection === selection;
+  const resolvedHostId = hold ? last.hostId : current;
+  if (
+    !hold &&
+    (current !== last.hostId ||
+      draftId !== last.draftId ||
+      last.selection !== selection)
+  )
+    setLast({ draftId, hostId: current, selection });
+  return { resolvedHostId, hold };
+}
+
 /**
  * This window's composer host pin for `draftId`, or for a page with no draft
  * yet (`null`). While nothing is picked, or a picked sandbox sleeps, the one
@@ -129,16 +157,22 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
   const fleet = useSurfacePinFleet();
   const servedByCloud = useServedByCloud();
   const { honoredSelection } = pick;
-  const resolvedHostId = honoredSelection ?? answer.hostId;
+  const current = honoredSelection ?? answer.hostId;
+  const { resolvedHostId, hold } = useShownDraftHost(
+    draftId,
+    pick.selection,
+    current,
+  );
   return {
     ...pick,
     resolvedHostId,
     readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
     followingHostId: answer.hostId,
     computerNeeded: resolvedHostId === null && servedByCloud,
-    resolvedFrom: honoredSelection !== null ? "pin" : answer.tier,
+    resolvedFrom: hold || honoredSelection !== null ? "pin" : answer.tier,
     answer,
     nothingCanTake:
+      !hold &&
       honoredSelection === null &&
       answer.none &&
       fleet.authorityAttached &&

@@ -1,27 +1,7 @@
 /**
- * Two patches, `patches/@tanstack%2Frouter-core@1.171.15.patch` and
- * `patches/@tanstack%2Freact-router@1.170.18.patch`, carry TanStack/router#7051
- * onto the pinned builds. Unpatched, when an aborted load ends, router-core
- * resolves the match's current `_nonReactive.loadPromise` (after an invalidate,
- * the newer load's) and sets it to `undefined`. The match is still `pending`,
- * so react-router's `MatchInnerImpl` throws `undefined`, the route's
- * `CatchBoundary` passes it through (it renders only `if (error)`), and the
- * app's whole window is replaced by its error screen. Keeping the promise alone
- * is not enough: the pending match then throws a settled promise and React
- * retries it without pause. So react-router throws a render-only
- * `pendingRenderPromise` that stays pending while the match is pending, and
- * router-core resolves it when the match leaves `pending`.
- *
- * `patchedDependencies` is keyed by the exact package version, and bun
- * silently ignores an entry whose version is not installed, so a version bump
- * drops the patches with no error. This file runs the installed build through
- * a real router and real React rendering, so what it certifies is the code the
- * renderer loads. The patches go when the pins reach router-core 1.171.16 and
- * react-router 1.170.19 (TanStack/router#7805), the first pair on which the
- * race is gone without them. Removing them also retires the last case, which
- * reads `router.getMatch` and `_nonReactive.loadPromise`, and moves the
- * other cases' load milestones (`onScreenLoadPromise`) to public behaviour:
- * both are gone from that pair.
+ * A pending route can lose its loader to an invalidation or another navigation.
+ * While its replacement is held, React must neither throw to the app boundary
+ * nor keep retrying a settled promise (TanStack/router#7051).
  */
 import {
   Activity,
@@ -126,13 +106,13 @@ function Screen({
 const PENDING_MS = 10;
 
 /**
- * The router arms its pending delay with the global `setTimeout`; a test
- * advances it instead of waiting. React keeps the timers it loaded with, so
+ * Router schedules a timeout and checks its deadline with Date.now().
+ * Advance both together. React keeps the timers it loaded with, so
  * this does not reach React, and Testing Library's own `findBy*`/`waitFor`
  * (whose drain needs the real `setTimeout`) are not used.
  */
 function fakeRouterTimers(): void {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 }
 
 /**
@@ -141,10 +121,12 @@ function fakeRouterTimers(): void {
  */
 function loaderAbortedBySignal(
   abortController: AbortController,
+  aborted: Deferred,
 ): Promise<void> {
   return new Promise<void>((_resolve, reject) => {
     abortController.signal.addEventListener("abort", () => {
       reject(new DOMException("aborted", "AbortError"));
+      aborted.resolve();
     });
   });
 }
@@ -158,25 +140,6 @@ function buildRouter(routeTree: AnyRoute, screens: Screens): AnyRouter {
     defaultPendingComponent: () => <Screen name="pending" screens={screens} />,
     defaultErrorComponent: () => <div data-testid="route-error" />,
   });
-}
-
-/**
- * The load promise React threw when it suspended on the on-screen match of
- * `routeId`. The router resolves it at the end of the aborted load, which is
- * the milestone a test waits on before it lets React's clock run.
- */
-function onScreenLoadPromise(
-  router: AnyRouter,
-  routeId: string,
-): Promise<void> {
-  const match = router.stores.matches
-    .get()
-    .find((candidate) => candidate.routeId === routeId);
-  const promise = match && router.getMatch(match.id)?._nonReactive.loadPromise;
-  if (!promise) {
-    throw new Error(`no load promise on the pending match of ${routeId}`);
-  }
-  return promise;
 }
 
 /**
@@ -342,8 +305,8 @@ function mountRouter(router: AnyRouter): RouterProbe {
 interface LoadEndMilestones {
   /** The newer load's loader has been called. */
   readonly newerLoaderEntered: Promise<void>;
-  /** The aborted load's end has reached the match the screen shows. */
-  readonly abortedLoadEnded: Promise<void>;
+  /** The router aborted the loader whose pending screen was shown. */
+  readonly loaderAborted: Promise<void>;
 }
 
 /**
@@ -357,10 +320,7 @@ async function settleAfterLoadEnds(
   probe: RouterProbe,
   milestones: LoadEndMilestones,
 ): Promise<number> {
-  await Promise.all([
-    milestones.newerLoaderEntered,
-    milestones.abortedLoadEnded,
-  ]);
+  await Promise.all([milestones.newerLoaderEntered, milestones.loaderAborted]);
   const commitsBefore = probe.commits.length;
   probe.clock.advance(SUSPENSE_RETRY_THROTTLE_MS);
   const token = probe.requestIdleRender();
@@ -379,10 +339,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("a match whose load promise the router cleared", () => {
+describe("a pending route whose loader is aborted", () => {
   it("renders the route, in a bounded number of commits, when a load on screen is aborted by an invalidate", async () => {
     fakeRouterTimers();
     const screens = createScreens();
+    const loaderAborted = deferred();
     const firstLoaderEntered = deferred();
     const newerLoaderEntered = deferred();
     const secondLoad = deferred();
@@ -395,7 +356,7 @@ describe("a match whose load promise the router cleared", () => {
         loads += 1;
         if (loads === 1) {
           firstLoaderEntered.resolve();
-          return loaderAbortedBySignal(abortController);
+          return loaderAbortedBySignal(abortController, loaderAborted);
         }
         newerLoaderEntered.resolve();
         return secondLoad.promise;
@@ -407,7 +368,6 @@ describe("a match whose load promise the router cleared", () => {
     await firstLoaderEntered.promise;
     await vi.advanceTimersByTimeAsync(PENDING_MS);
     await screens.reached("pending");
-    const abortedLoadEnded = onScreenLoadPromise(router, "/");
 
     // An async `act` would not return while the router's suspended transition
     // waits on the held second load, so the invalidate starts in a sync act.
@@ -416,7 +376,7 @@ describe("a match whose load promise the router cleared", () => {
     });
     const commitsAfterLoadEnds = await settleAfterLoadEnds(probe, {
       newerLoaderEntered: newerLoaderEntered.promise,
-      abortedLoadEnded,
+      loaderAborted: loaderAborted.promise,
     });
 
     expect(probe.caught).toEqual([]);
@@ -430,6 +390,7 @@ describe("a match whose load promise the router cleared", () => {
   it("renders the superseding route when a pending navigation on screen is aborted", async () => {
     fakeRouterTimers();
     const screens = createScreens();
+    const loaderAborted = deferred();
     const slowLoaderEntered = deferred();
     const nextLoaderEntered = deferred();
     const gate = deferred();
@@ -444,7 +405,7 @@ describe("a match whose load promise the router cleared", () => {
       path: "/slow",
       loader: ({ abortController }) => {
         slowLoaderEntered.resolve();
-        return loaderAbortedBySignal(abortController);
+        return loaderAbortedBySignal(abortController, loaderAborted);
       },
       component: () => <Screen name="slow" screens={screens} />,
     });
@@ -471,48 +432,17 @@ describe("a match whose load promise the router cleared", () => {
     await slowLoaderEntered.promise;
     await vi.advanceTimersByTimeAsync(PENDING_MS);
     await screens.reached("pending");
-    const abortedLoadEnded = onScreenLoadPromise(router, "/slow");
 
     act(() => {
       void router.navigate({ href: "/next" });
     });
     await settleAfterLoadEnds(probe, {
       newerLoaderEntered: nextLoaderEntered.promise,
-      abortedLoadEnded,
+      loaderAborted: loaderAborted.promise,
     });
 
     expect(probe.caught).toEqual([]);
     gate.resolve();
     await screens.reached("next");
-  });
-
-  it("keeps every finished match's load promise, already resolved", async () => {
-    const rootRoute = createRootRoute();
-    const firstRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/",
-      loader: () => "first",
-    });
-    const secondRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/second",
-      loader: () => "second",
-    });
-    const router = createRouter({
-      routeTree: rootRoute.addChildren([firstRoute, secondRoute]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
-
-    const settledPromises = (): (string | undefined)[] =>
-      router.stores.matches
-        .get()
-        .map((match) => router.getMatch(match.id)?._nonReactive.loadPromise)
-        .map((promise) => promise?.status);
-
-    await router.load();
-    expect(settledPromises()).toEqual(["resolved", "resolved"]);
-
-    await router.navigate({ href: "/second" });
-    expect(settledPromises()).toEqual(["resolved", "resolved"]);
   });
 });

@@ -13,7 +13,10 @@ import {
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import {
+  captureCloudBulkClearScope,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 import {
   useMergedNotificationRows,
   useMergedNotificationUnreadCount,
@@ -253,6 +256,71 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
     expect(readCenter()).toEqual(ONE_AGENT_FAILURE);
   });
 
+  const botFinished: HostNotificationFeedEntry = {
+    id: "bot-finished-1",
+    updatedAt: 10,
+    readAt: null,
+    kind: "host.operation.finished",
+    sourceRef: "bot-finished-1",
+    severity: "done",
+    outcome: "completed",
+    epicId: "bot-1",
+    chatId: null,
+    payload: {
+      kind: "bot_conversation",
+      event: "bot.reply",
+      operation: HOST_OPERATION_BOT_REPLY,
+      title: "Tracy",
+      message: "Reply in thread",
+      botId: "bot-1",
+      conversationId: "conv-1",
+      threadId: "thread-1",
+      messageId: "m-1",
+      authorUserId: null,
+      mention: false,
+    },
+  };
+
+  it.each(["read", "clear"])(
+    "keeps off-window notifications covered after bulk %s beside a bot reply",
+    (action) => {
+      const store = useCloudNotificationsStore.getState();
+      const rows = [
+        cloudRow(agentFailureEntry("a")),
+        cloudRow(agentFailureEntry("b")),
+        cloudRow(botFinished),
+      ];
+      const summary = { totalCount: 4, unreadCount: 4, attentionCount: 4 };
+      store.applySnapshot({ rows, summary, version: 10 });
+      const confirmation = {
+        version: 12,
+        accountId: null,
+        overlayEpoch: store.overlayEpoch,
+      };
+      if (action === "read") {
+        store.markAllReadLocally(100);
+        store.confirmBulkReadOverlay({ ...confirmation, readAt: 100 });
+      } else {
+        const scope = captureCloudBulkClearScope(
+          useCloudNotificationsStore.getState(),
+        );
+        store.confirmBulkClearOverlay({ ...confirmation, scope });
+      }
+      // A read arrival keeps the total above zero even after Clear all.
+      const arrival = cloudRow({ ...agentFailureEntry("new"), readAt: 101 });
+      store.applySnapshot({
+        rows: [arrival, ...rows],
+        summary: { ...summary, totalCount: 5 },
+        version: 11,
+      });
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: action === "read" ? 5 : 1,
+        unreadCount: 0,
+        attentionCount: 0,
+      });
+    },
+  );
+
   it("shows and counts bot.told and connector.approved while dropping a bot's finished row", async () => {
     const botTold: HostNotificationFeedEntry = {
       id: "bot-told-1",
@@ -292,30 +360,6 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
         message: "Sentry",
       },
     };
-    const botFinished: HostNotificationFeedEntry = {
-      id: "bot-finished-1",
-      updatedAt: 10,
-      readAt: null,
-      kind: "host.operation.finished",
-      sourceRef: "bot-finished-1",
-      severity: "done",
-      outcome: "completed",
-      epicId: "bot-1",
-      chatId: null,
-      payload: {
-        kind: "bot_conversation",
-        event: "bot.reply",
-        operation: HOST_OPERATION_BOT_REPLY,
-        title: "Tracy",
-        message: "Reply in thread",
-        botId: "bot-1",
-        conversationId: "conv-1",
-        threadId: "thread-1",
-        messageId: "m-1",
-        authorUserId: null,
-        mention: false,
-      },
-    };
     const cloudRows = [
       cloudRow(botTold),
       {
@@ -335,11 +379,13 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
       onToastClick: vi.fn(),
       notifies: () => true,
     });
-    useCloudNotificationsStore.getState().applySnapshot({
+    const snapshot = {
       rows: cloudRows,
       summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
       version: 3,
-    });
+    };
+    const store = useCloudNotificationsStore.getState();
+    store.applySnapshot(snapshot);
 
     expect(shownTitles).toEqual([
       "Incident triage found a cause",
@@ -348,6 +394,15 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
     expect(readCenter()).toMatchObject({
       bell: { kind: "quietDot" },
       unread: 2,
+    });
+
+    store.markReadLocally(botTold.id, 10);
+    store.markReadLocally(connectorApproved.id, 11);
+    store.applySnapshot(snapshot);
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 3,
+      unreadCount: 0,
+      attentionCount: 0,
     });
   });
 });

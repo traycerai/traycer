@@ -8,6 +8,7 @@ import {
   useVoiceSessionStore,
   type LandingCallSubmission,
 } from "@/stores/voice/voice-session-store";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   decideFirstSend,
@@ -1505,9 +1506,11 @@ function createsSandboxTask(
 function useDraftSendAvailable(
   draftId: string | null,
   ownerReadPending: boolean,
+  hostId: string | null,
 ) {
   const held = useLandingSiblingPending(draftId);
-  return !held && !ownerReadPending;
+  const moving = useMovingHost(hostId);
+  return moving === null && !held && !ownerReadPending;
 }
 
 function waitingPressCurrent(press: WaitingPress) {
@@ -2287,6 +2290,7 @@ function ComputerLandingComposer(
   const sendAvailable = useDraftSendAvailable(
     draftId,
     actions.ownerReadPending,
+    resolvedHostId,
   );
   const draftReadiness = {
     canMutate: sendAvailable,
@@ -3872,7 +3876,11 @@ function ComputerLandingComposer(
         pendingNotice={stagedCatalogueNotice}
         onDismiss={notice.dismiss}
       />
-      <LandingTeamChatLine owner={owner} />
+      <LandingTeamChatLine
+        owner={owner}
+        hostId={resolvedHostId}
+        pending={actions.ownerReadPending}
+      />
 
       {profileEligibility.disabled ? (
         <ProfileDisabledBanner
