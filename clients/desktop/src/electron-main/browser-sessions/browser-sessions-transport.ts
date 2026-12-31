@@ -39,7 +39,7 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  fetchRegisteredHostsViaHttp,
+  type HostListFetchResult,
   hostListItemToDirectoryEntry,
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -167,8 +167,11 @@ export interface BrowserSessionsHostDirectoryDeps {
     readonly version: string | null;
   } | null;
   readonly bearerToken: () => string | null;
-  /** `fetchRegisteredHostsViaHttp` in production; a double in tests. */
-  readonly listRegisteredHosts: typeof fetchRegisteredHostsViaHttp;
+  /** This reader receives the two-argument, unnumbered projection. */
+  readonly listRegisteredHosts: (
+    service: string,
+    bearer: string,
+  ) => Promise<HostListFetchResult>;
   readonly now: () => number;
 }
 
