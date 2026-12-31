@@ -278,10 +278,12 @@ function searchRowKey(result: TaskSearchResult, sessionHostId: string) {
       result.message?.hostId,
       result.message?.match.ownerUserId,
     ]);
-  // Workers can promote an archived result out of Other. Its own record
-  // can omit the host that the message search resolved to this session.
+  // Only archived bots and threads promoted from Other need the session
+  // host used by their message match. Live rows keep their recorded key.
   const { chat } = subject;
-  const host = chat.hostId ?? (chat.ownedByViewer ? sessionHostId : null);
+  const promoted =
+    subject.kind !== "agent" && chat.archivedAt !== null && chat.ownedByViewer;
+  const host = chat.hostId ?? (promoted ? sessionHostId : null);
   return JSON.stringify([key, host, chat.userId]);
 }
 
@@ -636,15 +638,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     });
     group.results.forEach((result, position) => {
       const key = searchRowKey(result, sessionHostId);
-      // Keep the original mount boundary when a record gains its host.
-      // The virtual row and its focus still name the same computer.
-      const { subject } = result;
-      const recordHost =
-        subject.kind === "bot" ||
-        subject.kind === "thread" ||
-        subject.kind === "agent"
-          ? subject.chat.hostId
-          : null;
       places.set(key, { label: group.label, heading: false });
       if (opensFromList(result.subject, isSetAside)) focusable.add(key);
       rows.push({
@@ -654,7 +647,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           RESULT_ESTIMATE + (result.message === null ? 0 : MESSAGE_ESTIMATE),
         content: (
           <SearchResultRow
-            key={recordHost}
             epicId={epicId}
             sessionHostId={sessionHostId}
             rowKey={key}

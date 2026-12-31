@@ -669,7 +669,7 @@ describe("TaskPanelBotsTab task search", () => {
   );
 
   it.each([null, 9] as const)(
-    "keeps loaded pages for a null-host bot with archivedAt=%s across worker toggles",
+    "keeps pages across worker toggles and focus on enable for a null-host bot with archivedAt=%s",
     async (archivedAt) => {
       const user = userEvent.setup();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -2698,6 +2698,48 @@ describe("one-view search refreshes", () => {
     deferredSearch.setHeldQuery("Needle helper");
     debouncedSearch.setHeldQuery("Needle helper");
   }
+
+  it("drops a held Enter when a live null-host bot gains the explicit session host", async () => {
+    const user = userEvent.setup();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const bot = handle.store.getState().chats.byId[BOT_ID];
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: { ...state.chats.byId, [BOT_ID]: { ...bot, hostId: null } },
+        },
+      }));
+    });
+    setMessageMatches([]);
+    render(<SearchPanel />);
+    fireEvent.change(searchInput(), { target: { value: "Needle" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("Needle");
+    resultNamed(/Needle helper/).focus();
+    act(() => {
+      deferredSearch.setHeldQuery("Needle");
+      debouncedSearch.setHeldQuery("Needle");
+    });
+
+    fireEvent.change(searchInput(), { target: { value: "Needle helper" } });
+    await user.keyboard("{Enter}");
+    expect(openedBots()).toHaveLength(0);
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: { ...state.chats.byId, [BOT_ID]: { ...bot, hostId: HOST_ID } },
+        },
+      }));
+      releaseTitle();
+    });
+
+    await answeredQuery("Needle helper");
+    await screen.findByRole("button", { name: /Needle helper/ });
+    expect(openedBots()).toHaveLength(0);
+  });
 
   it("replays Enter for an archived title after enabling workers", async () => {
     await queueArchivedTitle(true);
