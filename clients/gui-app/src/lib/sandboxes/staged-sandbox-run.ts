@@ -1,5 +1,8 @@
 import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
-import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+} from "@/lib/sandboxes/sandbox-payer";
 import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -61,7 +64,10 @@ import {
   markSandboxCreate,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  couldntStartLine,
+  requestedSandboxPayerLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -112,6 +118,7 @@ import {
   isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -126,6 +133,7 @@ import {
   onHandoffOwnerGone,
   markStagedSandboxInUse,
   preparingDraft,
+  pressedCreateAccount,
   rememberTerminalRequestAnchor,
   retireTerminalRequest,
   saveTerminalRequest,
@@ -455,6 +463,21 @@ function prepareStagedPress(
   }
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) return null;
+  if (admission === "shown") {
+    const credits = creditsOfAccount(
+      pressedCreateAccount(stage),
+      useAuthStore.getState().shareableTeams,
+    );
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      phase: "staged",
+      failure: {
+        kind: "refused",
+        message: requestedSandboxPayerLine(credits),
+        freshCreateKey: false,
+      },
+    });
+    return null;
+  }
   // A wake failure still names a usable sandbox, even when the original
   // pick was New. No retry of that wake may replace the sandbox or its key.
   const retryingWake =

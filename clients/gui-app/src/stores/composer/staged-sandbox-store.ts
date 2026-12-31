@@ -1743,16 +1743,28 @@ export interface TerminalPress {
   readonly userId: string | null;
 }
 
+/** Whether a saved create is paid as the press on `stage` was shown. */
+function savedForPayerShown(
+  saved: StoredReturnedSandbox,
+  stage: StagedSandbox,
+): boolean {
+  if (stage.target.configuration.kind === "team") return true;
+  const createAccount = stage.pressedAccount ?? pressedCreateAccount(stage);
+  return sameCreatePayer(saved, { createAccount });
+}
+
 /**
  * Before a terminal press keys its run. A pick with no key takes up the
  * request saved for its exact target, whichever window or session saved it.
- * A saved request this stage did not make, or whose key another account pays
- * under, is not this press's to replace, and the press makes nothing.
+ * One that somebody else pays for than the press was shown is only put on the
+ * stage (`shown`), for another press to run. A saved request this stage did
+ * not make, or whose key another account pays under, is not this press's to
+ * replace, and the press makes nothing.
  */
 export function admitTerminalPress(
   press: TerminalPress,
   stage: StagedSandbox,
-): "admitted" | "adopted" | "declined" {
+): "admitted" | "adopted" | "shown" | "declined" {
   if (press.userId === null) return "declined";
   const saved = readTerminalRequest(press.userId, press.anchor);
   if (saved === null) return "admitted";
@@ -1769,7 +1781,7 @@ export function admitTerminalPress(
     keptCreateRequestId: saved.clientRequestId,
     createAccount: saved.createAccount,
   });
-  return "adopted";
+  return savedForPayerShown(saved, stage) ? "adopted" : "shown";
 }
 
 export type SaveTerminalRequestOutcome =

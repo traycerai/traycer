@@ -293,6 +293,15 @@ export function payerUnconfirmedLine(
 }
 
 /** Beside a failed sandbox's Retry; `null` is a team the app cannot name. */
+export function requestedSandboxPayerLine(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  const uses =
+    credits === null ? "uses a team's credits" : usesCreditsClause(credits);
+  return `This sandbox was already requested and ${uses}. Open the terminal again to start it.`;
+}
+
+/** Whose credits a Retry draws on; `null` is a team the app cannot name. */
 export function retryPayerLine(
   credits: SandboxConfigurationCopy | null,
 ): string {

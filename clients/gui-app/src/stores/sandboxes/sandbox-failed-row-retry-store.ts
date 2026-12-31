@@ -6,6 +6,7 @@ import {
   type AccountContext,
 } from "@traycer/protocol/common/schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { sameCreatePayer } from "@/lib/sandboxes/returned-sandbox";
 import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 
 const STORAGE_PREFIX = `${persistKey(STORE_KEYS.sandboxFailedRowRetry)}:`;
@@ -127,7 +128,7 @@ interface SandboxFailedRowRetry {
   readonly attempt: number;
 }
 
-/** What one press of Retry sends. */
+/** What one press of Retry sends; `null` where it sends nothing. */
 interface SandboxFailedRowClaim {
   readonly key: string;
   /** Who pays, the same on every press that sends `key`. */
@@ -140,8 +141,15 @@ interface SandboxFailedRowRetryState {
   >;
   /** Each row's last attempt in this window, for storage that cannot hold it. */
   readonly knownAttempts: Readonly<Partial<Record<string, RetryAttempt>>>;
+  /**
+   * `shown` is who the row said will pay, `null` where a Retry names no
+   * account. Another window can have sent this attempt for somebody else since
+   * the row was drawn: the row then shows that attempt's account, and only
+   * another press sends it.
+   */
   readonly claim: (
     accountAndRow: string | null,
+    shown: AccountContext | null,
   ) => SandboxFailedRowClaim | null;
   readonly settle: (
     accountAndRow: string | null,
@@ -159,9 +167,14 @@ export const useSandboxFailedRowRetryStore =
   create<SandboxFailedRowRetryState>()((set, get) => ({
     byAccountAndRow: {},
     knownAttempts: {},
-    claim: (accountAndRow) => {
-      if (accountAndRow === null)
-        return { key: uuidv4(), account: readSandboxCreateAccount() };
+    claim: (accountAndRow, shown) => {
+      const asShown = (account: AccountContext): boolean =>
+        shown === null ||
+        sameCreatePayer({ createAccount: account }, { createAccount: shown });
+      if (accountAndRow === null) {
+        const account = readSandboxCreateAccount();
+        return asShown(account) ? { key: uuidv4(), account } : null;
+      }
       const existing = get().byAccountAndRow[accountAndRow];
       if (existing?.inFlight === true) return null;
       const id = rowKey(accountAndRow);
@@ -169,6 +182,12 @@ export const useSandboxFailedRowRetryStore =
       const next = laterAttempt(stored, get().knownAttempts[accountAndRow]);
       const { attempt } = next;
       const account = next.account ?? readSandboxCreateAccount();
+      if (!asShown(account)) {
+        set((state) => ({
+          knownAttempts: { ...state.knownAttempts, [accountAndRow]: next },
+        }));
+        return null;
+      }
       const claimed = { attempt, account };
       if (
         stored !== null &&

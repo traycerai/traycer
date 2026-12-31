@@ -25,7 +25,10 @@ import {
   SandboxCreateError,
   useSandboxCreate,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
-import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
+import {
+  useAccountCredits,
+  useSandboxCreateAccount,
+} from "@/hooks/sandboxes/use-account-credits";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxOperationShown,
@@ -316,7 +319,8 @@ export function SandboxFailedRow(
   const accountAndRow = useAuthStore((state) =>
     failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
   );
-  const retryAccount = useFailedRowRetryAccount(accountAndRow);
+  const createAccount = useSandboxCreateAccount();
+  const retryAccount = useFailedRowRetryAccount(accountAndRow) ?? createAccount;
   // Whose credits a Retry draws on, which the failed row's need not be. Not
   // known: worded as for someone who cannot buy.
   const retryCredits =
@@ -352,7 +356,12 @@ export function SandboxFailedRow(
     if (configuration === null || actions.primary !== "retry" || busy) return;
     if (failedRowRetryScope(signedInUserId(), summary.id) !== accountAndRow)
       return;
-    const claim = useSandboxFailedRowRetryStore.getState().claim(accountAndRow);
+    const claim = useSandboxFailedRowRetryStore
+      .getState()
+      .claim(
+        accountAndRow,
+        configuration.kind === "personal" ? retryAccount : null,
+      );
     if (claim === null) return;
     const { key: requestKey, account } = claim;
     const claimedCredits = accountCredits(configuration, account);
