@@ -1,3 +1,4 @@
+import { confirmLiveDraftStop } from "@/stores/epics/initial-chat-handoff-store";
 import type { OpeningTarget } from "@/stores/chats/opening-stop";
 import { OpeningStopContext } from "@/components/chat/opening-stop-context";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
@@ -785,10 +786,16 @@ const ChatLowerInteractionSurfacesBody = memo(
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
-      if (early && phoneLayout && openingGate) {
+      if (early && phoneLayout) {
         const target = early();
-        if (target) openingGate.confirm(target);
-        return null;
+        if (target?.sentDraftId) {
+          confirmLiveDraftStop(target);
+          return null;
+        }
+        if (openingGate) {
+          if (target) openingGate.confirm(target);
+          return null;
+        }
       }
       const agentsAtOpen = activeAgentsRef.current;
       if (agentsAtOpen.length > 0 || phoneLayout) {

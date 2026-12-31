@@ -9,7 +9,7 @@ import {
   openingStopFor,
   matchesOpeningSeed,
   selectOpeningHandoff,
-  selectNewTaskHandoff,
+  localOpeningSeed,
   stopOpening,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -127,11 +127,7 @@ export function OpeningChatRecordDock(
 
 function localTarget(chat: OpeningChat): OpeningTarget | null {
   if (!chat.userId) return null;
-  const row = selectNewTaskHandoff(
-    useInitialChatHandoffStore.getState(),
-    chat.epicId,
-    chat.userId,
-  );
+  const row = localOpeningSeed(useInitialChatHandoffStore.getState(), chat);
   if (
     !row?.messageId ||
     !row.clientActionId ||
@@ -141,6 +137,7 @@ function localTarget(chat: OpeningChat): OpeningTarget | null {
     return null;
   return {
     ...chat,
+    ...(row.opensNewTask ? {} : { sentDraftId: row.key }),
     userId: chat.userId,
     messageId: row.messageId,
     clientActionId: row.clientActionId,
@@ -185,6 +182,7 @@ function sameTarget(
 ): boolean {
   return (
     target !== null &&
+    target.sentDraftId === pressed.sentDraftId &&
     target.clientActionId === pressed.clientActionId &&
     target.messageId === pressed.messageId &&
     target.userId === pressed.userId &&

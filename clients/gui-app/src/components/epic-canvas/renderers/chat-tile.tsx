@@ -768,7 +768,7 @@ import {
 import {
   openingStopFor,
   stopOpening,
-  selectNewTaskHandoff,
+  localOpeningSeed,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -6551,27 +6551,20 @@ function useChatTileSessionViewModel(
   const heldOpening = useInitialChatHandoffStore((state) =>
     openingStopFor(state, openingChat),
   );
-  const handoffSeed = useInitialChatHandoffStore((state) => {
-    const row = selectNewTaskHandoff(
-      state,
-      openingChat.epicId,
-      openingChat.userId,
-    );
-    return row?.chatId === openingChat.chatId &&
-      row.hostId === openingChat.hostId
-      ? row
-      : null;
-  });
+  const handoffSeed = useInitialChatHandoffStore((state) =>
+    localOpeningSeed(state, openingChat),
+  );
   // The handoff can be consumed by a preparing delivery before the host
   // publishes the turn ID. Retain only the address of this tile's first Send.
   const [firstSeed] = useState(() =>
-    handoffSeed?.opensNewTask
+    handoffSeed
       ? {
           userId: handoffSeed.userId,
           chatId: handoffSeed.chatId,
           hostId: handoffSeed.hostId,
           epicId: handoffSeed.epicId,
-          opensNewTask: true,
+          opensNewTask: handoffSeed.opensNewTask,
+          key: handoffSeed.key,
           messageId: handoffSeed.messageId,
           clientActionId: handoffSeed.clientActionId,
         }
@@ -7280,7 +7273,7 @@ function useChatTileSessionViewModel(
   const composerActiveTurnStatus =
     turnStatus ??
     (drawsOpening ||
-    (seed?.opensNewTask &&
+    (seed &&
       state.messageDelivery?.messageId === seed.messageId &&
       (state.messageDelivery.state.phase === "pending" ||
         state.messageDelivery.state.phase === "preparing"))
@@ -7669,15 +7662,24 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
+  const stoppingOtherDraft =
+    !!heldOpening?.target.sentDraftId &&
+    !!state.activeTurn &&
+    state.activeTurn.userMessageId !== heldOpening.target.messageId;
   const stopAction = useMemo(
     () =>
       composerStopAction({
         pendingActions: state.pendingActions,
-        heldStop: state.heldStop,
+        heldStop:
+          stoppingOtherDraft && state.heldStop?.opening === heldOpening
+            ? null
+            : state.heldStop,
         lastAcceptedStopId: state.lastAcceptedStopId,
         connectionEpoch: state.connectionEpoch,
       }),
     [
+      stoppingOtherDraft,
+      heldOpening,
       state.pendingActions,
       state.heldStop,
       state.lastAcceptedStopId,
@@ -7685,7 +7687,8 @@ function useChatTileSessionViewModel(
     ],
   );
   const stopPending =
-    stopAction.pendingId !== undefined || heldOpening !== undefined;
+    stopAction.pendingId !== undefined ||
+    (heldOpening !== undefined && !stoppingOtherDraft);
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -7694,7 +7697,7 @@ function useChatTileSessionViewModel(
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
   const stoppingSeed =
-    seed?.opensNewTask &&
+    seed &&
     !isCopy &&
     !servedByPool &&
     seed.messageId &&
@@ -7718,18 +7721,9 @@ function useChatTileSessionViewModel(
       handle.servingHostId !== openingChat.hostId
     )
       return null;
-    const current = selectOpeningHandoff(
-      useInitialChatHandoffStore.getState(),
-      openingChat,
-    );
     const live = handle.store.getState();
     if (
-      current
-        ? current.messageId !== seed.messageId ||
-          current.clientActionId !== seed.clientActionId
-        : live.messageDelivery?.messageId !== seed.messageId ||
-          (live.messageDelivery.state.phase !== "pending" &&
-            live.messageDelivery.state.phase !== "preparing")
+      !stillOpeningSeed(openingChat, seed.messageId, seed.clientActionId, live)
     )
       return null;
     if (live.activeTurn && live.activeTurn.userMessageId !== seed.messageId)
@@ -7737,6 +7731,7 @@ function useChatTileSessionViewModel(
     return {
       ...openingChat,
       userId: openingChat.userId,
+      ...(seed.opensNewTask ? {} : { sentDraftId: seed.key }),
       messageId: seed.messageId,
       clientActionId: seed.clientActionId,
     };
@@ -11305,5 +11300,27 @@ function useCachedCollaborators(
         canReadCachedCollaborators(error) ? (data?.collaborators ?? []) : [],
       ),
     [data, error],
+  );
+}
+
+function stillOpeningSeed(
+  chat: OpeningChat,
+  messageId: string,
+  clientActionId: string,
+  live: ChatSessionState,
+): boolean {
+  const current = selectOpeningHandoff(
+    useInitialChatHandoffStore.getState(),
+    chat,
+  );
+  if (current)
+    return (
+      current.messageId === messageId &&
+      current.clientActionId === clientActionId
+    );
+  const delivery = live.messageDelivery;
+  return (
+    delivery?.messageId === messageId &&
+    (delivery.state.phase === "pending" || delivery.state.phase === "preparing")
   );
 }

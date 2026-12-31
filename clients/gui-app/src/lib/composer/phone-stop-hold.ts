@@ -57,6 +57,10 @@ export function holdReservedChat(
   if (!running) notifyStopHold();
 }
 export const stopHeld = (chatId: string): boolean => stopHolds.has(chatId);
+export function carryStopHold(from: string, to: string): void {
+  holdReservedChat(to, stopHolds.get(from)?.deadline ?? null);
+}
+
 export function holdChatStop(chatId: string): void {
   holdReservedChat(chatId, Date.now() + STOP_HOLD_AFTER_SEND_MS);
 }

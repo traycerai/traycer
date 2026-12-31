@@ -1,3 +1,4 @@
+import { ConfirmTurnStop } from "@/components/chat/confirm-turn-stop";
 import {
   useExistingChatSessionHandle,
   useFollowedChatSessionHandle,
@@ -25,6 +26,7 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useInitialChatHandoffStore,
+  confirmDraftStop,
   noteOpeningAnswer,
   type InitialChatHandoff,
   matchesOpeningSeed,
@@ -44,8 +46,25 @@ export function OpeningIntentStreams({
   if (userId === null) return null;
   return (
     <>
+      {held.map(
+        ({ stop }) =>
+          stop.confirming &&
+          stop.target.userId === userId && (
+            <ConfirmTurnStop
+              key={stop.id}
+              open
+              onOpenChange={(open) => {
+                if (!open && stop.confirming) stop.finish(false);
+              }}
+              onConfirm={() => confirmDraftStop(stop)}
+            />
+          ),
+      )}
       {held.map((entry) =>
-        !entry.stop.reserved && entry.stop.target.userId === userId ? (
+        !entry.stop.confirming &&
+        !entry.stop.queueCancelled &&
+        !entry.stop.reserved &&
+        entry.stop.target.userId === userId ? (
           <OpeningStopWatch
             key={entry.stop.id}
             entry={entry}
@@ -156,7 +175,18 @@ function FollowOpeningStop({
   const handle = useFollowedChatSessionHandle(epicId, chatId, hostId);
   useEffect(() => {
     if (!servesOpening(handle, stop)) return;
-    stop.follow(handle.store.getState(), ready);
+    const follow = () => stop.follow(handle.store.getState(), ready);
+    follow();
+    // A previous Stop may still own the only slot, including offscreen.
+    return handle.store.subscribe((next, before) => {
+      if (
+        before.heldStop &&
+        before.heldStop.opening !== stop &&
+        !next.heldStop &&
+        !stop.finished
+      )
+        follow();
+    });
   }, [handle, stop, ready]);
   return null;
 }
