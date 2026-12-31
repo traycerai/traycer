@@ -7,6 +7,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 
 /** Which greeting a chat's bot said first: a new task's, a new factory's or an added bot's. */
 export type ChatGreetingScript = "task" | "factory" | "bot";
@@ -52,7 +53,7 @@ const MISSING_CHAT_GRACE_MS = 10 * 60_000;
 const useChatGreetingStore = create<ChatGreetingState>()(
   persist(() => ({ byChatId: {} }), {
     ...basePersistOptions(CHAT_GREETINGS_PERSIST_KEY),
-    storage: createJSONStorage(() => localStorage),
+    storage: createJSONStorage(() => settingStorage),
     merge: (persisted, current) => ({
       ...current,
       byChatId: readPersistedGreetings(persisted),

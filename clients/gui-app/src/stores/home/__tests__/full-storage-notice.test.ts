@@ -12,6 +12,8 @@ import {
   readInterviewDraftSnapshot,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
+import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   connect,
   drafts,
@@ -203,4 +205,17 @@ it("says that an answer is not saved, keeps it over another tab's save, and save
     "an answer that does not fit any more",
   );
   expect(notice()).toBeUndefined();
+});
+
+it("keeps a setting in this tab when it cannot be saved", () => {
+  fillStorage();
+  const before = useSettingsStore.getState().showGreeting;
+
+  expect(() => {
+    useSettingsStore.setState({ showGreeting: !before });
+    useLandingPanelStore.setState({ activeInstanceId: "x".repeat(100) });
+  }).not.toThrow();
+
+  expect(useSettingsStore.getState().showGreeting).toBe(!before);
+  useSettingsStore.setState({ showGreeting: before });
 });

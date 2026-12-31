@@ -11,6 +11,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 
 /**
  * The bot somebody made on the tour's last screen. Its task names it, as it
@@ -99,7 +100,7 @@ const PERSIST_KEY = persistKey(STORE_KEYS.whatsNewProgress);
 export const useWhatsNewProgressStore = create<WhatsNewProgressState>()(
   persist((): WhatsNewProgressState => ({ progress: FRESH, botTask: null }), {
     ...basePersistOptions(PERSIST_KEY),
-    storage: createJSONStorage(() => localStorage),
+    storage: createJSONStorage(() => settingStorage),
     partialize: (state) => ({ progress: state.progress }),
     merge: (persisted, current) => {
       const read = persistedProgressSchema.safeParse(persisted);

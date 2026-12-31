@@ -7,6 +7,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 type RankKeys = ReadonlyArray<string>;
@@ -27,7 +28,7 @@ const MAX_REMEMBERED_ORDERS = 200;
 const useBotOrderMemoryStore = create<BotOrderMemoryState>()(
   persist(() => ({ orders: {} }), {
     ...basePersistOptions(BOT_ORDER_MEMORY_PERSIST_KEY),
-    storage: createJSONStorage(() => localStorage),
+    storage: createJSONStorage(() => settingStorage),
     merge: (persisted, current) => ({
       ...current,
       orders: readPersistedOrders(persisted),

@@ -2,6 +2,7 @@ import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-oper
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
+import { writeSetting } from "@/lib/persist/setting-storage";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableDesktopStateIpcError,
@@ -673,14 +674,14 @@ function requireRouted(key: string): void {
 const localStorageBackend: PreferenceBackend = {
   getItem: (key) => window.localStorage.getItem(key),
   setItem: (key, value) => {
-    window.localStorage.setItem(key, value);
+    writeSetting(key, value);
   },
   getRecord: (key) => {
     const raw = window.localStorage.getItem(key);
     return raw === null ? null : (parsePreferenceJson(raw) ?? null);
   },
   setRecord: (key, value) => {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    writeSetting(key, JSON.stringify(value));
   },
   removeItem: (key) => {
     window.localStorage.removeItem(key);
@@ -751,9 +752,11 @@ function sendLocalEdit(
   if (outcome.kind === "refused") {
     return { outcome: "refused", refusal: outcome.reason };
   }
-  if (outcome.kind === "applied") {
-    window.localStorage.setItem(key, JSON.stringify(outcome.record));
-  }
+  if (
+    outcome.kind === "applied" &&
+    !writeSetting(key, JSON.stringify(outcome.record))
+  )
+    return NOT_APPLIED;
   return { outcome: outcome.kind };
 }
 
@@ -1126,8 +1129,8 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
   // Local Storage holds what the store applied: that is the outcome.
   setItem: (name, value) => {
-    window.localStorage.setItem(name.name, value);
-    currentOutcome?.({ outcome: "applied" });
+    const saved = writeSetting(name.name, value);
+    currentOutcome?.(saved ? { outcome: "applied" } : NOT_APPLIED);
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name.name);
@@ -3475,8 +3478,7 @@ function editLocalStorageRecord(
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
   if (next === null) return false;
-  window.localStorage.setItem(key, JSON.stringify(next));
-  return true;
+  return writeSetting(key, JSON.stringify(next));
 }
 
 /**
