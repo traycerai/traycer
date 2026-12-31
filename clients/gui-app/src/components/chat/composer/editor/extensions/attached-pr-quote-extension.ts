@@ -1,6 +1,6 @@
-import { Extension, type Editor } from "@tiptap/core";
+import { Extension } from "@tiptap/core";
 import { isHistoryTransaction } from "@tiptap/pm/history";
-import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import {
   AllSelection,
   Plugin,
@@ -12,7 +12,6 @@ import {
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 import { attachedPrQuote } from "@/lib/composer/attached-pr-quotes";
-import { isAuthoredComposerUpdate } from "@/lib/composer/composer-authored-edit";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 
 /** The quotes the document starts with that stand on cards above the text. */
@@ -54,25 +53,6 @@ function editsAttachedQuote(tr: Transaction): boolean {
   });
 }
 
-/**
- * Whether the person replaced or deleted the text with all of it selected.
- * That selection covers the whole document, so it is not narrowed: within the
- * text it would keep the first block, and with it an old quote's source.
- */
-function replacesAllText(
-  editor: Editor,
-  before: Selection,
-  tr: Transaction,
-): boolean {
-  return (
-    before instanceof AllSelection &&
-    isAuthoredComposerUpdate(editor, tr) &&
-    // Tiptap marks another document set in the box.
-    tr.getMeta("preventUpdate") === undefined &&
-    !isHistoryTransaction(tr)
-  );
-}
-
 /** The selection without the hidden quotes, where typing would not be seen. */
 function selectionInText(
   selection: Selection,
@@ -91,28 +71,18 @@ function selectionInText(
 /**
  * Hides attached pull request quotes from the text: `AttachmentStrip` draws
  * them. They stay in the document, so positions in it are those of the draft,
- * and what is selected, typed, copied or deleted in the text leaves them be.
+ * and what is typed or deleted in the text leaves them be.
  */
 export const AttachedPrQuoteExtension = Extension.create({
   name: "attachedPrQuote",
   addProseMirrorPlugins() {
-    const { editor } = this;
     return [
       new Plugin({
         key: new PluginKey("attachedPrQuote"),
         filterTransaction: (tr) =>
           !tr.docChanged || isHistoryTransaction(tr) || !editsAttachedQuote(tr),
-        appendTransaction: (transactions, before, { doc, selection, tr }) => {
-          const attached = attachedPrQuoteNodes(before.doc);
-          if (
-            attached.length > 0 &&
-            attachedPrQuoteNodes(doc).length === 0 &&
-            transactions.some((change) =>
-              replacesAllText(editor, before.selection, change),
-            )
-          ) {
-            return tr.insert(0, attached);
-          }
+        appendTransaction: (_transactions, _before, { doc, selection, tr }) => {
+          // With all of it selected, what is attached goes with the text.
           if (selection instanceof AllSelection) return null;
           const start = textStart(doc);
           if (start === 0) return null;
@@ -126,17 +96,6 @@ export const AttachedPrQuoteExtension = Extension.create({
             : null;
         },
         props: {
-          transformCopied: (slice, { state }) => {
-            if (!(state.selection instanceof AllSelection)) return slice;
-            const { length } = attachedPrQuoteNodes(state.doc);
-            return length === 0
-              ? slice
-              : new Slice(
-                  slice.content.cut(textStart(state.doc)),
-                  0,
-                  slice.openEnd,
-                );
-          },
           handleDOMEvents: {
             // The browser would delete in the page first and lose the caret
             // when the text is put back.

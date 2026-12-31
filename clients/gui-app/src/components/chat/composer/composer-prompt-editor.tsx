@@ -59,6 +59,7 @@ import {
   requestPrimaryFocusIfEligible,
 } from "@/lib/focus/primary-focus-coordinator";
 import {
+  normalizeComposerContent,
   normalizeComposerContentWithSelection,
   type NormalizedComposerContent,
 } from "@/lib/composer/composer-content-normalizer";
@@ -157,15 +158,19 @@ function changeAttachedNodes(tr: Transaction, next: ProseMirrorNode): void {
       tr.delete(position, position + held.nodeSize);
     }
   }
+  let inserted = -1;
   let start = tr.doc.content.findDiffStart(next.content);
   while (start !== null) {
     const added = next.nodeAt(start);
     const removed = tr.doc.nodeAt(start);
-    if (isAttachedImage(added)) tr.insert(start, added);
-    else if (isAttachedImage(removed)) {
+    if (isAttachedImage(added) && start > inserted) {
+      tr.insert(start, added);
+      inserted = start;
+    } else if (!isAttachedImage(added) && isAttachedImage(removed)) {
       tr.delete(start, start + removed.nodeSize);
     } else {
       tr.replaceWith(0, tr.doc.content.size, next.content);
+      return;
     }
     start = tr.doc.content.findDiffStart(next.content);
   }
@@ -1364,7 +1369,16 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       if (editor === null || editor.isDestroyed) return;
       applyComposerAttachmentResult(editor, () =>
         editor.commands.command(({ tr }) => {
-          changeAttachedNodes(tr, editor.schema.nodeFromJSON(content));
+          // As the editor would hold it: a stored draft can have a picture
+          // outside any paragraph.
+          const empty = EditorState.create({ schema: editor.schema });
+          const { doc: next } = empty.tr.replaceWith(
+            0,
+            empty.doc.content.size,
+            editor.schema.nodeFromJSON(normalizeComposerContent(content))
+              .content,
+          );
+          changeAttachedNodes(tr, next);
           return true;
         }),
       );

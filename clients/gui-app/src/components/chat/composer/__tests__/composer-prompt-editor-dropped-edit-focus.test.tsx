@@ -193,6 +193,29 @@ describe("an edit dropped into a box that was not focused", () => {
     ]);
   });
 
+  it("takes the last quote off a draft whose picture stands outside a paragraph", async () => {
+    const handle = await unfocusedEditor();
+    const quote: JsonContent = {
+      type: "blockquote",
+      content: [paragraph("PR acme/garden#1"), paragraph("Fix this")],
+    };
+    const crop: JsonContent = {
+      type: "imageAttachment",
+      attrs: { id: "crop", fileName: "a.png", b64content: "aW1n" },
+    };
+    const queued = [paragraph("typed"), crop];
+    act(() =>
+      handle.setContent({ type: "doc", content: [quote, ...queued] }, null),
+    );
+    const without = (handle.getJSON().content ?? []).slice(1);
+
+    act(() => handle.changeAttachments({ type: "doc", content: queued }));
+    expect(handle.getJSON().content).toEqual(without);
+
+    act(() => handle.changeAttachments({ type: "doc", content: [] }));
+    expect(handle.getJSON().content).toEqual([{ type: "paragraph" }]);
+  });
+
   it("does not commit pending paths into a replacement draft", async () => {
     const handle = await unfocusedEditor();
     const commit = handle.beginPathInsertion();

@@ -225,7 +225,8 @@ test("deleting past the start of the text keeps an attached quote", async ({
     await expect(editor.locator("p:visible")).toHaveText(["cd"]);
     await page.keyboard.type("b");
     await expect(editor.locator("p:visible")).toHaveText(["bcd"]);
-    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Delete");
     await page.keyboard.press("Backspace");
   }
   expect(
@@ -242,50 +243,28 @@ test("deleting past the start of the text keeps an attached quote", async ({
   await expect(editor.locator("p:visible")).toHaveText(["ok"]);
 });
 
-test("selecting and replacing all the text keeps an attached quote", async ({
-  page,
-}) => {
-  await openBox(page, "prquotes=1&text=ab");
-  const editor = page.locator("[data-composer-editor]");
-  await editor.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("new");
-  await expect(quotes(page)).toHaveCount(1);
-  await expect(editor.locator("p:visible")).toHaveText(["new"]);
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.type("again");
-  await expect(quotes(page)).toHaveCount(1);
-  await expect(editor.locator("p:visible")).toHaveText(["again"]);
-});
-
-test("replacing all the text replaces a quote of a terminal with it", async ({
-  page,
-}) => {
-  const editor = page.locator("[data-composer-editor]");
-  const visible = editor.locator(":scope > :visible");
-  for (const erase of [false, true]) {
+for (const erase of [false, true]) {
+  test(`replacing everything takes quotes with it, and undo brings them back: ${erase ? "erased" : "typed over"}`, async ({
+    page,
+  }) => {
     await openBox(page, "prquotes=2&terminal=1");
-    await expect(visible.first()).toContainText("bun test");
+    const editor = page.locator("[data-composer-editor]");
+    const blocks = editor.locator(":scope > *");
+    const card = page.getByTestId("quote-group-card");
+    await expect(card).toBeVisible();
     await editor.click();
     await page.keyboard.press("ControlOrMeta+a");
     if (erase) await page.keyboard.press("Backspace");
     await page.keyboard.type("mine");
-    await expect(visible).toHaveCount(1);
-    await expect(editor.locator(":scope > p:visible")).toHaveText(["mine"]);
-    await expect(page.getByTestId("quote-group-card")).toContainText(
-      "2 quotes",
-    );
-  }
-  await openBox(page, "prquotes=2&terminal=1");
-  await editor.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("ControlOrMeta+x");
-  await expect(visible).toHaveCount(1);
-  await page.keyboard.press("ControlOrMeta+v");
-  await expect(visible.first()).toContainText("bun test");
-  await expect(page.getByTestId("quote-group-card")).toContainText("2 quotes");
-});
+    await expect(blocks).toHaveText(["mine"]);
+    await expect(card).toHaveCount(0);
+
+    await expect(async () => {
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect(card).toBeVisible({ timeout: 200 });
+    }).toPass();
+  });
+}
 
 test("closing a picture opened from the list goes back to the list", async ({
   page,

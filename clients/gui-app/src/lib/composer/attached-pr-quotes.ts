@@ -163,7 +163,7 @@ function isPlainLine(node: JsonContent): boolean {
       (inline) =>
         inline.type === "text" &&
         (inline.marks ?? []).every(
-          (mark) => mark.type === "link" && mark.attrs?.href === inline.text,
+          (mark) => mark.type !== "link" || mark.attrs?.href === inline.text,
         ),
     )
   );
