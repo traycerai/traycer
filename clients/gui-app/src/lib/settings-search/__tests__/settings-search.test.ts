@@ -175,7 +175,6 @@ describe("settings search", () => {
   it.each([
     "buttons by the task title",
     "dashboard",
-    "worker office",
     "clean up worktrees",
     "pin",
   ])("finds the task title's buttons with %s", (query) => {

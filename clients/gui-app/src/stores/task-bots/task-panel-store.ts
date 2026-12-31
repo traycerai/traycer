@@ -30,7 +30,7 @@ export interface TaskPanelRequest {
 interface TaskPanelState {
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
-  /** Each view tab's threads filter in Bots, so one task's choice stays its own. */
+  /** Each view tab keeps its own choice of which threads and workers to list. */
   readonly showWorkersByTabId: Readonly<Record<string, boolean>>;
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
   /**

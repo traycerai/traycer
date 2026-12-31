@@ -1,3 +1,4 @@
+import { BotsMore } from "./task-panel-bots-more";
 import { AttentionContext, tones } from "./task-attention";
 import { use, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
@@ -159,17 +160,17 @@ function BotsFilterMenu(props: {
  * How many of the filter's options are off their default, for its trigger's
  * badge: each ticked status, All threads, Show workers, and Show archived.
  */
-function useBotsFilterCount(epicId: string, tabId: string): number {
+function useBotsFilterCount(epicId: string, tabId: string) {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const { threadFilter, showWorkers } = useTaskBotsFilters(tabId);
   const { filter } = use(AttentionContext);
-  return (
+  const count =
     filter.length +
     Number(showArchived) +
     Number(threadFilter === "all") +
-    Number(showWorkers)
-  );
+    Number(showWorkers);
+  return { count, showWorkers };
 }
 
 /** The trigger's name and tooltip, which say the count its badge draws. */
@@ -189,37 +190,40 @@ export function BotsRailFilter(props: {
   readonly tabId: string;
 }): ReactNode {
   const placement = useHeaderMenuPlacement();
-  const count = useBotsFilterCount(props.epicId, props.tabId);
+  const { count, showWorkers } = useBotsFilterCount(props.epicId, props.tabId);
   return (
-    <BotsFilterMenu
-      epicId={props.epicId}
-      tabId={props.tabId}
-      side={placement.side}
-      align={placement.align}
-      avoidCollisions={placement.avoidCollisions}
-      trigger={
-        <TooltipWrapper
-          label={filterLabel(count)}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label={filterLabel(count)}
-              data-testid="task-panel-bots-filter"
-              className="relative shrink-0"
-            >
-              <ListFilter className="size-4" />
-              <CornerCountBadge count={count} />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-      }
-    />
+    <>
+      <BotsMore {...props} showWorkers={showWorkers} rail />
+      <BotsFilterMenu
+        epicId={props.epicId}
+        tabId={props.tabId}
+        side={placement.side}
+        align={placement.align}
+        avoidCollisions={placement.avoidCollisions}
+        trigger={
+          <TooltipWrapper
+            label={filterLabel(count)}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="muted"
+                size="icon-sm"
+                aria-label={filterLabel(count)}
+                data-testid="task-panel-bots-filter"
+                className="relative shrink-0"
+              >
+                <ListFilter className="size-4" />
+                <CornerCountBadge count={count} />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipWrapper>
+        }
+      />
+    </>
   );
 }
 
@@ -229,36 +233,39 @@ export function BotsListFilter(props: {
   readonly tabId: string;
 }): ReactNode {
   const phone = useIsMobileViewport();
-  const count = useBotsFilterCount(props.epicId, props.tabId);
+  const { count, showWorkers } = useBotsFilterCount(props.epicId, props.tabId);
   return (
-    <BotsFilterMenu
-      epicId={props.epicId}
-      tabId={props.tabId}
-      side="bottom"
-      align="start"
-      avoidCollisions
-      trigger={
-        <TooltipWrapper
-          label={filterLabel(count)}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size={phone ? "icon-sm-touch" : "icon-xs"}
-              aria-label={filterLabel(count)}
-              data-testid="task-panel-bots-filter"
-              className="relative"
-            >
-              <ListFilter />
-              <CornerCountBadge count={count} />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-      }
-    />
+    <>
+      <BotsMore {...props} showWorkers={showWorkers} rail={false} />
+      <BotsFilterMenu
+        epicId={props.epicId}
+        tabId={props.tabId}
+        side="bottom"
+        align="start"
+        avoidCollisions
+        trigger={
+          <TooltipWrapper
+            label={filterLabel(count)}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size={phone ? "icon-sm-touch" : "icon-xs"}
+                aria-label={filterLabel(count)}
+                data-testid="task-panel-bots-filter"
+                className="relative"
+              >
+                <ListFilter />
+                <CornerCountBadge count={count} />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipWrapper>
+        }
+      />
+    </>
   );
 }

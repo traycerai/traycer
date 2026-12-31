@@ -6,6 +6,7 @@
     height: 44px;
   }
 
+  [data-bots-menu-command],
   [data-slot="panel-worker-open"],
   [data-slot="panel-workers-more"] {
     min-height: 44px;

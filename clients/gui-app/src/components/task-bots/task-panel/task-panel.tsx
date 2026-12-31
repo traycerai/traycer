@@ -1,6 +1,4 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
-import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
-import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
 import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
 import {
   createContext,
@@ -625,10 +623,6 @@ function PinnableTaskAction(props: {
           }}
         />
       );
-    case "workerOffice":
-      return <CommGraphOpenAction surface={surface} epicId={epicId} />;
-    case "botsDepth":
-      return <BotsDepthOpenAction surface={surface} epicId={epicId} />;
     case "cleanUpWorktrees":
       return (
         <EpicSweepAction
@@ -817,8 +811,6 @@ function TaskPanelMoreMenuBody(props: {
                   chosenDialog.current = "usage";
                 }}
               />
-              {pinnableRow("botsDepth")}
-              {pinnableRow("workerOffice")}
               <TaskChatsMenuItem
                 epicId={epicId}
                 onSelect={() => {
