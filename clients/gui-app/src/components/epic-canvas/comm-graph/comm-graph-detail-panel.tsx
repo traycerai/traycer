@@ -130,6 +130,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     title,
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
+  const reader = useRef<CommGraphReaderPlace | null>(null);
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const { closeRef, panelRef } = useCommGraphPanelFocus();
   const passRetryFocus = usePassFocusTo(closeRef);
@@ -162,19 +163,32 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     paneVisible && selected,
   );
 
-  const follow = (list: HTMLElement) => {
+  const follow = (list: HTMLElement, keepReading: boolean) => {
     const view = commGraphRowsInView(list);
-    if (view !== null) setLastDrawn(withCommGraphRowsInView(drawn, view));
+    if (view === null) return;
+    const next = withCommGraphRowsInView(drawn, view);
+    if (!keepReading || next.reading === drawn.reading) {
+      setLastDrawn(next);
+      return;
+    }
+    // Grow or trim the drawn range as usual, counting from the held row
+    // instead of the first visible row reported by our own scroll event.
+    const shift = reading - (view.isAtBottom ? end - start - 1 : view.first);
+    const before = next.before + shift;
+    const after = next.after - shift;
+    if (before !== drawn.before || after !== drawn.after) {
+      setLastDrawn({ ...drawn, before, after });
+    }
   };
   const onScroll = (scroll: UIEvent<HTMLDivElement>) => {
     const list = scroll.currentTarget;
     const { clientHeight, scrollHeight, scrollTop } = list;
+    const atEnd = scrollHeight - clientHeight - scrollTop <= 1;
     olderPages?.onReaderMoved({
-      isAtNewest:
-        scrollHeight - clientHeight - scrollTop <= 1 && end === events.length,
+      isAtNewest: atEnd && end === events.length,
       isNearOldest: scrollTop <= clientHeight && start === 0,
     });
-    follow(list);
+    follow(list, reader.current?.onScroll(list, atEnd) === true);
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening
@@ -182,14 +196,14 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   useLayoutEffect(() => {
     const eventList = eventListRef.current;
     if (eventList === null || drawn.openings === 0) return;
-    eventList.scrollTop = eventList.scrollHeight;
+    reader.current?.openAtNewest(eventList);
   }, [drawn.openings]);
 
   // A list that does not scroll, which the reader could not ask for more.
   useLayoutEffect(() => {
     const list = eventListRef.current;
     if (list === null || list.clientHeight === 0) return;
-    if (list.scrollHeight <= list.clientHeight) follow(list);
+    if (list.scrollHeight <= list.clientHeight) follow(list, true);
   });
 
   const listTitle = hasHeaderTitle ? null : (
@@ -265,6 +279,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
         </div>
       ) : (
         <CommGraphReaderPlace
+          ref={reader}
           list={eventListRef}
           reading={reading}
           edge={drawn.edge}
@@ -273,7 +288,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
             ref={eventListRef}
             data-testid={`${testId}-events`}
             // Isolated, so that no heading that stays lies over the handle.
-            className="isolate col-span-full min-h-0 overflow-y-auto comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
+            className="isolate col-span-full min-h-0 overflow-y-auto [&[data-holding-bottom]>*]:[overflow-anchor:none] comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
             onScroll={onScroll}
           >
             {listTitle === null ? null : (

@@ -23,7 +23,6 @@ interface ReaderPlace {
   readonly edge: CommGraphRowEdge;
   /** Where that edge is, from the top of the list. */
   readonly offset: number;
-  readonly scrollTop: number;
 }
 
 function edgeInList(
@@ -60,58 +59,101 @@ export class CommGraphReaderPlace extends Component<
   unknown,
   ReaderPlace | null
 > {
-  private observer?: ResizeObserver;
   private bottom: {
-    row: Element;
+    readonly row: Element;
+    readonly gap: number;
     scrollTop: number;
-    gap: number;
-    width: number;
-    height: number;
   } | null = null;
-
-  override componentDidMount(): void {
-    const list = this.props.list.current;
-    if (list === null) return;
-    this.observer = new ResizeObserver(() => {
-      this.keepBottom(list, list.scrollTop, true);
-    });
-    this.observer.observe(list);
-  }
+  private observer: ResizeObserver | null = null;
+  private readonly watched = new Set<Element>();
 
   override componentWillUnmount(): void {
+    this.release();
+  }
+
+  private release(): void {
+    this.props.list.current?.removeAttribute("data-holding-bottom");
     this.observer?.disconnect();
+    this.observer = null;
+    this.watched.clear();
     this.bottom = null;
   }
 
-  private keepBottom(
-    list: HTMLElement,
-    before: number,
-    canPlace: boolean,
-  ): void {
-    const last = this.bottom;
-    this.bottom = null;
-    const { edge, reading } = this.props;
-    if (edge !== "bottom" || list.clientHeight === 0) return;
-    const rows = commGraphRowsOfList(list);
-    const row = rows.at(reading);
-    if (row === undefined) return;
+  openAtNewest(list: HTMLElement): void {
+    list.scrollTop = list.scrollHeight;
+    this.holdNewest(list);
+  }
 
-    const { clientHeight: height, clientWidth: width } = list;
-    if (last?.row === row && last.scrollTop === before) {
-      // A narrower list can wrap the text too. Restore only the gap left
-      // after the browser and the commit have each kept the row in place.
-      if (width !== last.width || height !== last.height) {
-        list.scrollTop += edgeInList(list, row, "bottom") + last.gap - height;
+  private holdNewest(list: HTMLElement): void {
+    const row = list.lastElementChild;
+    if (row === null) return;
+    // Empty space in a short thread can fill with new messages.
+    const gap =
+      list.clientHeight === 0 || list.scrollHeight <= list.clientHeight
+        ? 0
+        : list.clientHeight - edgeInList(list, row, "bottom");
+    this.bottom = { row, gap, scrollTop: list.scrollTop };
+    // Let the browser anchor ordinary readers. While we own the bottom,
+    // exclude the children so native anchoring cannot look like a scroll.
+    list.setAttribute("data-holding-bottom", "");
+    this.observer ??= new ResizeObserver(() => {
+      if (this.stillReading(list)) this.restoreBottom(list);
+    });
+    this.observer.observe(list);
+    this.watchThrough(list, row);
+  }
+
+  private watchThrough(list: HTMLElement, row: Element): void {
+    const observer = this.observer;
+    if (observer === null) return;
+    for (const child of this.watched) {
+      if (child.parentElement !== list) {
+        observer.unobserve(child);
+        this.watched.delete(child);
       }
-    } else if (
-      !canPlace ||
-      row !== rows.at(-1) ||
-      list.scrollHeight - height - list.scrollTop > 1
-    ) {
-      return;
     }
-    const gap = height - edgeInList(list, row, "bottom");
-    this.bottom = { row, scrollTop: list.scrollTop, gap, width, height };
+    for (const child of list.children) {
+      if (!this.watched.has(child)) {
+        observer.observe(child, { box: "border-box" });
+        this.watched.add(child);
+      }
+      if (child === row) break;
+    }
+  }
+
+  /** A smaller scroll range can clamp our write before its event arrives. */
+  private stillReading(list: HTMLElement): boolean {
+    const held = this.bottom;
+    if (held === null) return false;
+    const { scrollTop } = list;
+    if (held.scrollTop === scrollTop) return true;
+    const end = Math.max(0, list.scrollHeight - list.clientHeight);
+    if (
+      scrollTop === end &&
+      (held.scrollTop > end || held.row === list.lastElementChild)
+    ) {
+      held.scrollTop = scrollTop;
+      return true;
+    }
+    this.release();
+    return false;
+  }
+
+  /** A queued event at the position we wrote must not select a newer row. */
+  onScroll(list: HTMLElement, atEnd: boolean): boolean {
+    if (this.stillReading(list)) return true;
+    if (atEnd) this.holdNewest(list);
+    return false;
+  }
+
+  private restoreBottom(list: HTMLElement): void {
+    const held = this.bottom;
+    if (held === null || list.clientHeight === 0) return;
+    const delta =
+      edgeInList(list, held.row, "bottom") + held.gap - list.clientHeight;
+    // scrollTop is clamped and may be rounded by the browser.
+    if (Math.abs(delta) > 1) list.scrollTop += delta;
+    held.scrollTop = list.scrollTop;
   }
 
   override getSnapshotBeforeUpdate({
@@ -121,16 +163,24 @@ export class CommGraphReaderPlace extends Component<
     const list = this.props.list.current;
     if (list === null) return null;
     const rows = commGraphRowsOfList(list);
+    // Resizing can put the held row entirely below the viewport before
+    // either the resize notification or a pending text commit.
+    if (this.stillReading(list) && this.bottom !== null) {
+      const index = rows.indexOf(this.bottom.row);
+      if (index >= 0) {
+        const offset = edgeInList(list, this.bottom.row, "bottom");
+        return { rows, index, edge: "bottom", offset };
+      }
+    }
     const row = rows.at(reading);
-    const { scrollTop } = list;
-    if (row !== undefined && isInView(list, row)) {
+    if (edge === "top" && row !== undefined && isInView(list, row)) {
       const offset = edgeInList(list, row, edge);
-      return { rows, index: reading, edge, offset, scrollTop };
+      return { rows, index: reading, edge, offset };
     }
     const first = commGraphFirstInView(list, rows);
     if (first === rows.length) return null;
     const offset = edgeInList(list, rows[first], "top");
-    return { rows, index: first, edge: "top", offset, scrollTop };
+    return { rows, index: first, edge: "top", offset };
   }
 
   override componentDidUpdate(
@@ -140,34 +190,29 @@ export class CommGraphReaderPlace extends Component<
   ): void {
     const { reading } = this.props;
     const list = this.props.list.current;
-    // A scroll can reach the DOM before it reaches the panel's props.
-    // A fallback row cannot inherit the old bottom placement.
-    const keptBottom =
-      place?.edge === "bottom" &&
-      list?.contains(place.rows[place.index]) === true;
-    if (!keptBottom) this.bottom = null;
     if (list === null || place === null || place === undefined) return;
     const { edge, index, offset, rows } = place;
-    const left = rows.find(
-      (candidate, at) => at >= index && list.contains(candidate),
-    );
-    if (left === undefined && reading === 0) {
-      list.scrollTop = 0;
-      return;
+    const changed = previous.children !== this.props.children;
+    if (this.bottom !== null && list.contains(this.bottom.row)) {
+      this.restoreBottom(list);
+      if (changed) this.watchThrough(list, this.bottom.row);
+    } else {
+      if (this.bottom !== null) this.release();
+      const left = rows.find(
+        (candidate, at) => at >= index && list.contains(candidate),
+      );
+      if (left === undefined && reading === 0) {
+        list.scrollTop = 0;
+        return;
+      }
+      const row = left ?? commGraphRowsOfList(list).at(reading);
+      if (row === undefined) return;
+      list.scrollTop += edgeInList(list, row, edge) - offset;
     }
-    const row = left ?? commGraphRowsOfList(list).at(reading);
-    if (row === undefined) return;
-    list.scrollTop += edgeInList(list, row, edge) - offset;
-    const newChildren = previous.children !== this.props.children;
-    this.keepBottom(
-      list,
-      place.scrollTop,
-      newChildren && (keptBottom || previous.edge === "top"),
-    );
     // Even if the browser held the row still, measuring a preview can move
     // it on the next render. Join that render once. Our own update keeps
     // the same children, so it cannot schedule another.
-    if (newChildren) this.forceUpdate();
+    if (changed) this.forceUpdate();
   }
 
   override render(): ReactNode {

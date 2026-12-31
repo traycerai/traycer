@@ -528,8 +528,7 @@ function CommGraphSectionedRow(props: {
   const text = event.messageText;
   const hasBody = text !== null && text.length > 0;
   const [previewOverflows, setPreviewOverflows] = useState(false);
-  // Measured as the element attaches, so a row that needs its toggle has it one
-  // render after it mounts: `CommGraphReaderPlace` follows a row no further.
+  // Measure on attachment so the first toggle can appear before paint.
   const previewRef = useCallback((preview: HTMLParagraphElement) => {
     const measure = (): void => {
       setPreviewOverflows(preview.scrollHeight > preview.clientHeight + 1);
