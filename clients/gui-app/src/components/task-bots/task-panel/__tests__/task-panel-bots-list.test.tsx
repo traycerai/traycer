@@ -2477,7 +2477,18 @@ describe("the Bots filter menu", () => {
         name: "Thread page-thread",
         hostId: HOST,
       });
+      const sameWorkerDiff = makeSnapshotTextDiffTile({
+        hostId: HOST,
+        chatId: "page-worker-75",
+        textId: "page-worker-75-mobile-edit",
+        filePath: "notes.md",
+        beforeContent: "before",
+        afterContent: "after",
+        title: "Worker page-worker-75 edit",
+      });
       act(() => {
+        if (slot === "secondary")
+          store.openBotsPaneTileInTab(tabId, sameWorkerDiff);
         store.openBotsPaneTileInTab(tabId, heldTile);
         store.openSidePaneTileInTab(tabId, otherTile);
       });
@@ -2553,9 +2564,49 @@ describe("the Bots filter menu", () => {
           100,
         );
       } else {
+        const enterSearch = async () => {
+          const input = screen
+            .getByTestId("task-panel-bots-search-bar")
+            .querySelector("input");
+          if (!input) throw new Error("Bots search input is missing");
+          await user.type(input, "page-worker-75");
+          expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+          return input;
+        };
+        const search = await enterSearch();
+        act(() => {
+          store.setMobileSecondaryTile(tabId, {
+            instanceId: sameWorkerDiff.instanceId,
+            transient: false,
+          });
+        });
+        const diffCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (!diffCanvas) throw new Error("task canvas is missing for diff");
+        const diffSelection = selectMobileSecondaryTile(
+          diffCanvas,
+          useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
+          selectMobileTile(diffCanvas),
+        );
+        expect(diffSelection?.ref.instanceId).toBe(sameWorkerDiff.instanceId);
+        act(() => {
+          store.setMobileSecondaryTile(tabId, {
+            instanceId: heldTile.instanceId,
+            transient: false,
+          });
+        });
+        await user.clear(search);
+        expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
+          101,
+        );
+
+        const remountedSearch = await enterSearch();
+        const canvasBeforeRelease =
+          useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (!canvasBeforeRelease)
+          throw new Error("task canvas is missing before release");
         act(() => store.setMobileSecondaryTile(tabId, null));
-        expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(
-          0,
+        expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toBe(
+          canvasBeforeRelease,
         );
         act(() =>
           store.setMobileSecondaryTile(tabId, {
@@ -2563,9 +2614,16 @@ describe("the Bots filter menu", () => {
             transient: false,
           }),
         );
+        expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toBe(
+          canvasBeforeRelease,
+        );
+        await user.clear(remountedSearch);
         expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
           100,
         );
+        expect(
+          screen.getByRole("button", { name: "Show 1 more" }),
+        ).toBeTruthy();
       }
     },
   );
@@ -2696,6 +2754,62 @@ describe("the Bots filter menu", () => {
     expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
   });
 
+  it("finds worker A 53 while closed, open on page one, and after paging", async () => {
+    mountBotsList([
+      bot("botA", 2000),
+      ...Array.from({ length: 105 }, (_, at) => {
+        const number = at + 1;
+        const padded = String(number).padStart(2, "0");
+        const title = `A ${padded}`;
+        const updatedAt = 900 - at;
+        return {
+          ...worker(`a-worker-${padded}`, "botA", updatedAt),
+          title,
+          createdAt: updatedAt,
+        };
+      }),
+    ]);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    const user = userEvent.setup();
+    const search = screen
+      .getByTestId("task-panel-bots-search-bar")
+      .querySelector("input");
+    if (!search) throw new Error("Bots search input is missing");
+    const expectWorkerSearchResult = async () => {
+      await user.type(search, "A 53");
+      expect(
+        await screen.findByRole("button", {
+          name: /^Worker of Bot botA:\s*A 53$/,
+        }),
+      ).not.toBeNull();
+      await user.clear(search);
+    };
+
+    expect(
+      screen.getByRole("button", { name: "Show workers of Bot botA" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+    await expectWorkerSearchResult();
+
+    await user.click(
+      screen.getByRole("button", { name: "Show workers of Bot botA" }),
+    );
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(50);
+    await expectWorkerSearchResult();
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(50);
+
+    await user.click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")[52]
+        ?.getAttribute("data-chat-id"),
+    ).toBe("a-worker-53");
+    await expectWorkerSearchResult();
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
+  });
+
   it("presses one header's Collapse all for two Bots lists mounted in one tab", async () => {
     botsListState.panelCopies = 2;
     mountBotsList([
@@ -2793,6 +2907,61 @@ describe("the Bots panel in the phone's drawer", () => {
     const filter = screen.getByTestId("task-panel-bots-filter");
     const heading = screen.getByText("Bots", { exact: true });
     expect(heading.parentElement?.contains(filter)).toBe(true);
+  });
+
+  it("keeps the primary bot highlighted when its thread is in the secondary tile", () => {
+    canvasScreen.phone = true;
+    canvasScreen.tiles = 2;
+    const mounted = mountBotsList([
+      bot("botA", 900),
+      thread("th1", "botA", 760),
+    ]);
+    const tabId = botsListState.tabId;
+    const store = useEpicCanvasStore.getState();
+    const botTile = {
+      ...makeOpenableNodeRef({
+        id: "botA",
+        instanceId: "botA-phone-primary",
+        type: "chat",
+        name: "Bot botA",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    const threadTile = {
+      ...makeOpenableNodeRef({
+        id: "th1",
+        instanceId: "th1-phone-secondary",
+        type: "chat",
+        name: "Thread th1",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    act(() => {
+      store.openBotsPaneTileInTab(tabId, botTile);
+      store.openSidePaneTileInTab(tabId, threadTile);
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (!canvas) throw new Error("task canvas is missing");
+    const botsPane = findPaneByRole(canvas.root, "bots");
+    if (!botsPane) throw new Error("Bots pane is missing");
+    botsListState.mobileTileTarget = { tabId, slot: "secondary" };
+    act(() => {
+      store.setActiveTilePane(tabId, botsPane.id);
+      store.setMobileSecondaryTile(tabId, {
+        instanceId: threadTile.instanceId,
+        transient: false,
+      });
+      mounted.view.rerender(mounted.panelTree("visible"));
+    });
+
+    expect(botRow("botA").classList.contains("bg-foreground/6")).toBe(true);
+    expect(
+      screen
+        .getByTestId("task-panel-thread-row")
+        .classList.contains("bg-foreground/6"),
+    ).toBe(false);
   });
 
   it("closes the drawer when pressing a worker whose tile is already in front", () => {

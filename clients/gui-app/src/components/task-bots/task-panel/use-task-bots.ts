@@ -803,7 +803,7 @@ export function useChatInFrontOnCanvas(
   });
 }
 
-function usePanelTileSource(tabId: string | null): PanelTileSource {
+function usePanelTileSource(tabId: string): PanelTileSource {
   const screen = usePanelCanvasScreen();
   const target = useContext(MobileTileOpenTargetContext);
   if (screen === "panes") return "panes";
@@ -812,21 +812,28 @@ function usePanelTileSource(tabId: string | null): PanelTileSource {
     : "primary";
 }
 
-/** The chat in the active pane or the tile this drawer controls. */
+/**
+ * The id of the one of `chats` shown by the tab in front of the canvas's active
+ * pane, as {@link useChatInFrontOnCanvas} tells chats apart, or `null` when
+ * that tab shows none of them.
+ */
 export function useChatInActivePane(
   chats: ReadonlyArray<ChatIdentity>,
 ): string | null {
   const tabId = useEpicViewTabId();
-  const source = usePanelTileSource(tabId);
-  const select = useMemo(
-    () => makeSelectPanelFrontTile(tabId, source),
-    [tabId, source],
-  );
+  const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     if (tabId === null || chats.length === 0) return null;
-    const tile = select(state);
-    const shown = tile && tileChatIdentity(tile);
-    if (!shown) return null;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined || canvas.activePaneId === null) return null;
+    const active = tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).find(({ paneId }) => paneId === canvas.activePaneId);
+    if (active === undefined) return null;
+    const shown = tileChatIdentity(active.ref);
+    if (shown === null) return null;
     return chats.find((chat) => sameChatIdentity(shown, chat))?.id ?? null;
   });
 }
