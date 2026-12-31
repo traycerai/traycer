@@ -117,14 +117,12 @@ describe("chatWorkerRows: a bot's chat", () => {
         thread("foreign", "bot", {
           parentId: "bot",
           archivedAt,
-          hostId: "host-a",
           userId: "other-owner",
         }),
         worker("w1", "foreign", { userId: "other-owner" }),
         thread("same-owner", "bot", {
           parentId: "bot",
           archivedAt,
-          hostId: "host-a",
           userId: "bot-owner",
         }),
         worker("w2", "same-owner", { userId: "bot-owner" }),

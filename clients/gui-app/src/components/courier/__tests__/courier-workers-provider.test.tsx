@@ -135,13 +135,11 @@ function seed(): void {
     chatProjection("archived-parent", {
       chatKind: "agent",
       parentId: BOT,
-      hostId: HOST_A,
       archivedAt: 1,
     }),
     chatProjection("child", {
       chatKind: "agent",
       parentId: "archived-parent",
-      hostId: HOST_A,
     }),
   ]);
 }
