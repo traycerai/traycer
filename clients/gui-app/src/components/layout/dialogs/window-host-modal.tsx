@@ -680,10 +680,12 @@ function modalCopy(
       olderHostLabel && olderHostLabel !== variant.hostId
         ? olderHostLabel
         : "that computer";
-    const computer =
-      variant.hostId === localHostId ? "this computer" : remoteComputer;
+    const olderHostTitle =
+      variant.hostId === localHostId
+        ? "Update Traycer on this computer"
+        : `Update Traycer on ${remoteComputer}`;
     return {
-      title: olderHost ? `Update Traycer on ${computer}` : skew.title,
+      title: olderHost ? olderHostTitle : skew.title,
       description:
         variant.hostId === localHostId
           ? "Traycer Host is running a version this app can't talk to. Update the host to continue - your agents and history are untouched."
