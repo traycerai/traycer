@@ -224,6 +224,116 @@ describe("ordered directory delivery", () => {
     ]);
   });
 
+  it("checks the original owner handle again on a failed save after identical regrant", async () => {
+    const { authority, info } = reader();
+    let generation = 1;
+    const source = {
+      ...authority,
+      captureAccess() {
+        const original = generation;
+        return (id: string) => id !== "host-1" || original === generation;
+      },
+    };
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority: source,
+        current: () => true,
+        info,
+      });
+    const neighbour = { ...row("7"), hostId: "other" };
+    vi.stubGlobal("fetch", async () => reply(row("7"), neighbour));
+    const original = await list();
+    const admission = decision(original, "host-1");
+    if (admission.kind !== "present") throw new Error("expected admission");
+    const failure = new Error("storage unavailable");
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce(async () => {
+        generation++;
+        throw failure;
+      });
+    try {
+      const result = await list();
+      expect(decision(result, "host-1").kind).toBe("withdrawn");
+      expect(decision(result, "other")).toMatchObject({
+        kind: "withheld",
+        reason: "save-failed",
+        cause: failure,
+      });
+      expect(admission.status()).toBe("stale");
+      expect(decision(original, "host-1").kind).toBe("withdrawn");
+      expect(decision(original, "other").kind).toBe("present");
+      expect(decision(await list(), "host-1").kind).toBe("present");
+      expect(admission.access()).toBe(false);
+    } finally {
+      writer.mockRestore();
+    }
+  });
+
+  it("honours an equal writer receipt even if the old pin still matches", async () => {
+    const { list } = reader();
+    vi.stubGlobal("fetch", async () => reply(row("7")));
+    await list();
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockReturnValueOnce(new Map([["host-1", { kind: "retired" as const }]]));
+    try {
+      expect(decision(await list(), "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "retired",
+      });
+    } finally {
+      writer.mockRestore();
+    }
+  });
+
+  it("drops empty enumeration and absence proof with the original login", async () => {
+    const { authority, info } = reader();
+    const login = new AbortController();
+    vi.stubGlobal("fetch", async () => reply());
+    const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+      authority: { ...authority, signal: login.signal, coverage: "coherent" },
+      info,
+      current: () => true,
+    });
+    if (result.kind !== "complete") throw new Error("expected coverage");
+    expect(result.enumerate()).toEqual([]);
+    expect(result.lookup("absent").kind).toBe("absent");
+    login.abort();
+    expect(result.enumerate()).toBeNull();
+    expect(result.lookup("absent").kind).toBe("withdrawn");
+  });
+
+  it("fences every admission before INFO can reenter and end access", async () => {
+    const { authority, access } = reader();
+    const both = (n: string) => reply(row(n), { ...row(n), hostId: "other" });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(both("7"))
+        .mockResolvedValueOnce(both("11")),
+    );
+    const read = { authority, current: () => true, info: vi.fn() };
+    const previous = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", read);
+    const second = decision(previous, "other");
+    if (second.kind !== "present") throw new Error("expected admission");
+    const events: string[] = [];
+    const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+      ...read,
+      info(line) {
+        events.push(line + " " + second.status());
+        access.mockReturnValue(false);
+      },
+    });
+    expect(events).toEqual([
+      "[host-key-pin] accepted changed key host=host-1 stale",
+      "[host-key-pin] accepted changed key host=other stale",
+    ]);
+    expect(decision(result, "host-1").kind).toBe("withdrawn");
+    expect(decision(result, "other").kind).toBe("withdrawn");
+  });
+
   it("distinguishes regression from unknown combined coverage", async () => {
     const { list } = reader();
     vi.stubGlobal(

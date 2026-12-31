@@ -431,6 +431,70 @@ describe("host post-quantum identity key pin", () => {
     expect(mismatches).toEqual([]);
   });
 
+  it("keeps numbered rows out of the unsequenced pin list", async () => {
+    const { store, pins } = memoryStore({}, {});
+    install(store);
+    const legacy = item("direct", staticKeyHex("direct"), null);
+    const numbered = {
+      ...item("ordered", staticKeyHex("ordered"), null),
+      registrationRevision: "0",
+    };
+    expect(await applyHostKeyPins([numbered, legacy])).toEqual([legacy]);
+    expect(pins).toEqual({ direct: legacy.publicKey });
+  });
+
+  it("retires a queued observation when the profile changes during the initial K read", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { store } = memoryStore({}, {});
+    const legacy = item("profile", staticKeyHex("profile"), null);
+    install({
+      ...store,
+      registrations: memoryRegistrations,
+      async readPq() {
+        entered.resolve();
+        await release.promise;
+        return null;
+      },
+    });
+    const first = applyHostKeyPins([legacy]);
+    await entered.promise;
+    const owner = { kind: "user", id: "caller" } as const;
+    const base = "https://authn.example.test";
+    const row = { ...legacy, owner, registrationRevision: "7" };
+    vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+    const observation = fetchRegisteredHostsViaHttp(base, "jwt", {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: vi.fn(),
+    });
+    // The ordered reader waits on the very same first-read promise.
+    const wait = firstHostPqRead(row.hostId, row.publicKey);
+    if (!wait) throw new Error("expected an initial key comparison");
+    const then = vi.spyOn(wait, "then");
+    try {
+      await vi.waitFor(() => expect(then).toHaveBeenCalled());
+      install({ ...store, registrations: { ...memoryRegistrations } });
+    } finally {
+      then.mockRestore();
+      release.resolve();
+    }
+    await first;
+    const result = await observation;
+    if (!("lookup" in result)) throw new Error("expected a withheld row");
+    expect(result.lookup(row.hostId)).toMatchObject({
+      kind: "withheld",
+      reason: "retired",
+    });
+    expect(
+      memoryRegistrations.get(hostRegistryUrl(base), row.hostId),
+    ).toBeNull();
+  });
+
   it("withholds a registration when the installed pin store has no ordered writer", async () => {
     const { store, pins } = memoryStore({}, {});
     const mismatches = install(store);
