@@ -1685,6 +1685,39 @@ describe("downloadAndStageHost", () => {
     },
   );
 
+  it.each(["known install with newer aside", "unreadable newest aside"])(
+    "automatic download refuses conflicting recovery evidence (%s) without changing install artifacts",
+    async (conflict) => {
+      const installDir = installDirFor(ENV);
+      const home = hostHomeFor(ENV);
+      await writeInstall("2.0.0", {});
+      renameSync(installDir, `${installDir}.old-2000`);
+      const known = await writeInstall("1.0.0", {});
+      if (conflict === "known install with newer aside") {
+        rmSync(known.executablePath);
+      } else {
+        renameSync(installDir, `${installDir}.old-0001`);
+        writeFileSync(join(`${installDir}.old-2000`, "install.json"), "{}");
+      }
+      const snapshot = (): Record<string, Record<string, string>> =>
+        Object.fromEntries(
+          readdirSync(home)
+            .filter(
+              (entry) => entry === "install" || entry.startsWith("install."),
+            )
+            .map((name) => [name, snapshotTree(join(home, name))]),
+        );
+      const before = snapshot();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(
+          downloadAutomatic("3.0.0", [{ version: "3.0.0", yanked: false }], {}),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+        expect(snapshot()).toEqual(before);
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "keeps the old stage and the verified archive when an explicit download meets evidence gone unreadable",
     async () => {

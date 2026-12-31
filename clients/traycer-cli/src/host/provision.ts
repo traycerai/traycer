@@ -14,8 +14,11 @@ import {
   type HostInstallRecord,
 } from "../manifest/host-install";
 import { installDirectoryIsEmpty } from "./swap-quiescence";
-import { restoreInstallFromAside } from "../installer/restore-install";
-import { hostInstallDir, hostInstallRecordPath } from "../store/paths";
+import {
+  refuseInstallRecovery,
+  restoreInstallFromAside,
+} from "../installer/restore-install";
+import { hostInstallDir } from "../store/paths";
 import { readInstalledFloorOperands } from "./installed-store-formats";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
@@ -2035,11 +2038,12 @@ async function readLockedProvisionState(
     return state;
 
   const environment = opts.runtime.environment;
-  const recovery = await restoreInstallFromAside(environment, verify);
-  if (
-    recovery.kind === "intact" ||
-    (recovery.kind === "restored" && !recovery.unreadAside)
-  ) {
+  const recovery = await restoreInstallFromAside(
+    environment,
+    verify,
+    "preserve",
+  );
+  if (recovery.kind === "intact" || recovery.kind === "restored") {
     const recovered = await readProvisionState(controller, label, opts);
     if (recovered.installed) return recovered;
   }
@@ -2051,13 +2055,7 @@ async function readLockedProvisionState(
     )
       return state;
   }
-  const path = hostInstallRecordPath(environment);
-  throw cliError({
-    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
-    message: `host install record ${path} is invalid; refusing to overwrite`,
-    details: { path },
-    exitCode: 1,
-  });
+  return refuseInstallRecovery(environment);
 }
 
 async function readProvisionState(

@@ -2862,13 +2862,13 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
-  function seedRecoverableAside(version: string): string {
+  function seedRecoverableAside(version: string, suffix: string): string {
     // `install/` itself does NOT exist - only a valid `install.old-*`
     // aside does. `validateInstallAsideCandidate` requires `executablePath`
     // to resolve (relative to the FINAL install dir, not the aside's own
     // path) to a file that actually exists in the aside.
     const installDir = installDirFor(ENV);
-    const asideDir = `${installDir}.old-1000`;
+    const asideDir = `${installDir}.old-${suffix}`;
     mkdirSync(asideDir, { recursive: true });
     writeFileSync(join(asideDir, "traycer-host"), `binary-${version}`);
     writeFileSync(
@@ -2889,6 +2889,23 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
       }),
     );
     return asideDir;
+  }
+
+  function snapshotInstallArtifacts(): Record<string, string> {
+    const state: Record<string, string> = {};
+    const home = hostHomeFor(ENV);
+    for (const name of readdirSync(home).filter(
+      (entry) => entry === "install" || entry.startsWith("install."),
+    )) {
+      const path = join(home, name);
+      state[`${name}/`] = "directory";
+      for (const file of readdirSync(path)) {
+        state[`${name}/${file}`] = readFileSync(join(path, file)).toString(
+          "base64",
+        );
+      }
+    }
+    return state;
   }
 
   function runtime(): RuntimeContext {
@@ -2960,7 +2977,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // An aside whose record attests to its executable, which cannot be read.
   function seedUnreadableAside(): string {
-    const asideDir = seedRecoverableAside("1.0.0");
+    const asideDir = seedRecoverableAside("1.0.0", "1000");
     const recordPath = join(asideDir, "install.json");
     writeFileSync(
       recordPath,
@@ -2975,7 +2992,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // `install/` with its record and no executable.
   function seedDamagedInstall(): void {
-    const asideDir = seedRecoverableAside("2.0.0");
+    const asideDir = seedRecoverableAside("2.0.0", "1000");
     rmSync(join(asideDir, "traycer-host"));
     renameSync(asideDir, installDirFor(ENV));
   }
@@ -3067,7 +3084,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
   it.skipIf(process.platform === "win32")(
     "real ensure preserves a recoverable prior install instead of replacing it with a newer source",
     async () => {
-      const aside = seedRecoverableAside("1.0.0");
+      const aside = seedRecoverableAside("1.0.0", "1000");
       const result = await ensureFromNewerBuild();
 
       expect(result.version).toBe("1.0.0");
@@ -3086,7 +3103,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     async (kind) => {
       const aside =
         kind === "damaged"
-          ? seedRecoverableAside("1.0.0")
+          ? seedRecoverableAside("1.0.0", "1000")
           : seedUnreadableAside();
       if (kind === "damaged")
         writeFileSync(join(aside, "install.json"), "{broken");
@@ -3108,8 +3125,43 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure refuses a newer whole aside when the known installed version has lost its executable, on consecutive attempts",
+    async () => {
+      const knownInstall = seedRecoverableAside("1.0.0", "0000");
+      const installDir = installDirFor(ENV);
+      renameSync(knownInstall, installDir);
+      rmSync(join(installDir, "traycer-host"));
+      seedRecoverableAside("2.0.0", "2000");
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure keeps unreadable newest evidence and refuses an older whole aside on consecutive attempts",
+    async () => {
+      seedRecoverableAside("1.0.0", "0001");
+      seedUnreadableAside();
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
   it("restores a missing install/ from its .old-* aside before the swap, so a later swap failure still leaves an install", async () => {
-    seedRecoverableAside("1.0.0");
+    seedRecoverableAside("1.0.0", "1000");
     expect(existsSync(installDirFor(ENV))).toBe(false);
 
     // Let the reconcile's restore through and fail the swap-in after it.
