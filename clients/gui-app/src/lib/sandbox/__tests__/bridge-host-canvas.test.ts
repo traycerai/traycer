@@ -635,17 +635,27 @@ describe("a query navigation", () => {
   }
 
   /** A board that is there, asked for itself under a query. */
-  function askForAnother(): Harness {
+  function askForAnother(): {
+    readonly harness: Harness;
+    readonly asked: Promise<boolean>;
+  } {
     const harness = createHarness({ canvas: true, ready: false });
     ready(harness, PAGE);
     harness.host.frameLoaded();
     expect(harness.host.isBeingReplaced()).toBe(false);
-    void harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
-    return harness;
+    const asked = harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    return { harness, asked };
   }
 
-  it("has the page replaced from the asking until the new one says it is ready", () => {
-    const harness = askForAnother();
+  it("has the page replaced from the asking until the new one says it is ready", async () => {
+    const { harness, asked } = askForAnother();
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    // A page answers before it goes.
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/navigate"), { nonce: NONCE }),
+    );
+    await expect(asked).resolves.toBe(true);
     expect(harness.host.isBeingReplaced()).toBe(true);
 
     // The frame has it, and it may be on screen, but it has not spoken.
@@ -657,7 +667,7 @@ describe("a query navigation", () => {
   });
 
   it("leaves the page in place when the page declines it", async () => {
-    const harness = askForAnother();
+    const { harness } = askForAnother();
 
     // A page declines by not answering.
     await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);

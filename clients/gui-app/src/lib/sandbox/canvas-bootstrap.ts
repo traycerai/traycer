@@ -1429,7 +1429,7 @@ export function canvasBootstrap(
     const drawWithin = async (around: number): Promise<DrawnElement | null> => {
       const attempt = new AbortController();
       try {
-        return await given.drawElement(element, {
+        const drawn = await given.drawElement(element, {
           ...size,
           isDrawn,
           sizeOfOwnFile,
@@ -1439,6 +1439,8 @@ export function canvasBootstrap(
           signal: AbortSignal.any([timeLimit, attempt.signal]),
           margin: around,
         });
+        // The page can make such a thing while its files are read.
+        return hasUnseen ? null : drawn;
       } catch {
         return null;
       } finally {

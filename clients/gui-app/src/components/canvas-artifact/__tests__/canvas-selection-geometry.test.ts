@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { cn } from "@/lib/utils";
 import {
   canvasSelectionCaptureRect,
   canvasSelectionShields,
@@ -88,7 +89,7 @@ function nodeAt(
   z: number,
 ): HTMLElement {
   const node = boxAt(canvas, "div", rect);
-  node.className = `react-flow__node react-flow__node-${type}`;
+  node.className = cn("react-flow__node", `react-flow__node-${type}`);
   node.style.zIndex = String(z);
   return node;
 }

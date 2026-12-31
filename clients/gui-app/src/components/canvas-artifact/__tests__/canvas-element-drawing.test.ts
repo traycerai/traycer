@@ -198,6 +198,29 @@ describe("a page replaced after its drawing was asked for", () => {
   });
 });
 
+it("is none where a mark came onto the canvas while it was being decoded", async () => {
+  const notes = new Map<string, PlacedNote>();
+  const mounted = boardOnCanvas(notes);
+  mounted.draw.mockResolvedValue(drawingOf(pngBytesWithHeader(10, 10, 64)));
+  const asked = Promise.withResolvers<void>();
+  const decoded = Promise.withResolvers<ImageBitmap>();
+  vi.spyOn(globalThis, "createImageBitmap").mockImplementationOnce(() => {
+    asked.resolve();
+    return decoded.promise;
+  });
+  const drawn = drawPickedElement(mounted.registry, SCRIPT_MADE);
+  await asked.promise;
+
+  // A Text counts wherever it stands, and needs no paint to.
+  notes.set("late", {
+    note: { type: "title", text: "Mine" },
+    frame: { x: 0, y: 0, w: 100, h: 40 },
+  });
+  decoded.resolve({ width: 10, height: 10, close: () => undefined });
+
+  await expect(drawn).resolves.toBeNull();
+});
+
 describe("a canvas that a zoom stretched when the drawing was asked for", () => {
   // Outlined with no width, it shows no ink: a mark to the zoom's rule that
   // nothing paints, as jsdom has nothing to paint ink with.

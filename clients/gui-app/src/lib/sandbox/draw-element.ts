@@ -257,6 +257,16 @@ export async function drawElement(
   holder.setAttribute("width", String(view.width));
   holder.setAttribute("height", String(view.height));
   const page = image.importNode(root, true);
+  // Nothing shows these. Written out as text, what one says can end it, and the
+  // rest of it would be in the image.
+  for (const { content } of page.querySelectorAll("template"))
+    content.replaceChildren();
+  const unseen = image.createNodeIterator(
+    page,
+    NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_PROCESSING_INSTRUCTION,
+  );
+  for (let node = unseen.nextNode(); node !== null; node = unseen.nextNode())
+    node.parentNode?.removeChild(node);
   const copies = [page, ...page.querySelectorAll("*")];
   const copyOf = new Map(nodes.map((node, index) => [node, copies[index]]));
   /** What an element's own style says. */
@@ -929,10 +939,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     scale: number,
   ): Promise<HTMLCanvasElement> => {
     looks.textContent = `@layer look{${look}}`;
-    const markup = new XMLSerializer()
-      .serializeToString(image)
-      // Not every comment of a page is one in XML.
-      .replace(/<!--[^]*?-->/g, "");
+    const markup = new XMLSerializer().serializeToString(image);
     const drawn = new Image();
     drawn.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
     await drawn.decode();

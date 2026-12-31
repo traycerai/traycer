@@ -9,7 +9,7 @@ import {
 } from "@playwright/test";
 
 import type { DrawingFixture } from "../src/__tests__/browser/element-drawing-fixture.ts";
-import { fixture } from "./support/fixtures.ts";
+import { chromeLaunchOptions, fixture } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
 
 // Browser regression: the picture a framed page draws of one of its elements,
@@ -23,12 +23,7 @@ test.use({
   actionTimeout: 10_000,
   // A screen of two pixels to the CSS pixel. Chrome itself is told, since
   // Playwright's `deviceScaleFactor` does not reach a sandboxed frame.
-  launchOptions: async ({ launchOptions }, provide) => {
-    await provide({
-      ...launchOptions,
-      args: ["--force-device-scale-factor=2"],
-    });
-  },
+  launchOptions: chromeLaunchOptions(["--force-device-scale-factor=2"]),
 });
 
 const OWN = "https://drawing.traycer-artifact.invalid";
@@ -144,6 +139,11 @@ async function frameAt(
     ({ url, size }) => (window as FixtureWindow).__drawing?.show(url, size),
     { url, size },
   );
+  const frame = page.frameLocator('iframe[title="drawn"]');
+  // Every size here is of such a screen.
+  expect(
+    await frame.locator("html").evaluate(() => window.devicePixelRatio),
+  ).toBe(SCALE);
   const drawBy: OpenPage["drawBy"] = (target) =>
     page.evaluate(
       async ({ target, behind }) => {
@@ -157,7 +157,7 @@ async function frameAt(
       },
     );
   return {
-    frame: page.frameLocator('iframe[title="drawn"]'),
+    frame,
     draw: (tid, tagName) => drawBy({ tid, tagName }),
     drawBy,
     commentPlace: (selector) =>
@@ -2143,12 +2143,12 @@ test("a canvas whose file is too heavy gets no drawing, and is read once", async
 // drawing's limit: here it never does.
 const CHART = `<script>HTMLCanvasElement.prototype.toBlob = () => {};</script>${painted([1200, 600, "#0a5"])}`;
 
-/** A board with the chart, asked for its picture with the app's own limit. */
+/** A board with the chart, whose drawing can take its time. */
 const openChart = (page: Page, more: string): Promise<OpenPage> =>
   openPage(page, {
     html: alone(`${CHART}${more}`),
     kind: "board",
-    limit: "app",
+    limit: "unhurried",
     size: { width: 600, height: 420 },
     files: {},
   });
@@ -2218,6 +2218,47 @@ test("a page that changes while a picture file is read is drawn as it was", asyn
 }) => {
   expect(await drawnWhileChanging(page, "picture.png")).toEqual(AS_IT_WAS);
 });
+
+// One with two dashes is none in XML, and one that a script made can say its end.
+test("a comment is not in the picture, whatever it says", async ({ page }) => {
+  const { draw } = await openAlone(
+    page,
+    `<div style="height:40px;background:#0a5"></div><!-- two -- dashes --><template><!-- two -- dashes --></template><script>document.querySelector("[data-tid]").append(document.createComment("--><p style='height:40px;margin:0;background:#f00'></p><!--"))</script>`,
+    {},
+  );
+
+  expect(await rows(page, await draw("t", "div"))).toEqual([
+    "#00aa55",
+    BARE,
+    BARE,
+  ]);
+});
+
+// What no script can ask a page for is noted as the page makes it, which can be
+// after a drawing has begun.
+for (const [what, script] of [
+  [
+    "a closed shadow",
+    `card.attachShadow({mode:"closed"}).innerHTML="<p style='height:40px;margin:0;background:#f00'></p>"`,
+  ],
+  [
+    "a property of its own",
+    `CSS.registerProperty({name:"--late",syntax:"<color>",inherits:false,initialValue:"#f00"})`,
+  ],
+] as const)
+  test(`a page that makes ${what} while a picture file is read gets no drawing`, async ({
+    page,
+  }) => {
+    const { frame, draw } = await openAlone(
+      page,
+      `<div id="card" style="height:40px;background:var(--late,#0a5)"></div><div style="height:40px;background:url(picture.png)"></div><script>const fetched=window.fetch.bind(window);window.fetch=async(address,options)=>{const answer=await fetched(address,options);if(String(address).endsWith("/picture.png")&&!document.body.dataset.made){document.body.dataset.made="";${script}}return answer}</script>`,
+      { "picture.png": await colourFile(page, "#f0f") },
+    );
+
+    expect(await draw("t", "div")).toBeNull();
+    // It did make it, and not before.
+    await expect(frame.locator("body")).toHaveAttribute("data-made", "");
+  });
 
 test("a page with a content policy of its own has no file written into its picture", async ({
   page,

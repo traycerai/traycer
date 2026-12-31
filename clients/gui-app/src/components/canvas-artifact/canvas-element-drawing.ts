@@ -91,8 +91,7 @@ async function drawingBy(
           : "light",
     },
   );
-  if (drawing === null || isPictureMarked(registry, boardPath, drawing.box))
-    return null;
+  if (drawing === null) return null;
   const picture = await drawnPicture(drawing.picture);
   const now = registry.get(boardPath);
   const isOfShownPage =
@@ -100,7 +99,10 @@ async function drawingBy(
     now.bridge === bridge &&
     !bridge.isBeingReplaced() &&
     bridge.servedDocumentGeneration() === generation;
-  return isOfShownPage ? picture : null;
+  // Last, as a mark can come onto the element while its picture is decoded.
+  return isOfShownPage && !isPictureMarked(registry, boardPath, drawing.box)
+    ? picture
+    : null;
 }
 
 /**
