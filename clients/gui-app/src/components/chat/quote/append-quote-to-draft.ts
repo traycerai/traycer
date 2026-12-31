@@ -23,10 +23,9 @@ const LINE_BREAK_REGEX = /\r\n?|\n/;
 
 /**
  * Builds the `blockquote` node inserted into the composer for a quoted
- * selection. Plain text becomes one paragraph per line; a selection wholly
- * inside a code block becomes a single `codeBlock` child instead, keeping the
- * raw (untrimmed) lines - the host flattens either shape to plain text inside
- * `<user_quoted_section>`, so fence fidelity here is a client-visual concern.
+ * selection. Plain text becomes one paragraph per line. A selection wholly
+ * inside a code block keeps its language and untrimmed lines in a single
+ * `codeBlock` so the host can fence the selection inside the prompt quote.
  */
 export function buildQuoteBlockquote(snapshot: QuoteTextSnapshot): JsonContent {
   if (snapshot.fenceLanguage !== null) {
