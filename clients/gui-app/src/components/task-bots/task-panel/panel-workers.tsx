@@ -72,6 +72,7 @@ import {
   type WorkerBlock,
 } from "./panel-worker-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { PanelTileSource } from "@/stores/task-bots/panel-front-tile";
 import type { TaskChatRow } from "./task-bots-model";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 
@@ -84,6 +85,7 @@ interface WorkerActions {
   readonly status: StoreApi<Status>;
   readonly ready: boolean;
   readonly tabId: string;
+  readonly source: PanelTileSource;
   readonly open: OpenWorkerTile;
 }
 const Actions = createContext<WorkerActions | null>(null);
@@ -191,7 +193,7 @@ export function PanelWorkerProvider(props: {
   const failures = useTaskChatFailures(epicId, chats);
   const needs = useTaskNeedsYou(epicId, chats);
   const order = useOrder(index, failures, needs);
-  const active = useActivePanelTile(tabId);
+  const { active, source } = useActivePanelTile(tabId);
   const heldPath = useMemo(() => {
     const identity = active && tileChatIdentity(active);
     if (!identity) return new Map<string, PanelWorker>();
@@ -207,8 +209,8 @@ export function PanelWorkerProvider(props: {
     return heldWorkers(index, front, showArchived);
   }, [index, active, sessionHostId, showArchived]);
   useLayoutEffect(() => {
-    releaseWorkerExtras(tabId, heldPath);
-  }, [tabId, heldPath]);
+    releaseWorkerExtras(tabId, heldPath, source);
+  }, [tabId, heldPath, source]);
   const input = useMemo(
     () => ({ index, order, held: heldPath, showArchived }),
     [index, order, heldPath, showArchived],
@@ -257,6 +259,7 @@ export function PanelWorkerProvider(props: {
   const actions = useMemo<WorkerActions>(
     () => ({
       tabId,
+      source,
       status,
       ready,
       open: (worker, event) => {
@@ -277,7 +280,7 @@ export function PanelWorkerProvider(props: {
         close?.();
       },
     }),
-    [tabId, status, ready, handle, openTile, close, sessionHostId],
+    [tabId, source, status, ready, handle, openTile, close, sessionHostId],
   );
   const value = useMemo(
     () => ({ index, blocks, ready }),
@@ -322,7 +325,7 @@ export function WorkerArrow({
   fold: WorkerFold;
   title: string;
 }) {
-  const { status, tabId } = useActions();
+  const { status, tabId, source } = useActions();
   const request = use(PanelScrollContext);
   const counts = useStore(status, (s) =>
     fold.open ? undefined : description(s.counts.get(fold.id)),
@@ -368,7 +371,7 @@ export function WorkerArrow({
                 focus: false,
                 arrow: null,
               });
-            setWorkerPage(tabId, fold.botId, fold.id, {
+            setWorkerPage({ tabId, source }, fold.botId, fold.id, {
               open: !fold.open,
               limit: WORKER_STEP,
               extra: null,
@@ -435,7 +438,7 @@ export function MoreWorkers(props: {
   added: () => readonly string[];
   parentKey: string;
 }) {
-  const { tabId } = useActions();
+  const { tabId, source } = useActions();
   const request = use(PanelScrollContext);
   return (
     <button
@@ -449,7 +452,12 @@ export function MoreWorkers(props: {
           focus: true,
           arrow: props.parentKey,
         });
-        setWorkerPage(tabId, props.botId, props.parentId, props.page);
+        setWorkerPage(
+          { tabId, source },
+          props.botId,
+          props.parentId,
+          props.page,
+        );
       }}
     >
       Show {props.count} more

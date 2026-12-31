@@ -129,7 +129,7 @@ async function holdAndMoveTouch(page: Page, locator: Locator): Promise<void> {
       touchPoints: [{ x, y, id: 1 }],
     });
     // The row's long-press menu/drag threshold is 700ms; exceed it before moving.
-    await page.waitForTimeout(850);
+    await page.clock.runFor(850);
     await touch.send("Input.dispatchTouchEvent", {
       type: "touchMove",
       touchPoints: [{ x: x + 14, y: y + 2, id: 1 }],
@@ -1075,6 +1075,7 @@ test.describe("coarse pointer touch targets", () => {
   test("touching a set-aside worker and worker arrows opens neither chat nor drag", async ({
     page,
   }) => {
+    await page.clock.install();
     await open(page, "?drawer=1&setaside=1");
     await setShowWorkers(page, true);
     const before = await touchOutcomes(page);

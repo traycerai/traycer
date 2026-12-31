@@ -4,7 +4,10 @@ import {
 } from "@/components/task-bots/chat-authority";
 import { create } from "zustand";
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
-import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  makeSelectPanelFrontTile,
+  type PanelTileSource,
+} from "./panel-front-tile";
 
 export const WORKER_STEP = 50;
 export interface WorkerPage {
@@ -23,11 +26,15 @@ export interface WorkerStart {
 interface PanelPages {
   readonly byBot: ReadonlyMap<string, WorkerPages>;
   readonly open: number;
-  readonly bonusBot?: string | undefined;
+  readonly bonus?: { botId: string; source: PanelTileSource } | undefined;
 }
 
 const empty: PanelPages = { byBot: new Map(), open: 0 };
 const panels = create<ReadonlyMap<string, PanelPages>>(() => new Map());
+
+export function __resetWorkerPagesForTests() {
+  panels.setState(panels.getInitialState(), true);
+}
 
 export function useWorkerPages(tabId: string) {
   return panels((state) => state.get(tabId) ?? empty);
@@ -65,7 +72,7 @@ export function rememberBotPages(
 }
 
 export function setWorkerPage(
-  tabId: string,
+  { tabId, source }: { tabId: string; source: PanelTileSource },
   botId: string,
   id: string,
   page: WorkerPage,
@@ -78,7 +85,7 @@ export function setWorkerPage(
     const open = panel.open + Number(page.open) - Number(before?.open === true);
     return new Map(state).set(tabId, {
       byBot: new Map(panel.byBot).set(botId, pages),
-      bonusBot: page.extra === null ? panel.bonusBot : botId,
+      bonus: page.extra === null ? panel.bonus : { botId, source },
       open,
     });
   }, true);
@@ -108,11 +115,12 @@ export function collapseWorkers(tabId: string) {
 export function releaseWorkerExtras(
   tabId: string,
   held: ReadonlyMap<string, { readonly chat: { readonly id: string } }> | null,
+  source: PanelTileSource,
 ) {
   const state = panels.getState();
   const panel = state.get(tabId);
-  const bot = panel?.bonusBot;
-  if (!panel || bot === undefined) return;
+  if (!panel?.bonus) return;
+  const bot = panel.bonus.botId;
   const pages = panel.byBot.get(bot);
   if (!pages) return;
   let next: Map<string, WorkerPage> | undefined;
@@ -126,11 +134,11 @@ export function releaseWorkerExtras(
     next ??= new Map(pages);
     next.set(id, { ...page, extra: null });
   }
-  if (!next && remaining) return;
+  if (!next && remaining && panel.bonus.source === source) return;
   panels.setState(
     new Map(state).set(tabId, {
       ...panel,
-      bonusBot: remaining ? bot : undefined,
+      bonus: remaining ? { botId: bot, source } : undefined,
       byBot: next ? new Map(panel.byBot).set(bot, next) : panel.byBot,
     }),
     true,
@@ -151,6 +159,29 @@ function retired(
   );
 }
 
+// A chat and its file diff hold the same worker even while search unmounts the list.
+function heldTileChanged(
+  tabId: string,
+  source: PanelTileSource,
+  state: EpicCanvasStore,
+  before: EpicCanvasStore,
+): boolean {
+  if (
+    state.canvasByTabId[tabId] === before.canvasByTabId[tabId] &&
+    (source !== "secondary" ||
+      state.mobileSecondaryTileByTabId[tabId] ===
+        before.mobileSecondaryTileByTabId[tabId])
+  )
+    return false;
+  const select = makeSelectPanelFrontTile(tabId, source);
+  const from = select(before);
+  const to = select(state);
+  if (from === to) return false;
+  const previous = from && tileChatIdentity(from);
+  const current = to && tileChatIdentity(to);
+  return !previous || !current || !sameChatIdentity(previous, current);
+}
+
 /** The list can be unmounted during search, or mounted twice for one tab. */
 export function syncWorkerPages(
   state: EpicCanvasStore,
@@ -163,7 +194,8 @@ export function syncWorkerPages(
   if (
     !tabsChanged &&
     !recordsChanged &&
-    state.canvasByTabId === before.canvasByTabId
+    state.canvasByTabId === before.canvasByTabId &&
+    state.mobileSecondaryTileByTabId === before.mobileSecondaryTileByTabId
   )
     return;
   for (const [tabId, panel] of pages) {
@@ -172,19 +204,10 @@ export function syncWorkerPages(
       next.delete(tabId);
       panels.setState(next, true);
     } else if (
-      panel.bonusBot !== undefined &&
-      state.canvasByTabId[tabId] !== before.canvasByTabId[tabId]
+      panel.bonus &&
+      heldTileChanged(tabId, panel.bonus.source, state, before)
     ) {
-      const active = makeSelectActiveTileRef(tabId);
-      // A chat and its file diff can hold the same worker while the list
-      // is unmounted for search.
-      const from = active(before);
-      const to = active(state);
-      if (from === to) continue;
-      const previous = from && tileChatIdentity(from);
-      const current = to && tileChatIdentity(to);
-      if (!previous || !current || !sameChatIdentity(previous, current))
-        releaseWorkerExtras(tabId, null);
+      releaseWorkerExtras(tabId, null, panel.bonus.source);
     }
   }
 }

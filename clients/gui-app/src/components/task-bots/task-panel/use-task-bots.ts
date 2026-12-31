@@ -35,6 +35,11 @@ import {
 } from "@/lib/agent-activity";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  makeSelectPanelFrontTile,
+  type PanelTileSource,
+} from "@/stores/task-bots/panel-front-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EMPTY_PROJECTED_SLICES,
@@ -798,45 +803,42 @@ export function useChatInFrontOnCanvas(
   });
 }
 
-/**
- * The id of the one of `chats` shown by the tab in front of the canvas's active
- * pane, as {@link useChatInFrontOnCanvas} tells chats apart, or `null` when
- * that tab shows none of them.
- */
+function usePanelTileSource(tabId: string | null): PanelTileSource {
+  const screen = usePanelCanvasScreen();
+  const target = useContext(MobileTileOpenTargetContext);
+  if (screen === "panes") return "panes";
+  return screen === "two-tiles" && target?.tabId === tabId
+    ? target.slot
+    : "primary";
+}
+
+/** The chat in the active pane or the tile this drawer controls. */
 export function useChatInActivePane(
   chats: ReadonlyArray<ChatIdentity>,
 ): string | null {
   const tabId = useEpicViewTabId();
-  const screen = usePanelCanvasScreen();
+  const source = usePanelTileSource(tabId);
+  const select = useMemo(
+    () => makeSelectPanelFrontTile(tabId, source),
+    [tabId, source],
+  );
   return useEpicCanvasStore((state) => {
     if (tabId === null || chats.length === 0) return null;
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined || canvas.activePaneId === null) return null;
-    const active = tilesInFront(
-      canvas,
-      state.mobileSecondaryTileByTabId[tabId],
-      screen,
-    ).find(({ paneId }) => paneId === canvas.activePaneId);
-    if (active === undefined) return null;
-    const shown = tileChatIdentity(active.ref);
-    if (shown === null) return null;
+    const tile = select(state);
+    const shown = tile && tileChatIdentity(tile);
+    if (!shown) return null;
     return chats.find((chat) => sameChatIdentity(shown, chat))?.id ?? null;
   });
 }
 
-export function useActivePanelTile(tabId: string): EpicCanvasTileRef | null {
-  const screen = usePanelCanvasScreen();
-  return useEpicCanvasStore((state) => {
-    const canvas = state.canvasByTabId[tabId];
-    if (!canvas || canvas.activePaneId === null) return null;
-    return (
-      tilesInFront(
-        canvas,
-        state.mobileSecondaryTileByTabId[tabId],
-        screen,
-      ).find((tile) => tile.paneId === canvas.activePaneId)?.ref ?? null
-    );
-  });
+export function useActivePanelTile(tabId: string) {
+  const source = usePanelTileSource(tabId);
+  const select = useMemo(
+    () => makeSelectPanelFrontTile(tabId, source),
+    [tabId, source],
+  );
+  const active = useEpicCanvasStore(select);
+  return { active, source };
 }
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */

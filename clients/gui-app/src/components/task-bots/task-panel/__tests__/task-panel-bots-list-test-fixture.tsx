@@ -35,6 +35,9 @@ import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { __resetWorkerPagesForTests } from "@/stores/task-bots/worker-pages";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -194,6 +197,7 @@ export interface BotsListState {
   connectors: BotConnectorSettingsClient | null;
   permissionRole: "editor" | null;
   tooltipsSuppressed: boolean;
+  mobileTileTarget: MobileTileOpenTarget | null;
 }
 
 export const botsListState: BotsListState = {
@@ -211,6 +215,7 @@ export const botsListState: BotsListState = {
   connectors: null,
   permissionRole: "editor",
   tooltipsSuppressed: true,
+  mobileTileTarget: null,
 };
 
 function indicators() {
@@ -410,22 +415,26 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
                 <TooltipsSuppressedProvider
                   value={botsListState.tooltipsSuppressed}
                 >
-                  <Suspense
-                    fallback={<div data-testid="bots-suspense-fallback" />}
+                  <MobileTileOpenTargetContext
+                    value={botsListState.mobileTileTarget}
                   >
-                    {state === "unmounted" ? null : (
-                      <BotConnectorSettingsClientContext
-                        value={botsListState.connectors}
-                      >
-                        <Scroller>
-                          <ChatsAheadScope>
-                            <Panel />
-                          </ChatsAheadScope>
-                        </Scroller>
-                      </BotConnectorSettingsClientContext>
-                    )}
-                    <SuspendPanel active={state === "suspended"} />
-                  </Suspense>
+                    <Suspense
+                      fallback={<div data-testid="bots-suspense-fallback" />}
+                    >
+                      {state === "unmounted" ? null : (
+                        <BotConnectorSettingsClientContext
+                          value={botsListState.connectors}
+                        >
+                          <Scroller>
+                            <ChatsAheadScope>
+                              <Panel />
+                            </ChatsAheadScope>
+                          </Scroller>
+                        </BotConnectorSettingsClientContext>
+                      )}
+                      <SuspendPanel active={state === "suspended"} />
+                    </Suspense>
+                  </MobileTileOpenTargetContext>
                   <HostRuntimeTestProvider>
                     <BotSettingsDialogMount epicId={EPIC_ID} />
                   </HostRuntimeTestProvider>
@@ -542,6 +551,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.connectors = null;
   botsListState.permissionRole = "editor";
   botsListState.tooltipsSuppressed = true;
+  botsListState.mobileTileTarget = null;
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,
@@ -560,6 +570,7 @@ export function resetBotsListBeforeEach(): void {
 export function cleanupBotsListAfterEach(): void {
   closeBotSettings();
   cleanup();
+  __resetWorkerPagesForTests();
   __resetHostNotificationsStoreForTests();
   useAuthStore.setState({ profile: null });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });

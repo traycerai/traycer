@@ -28,6 +28,10 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
@@ -147,6 +151,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
 const tileNavigation = vi.hoisted(() => ({
   openTile: vi.fn<(intent: unknown) => void>(),
 }));
+const canvasScreen = vi.hoisted(() => ({ phone: false, tiles: 1 as 1 | 2 }));
 const workerBodyRenders = vi.hoisted(() => vi.fn<(chatId: string) => void>());
 let watchRequester: HostRequester<HostRpcRegistry> | null = null;
 vi.mock("../../bots-depth/bots-depth-worker-row", async (importOriginal) => {
@@ -167,7 +172,15 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
-  useIsMobileViewport: () => false,
+  useIsMobileViewport: () => canvasScreen.phone,
+  useIsMobileViewportWhen: () => canvasScreen.phone,
+}));
+vi.mock("@/hooks/ui/use-installed-app-level2-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-installed-app-level2-form")
+  >()),
+  useInstalledAppTileFormWhen: () =>
+    canvasScreen.phone ? { level2: "bar", tiles: canvasScreen.tiles } : null,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
@@ -348,6 +361,8 @@ async function loadStoredBlob(stored: {
 }
 
 beforeEach(() => {
+  canvasScreen.phone = false;
+  canvasScreen.tiles = 1;
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
   archiveChat.mutate.mockReset();
@@ -2412,6 +2427,146 @@ describe("the Bots filter menu", () => {
       }
       expect(currentRows()).toHaveLength(100);
       expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+    },
+  );
+
+  it.each([
+    { slot: "primary" as const, active: "null" as const, tiles: 1 as const },
+    {
+      slot: "primary" as const,
+      active: "unresolvable" as const,
+      tiles: 1 as const,
+    },
+    {
+      slot: "secondary" as const,
+      active: "threads" as const,
+      tiles: 2 as const,
+    },
+  ])(
+    "holds a paged worker in the mobile $slot tile with $active pane",
+    async ({ slot, active, tiles }) => {
+      canvasScreen.phone = true;
+      canvasScreen.tiles = tiles;
+      const mounted = mountBotsList([
+        bot("page-bot", 900),
+        ...Array.from({ length: 101 }, (_, at) => ({
+          ...worker(
+            `page-worker-${String(at + 1).padStart(2, "0")}`,
+            "page-bot",
+            800 - at,
+          ),
+          createdAt: 800 - at,
+        })),
+        thread("page-thread", "page-bot", 650),
+      ]);
+      const tabId = botsListState.tabId;
+      act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+      const user = userEvent.setup();
+      const store = useEpicCanvasStore.getState();
+      const heldTile = makeOpenableNodeRef({
+        id: "page-worker-75",
+        instanceId: "page-worker-75-mobile",
+        type: "chat",
+        name: "Worker page-worker-75",
+        hostId: HOST,
+      });
+      const otherTile = makeOpenableNodeRef({
+        id: "page-thread",
+        instanceId: "page-thread-mobile",
+        type: "chat",
+        name: "Thread page-thread",
+        hostId: HOST,
+      });
+      act(() => {
+        store.openBotsPaneTileInTab(tabId, heldTile);
+        store.openSidePaneTileInTab(tabId, otherTile);
+      });
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (!canvas) throw new Error("task canvas is missing after split");
+      const botsPane = findPaneByRole(canvas.root, "bots");
+      const threadsPane = findPaneByRole(canvas.root, "threads");
+      if (!botsPane || !threadsPane) throw new Error("task panes are missing");
+      const activePaneId = active === "null" ? null : threadsPane.id;
+      const tilesByInstanceId =
+        active === "unresolvable"
+          ? Object.fromEntries(
+              Object.entries(canvas.tilesByInstanceId).filter(
+                ([instanceId]) => instanceId !== otherTile.instanceId,
+              ),
+            )
+          : canvas.tilesByInstanceId;
+      botsListState.mobileTileTarget =
+        slot === "primary" ? null : { tabId, slot };
+      act(() => {
+        mounted.view.rerender(mounted.panelTree("visible"));
+        useEpicCanvasStore.setState((state) => ({
+          canvasByTabId: {
+            ...state.canvasByTabId,
+            [tabId]: { ...canvas, activePaneId, tilesByInstanceId },
+          },
+        }));
+        if (slot === "secondary") {
+          store.setMobileSecondaryTile(tabId, {
+            instanceId: heldTile.instanceId,
+            transient: false,
+          });
+        }
+      });
+      const fallbackCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (!fallbackCanvas) throw new Error("fallback canvas is missing");
+      const primary = selectMobileTile(fallbackCanvas);
+      const selected =
+        slot === "primary"
+          ? primary
+          : selectMobileSecondaryTile(
+              fallbackCanvas,
+              useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
+              primary,
+            );
+      expect(selected?.ref.instanceId).toBe(heldTile.instanceId);
+      const heldRows = screen.getAllByTestId("task-panel-worker-row");
+      expect(heldRows).toHaveLength(51);
+      expect(heldRows.at(-1)?.getAttribute("data-chat-id")).toBe(
+        "page-worker-75",
+      );
+      await user.click(screen.getByRole("button", { name: "Show 50 more" }));
+      expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(101);
+
+      if (slot === "primary") {
+        act(() => {
+          useEpicCanvasStore.setState((state) => ({
+            canvasByTabId: {
+              ...state.canvasByTabId,
+              [tabId]: { ...canvas, activePaneId: botsPane.id },
+            },
+          }));
+        });
+        expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
+          101,
+        );
+        act(() => store.setActiveTilePane(tabId, threadsPane.id));
+        expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(
+          0,
+        );
+        act(() => store.setActiveTilePane(tabId, botsPane.id));
+        expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
+          100,
+        );
+      } else {
+        act(() => store.setMobileSecondaryTile(tabId, null));
+        expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(
+          0,
+        );
+        act(() =>
+          store.setMobileSecondaryTile(tabId, {
+            instanceId: heldTile.instanceId,
+            transient: false,
+          }),
+        );
+        expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
+          100,
+        );
+      }
     },
   );
 

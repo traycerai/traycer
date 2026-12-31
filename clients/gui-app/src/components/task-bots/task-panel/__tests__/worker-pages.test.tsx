@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  __resetWorkerPagesForTests,
   collapseWorkers,
   rememberBotPages,
   setWorkerPage,
@@ -18,7 +19,11 @@ const fold = (id: string, initial: boolean): WorkerFold => ({
   initial,
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetWorkerPagesForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
 
 describe("worker page state", () => {
   it("remembers the bot's first-page state once and collapse resets every row and limit", () => {
@@ -33,14 +38,14 @@ describe("worker page state", () => {
     });
 
     act(() =>
-      setWorkerPage(tabId, "bot", "thread", {
+      setWorkerPage({ tabId, source: "panes" }, "bot", "thread", {
         open: true,
         limit: 100,
         extra: null,
       }),
     );
     act(() =>
-      setWorkerPage(tabId, "bot", "bot", {
+      setWorkerPage({ tabId, source: "panes" }, "bot", "bot", {
         open: false,
         limit: 100,
         extra: null,
@@ -60,7 +65,7 @@ describe("worker page state", () => {
       { open: false, limit: 50, extra: null },
     ]);
     act(() =>
-      setWorkerPage(tabId, "bot", "bot", {
+      setWorkerPage({ tabId, source: "panes" }, "bot", "bot", {
         open: true,
         limit: 50,
         extra: null,
@@ -107,7 +112,7 @@ describe("worker page state", () => {
     const second = renderHook(() => useWorkerPages(tabId));
     act(() => rememberBotPages(tabId, [{ fold: fold("bot", true) }]));
     act(() =>
-      setWorkerPage(tabId, "bot", "thread", {
+      setWorkerPage({ tabId, source: "panes" }, "bot", "thread", {
         open: true,
         limit: 100,
         extra: null,
