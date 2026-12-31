@@ -76,9 +76,10 @@ it("keeps the caller home empty when unconfigured threads run a home-writing sui
     expect(result.error).toBeUndefined();
     const output = result.stdout + result.stderr;
     if (result.status === 0) {
-      expect(output).toContain("2 passed");
+      expect(output).toContain("3 passed");
     } else {
       expect(result.status).toBe(1);
+      expect(output).toContain("3 failed");
       expect(output).toContain("The test home did not take effect");
     }
   } finally {

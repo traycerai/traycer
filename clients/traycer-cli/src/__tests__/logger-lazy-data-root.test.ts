@@ -6,9 +6,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliLogger } from "../logger";
 
 describe("createCliLogger with an unusable data location record", () => {
@@ -41,4 +41,19 @@ describe("createCliLogger with an unusable data location record", () => {
     }).not.toThrow();
     expect(existsSync(join(home, ".traycer"))).toBe(false);
   });
+});
+
+it("writes only in the private home when the default os export is spied on", () => {
+  const home = mkdtempSync(join(tmpdir(), "cli-logger-spy-"));
+  const spy = vi.spyOn(os, "homedir").mockReturnValue(home);
+  let restoreHome: (() => void) | undefined;
+  try {
+    restoreHome = useHome(home);
+    createCliLogger("production").info("private log", {});
+    expect(existsSync(join(home, ".traycer", "cli", "cli.log"))).toBe(true);
+  } finally {
+    restoreHome?.();
+    spy.mockRestore();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

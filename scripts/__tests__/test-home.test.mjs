@@ -8,12 +8,35 @@ import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 const root = resolve(import.meta.dirname, "../..");
 const home = /^(?:HOME|USERPROFILE)$/u;
 
+function hasHomeKey({ name }) {
+  if (!name) return false;
+  if (ts.isComputedPropertyName(name)) {
+    return (
+      ts.isStringLiteralLike(name.expression) && home.test(name.expression.text)
+    );
+  }
+  return (
+    (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
+    home.test(name.text)
+  );
+}
+
 function assignsHome(node) {
   if (
     ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression)
   ) {
-    const [key] = node.arguments;
+    const [key, ...sources] = node.arguments;
+    if (node.expression.getText() === "Object.assign") {
+      return (
+        key?.getText() === "process.env" &&
+        sources.some(
+          (source) =>
+            ts.isObjectLiteralExpression(source) &&
+            source.properties.some(hasHomeKey),
+        )
+      );
+    }
     return (
       node.expression.name.text === "stubEnv" &&
       key !== undefined &&
@@ -40,6 +63,23 @@ function assignsHome(node) {
     home.test(target.argumentExpression.text)
   );
 }
+
+it.each([
+  ["process.env, { HOME: home, USERPROFILE: home }", true],
+  ['process.env, other, { "USERPROFILE": home }', true],
+  ['process.env, { ["HOME"]: home }', true],
+  ["process.env, { HOME }", true],
+  ["childEnv, { HOME: home }", false],
+  ["process.env, { [key]: home, OTHER: HOME }", false],
+])("checks literal home writes in Object.assign(%s)", (args, expected) => {
+  const source = ts.createSourceFile(
+    "fixture.ts",
+    `Object.assign(${args})`,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  expect(assignsHome(source.statements[0].expression)).toBe(expected);
+});
 
 it("changes the test home only through scripts/test-home.ts", () => {
   const files = execFileSync(

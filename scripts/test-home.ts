@@ -1,3 +1,9 @@
+// Every checked-in test that sets a home or writes through the data root uses
+// this helper to verify the home redirect. The source scan covers direct and
+// bracket-literal assignments to process.env and literal uses of stubEnv and
+// Object.assign, excluding dynamic keys, aliases and deliberate bypasses.
+import { homedir } from "node:os";
+
 function captureHome(): () => void {
   const previousHome = process.env.HOME;
   const previousProfile = process.env.USERPROFILE;
@@ -9,10 +15,10 @@ function captureHome(): () => void {
   };
 }
 
-// A worker thread can change its copy of process.env while the native
-// homedir() still uses the parent's home. A suite's os mock cannot verify it.
+// The data root uses the named binding. A spy on the builtin object can
+// change only its method, while a module mock can change only the import.
 function verifyHome(home: string, restore: () => void): void {
-  if (process.getBuiltinModule("os").homedir() !== home) {
+  if (process.getBuiltinModule("os").homedir() !== home || homedir() !== home) {
     restore();
     throw new Error(
       "The test home did not take effect, refusing to run a suite that writes home-relative paths",
