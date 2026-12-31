@@ -118,14 +118,14 @@ export function HostSwitcherNewSandbox(props: {
           }}
         >
           <Plus className={HOST_PICKER_ACTION_ICON} aria-hidden />
-          {/* One line, as a computer's row: a long label cuts the payer. */}
-          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          {/* The payer goes below a label that leaves it no room. */}
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2">
             <span className="max-w-full shrink-0 truncate">{row.label}</span>
             {row.payer === null ? null : (
               // The sub-line below ends in it.
               <span
                 aria-hidden
-                className="min-w-0 flex-1 truncate text-end text-ui-xs text-muted-foreground"
+                className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground"
               >
                 {row.payer}
               </span>

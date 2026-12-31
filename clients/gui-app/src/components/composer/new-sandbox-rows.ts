@@ -217,18 +217,28 @@ export function newRowPresentation(
 ): HostSwitcherNewRow {
   const copy = stageConfigurationCopy(facts.configuration);
   const head = newSandboxRowLabel(copy);
-  if (catalogueState !== null) {
+  if (catalogueState === "loading") {
     return {
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
-      subLine:
-        catalogueState === "loading"
-          ? "Loading sizes and regions…"
-          : SANDBOX_SIZES_NOT_LOADED,
+      subLine: "Loading sizes and regions…",
       payer: null,
       terms: [],
       configuration: copy,
-      disabled: catalogueState === "loading",
+      disabled: true,
+    };
+  }
+  if (catalogueState === "error") {
+    // Its press loads them again and can start the sandbox at once.
+    const payer = newRowPayerLine(facts);
+    return {
+      configurationKey: stageConfigurationKey(facts.configuration),
+      label: head,
+      subLine: `${SANDBOX_SIZES_NOT_LOADED} ${payer}.`,
+      payer,
+      terms: [],
+      configuration: copy,
+      disabled: false,
     };
   }
   if (facts.uncreatable) {
