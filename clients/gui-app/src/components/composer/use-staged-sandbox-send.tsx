@@ -764,7 +764,7 @@ function stagedTerminalOnly(
   return stage.openTerminal && !stage.sendTaken;
 }
 
-/** Whose credits pay for the stage's sandbox: its listed row's account, else its create's. */
+/** Whose credits pay for the stage's sandbox: its row's account, else its create's. */
 function stageCredits(
   stage: StagedSandbox,
   listedAccount: AccountContext | null,
@@ -775,7 +775,10 @@ function stageCredits(
     return accountCredits(configuration, listedAccount);
   return stage.target.kind === "existing"
     ? configuration
-    : accountCredits(configuration, stagedCreateAccount(stage));
+    : accountCredits(
+        configuration,
+        stage.createdAccount ?? stagedCreateAccount(stage),
+      );
 }
 
 /**

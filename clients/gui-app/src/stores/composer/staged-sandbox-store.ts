@@ -212,6 +212,11 @@ export interface StagedSandbox extends StagedCreateOrigin {
   readonly createdSandboxId: string | null;
   readonly createdHostId: string | null;
   /**
+   * Who pays for the created sandbox, as its create answered, which need not
+   * be who the create named. Its listed row says so from then on.
+   */
+  readonly createdAccount?: AccountContext;
+  /**
    * Who a press was shown would pay, for the key its run makes. It can wait
    * for a check, and the account Settings shows can change before that ends.
    */
@@ -385,6 +390,7 @@ interface StagedSandboxStoreState {
         | "createTaskId"
         | "createAccount"
         | "pressedAccount"
+        | "createdAccount"
         | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
@@ -683,7 +689,12 @@ function stageForCreateKey(
 }
 
 function withoutCreateOrigin(stage: StagedSandbox): StagedSandbox {
-  const { createTaskId: _task, createAccount: _account, ...rest } = stage;
+  const {
+    createTaskId: _task,
+    createAccount: _account,
+    createdAccount: _created,
+    ...rest
+  } = stage;
   return rest;
 }
 

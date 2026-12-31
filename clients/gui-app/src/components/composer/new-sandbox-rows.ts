@@ -149,7 +149,7 @@ export function keptNewCreate(
   const account = nextCreateAccount(stage);
   if (account === null) return null;
   const { configuration, shape } = stage.target;
-  return { configuration, shape, account };
+  return { configuration, shape, account: stage.createdAccount ?? account };
 }
 
 export function newRowFacts(

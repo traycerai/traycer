@@ -1,3 +1,5 @@
+import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
+import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
 import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -1354,9 +1356,11 @@ async function startTarget(
   }
   const { sandboxId, hostId } = result.accepted;
   if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
+  warnPayerUnconfirmed(request, result.accepted.sandbox);
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
+    createdAccount: sandboxPayerAccount(result.accepted.sandbox),
     rateLimit: result.accepted.sandbox.rateLimit ?? null,
     step: "booting",
     stepAt: deps.now(),

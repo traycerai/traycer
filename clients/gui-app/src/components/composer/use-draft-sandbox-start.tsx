@@ -348,7 +348,10 @@ export function useDraftSandboxStart(input: DraftInput): {
   function controls(): ReactNode {
     if (offer === null) return null;
     const { configuration } = offer;
-    const payer = accountCredits(configuration, offer.account);
+    const payer = accountCredits(
+      configuration,
+      offer.stage.createdAccount ?? offer.account,
+    );
     const credits = creditsInSentence(payer);
     if (offer.waiting)
       return (

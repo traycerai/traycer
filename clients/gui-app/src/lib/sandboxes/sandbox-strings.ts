@@ -277,6 +277,17 @@ export function usesCreditsClause(
     : `uses ${teamPossessive(configuration.teamName)} credits`;
 }
 
+/** A new sandbox is not paid by the team that was asked to; `null` is a team the app cannot name. */
+export function payerUnconfirmedLine(
+  asked: SandboxConfigurationCopy | null,
+  payer: SandboxConfigurationCopy | null,
+): string {
+  const team = asked?.kind === "team" ? asked.teamName : "The team";
+  const credits =
+    payer === null ? "uses another team's credits" : usesCreditsClause(payer);
+  return `${team} couldn't be confirmed as the payer. This sandbox ${credits}.`;
+}
+
 /** Beside a failed sandbox's Retry; `null` is a team the app cannot name. */
 export function retryPayerLine(
   credits: SandboxConfigurationCopy | null,

@@ -1,3 +1,4 @@
+import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -420,6 +421,7 @@ function StartSandbox(props: {
         return;
       }
 
+      warnPayerUnconfirmed(request, result.accepted.sandbox);
       running.created(result.accepted.hostId);
       await finishPoolSandboxStart({
         accepted: result.accepted,

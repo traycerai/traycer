@@ -1,3 +1,4 @@
+import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -178,9 +179,10 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: ({ hostId, sandbox }, _variables, context) => {
+    onSuccess: ({ hostId, sandbox }, { request }, context) => {
       if (!settledForStartingAccount(context)) return;
       sayCreateAnswer(sandbox);
+      warnPayerUnconfirmed(request, sandbox);
       const { directory, userId: startedBy } = context;
       if (sandbox.state !== "creating" || binding === null || !directory)
         return;
