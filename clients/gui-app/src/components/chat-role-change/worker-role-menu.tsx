@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Bot, Ellipsis } from "lucide-react";
 import { MakeRoleDialog } from "@/components/chat-role-change/make-role-dialog";
+import { useWorkerRoleChanges } from "@/components/chat-role-change/use-worker-role-changes";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { Button } from "@/components/ui/button";
@@ -10,14 +11,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { useHasRoleChange } from "@/lib/chat-role-change/supported-changes";
-import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { displayTitle } from "@/lib/display-title";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -44,15 +39,9 @@ function InTask(props: { readonly chatId: string }): ReactNode {
 function Menu(props: { readonly chat: ChatProjection }): ReactNode {
   const { chat } = props;
   const epicId = useEpicStore((state) => state.epicId);
-  const canChange = useHasRoleChange(chat.hostId);
-  const powers = useChatRowPowers(chat.id, chat.hostId);
-  const mayEdit = isEditableRole(useEpicPermissionRole());
-  const isAssistants = useIsAssistantTask(epicId);
-  const hasThreadPlace = useEpicStore(
-    (state) => workerThreadPlace(state, chat.id) !== null,
-  );
+  const changes = useWorkerRoleChanges(chat.id);
   const [making, setMaking] = useState<"thread" | "bot" | null>(null);
-  if (!canChange || powers !== "full" || !mayEdit || isAssistants) return null;
+  if (!changes.bot) return null;
   const title = displayTitle(chat.title, "agent");
   return (
     <>
@@ -69,7 +58,7 @@ function Menu(props: { readonly chat: ChatProjection }): ReactNode {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {hasThreadPlace ? (
+          {changes.thread ? (
             <DropdownMenuItem
               onSelect={() => {
                 setMaking("thread");
