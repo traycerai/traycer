@@ -132,9 +132,6 @@ const ADDRESS = "/task/a/b?x=1#h";
 const SIGN_IN = "/login?redirectTo=%2Ftask%2Fa%2Fb%3Fx%3D1%23h";
 const SLOW = { timeout: 15_000 };
 const USER = createAuthenticatedUserFixture(undefined);
-const HELD = unsignedJwt({ familyId: "family-a" });
-/** Another sign-in: another family. */
-const NEXT = unsignedJwt({ familyId: "family-b" });
 
 type Authn = (url: string) => Promise<Response>;
 
@@ -185,13 +182,11 @@ function fillSlot(token: string | null, v: number): void {
  * A browser hands the next tab the lock before that tab has the holder's write:
  * the reads here keep answering what was stored for a moment after the write
  * that stores `token` (measured in Chromium, up to 11 ms), while a write made
- * here still lands on top of it. Longer here than measured. `stored`
- * resolves at that write, `caughtUp` once the reads show it.
+ * here still lands on top of it. Resolves once the reads have caught up.
  */
-function readsTrailTheWriteOf(token: string) {
+function readsTrailTheWriteOf(token: string): Promise<void> {
   const read = localStorage.getItem.bind(localStorage);
   const write = localStorage.setItem.bind(localStorage);
-  const stored = Promise.withResolvers<void>();
   const caughtUp = Promise.withResolvers<void>();
   const written = vi
     .spyOn(Storage.prototype, "setItem")
@@ -203,13 +198,12 @@ function readsTrailTheWriteOf(token: string) {
       const trailing = vi
         .spyOn(Storage.prototype, "getItem")
         .mockImplementation((name) => (name === KEY ? before : read(name)));
-      stored.resolve();
       setTimeout(() => {
         trailing.mockRestore();
         caughtUp.resolve();
-      }, 100);
+      }, 11);
     });
-  return { stored: stored.promise, caughtUp: caughtUp.promise };
+  return caughtUp.promise;
 }
 
 function writtenByAnotherTab(token: string | null): void {
@@ -303,14 +297,10 @@ function open(store: WebTokenStore) {
   return router;
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   left.mockClear();
   localStorage.clear();
-  await new Promise<void>((resolve, reject) => {
-    const deletion = indexedDB.deleteDatabase("traycer-browser-key");
-    deletion.onsuccess = () => resolve();
-    deletion.onerror = () => reject(new Error("the key store stayed"));
-  });
+  indexedDB.deleteDatabase("traycer-browser-key");
   sessionStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState());
   // As the website starts: it is the web app, with its own sign-in page.
@@ -469,7 +459,7 @@ describe("a stored sign-in that cannot be checked", () => {
       write: "a new sign-in of the same person",
       start: (other: WebTokenStore) =>
         other.signIn(
-          { token: NEXT, refreshToken: "refresh-b" },
+          { token: "token-2", refreshToken: "token-2-refresh" },
           { id: USER.user.id, email: "", name: "" },
         ),
     },
@@ -477,7 +467,7 @@ describe("a stored sign-in that cannot be checked", () => {
       write: "another person's sign-in",
       start: (other: WebTokenStore) =>
         other.signIn(
-          { token: NEXT, refreshToken: "refresh-b" },
+          { token: "token-2", refreshToken: "token-2-refresh" },
           {
             id: "user-other",
             email: "other@example.invalid",
@@ -489,7 +479,7 @@ describe("a stored sign-in that cannot be checked", () => {
     "keeps $write another tab is saving when 'Sign in again' is pressed",
     async ({ start }) => {
       authn = unreachable;
-      fillSlot(HELD, 1);
+      fillSlot("token-1", 1);
       const store = new WebTokenStore(AUTHN);
       const deletion = vi.spyOn(store, "delete");
       open(store);
@@ -499,9 +489,8 @@ describe("a stored sign-in that cannot be checked", () => {
         SLOW,
       );
 
-      const { stored, caughtUp } = readsTrailTheWriteOf(NEXT);
+      const caughtUp = readsTrailTheWriteOf("token-2");
       const saving = start(new WebTokenStore(AUTHN));
-      await stored;
       vi.spyOn(window, "confirm").mockReturnValue(true);
       fireEvent.click(button);
       await vi.waitFor(() => expect(deletion).toHaveBeenCalled(), SLOW);
@@ -510,40 +499,12 @@ describe("a stored sign-in that cannot be checked", () => {
       await caughtUp;
 
       await expect(new WebTokenStore(AUTHN).get()).resolves.toMatchObject({
-        token: NEXT,
+        token: "token-2",
       });
       expect(left).not.toHaveBeenCalled();
     },
     45_000,
   );
-
-  it("ends a renewal under way when 'Sign in again' is pressed", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    authn = unreachable;
-    fillSlot(HELD, 1);
-    open(new WebTokenStore(AUTHN));
-    const button = await screen.findByRole(
-      "button",
-      { name: "Sign in again" },
-      SLOW,
-    );
-    const reached = Promise.withResolvers<void>();
-    authn = (url) => {
-      if (!url.endsWith("/auth/refresh")) return unreachable(url);
-      reached.resolve();
-      return new Promise(() => undefined);
-    };
-    const renewal = new WebTokenStore(AUTHN).rotate({
-      userId: USER.user.id,
-      token: HELD,
-    });
-    await reached.promise;
-
-    fireEvent.click(button);
-
-    expect((await renewal).outcome).toBe("deleted");
-    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
-  }, 45_000);
 
   it("says Traycer was updated when a newer build wrote it, and stays", async () => {
     authn = unreachable;

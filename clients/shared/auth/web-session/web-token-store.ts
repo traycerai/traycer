@@ -90,16 +90,14 @@ export class WebTokenStore implements ITokenStore {
     };
   }
 
-  async signIn(
+  signIn(
     tokens: StoredAuthTokens,
     identity: StoredCredentialsIdentity,
   ): Promise<SignInSaveResult> {
-    // Before the lock, which must not wait for the key's database.
-    const v = await newSignInVersion();
     return withWebSessionRecord(
       async (_record, publish): Promise<SignInSaveResult> => {
         publish({
-          v,
+          v: await newSignInVersion(),
           session: {
             token: tokens.token,
             refreshToken: tokens.refreshToken,

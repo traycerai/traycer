@@ -1,6 +1,5 @@
 import { readAccessTokenFamilyId } from "../jwt-exp";
-import { isRecord } from "../refresh-request";
-import { readSlotNote, writeSlotNote, type SlotNote } from "./browser-key";
+import { readSlotOwner, writeSlotOwner, type SlotOwner } from "./browser-key";
 import {
   parseWebSessionRecord,
   WEB_SESSION_KEY,
@@ -14,18 +13,37 @@ import { removeWebAppHint } from "./web-app-hint";
 const WEB_SESSION_LOCK = "traycer-web-refresh";
 const RELOADED_FOR_KEY = "traycer-web-session-reloaded-for";
 
+/**
+ * How long a writer keeps the lock after its write while another waits for it.
+ * A browser carries a tab's storage writes to the other tabs on another road
+ * than its Web Locks, so the next holder could be granted the lock before it has
+ * the write, and would then empty or spend what was just replaced. Measured in
+ * Chromium: reads trailed by up to 11 ms with every core busy.
+ * ponytail: a margin, not a proof, and nothing covers a tab that asks just after
+ * the release. For the slot that leaves a renewal right after another tab's
+ * renewal; one sign-in after another does not rest on it (`isBehind`). Note the
+ * pair in the slot's owner too if that is hit.
+ */
+const WRITE_ARRIVES_MS = 50;
+
+/** Give a queued tab time to see the storage change before taking the lock. */
+export async function waitForStorageWrite(
+  locks: LockManager,
+  lockName: string,
+): Promise<void> {
+  const { pending = [] } = await locks.query();
+  if (pending.some(({ name }) => name === lockName)) {
+    await new Promise((settle) => setTimeout(settle, WRITE_ARRIVES_MS));
+  }
+}
+
 const ENDED_FAMILY_PREFIX = "traycer-web-ended-family:";
 const ENDED_FAMILIES_KEPT = 8;
-/**
- * How long a tab waits to see the last write that its storage does not show yet.
- * Measured in Chromium: reads trailed by up to 11 ms with every core busy.
- */
+/** How long a tab waits to see the sign-in that its storage does not show yet. */
 const CATCH_UP_MS = 1_000;
 
 /** A renewal under way in this tab hears of a sign-out made in this tab. */
 const familyEndListeners = new Set<() => void>();
-
-let emptying: Promise<void> | null = null;
 
 const ownWriteListeners = new Set<() => void>();
 
@@ -131,10 +149,7 @@ export function subscribeFamilyEnd(listener: () => void): () => void {
  */
 export async function emptyEndedSlot(): Promise<void> {
   if (!isEndedByPerson(storedRecord().session)) return;
-  emptying ??= withWebSessionRecord(() => Promise.resolve()).finally(() => {
-    emptying = null;
-  });
-  await emptying;
+  await withWebSessionRecord(() => Promise.resolve());
 }
 
 /** `""` for a session whose token names no family. */
@@ -144,48 +159,37 @@ function familyOf(session: WebSession | null): string | null {
     : (readAccessTokenFamilyId(session.token) ?? "");
 }
 
-/** The number of the write that stored `record`. `null`: its build has none. */
-function seqOf(record: unknown): number | null {
-  const seq = isRecord(record) ? record.seq : null;
-  return typeof seq === "number" && Number.isSafeInteger(seq) ? seq : null;
+/**
+ * Whether this tab's storage does not show the slot as its last writer left it.
+ * A session stored after the note is a build's that keeps no note.
+ */
+function isBehind(owner: SlotOwner | null): boolean {
+  if (owner === null) return false;
+  const { session } = storedRecord();
+  return (
+    familyOf(session) !== owner.family &&
+    !(session !== null && Date.parse(session.savedAt) > owner.at)
+  );
 }
 
-/**
- * Whether this tab's storage shows the slot as its last writer left it, once it
- * has had time to. Two kinds of record that stay behind are taken as they are,
- * or a person could not renew them:
- *
- * - one with no number, which a build without numbers wrote;
- * - an older pair of the sign-in noted, which a browser that crashed right after
- *   a renewal can come back with.
- */
-async function seesLastWrite(
-  note: SlotNote | null | undefined,
-): Promise<boolean> {
-  if (note === null || note === undefined) return true;
-  const since = performance.now();
-  for (;;) {
-    const record = storedRecord();
-    const seq = seqOf(record);
-    if (seq !== null && seq >= note.seq) return true;
-    if (record.session === null) return false;
-    if (performance.now() - since >= CATCH_UP_MS) {
-      return seq === null || familyOf(record.session) === note.family;
-    }
-    await new Promise((settle) => setTimeout(settle, 10));
-  }
+/** Whether the slot belongs to a sign-in that a tab which is behind must keep. */
+function isLive(owner: SlotOwner | null): boolean {
+  return (
+    owner !== null &&
+    owner.family !== null &&
+    localStorage.getItem(ENDED_FAMILY_PREFIX + owner.family) === null
+  );
 }
 
 /**
  * Runs `action` as the only writer across every tab. Only it can publish, and
  * it starts from what the slot holds once the lock is granted. The lock does not
- * bring this tab the other tabs' writes, so every write has a number, noted
- * before the lock is released, which says whether this tab sees the last one.
- * While it does not, `action` gets a signed-out record, so it has nothing old to
- * act on; `isReplaced` says that another sign-in is stored.
+ * bring this tab the other tabs' writes, so the slot's owner says whether it
+ * sees them all. While it does not, `action` gets a signed-out record, so it has
+ * nothing old to act on; `isReplaced` says that another sign-in is stored.
  *
- * The holder also takes an ended session out of the slot, unless another sign-in
- * is stored. Rejects, with nothing written, for
+ * The holder also takes an ended session out of the slot, unless the slot
+ * belongs to a live sign-in it does not see. Rejects, with nothing written, for
  * a newer build's record and in a browser with no Web Locks.
  */
 export async function withWebSessionRecord<T>(
@@ -202,44 +206,41 @@ export async function withWebSessionRecord<T>(
   let wrote = false;
   try {
     return await locks.request(WEB_SESSION_LOCK, async () => {
-      const note = await readSlotNote();
-      const isCurrent = await seesLastWrite(note);
-      const isReplaced = !isCurrent && (note?.family ?? null) !== null;
-      // With no answer from the database the write goes without a number.
-      let seq =
-        note === undefined
-          ? null
-          : Math.max(note?.seq ?? 0, seqOf(storedRecord()) ?? 0);
-      let family: string | null = null;
+      const owner = await readSlotOwner();
+      const deadline = Date.now() + CATCH_UP_MS;
+      while (isBehind(owner) && isLive(owner) && Date.now() < deadline) {
+        await new Promise((settle) => setTimeout(settle, 10));
+      }
+      const behind = isBehind(owner);
+      const isReplaced = behind && isLive(owner);
+      let family = owner?.family;
       try {
         const publish = (record: WebSessionRecord): void => {
           const before = storedRecord().session?.user.id ?? null;
-          const next = seq === null ? undefined : seq + 1;
-          localStorage.setItem(
-            WEB_SESSION_KEY,
-            JSON.stringify({ ...record, seq: next }),
-          );
-          seq = next ?? null;
+          localStorage.setItem(WEB_SESSION_KEY, JSON.stringify(record));
           wrote = true;
           family = familyOf(record.session);
           if (record.session === null) removeWebAppHint();
-          if (!isCurrent || (record.session?.user.id ?? null) !== before) {
+          if ((record.session?.user.id ?? null) !== before) {
             openPersonChannel()?.postMessage(null);
           }
         };
         const result = await action(
-          isCurrent ? readWebSessionRecord() : { v: 1, session: null },
+          behind ? { v: 1, session: null } : readWebSessionRecord(),
           publish,
           isReplaced,
         );
         const left = storedRecord().session;
-        const isLeftover = isEndedByPerson(left) || (!isCurrent && !wrote);
+        const isLeftover = isEndedByPerson(left) || (behind && !wrote);
         if (left !== null && isLeftover && !isReplaced) {
           publish({ v: 1, session: null });
         }
         return result;
       } finally {
-        if (wrote && seq !== null) await writeSlotNote({ seq, family });
+        if (family !== undefined && family !== owner?.family) {
+          await writeSlotOwner({ family, at: Date.now() });
+        }
+        if (wrote) await waitForStorageWrite(locks, WEB_SESSION_LOCK);
       }
     });
   } finally {

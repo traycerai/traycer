@@ -12,8 +12,8 @@ import { isRecord } from "../refresh-request";
 const DATABASE = "traycer-browser-key";
 const STORE = "keys";
 const KEY_ID = "sign-in";
-const SLOT_NOTE_ID = "slot-owner";
-const SLOT_NOTE_WAIT_MS = 1_000;
+const SLOT_OWNER_ID = "slot-owner";
+const SLOT_OWNER_WAIT_MS = 1_000;
 
 /** The browser does not keep the key. The message is shown to the person. */
 export class BrowserKeyUnavailableError extends Error {
@@ -71,65 +71,55 @@ export async function newSignInVersion(): Promise<1 | 2> {
   return key === null ? 1 : 2;
 }
 
-/** The last write of the shared slot: its number, and whose it is. */
-export interface SlotNote {
-  readonly seq: number;
-  /** The session family stored. `null`: nobody is signed in. */
+/** Which sign-in the shared slot belongs to, and since when (epoch ms). */
+export interface SlotOwner {
+  /** Its session family. `null`: nobody is signed in. */
   readonly family: string | null;
+  readonly at: number;
 }
 
 /**
  * Kept here because this database is ordered: once a write is committed, every
  * tab reads it, which `localStorage` does not promise. `null` when nothing is
- * noted, `undefined` when the browser gives no answer.
+ * noted, or the browser gives no answer.
  */
-export function readSlotNote(): Promise<SlotNote | null | undefined> {
+export function readSlotOwner(): Promise<SlotOwner | null> {
   return inTime(
-    inStore<SlotNote | null>("readonly", (store, done) => {
-      const read = store.get(SLOT_NOTE_ID);
-      read.onsuccess = () => done(isSlotNote(read.result) ? read.result : null);
+    inStore<SlotOwner | null>("readonly", (store, done) => {
+      const read = store.get(SLOT_OWNER_ID);
+      read.onsuccess = () =>
+        done(isSlotOwner(read.result) ? read.result : null);
     }),
   );
 }
 
-/**
- * Resolves once committed, or after the wait. A write that lands after the
- * wait, and so after the slot's lock was released, replaces nothing newer: the
- * database runs these one after the other, and each keeps the highest number.
- */
-export async function writeSlotNote(note: SlotNote): Promise<void> {
+export async function writeSlotOwner(owner: SlotOwner): Promise<void> {
   await inTime(
     inStore<null>("readwrite", (store, done) => {
-      const read = store.get(SLOT_NOTE_ID);
-      read.onsuccess = () => {
-        const stored: unknown = read.result;
-        if (!isSlotNote(stored) || stored.seq < note.seq) {
-          store.put(note, SLOT_NOTE_ID);
-        }
-        done(null);
-      };
+      store.put(owner, SLOT_OWNER_ID);
+      done(null);
     }),
   );
 }
 
 /** The slot's lock is held meanwhile: no answer must not hold every tab up. */
-async function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
-  const late = Promise.withResolvers<undefined>();
-  const timer = setTimeout(() => late.resolve(undefined), SLOT_NOTE_WAIT_MS);
+async function inTime<T>(answer: Promise<T>): Promise<T | null> {
+  const late = Promise.withResolvers<null>();
+  const timer = setTimeout(() => late.resolve(null), SLOT_OWNER_WAIT_MS);
   try {
     return await Promise.race([answer, late.promise]);
   } catch {
-    return undefined;
+    return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
-function isSlotNote(value: unknown): value is SlotNote {
+function isSlotOwner(value: unknown): value is SlotOwner {
   return (
     isRecord(value) &&
     (value.family === null || typeof value.family === "string") &&
-    Number.isSafeInteger(value.seq)
+    typeof value.at === "number"
   );
 }
 
@@ -164,13 +154,7 @@ function openDatabase(): Promise<IDBDatabase> {
     open.onupgradeneeded = () => {
       open.result.createObjectStore(STORE);
     };
-    open.onsuccess = () => {
-      const database = open.result;
-      // Or this connection would hold up a tab that deletes the database, and
-      // every open that waits behind that.
-      database.onversionchange = () => database.close();
-      resolve(database);
-    };
+    open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   });
 }

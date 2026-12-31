@@ -192,14 +192,10 @@ export async function cleanUpAfterSignOut(
       localStorage.getItem(APP_DATA_PERSON_KEY),
     ].filter((userId) => userId !== null),
   );
-  const cleanUp = Promise.all(
-    [
-      emptyEndedSlot(),
-      ...[...people].map((userId) =>
-        removeAppDataAndNoteOf(userId, tokenStore),
-      ),
-    ].map((part) => part.catch(reportFailure)),
-  );
+  const cleanUp = Promise.all([
+    emptyEndedSlot(),
+    ...[...people].map((userId) => removeAppDataAndNoteOf(userId, tokenStore)),
+  ]).catch(reportFailure);
   await Promise.race([
     cleanUp,
     new Promise((resolve) => setTimeout(resolve, LONGEST_WAIT_MS)),

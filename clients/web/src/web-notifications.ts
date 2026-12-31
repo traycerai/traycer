@@ -3,6 +3,7 @@ import { isRecord } from "@traycer-clients/shared/auth/refresh-request";
 import {
   readWebSessionRecord,
   subscribeWebSession,
+  waitForStorageWrite,
 } from "@traycer-clients/shared/auth/web-session/slot";
 import {
   projectNotificationFeedDisplay,
@@ -471,25 +472,6 @@ function readShownKeys(userId: string): readonly string[] {
       : [];
   } catch {
     return [];
-  }
-}
-
-/**
- * How long a tab keeps the lock after its write while another waits for it. A
- * browser carries a tab's storage writes to the other tabs on another road than
- * its Web Locks, and a tab that does not see the list yet shows an alert twice.
- * ponytail: a margin, not a proof; number the writes as the sign-in slot does if
- * a second alert is ever seen.
- */
-const WRITE_ARRIVES_MS = 50;
-
-async function waitForStorageWrite(
-  locks: LockManager,
-  lockName: string,
-): Promise<void> {
-  const { pending = [] } = await locks.query();
-  if (pending.some(({ name }) => name === lockName)) {
-    await new Promise((settle) => setTimeout(settle, WRITE_ARRIVES_MS));
   }
 }
 
