@@ -350,6 +350,77 @@ describe("the browser's computer keys", () => {
     ]);
   });
 
+  async function loseDatabaseAfterTwoApprovals() {
+    const older = await openTab();
+    const newer = await openTab();
+    await savePair(older);
+    const rows = [changed];
+    const olderHost = await signedInHost(older, rows, async () => undefined);
+    await expect(
+      olderHost.verifyHostKey(changed.hostId, codeFor(older, changed)),
+    ).resolves.toBe(true);
+    await expect(older.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+
+    const latest = hostRow({
+      publicKey: staticKeyHex("third"),
+      pqPublicKey: pqKeyWire("third"),
+    });
+    rows[0] = latest;
+    const newerHost = await signedInHost(newer, rows, async () => undefined);
+    await expect(
+      newerHost.verifyHostKey(latest.hostId, codeFor(newer, latest)),
+    ).resolves.toBe(true);
+    await deletePinDatabase();
+    return { older, olderHost, newer, latest };
+  }
+
+  it.each(["listing", "background pin write"])(
+    "keeps the newer approval when the older tab restores its keys first via a %s",
+    async (operation) => {
+      const { older, newer, latest } = await loseDatabaseAfterTwoApprovals();
+      if (operation === "listing") {
+        await expect(older.keys.applyHostKeyPins([changed])).resolves.toEqual([
+          changed,
+        ]);
+      } else {
+        await older.pins.pin(changed.hostId, changed.publicKey);
+      }
+      const fresh = await openTab();
+      await expect(
+        fresh.pins.readPq(changed.hostId, changed.publicKey),
+      ).resolves.toBe(changed.pqPublicKey);
+      await expect(newer.keys.applyHostKeyPins([changed])).resolves.toEqual([]);
+      await expect(newer.keys.applyHostKeyPins([latest])).resolves.toEqual([
+        latest,
+      ]);
+    },
+  );
+
+  it("lets the older tab verify the new keys when the newer tab restores first", async () => {
+    const { older, olderHost, newer, latest } =
+      await loseDatabaseAfterTwoApprovals();
+    await expect(newer.keys.applyHostKeyPins([latest])).resolves.toEqual([
+      latest,
+    ]);
+    await expect(
+      olderHost.listRegisteredHosts("access-token"),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      response: {
+        hosts: [],
+        blockedHosts: [{ hostId: latest.hostId, canVerify: true }],
+      },
+    });
+    await expect(
+      olderHost.verifyHostKey(latest.hostId, codeFor(older, latest)),
+    ).resolves.toBe(true);
+    await expect(older.keys.applyHostKeyPins([latest])).resolves.toEqual([
+      latest,
+    ]);
+  });
+
   it("keeps both approved keys if storage is cleared before the next listing", async () => {
     const live = await openTab();
     await savePair(live);

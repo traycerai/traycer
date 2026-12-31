@@ -172,8 +172,14 @@ export class HostKeyPins implements HostKeyPinStore {
       return this.update(hostId, (current) => current ?? known);
     }
     const pin = this.trustedPin(parseRecord(value));
-    this.pagePins.set(hostId, pin);
+    this.remember(pin);
     return pin;
+  }
+
+  private remember(pin: PinRecord): void {
+    // Restoring these keys after storage loss must never replay an old
+    // approval over a newer one in another tab.
+    this.pagePins.set(pin.hostId, { ...pin, verified: false });
   }
 
   private trustedPin(stored: PinRecord): PinRecord {
@@ -230,7 +236,7 @@ export class HostKeyPins implements HostKeyPinStore {
     if (this.temporary) {
       // No await between reading and writing, including during approval.
       const next = change(this.pagePins.get(hostId) ?? null);
-      this.pagePins.set(hostId, next);
+      this.remember(next);
       return next;
     }
     const database = await this.database();
@@ -257,7 +263,7 @@ export class HostKeyPins implements HostKeyPinStore {
             records.put(next);
           }
           transaction.oncomplete = () => {
-            this.pagePins.set(hostId, next);
+            this.remember(next);
             resolve(next);
           };
         } catch (error) {

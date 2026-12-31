@@ -25,8 +25,7 @@ export function HostKeyAlerts({ team }: { readonly team: boolean }): ReactNode {
           alert={false}
           action={null}
         >
-          This browser can’t save computer keys. This tab will forget them when
-          you reload or close it.
+          This tab remembers computer keys until you reload or close it.
         </HostNoticeBox>
       ) : null}
       {team ? null : (

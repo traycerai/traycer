@@ -46,12 +46,14 @@ afterEach(() => {
 });
 
 it("explains temporary computer keys even when there is no key to verify", () => {
+  const notice =
+    "This tab remembers computer keys until you reload or close it.";
   shell.temporaryHostKeys = true;
   const { rerender } = render(<HostKeyAlerts team />);
-  expect(screen.getByText(/this tab.*reload or close it/i)).toBeTruthy();
+  expect(screen.getByText(notice)).toBeTruthy();
   shell.temporaryHostKeys = false;
   rerender(<HostKeyAlerts team />);
-  expect(screen.queryByText(/this tab.*reload or close it/i)).toBeNull();
+  expect(screen.queryByText(notice)).toBeNull();
 });
 
 it("keeps blocked computers visible with an empty directory and refreshes every reader only after verification", async () => {
