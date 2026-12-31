@@ -825,7 +825,7 @@ describe("start-page drafts in two browser tabs", () => {
       .mockImplementation(() => {
         throw new DOMException("quota", "QuotaExceededError");
       });
-    expect(() => type(a, "one", "newer, only here")).toThrow("quota");
+    type(a, "one", "newer, only here");
     full.mockRestore();
     expect(storedText("one")).toContain("older, from b");
 
@@ -836,12 +836,17 @@ describe("start-page drafts in two browser tabs", () => {
 
   it("restores which drafts are open without saving, so a full storage cannot fail it", async () => {
     const [a] = await twoTabs();
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("quota", "QuotaExceededError");
-    });
-    expect(() => type(a, "one", "refused")).toThrow();
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("quota", "QuotaExceededError");
+      });
+    type(a, "one", "refused");
+    write.mockClear();
 
     act(a, () => a.store.restoreLandingDraftView({ openDraftIds: [] }));
+
+    expect(write).not.toHaveBeenCalled();
 
     expect(a.store.readLandingDraftView().openDraftIds).toEqual([]);
   });

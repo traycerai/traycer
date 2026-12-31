@@ -129,13 +129,8 @@ describe("the landing draft store on a full origin", () => {
     window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
     const grown = `big ${"y".repeat(500)}`;
 
-    expect(() =>
-      store.getState().setDraftContent("big", text(grown), null),
-    ).toThrow();
-    // Throws again for the big one, and still saves this one.
-    expect(() =>
-      store.getState().setDraftContent("small", text("small after_"), null),
-    ).toThrow();
+    store.getState().setDraftContent("big", text(grown), null);
+    store.getState().setDraftContent("small", text("small after_"), null);
     expect(stored("big")).toContain("big before");
     expect(stored("small")).toContain("small after_");
 

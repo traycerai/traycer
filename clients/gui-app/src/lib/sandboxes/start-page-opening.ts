@@ -29,6 +29,7 @@ import {
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   isOpenLandingDraft,
+  savingLandingRows,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { addTypedToChatDraft } from "@/stores/home/pending-task-stores";
@@ -283,7 +284,7 @@ function addTypedToDraft(opening: StartPageOpening): void {
       runtime.store.getState().content,
       typed.content ?? [],
     );
-    runtime.recoverContent(joined);
+    savingLandingRows(() => runtime.recoverContent(joined));
     if (runtime.store.getState().content === joined) {
       dropTypedCopy(opening);
       return;

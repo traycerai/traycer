@@ -30,6 +30,8 @@ import {
   syncDraftOwnerFromAuth,
 } from "@/lib/persist/draft-owner";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { noteRefusedSave } from "@/lib/persist/phone-draft-commits";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   draftsServedByMainProcess,
   draftRecordKnown,
@@ -482,16 +484,50 @@ function writeStoredDraft(
     ]);
     return;
   }
+  const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
+  let saved = true;
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
-    window.localStorage.setItem(
-      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
-      JSON.stringify(draft),
-    );
+    window.localStorage.setItem(key, JSON.stringify(draft));
   } catch (error) {
+    saved = false;
     appLogger.warn("[interview-draft] persist write failed", {
       error: describeLogError(error),
     });
+  }
+  // What a computer has confirmed is not only in this page.
+  noteRefusedAnswer(
+    key,
+    saved || draft.generation <= draft.syncedGeneration
+      ? null
+      : { address, blockId },
+  );
+}
+
+/** By saved key, the website's answers that storage refused. */
+const refusedAnswers = new Map<
+  string,
+  { readonly address: ChatDraftAddress; readonly blockId: string }
+>();
+
+function noteRefusedAnswer(
+  key: string,
+  answer: {
+    readonly address: ChatDraftAddress;
+    readonly blockId: string;
+  } | null,
+): void {
+  if (!isWebApp()) return;
+  if (answer === null) refusedAnswers.delete(key);
+  else refusedAnswers.set(key, answer);
+  noteRefusedSave(retryRefusedAnswers, refusedAnswers.size > 0);
+}
+
+function retryRefusedAnswers(): void {
+  for (const [key, { address, blockId }] of [...refusedAnswers]) {
+    const draft = readInterviewDraftSnapshot(address, blockId);
+    if (draft === null) noteRefusedAnswer(key, null);
+    else writeStoredDraft(address, blockId, draft);
   }
 }
 
@@ -509,10 +545,10 @@ function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
     ]);
     return;
   }
+  const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
+  noteRefusedAnswer(key, null);
   try {
-    window.localStorage.removeItem(
-      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
-    );
+    window.localStorage.removeItem(key);
   } catch (error) {
     appLogger.warn("[interview-draft] persist clear failed", {
       error: describeLogError(error),
@@ -635,11 +671,32 @@ function handleInterviewDraftStorageEvent(event: StorageEvent): void {
   if (event.key !== null && !event.key.startsWith(interviewDraftKeyPrefix())) {
     return;
   }
+  // Answers that storage refused are only here: another tab's save says nothing
+  // about them, and a clear ends them.
+  if (event.key === null) forgetRefusedAnswers();
+  const refused = [...refusedAnswers.values()].flatMap((answer) => {
+    const draft = readInterviewDraftSnapshot(answer.address, answer.blockId);
+    return draft === null ? [] : [{ ...answer, draft }];
+  });
   rehydrateInterviewDraftsFromStorage();
+  for (const { address, blockId, draft } of refused)
+    useInterviewDraftStore.setState((state) => ({
+      draftsByAddress: withStoredDraft(
+        state.draftsByAddress,
+        address,
+        blockId,
+        draft,
+      ),
+    }));
+}
+
+function forgetRefusedAnswers(): void {
+  for (const key of [...refusedAnswers.keys()]) noteRefusedAnswer(key, null);
 }
 
 registerDraftOwnerParticipant(INTERVIEW_RECORD_KEY, {
   resetMemory: () => {
+    forgetRefusedAnswers();
     useInterviewDraftStore.setState({ draftsByAddress: {} });
   },
   rehydrate: () => {

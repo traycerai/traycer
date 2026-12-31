@@ -12,7 +12,9 @@ export function observePhoneDraftCommits() {
 }
 
 const pending = new Set<PhoneDraftCommits>();
-const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
+/** The `retry` of each store that saves by itself and holds refused text. */
+const refusedSaves = new Set<() => void>();
+const failures = new Map<PhoneDraftCommits | (() => void), DraftSaveFailure>();
 let displayed: DraftSaveFailure | null = null;
 const failureToast = "phone-draft-save-failed";
 const listeners = new Set<() => void>();
@@ -41,11 +43,19 @@ export function tellUnsavedDraftsChange(): void {
 }
 
 function preventLoss(event: BeforeUnloadEvent): void {
-  if (pending.size > 0) event.preventDefault();
+  // Room can have come since: these save at once, so the page may go.
+  for (const save of [...refusedSaves]) save();
+  if (pending.size + refusedSaves.size > 0) event.preventDefault();
+}
+function guardUnload(): void {
+  if (pending.size + refusedSaves.size > 0)
+    window.addEventListener("beforeunload", preventLoss);
+  else window.removeEventListener("beforeunload", preventLoss);
 }
 /** Tries every edit that is not saved again. */
 export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
+  for (const save of [...refusedSaves]) save();
 }
 
 export type DraftSaveFailure = (options: ExternalToast) => void;
@@ -103,6 +113,24 @@ function updateNotice(): void {
   displayed = report;
   if (report === null) toast.dismiss(failureToast);
   else report(retryOptions());
+}
+
+/**
+ * For a store that saves by itself: whether it holds typed text that storage
+ * refused. The person is told, and Retry runs `retry`, always the same function.
+ */
+export function noteRefusedSave(retry: () => void, refused: boolean): void {
+  if (!refused && !refusedSaves.has(retry)) return;
+  if (refused) {
+    refusedSaves.add(retry);
+    failures.set(retry, reportFailure);
+    if (noticeWasClosed()) displayed = null;
+  } else {
+    refusedSaves.delete(retry);
+    failures.delete(retry);
+  }
+  guardUnload();
+  updateNotice();
 }
 
 /** An unsaved edit stays in this document until the account grant. Never
@@ -169,9 +197,8 @@ export class PhoneDraftCommits {
   private hold(item: Work, ids: ReadonlySet<string>): void {
     this.work.push(item);
     for (const id of ids) this.heldIds.add(id);
-    if (pending.size === 0)
-      window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
+    guardUnload();
     tellUnsavedDraftsChange();
   }
   private finish(saved: boolean): void {
@@ -186,9 +213,7 @@ export class PhoneDraftCommits {
     for (const resolve of this.continuations) resolve(saved);
     this.continuations.clear();
     pending.delete(this);
-    if (!pending.size) {
-      window.removeEventListener("beforeunload", preventLoss);
-    }
+    guardUnload();
     if (failures.delete(this)) updateNotice();
     this.failed = false;
     tellUnsavedDraftsChange();

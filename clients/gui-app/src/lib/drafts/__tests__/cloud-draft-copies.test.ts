@@ -1212,7 +1212,8 @@ describe("text that must not be lost", () => {
       if (key === row) throw new DOMException("full", "QuotaExceededError");
       write(key, value);
     });
-    expect(() => type("d1", "typed")).toThrow("full");
+    type("d1", "typed");
+    expect(window.localStorage.getItem(row)).not.toContain('"typed"');
     cloud.put(copy.copyId, "theirs", (copy.savedAt ?? 0) + 1_000);
 
     await restoreCloudDraftCopies(cloud.peer, [listed(copy.copyId, "h2")]);

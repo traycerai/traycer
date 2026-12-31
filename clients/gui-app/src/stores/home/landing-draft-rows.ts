@@ -228,6 +228,35 @@ export class LandingDraftRows {
     if (failures.length > 0) throw failures[0];
   }
 
+  /**
+   * A computer has the text of `draft` that storage refused. The older text in
+   * the saved row is no unsent edit any more: after a reload it must give way
+   * to the computer's, and not stand against it as a change made here.
+   */
+  giveWay(name: string, draft: LandingDraftTab): void {
+    const { id, adoption, ownerHostId, origin, syncedGeneration } = draft;
+    const seen = this.seen.get(id);
+    if (
+      adoption.state !== "adopted" ||
+      seen === undefined ||
+      seen.row.generation <= seen.row.syncedGeneration ||
+      readEntry(name, id) !== seen.stored
+    )
+      return;
+    const row: LandingDraftRow = {
+      ...seen.row,
+      adoption,
+      ownerHostId,
+      origin,
+      generation: syncedGeneration,
+      syncedGeneration,
+      lastTouchedAt: seen.row.lastTouchedAt + 1,
+    };
+    const text = JSON.stringify(row);
+    writeEntry(name, id, row.intro !== undefined, text);
+    this.seen.set(id, { ...seen, row, stored: text });
+  }
+
   /** `draft` as a row, when it holds text that no saved row has. */
   unsaved(draft: LandingDraftTab): StoredRow | null {
     const row = this.rowOf(draft);
