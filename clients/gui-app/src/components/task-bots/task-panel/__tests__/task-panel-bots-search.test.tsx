@@ -1,3 +1,4 @@
+import * as fuzzy from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
@@ -58,7 +59,6 @@ import {
   seatRequests,
 } from "@/stores/chats/__tests__/request-test-support";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import * as botTasks from "@/lib/bots-in-tasks";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
@@ -71,7 +71,6 @@ import {
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
-import * as taskPanelOpen from "../task-panel-open";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
@@ -114,6 +113,29 @@ async function answeredQuery(query: string): Promise<void> {
   await waitFor(() => {
     expect(requests.some((request) => request.query === query)).toBe(true);
     expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+function setAsideBot() {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handle.store.setState({
+    chatMigration: {
+      generation: "generation-1",
+      seq: 1,
+      result: {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        chatCreateReadiness: "ready",
+        uncheckedChatIds: [],
+        setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+        counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+      },
+      lastFinished: null,
+    },
   });
 }
 
@@ -350,6 +372,18 @@ describe("TaskPanelBotsTab task search", () => {
       expect(line.textContent).not.toContain("Needle helper");
     }
 
+    onTestFinished(() =>
+      useTaskPanelStore.getState().setShowWorkers(tabId, false),
+    );
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expect(
+      await screen.findAllByRole("button", { name: /^(From the bot|You),/ }),
+    ).toHaveLength(2);
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, false));
+    expect(
+      await screen.findAllByRole("button", { name: /^(From the bot|You),/ }),
+    ).toHaveLength(2);
+
     await user.click(lines[0]);
     expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
       kind: "person-reply",
@@ -585,6 +619,10 @@ describe("TaskPanelBotsTab task search", () => {
           {},
       ).some((tile) => tile?.id === BOT_ID),
     ).toBe(false);
+    onTestFinished(() =>
+      useTaskPanelStore.getState().setShowWorkers(tabId, false),
+    );
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
     act(() => deferredSearch.setHeldQuery(nextQuery));
     act(() => debouncedSearch.setHeldQuery(nextQuery));
     await answeredQuery(nextQuery);
@@ -946,6 +984,70 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
   });
 
+  it.each([false, true])(
+    "uses ordinary archived search with workers off (set aside=%s)",
+    async (setAside) => {
+      const user = userEvent.setup();
+      const matcher = vi.spyOn(fuzzy, "chatSearchMatcher");
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const { chats } = handle.store.getState();
+      const bot = chats.byId[BOT_ID];
+      onTestFinished(() => {
+        matcher.mockRestore();
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(
+            EPIC_ID,
+            CHAT_ARCHIVE_VISIBILITY.Unarchived,
+          );
+      });
+      act(() => {
+        handle.store.setState({
+          chats: {
+            ...chats,
+            byId: { ...chats.byId, [BOT_ID]: { ...bot, archivedAt: 9 } },
+          },
+        });
+        if (setAside) setAsideBot();
+        useTaskPanelStore.getState().setShowWorkers(tabId, false);
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(
+            EPIC_ID,
+            CHAT_ARCHIVE_VISIBILITY.Unarchived,
+          );
+      });
+      render(<SearchPanel />);
+      await enterQuery(user, "Needle helper");
+      await screen.findByTestId("task-panel-bots-search-empty");
+      const candidates = () => matcher.mock.lastCall?.[0].map((row) => row.id);
+      expect(candidates()).not.toContain(BOT_ID);
+      act(() => {
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+      });
+      const row = resultNamed(/Needle helper/);
+      expect(candidates()).toContain(BOT_ID);
+      expect(row.closest("li")?.dataset.resultKind).toBe("other");
+      expect(row.hasAttribute("disabled")).toBe(false);
+      if (setAside) {
+        expect(row.querySelector(".lucide-lock")).not.toBeNull();
+        moveRow(EPIC_ID, BOT_ID);
+        expect(within(row).queryByTestId("bot-activity-word")).toBeNull();
+      } else {
+        await user.click(row);
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        expect(
+          Object.values(canvas?.tilesByInstanceId ?? {}).some(
+            (tile) => tile?.id === BOT_ID,
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+
   it("keeps nested worker headings attributed and reuses the structural index across archive and activity changes", async () => {
     const user = userEvent.setup();
     const indexSpy = vi.spyOn(workerIndexModule, "indexWorkers");
@@ -1254,6 +1356,26 @@ describe("TaskPanelBotsTab task search", () => {
       chatKind: "agent",
       archivedAt: 10,
     });
+    const match = messageMatch(archivedThread.id, "user", "Saffron body");
+    const secondMessage = {
+      ...match.best,
+      messageId: "second-message",
+      snippet: { text: "Saffron follow-up", highlights: [] },
+    };
+    panel.searchHandler = (params) => {
+      const chat = params.scope.kind === "chat";
+      const next = params.messageCursor !== null;
+      return {
+        ...answer([
+          {
+            ...match,
+            matchCount: 2,
+            messages: chat ? [next ? secondMessage : match.best] : [],
+          },
+        ]),
+        messageNextCursor: chat && !next ? "saffron-page-2" : null,
+      };
+    };
     onTestFinished(() => {
       indexSpy.mockRestore();
       searchIndexSpy.mockRestore();
@@ -1312,6 +1434,13 @@ describe("TaskPanelBotsTab task search", () => {
     expect(
       screen.queryByRole("button", { name: /Saffron archived worker/ }),
     ).toBeNull();
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Show more matches" }),
+    );
+    await screen.findByText("Saffron follow-up");
     const indexedWorkers = indexSpy.mock.calls.length;
     const indexedSearches = searchIndexSpy.mock.calls.length;
 
@@ -1329,7 +1458,30 @@ describe("TaskPanelBotsTab task search", () => {
         null,
       );
     });
-    await screen.findByTestId("task-panel-bots-search-empty");
+    const otherResults = await screen.findByRole("region", {
+      name: "Other bots and threads in this task",
+    });
+    expect(
+      within(otherResults).getByRole("button", { expanded: true, name: /2/ }),
+    ).toBeTruthy();
+    await within(otherResults).findByText("Saffron follow-up");
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [activeWorker.id],
+            turn: [activeWorker.id],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    await within(screen.getByRole("region", { name: "Results" })).findByText(
+      "Saffron follow-up",
+    );
     expect(indexSpy).toHaveBeenCalledTimes(indexedWorkers);
     expect(searchIndexSpy).toHaveBeenCalledTimes(indexedSearches);
   });
@@ -1408,9 +1560,13 @@ describe("TaskPanelBotsTab task search", () => {
     });
   });
 
-  it.each([false, true])(
-    "does not open a set-aside bot's result (archived=%s)",
-    async (archived) => {
+  it.each([
+    { archived: false, messageOnly: false },
+    { archived: true, messageOnly: false },
+    { archived: true, messageOnly: true },
+  ])(
+    "does not open a set-aside bot's result (archived=$archived, message only=$messageOnly)",
+    async ({ archived, messageOnly }) => {
       const user = userEvent.setup();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -1438,27 +1594,25 @@ describe("TaskPanelBotsTab task search", () => {
         });
       }
       act(() => {
-        handle.store.setState({
-          chatMigration: {
-            generation: "generation-1",
-            seq: 1,
-            result: {
-              runId: 1,
-              quiet: false,
-              outcome: "done",
-              reason: null,
-              kindlessAreUpdating: false,
-              chatCreateReadiness: "ready",
-              uncheckedChatIds: [],
-              setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
-              counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
-            },
-            lastFinished: null,
-          },
-        });
+        useTaskPanelStore.getState().setShowWorkers(tabId, archived);
+        if (messageOnly)
+          useLeftPanelStore
+            .getState()
+            .setChatArchiveVisibility(
+              EPIC_ID,
+              CHAT_ARCHIVE_VISIBILITY.Unarchived,
+            );
+        setAsideBot();
       });
+      onTestFinished(() =>
+        useTaskPanelStore.getState().setShowWorkers(tabId, false),
+      );
+      if (messageOnly)
+        setMessageMatches([messageMatch(BOT_ID, "user", "matched passage")]);
       render(<SearchPanel />);
-      await user.type(searchInput(), "Needle");
+      await enterQuery(user, messageOnly ? "matched passage" : "Needle");
+      if (messageOnly)
+        await screen.findByTestId("task-panel-bots-search-message");
       const row = resultNamed(/Needle helper/);
       expect((row as HTMLButtonElement).disabled).toBe(true);
       expect(within(row).getByText("Couldn't be updated")).toBeTruthy();
@@ -1665,13 +1819,7 @@ describe("TaskPanelBotsTab task search", () => {
         chatKind: "agent",
       });
       const mobileTarget = { tabId, slot: "secondary" } as const;
-      const openBot = vi
-        .spyOn(taskPanelOpen, "openBotTab")
-        .mockReturnValue(null);
-      const openThread = vi.spyOn(botTasks, "openThread").mockReturnValue(null);
       onTestFinished(() => {
-        openBot.mockRestore();
-        openThread.mockRestore();
         useTaskPanelStore.getState().setShowWorkers(tabId, false);
         useLeftPanelStore
           .getState()
@@ -1692,7 +1840,7 @@ describe("TaskPanelBotsTab task search", () => {
             allIds: [...chats.allIds, root.id, worker.id],
           },
         });
-        useTaskPanelStore.getState().setShowWorkers(tabId, !showArchived);
+        useTaskPanelStore.getState().setShowWorkers(tabId, true);
         useLeftPanelStore
           .getState()
           .setChatArchiveVisibility(
@@ -1727,20 +1875,12 @@ describe("TaskPanelBotsTab task search", () => {
         ),
       );
 
-      if (kind === "bot") {
-        expect(openBot).toHaveBeenCalledWith(
-          EPIC_ID,
-          expect.objectContaining({
-            id: root.id,
-            hostId: OTHER_HOST_ID,
-            userId: OWNER_ID,
-          }),
-          HOST_ID,
-          mobileTarget,
-        );
-      } else {
-        expect(openThread).toHaveBeenCalledWith(EPIC_ID, root.id, mobileTarget);
-      }
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      expect(
+        Object.values(canvas?.tilesByInstanceId ?? {}).some(
+          (tile) => tile?.id === root.id && tile.hostId === OTHER_HOST_ID,
+        ),
+      ).toBe(true);
     },
   );
 

@@ -88,10 +88,32 @@ interface WorkerActions {
 const Actions = createContext<WorkerActions | null>(null);
 
 export function WorkerStatusProvider(props: {
+  enabled: boolean;
   epicId: string;
   children: ReactNode;
 }) {
-  const { epicId } = props;
+  const [snapshot, publish] = useState<WorkerStatus | null>(null);
+  const current = props.enabled ? snapshot : null;
+  if (!props.enabled && snapshot) publish(null);
+  return (
+    <WorkerStatusContext value={current}>
+      {props.enabled ? (
+        <WorkerStatusReader epicId={props.epicId} publish={publish} />
+      ) : null}
+      <KeptRootsContext value={current?.order.keptRoots ?? null}>
+        {props.children}
+      </KeptRootsContext>
+    </WorkerStatusContext>
+  );
+}
+
+// Only the reader subscribes to worker signals. Publish before paint without
+// making the lifetime of search or its pending activation depend on the filter.
+function WorkerStatusReader(props: {
+  epicId: string;
+  publish: (status: WorkerStatus) => void;
+}) {
+  const { epicId, publish } = props;
   const chats = useOpenTaskChatRows();
   const census = useOpenTaskCensus();
   const index = useWorkerIndex(chats, census);
@@ -112,16 +134,12 @@ export function WorkerStatusProvider(props: {
       { failures, needs, activity },
       last?.order ?? null,
     );
-    current = { failures, needs, activity, order };
+    current = { chats, census, failures, needs, activity, order };
     setLast(current);
   }
-  return (
-    <WorkerStatusContext value={current}>
-      <KeptRootsContext value={current.order.keptRoots}>
-        {props.children}
-      </KeptRootsContext>
-    </WorkerStatusContext>
-  );
+  const status = current;
+  useLayoutEffect(() => publish(status), [publish, status]);
+  return null;
 }
 
 type BlockInput = Omit<WorkerProjection, "pages">;

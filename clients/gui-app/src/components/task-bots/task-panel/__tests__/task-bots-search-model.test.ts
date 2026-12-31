@@ -5,7 +5,6 @@ import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import * as chatSearchFuzzy from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import {
   summarizeTaskBots,
   type TaskBotSummary,
@@ -263,28 +262,6 @@ function setupWithCloud(
 }
 
 describe("taskSearchResults", () => {
-  it("keeps hidden archived titles out of the Fuse input", () => {
-    const matcher = vi.spyOn(chatSearchFuzzy, "chatSearchMatcher");
-    const search = setup(
-      [
-        bot("live", { title: "Visible helper" }),
-        bot("archived", { title: "Hidden helper", archivedAt: 9 }),
-      ],
-      [],
-      null,
-    );
-
-    try {
-      search("visible", titlesOnly(false));
-
-      expect(matcher).toHaveBeenCalledWith([
-        { id: "live", title: "Visible helper" },
-      ]);
-    } finally {
-      matcher.mockRestore();
-    }
-  });
-
   it("finds workers by title only while Show workers is on", () => {
     const chats = [
       bot("bot", { title: "Build helper" }),

@@ -1,3 +1,5 @@
+import type { TaskChatCensus } from "@/lib/bots-in-tasks";
+import type { TaskChatRow } from "./task-bots-model";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { createContext } from "react";
@@ -27,6 +29,8 @@ export const PanelScrollContext = createContext<(request: PanelScroll) => void>(
 );
 
 export interface WorkerStatus {
+  readonly chats: readonly TaskChatRow[];
+  readonly census: TaskChatCensus;
   readonly needs: ReadonlyMap<string, NeedsYouReason>;
   readonly activity: EpicAgentActivity;
   readonly failures: ReadonlyMap<string, boolean>;

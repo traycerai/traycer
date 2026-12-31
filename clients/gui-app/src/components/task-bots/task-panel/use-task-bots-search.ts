@@ -62,6 +62,26 @@ function useTitleBots(bots: readonly TaskBotSummary[]) {
   return titleBots;
 }
 
+function useSearchRows(showWorkers: boolean, showArchived: boolean) {
+  const chats = useOpenTaskChatRows();
+  const census = useOpenTaskCensus();
+  const status = showWorkers ? use(WorkerStatusContext) : null;
+  // Never use the early list's parents to place a partial search delta.
+  const workerOrder =
+    status?.chats === chats && status.census === census ? status.order : null;
+  const workers = workerOrder === null ? null : workerOrder.index;
+  // With workers enabled an activity change can reveal an archived title.
+  const includeArchivedTitles = workers !== null || showArchived;
+  return {
+    chats,
+    census,
+    workers,
+    workerOrder,
+    includeArchivedTitles,
+    awaitingWorkers: showWorkers && !workerOrder,
+  };
+}
+
 /** Title matches are local. Each recorded computer owns its answer and paging. */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
@@ -70,16 +90,19 @@ export function useTaskBotsSearch(input: {
   readonly rawQuery: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
+  readonly showWorkers: boolean;
 }) {
   const { epicId, sessionHostId, query, rawQuery, bots, showArchived } = input;
   const cache = useQueryClient();
   const viewer = useAuthStore(signedInUserId) ?? "";
-  const chats = useOpenTaskChatRows();
-  const census = useOpenTaskCensus();
-  const workerOrder = use(WorkerStatusContext)?.order ?? null;
-  const workers = workerOrder === null ? null : workerOrder.index;
-  // With workers enabled an activity change can reveal an archived title.
-  const includeArchivedTitles = workers !== null || showArchived;
+  const {
+    chats,
+    census,
+    workers,
+    workerOrder,
+    includeArchivedTitles,
+    awaitingWorkers,
+  } = useSearchRows(input.showWorkers, showArchived);
   const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -184,6 +207,7 @@ export function useTaskBotsSearch(input: {
     results,
     messages,
     answers,
+    awaitingWorkers,
     messageRequestKey: requestKey,
     messageRequestQuery: asked,
     messageResultsRequestKey:

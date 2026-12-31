@@ -31,7 +31,7 @@ export type TaskSearchSubject =
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
-      /** Archived titles stand alone, even when the bot is absent. */
+      /** Archived threads stand alone, even when the bot is absent. */
       readonly bot: TaskChatRow | null;
     }
   /** Started under `bot` or under one of its threads, at any depth. */
@@ -352,9 +352,10 @@ export function taskSearchResults(
   const inOther = (result: TaskSearchResult) =>
     result.subject.kind === "other" ||
     index.unlisted.has(result.key) ||
-    ((result.subject.kind === "bot" || result.subject.kind === "thread") &&
+    (input.workerOrder !== null &&
+      (result.subject.kind === "bot" || result.subject.kind === "thread") &&
       result.subject.chat.archivedAt !== null &&
-      !input.workerOrder?.keptRoots.has(result.key));
+      !input.workerOrder.keptRoots.has(result.key));
   return {
     missing,
     inBots: found.filter((result) => !inOther(result)),
@@ -410,19 +411,6 @@ function archivedTitle(chat: TaskChatRow, workers: WorkerIndex | null) {
   return chat.archivedAt !== null || worker?.archived;
 }
 
-/** Archived titles open from the same records as the list. Message-only
- * matches still use their source even when the archive is hidden. */
-function titleSubject(
-  chat: TaskChatRow,
-  subject: TaskSearchSubject,
-): TaskSearchSubject {
-  if (chat.archivedAt === null || subject.kind !== "other") return subject;
-  if (subject.titleKind === "bot") return { kind: "bot", chat };
-  if (subject.titleKind === "thread")
-    return { kind: "thread", chat, bot: null };
-  return subject;
-}
-
 /**
  * The rows the title search reads, by the key their result takes: the
  * person's own chats the panel lists, and their teammates' bots and threads.
@@ -438,14 +426,16 @@ function titleCandidates(
     if (
       !subject ||
       chat.pendingMove ||
-      (subject.kind === "thread" && !threadWritten(chat))
+      (subject.kind === "thread" &&
+        subject.bot !== null &&
+        !threadWritten(chat))
     )
       continue;
     if (archivedTitle(chat, input.workers)) {
       if (!input.includeArchivedTitles) continue;
       archived.add(chat.id);
     }
-    candidates.set(chat.id, titleSubject(chat, subject));
+    candidates.set(chat.id, subject);
   }
   const recorded = new Map(input.chats.map((chat) => [chat.id, chat]));
   for (const bot of input.teammates) {
@@ -540,6 +530,18 @@ function taskSearchSubjects(
   };
   const subjects = new Map<string, TaskSearchSubject>();
   for (const { chat, role } of placed) {
+    // A message may outlive its title match. Resolve its record and powers
+    // before either matcher runs, leaving ordinary search untouched.
+    if (workers !== null && chat.archivedAt !== null) {
+      if (role === "bot") {
+        subjects.set(chat.id, { kind: "bot", chat });
+        continue;
+      }
+      if (role === "thread") {
+        subjects.set(chat.id, { kind: "thread", chat, bot: null });
+        continue;
+      }
+    }
     const worker = workers?.workers.get(chat.id);
     subjects.set(
       chat.id,

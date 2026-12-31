@@ -429,13 +429,13 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
       <OpenChatRowsContext value={searching ? null : ahead}>
-        {showWorkers ? (
-          <WorkerStatusProvider epicId={props.epicId}>
-            {body}
-          </WorkerStatusProvider>
-        ) : (
-          body
-        )}
+        <WorkerStatusProvider
+          key={props.epicId}
+          epicId={props.epicId}
+          enabled={showWorkers}
+        >
+          {body}
+        </WorkerStatusProvider>
       </OpenChatRowsContext>
       {failed ? <PanelListFailure list="bots" /> : null}
     </>
