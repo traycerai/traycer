@@ -1482,6 +1482,49 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private matchesLiveSession(
+    session: LiveSessionRecord,
+    hostId: string,
+    requireAuthenticated: boolean,
+    stopped: ReadonlySet<string> | undefined,
+  ): boolean {
+    return (
+      session.hostId === hostId &&
+      (!requireAuthenticated || session.hostInstanceId !== undefined) &&
+      (typeof session.hostInstanceId !== "string" ||
+        !stopped?.has(session.hostInstanceId))
+    );
+  }
+
+  get localHostIdForLog() {
+    return this.fleet.localHostId;
+  }
+
+  /** Same filters as lease derivation, across all attached windows. No dial. */
+  visitLocalSessions(
+    visit: (id: string, transport: SelectionTransportKind) => void,
+  ) {
+    const hostId = this.fleet.localHostId;
+    if (hostId === null) return false;
+    const evidence = this.evidence.get(hostId);
+    for (const { attachment } of this.reporters.values()) {
+      if (!attachment) continue;
+      for (const [id, session] of attachment.sessions) {
+        if (
+          !this.matchesLiveSession(
+            session,
+            hostId,
+            evidence?.awaitingAuthenticatedSession === true,
+            evidence?.stoppedHostInstanceIds,
+          )
+        )
+          continue;
+        visit(id, session.transportKind);
+      }
+    }
+    return true;
+  }
+
   private hasMatchingLiveSession(
     hostId: string,
     requireAuthenticated: boolean,
@@ -1492,10 +1535,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (attachment === null) continue;
       for (const session of attachment.sessions.values()) {
         if (
-          session.hostId === hostId &&
-          (!requireAuthenticated || session.hostInstanceId !== undefined) &&
-          (typeof session.hostInstanceId !== "string" ||
-            !stopped?.has(session.hostInstanceId))
+          this.matchesLiveSession(
+            session,
+            hostId,
+            requireAuthenticated,
+            stopped,
+          )
         ) {
           return true;
         }

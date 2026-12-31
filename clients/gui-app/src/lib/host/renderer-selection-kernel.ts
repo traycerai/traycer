@@ -95,3 +95,17 @@ export function acquireRendererSelectionKernel(
   });
   return kernel;
 }
+
+/** Read the installed kernel without starting or attaching a client. */
+export function readChatLease(hostId: string) {
+  const kernel = owned?.kernel;
+  const revision = kernel?.appliedLeasesRevision;
+  return {
+    appliedRevision:
+      revision !== undefined && revision >= 0 ? revision : "unknown",
+    lease: kernel
+      ? (kernel.snapshot().leases.find((row) => row.hostId === hostId)
+          ?.status ?? "missing")
+      : "unknown",
+  };
+}

@@ -21,6 +21,8 @@ import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
  */
 import { app } from "electron";
 import {
+  leaseEquals,
+  type HostLeaseSnapshot,
   fleetConfirmsHostAbsent,
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
@@ -137,7 +139,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
-  registerFanOut(bridge, engine);
+  registerFanOut(bridge, engine, localOutage);
   registerDetachSignals(bridge, engine);
   // The app's one registry cadence. Registered here, beside the fleet source
   // it drives, because that source is what owns the fetch's race rules.
@@ -351,15 +353,107 @@ function registerInvokes(
   );
 }
 
+// Use the existing lease publication. A changed remote row must not
+// trigger a walk over every window's accepted sessions.
+function localLeaseLog(
+  engine: SelectionAuthorityEngineImpl,
+  outage: DesktopLocalHostOutageSignal,
+) {
+  let revision: number | undefined;
+  let previous: HostLeaseSnapshot | undefined;
+  let until = 0,
+    lines = 0,
+    suppressed = 0;
+  let timer: NodeJS.Timeout | undefined;
+  function flush() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (suppressed)
+      log.info("[selection-authority] local lease suppressed", { suppressed });
+    suppressed = 0;
+  }
+  function write(message: string) {
+    const rpcCounts = { rpc: 0, legacy: 0, mux: 0, other: 0 };
+    const local = engine.visitLocalSessions((id, kind) => {
+      if (kind !== "local-ws") rpcCounts.other++;
+      else if (id.startsWith("local-ws:")) rpcCounts.rpc++;
+      else if (id.startsWith("local-stream:")) rpcCounts.legacy++;
+      else if (id.startsWith("remote-")) rpcCounts.mux++;
+      else rpcCounts.other++;
+    });
+    const now = Date.now();
+    const start = Date.parse(outage.mutationStarted ?? "");
+    const end = outage.inExpectedOutage() ? now : outage.lastClear;
+    log.info(message, {
+      emittedRevision: revision ?? "unknown",
+      lease: previous?.status ?? "missing",
+      ready: previous?.status === "ready",
+      live: local
+        ? rpcCounts.rpc + rpcCounts.legacy + rpcCounts.mux + rpcCounts.other
+        : "unknown",
+      ...(local
+        ? rpcCounts
+        : {
+            rpc: "unknown",
+            legacy: "unknown",
+            mux: "unknown",
+            other: "unknown",
+          }),
+      mutation: outage.mutationKind ?? "unknown",
+      busyMs:
+        end !== undefined && Number.isFinite(start)
+          ? Math.max(0, end - start)
+          : "unknown",
+      sinceClearMs:
+        outage.lastClear === undefined
+          ? "unknown"
+          : Math.max(0, now - outage.lastClear),
+    });
+  }
+  outage.afterClear = () =>
+    write("[selection-authority] local mutation cleared");
+  return {
+    batch(next: number, leases: readonly HostLeaseSnapshot[]) {
+      revision = next;
+      const local = leases.find((l) => l.hostId === engine.localHostIdForLog);
+      if (
+        local === previous ||
+        (local && previous && leaseEquals(local, previous))
+      )
+        return;
+      previous = local;
+      const now = Date.now();
+      if (now >= until) {
+        flush();
+        until = now + 60000;
+        lines = 0;
+      }
+      if (++lines > 12) {
+        suppressed++;
+        timer ??= setTimeout(flush, until - now);
+        return;
+      }
+      write("[selection-authority] local lease");
+    },
+    dispose() {
+      outage.afterClear = undefined;
+      flush();
+    },
+  };
+}
+
 function registerFanOut(
   bridge: RunnerIpcBridge,
   engine: SelectionAuthorityEngineImpl,
+  outage: DesktopLocalHostOutageSignal,
 ): void {
+  const diagnostic = localLeaseLog(engine, outage);
   const subscriptions = [
     engine.onSelectionChanged((event) => {
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
+      diagnostic.batch(event.revision, event.change);
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
     }),
     engine.onReattachRequired((event) => {
@@ -367,6 +461,7 @@ function registerFanOut(
     }),
   ];
   bridge.disposeFns.push(() => {
+    diagnostic.dispose();
     for (const subscription of subscriptions) {
       subscription.dispose();
     }

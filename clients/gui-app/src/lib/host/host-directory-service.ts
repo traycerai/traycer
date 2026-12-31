@@ -577,6 +577,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
+      this.localAvailability = localProcessState(snapshot);
       this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
       if (
         this.hasLocalHost &&
@@ -968,6 +969,27 @@ export class HostDirectoryService implements IHostDirectoryService {
       return this.poolEntry;
     }
     return this.currentSnapshot().byId.get(hostId) ?? null;
+  }
+
+  private localAvailability:
+    LocalHostSnapshot["availability"] | "missing" | "unknown" = "unknown";
+
+  localChatFacts(hostId: string) {
+    const row = this.findById(hostId);
+    const twin = this.remoteEntries.find((entry) => entry.hostId === hostId);
+    return {
+      row: !!row,
+      urlPresent: row?.kind === "local" && !!row.websocketUrl,
+      verdict: row?.transportDialability ?? "missing",
+      process: this.localAvailability,
+      booting: row?.kind === "local" && !row.websocketUrl,
+      twin:
+        twin && isRemoteHostDirectoryEntry(twin)
+          ? twin.remoteStatus.connectivity
+          : "missing",
+      discovered: this.hasConcludedDiscovery(),
+      discoveryFailed: this.hasFailedDiscovery(),
+    };
   }
 
   getLocalEntry(): LocalHostDirectoryEntry | null {
@@ -2211,6 +2233,10 @@ function hostDirectorySnapshotsEqual(
   }
   // Index access is in-bounds for both arrays under the length check above.
   return a.every((entry, index) => hostDirectoryEntryEquals(entry, b[index]));
+}
+
+function localProcessState(snapshot: LocalHostSnapshot | null) {
+  return snapshot?.availability ?? "missing";
 }
 
 /**

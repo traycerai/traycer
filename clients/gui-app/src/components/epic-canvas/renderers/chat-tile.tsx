@@ -1,4 +1,8 @@
 import {
+  localAttachmentMode,
+  useLocalChatAttachmentLog,
+} from "./use-local-chat-attachment-log";
+import {
   ChatComputerMoving,
   useTaskOutcome,
   TaskCanvasBlocked,
@@ -1348,7 +1352,8 @@ function useReturningChatOwner(
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
   const returningOwner = useLiveEditorCanWait(previous);
-  const listed = useHostDirectoryEntry(hostId) !== null;
+  const row = useHostDirectoryEntry(hostId);
+  const listed = row !== null;
   const liveOwner =
     !parked &&
     returningOwner &&
@@ -1369,6 +1374,7 @@ function useReturningChatOwner(
   const holdRelay = deferRelay || (fallback && local !== null);
   return {
     keepOwner,
+    row,
     route,
     // The same team's local row can still look remote when the deadline
     // expires. Let the pool start, but keep the shown editor through the swap.
@@ -1459,7 +1465,7 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, route, canAcquire, keepShown, deferRelay } =
+  const { keepOwner, row, route, canAcquire, keepShown, deferRelay } =
     useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
@@ -1469,8 +1475,13 @@ function useChatTileTranscript(
     tile.parked,
     routedPoolState,
   );
+  const ownerProbeReady = mayProbeOwner(deferRelay, ownerPoolState);
   const {
     binding: next,
+    ownerVerdict,
+    ownerEnabled,
+    ownerSessionAllowed,
+    ownerScope,
     ownerHandle,
     servingHostId,
     retryAcquisition,
@@ -1486,7 +1497,7 @@ function useChatTileTranscript(
     ownerPoolState: routedPoolState,
     // A ready owner can seat its baseline while the visible reader is held
     // for composition. Only the display switch has to wait.
-    ownerProbeReady: mayProbeOwner(deferRelay, ownerPoolState),
+    ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
   });
@@ -1530,6 +1541,35 @@ function useChatTileTranscript(
   });
   const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
+  function attachmentInput() {
+    const attachment = localAttachmentMode(
+      hostId,
+      tile.parked || hostRefuses || hostCannotOpen,
+      routedPoolState === "legacy"
+        ? shown.binding?.servingHostId === hostId &&
+            streamEvidence.connectionStatus === "open"
+        : ownerVerdict === "snapshot",
+      row?.kind === "local" && !!row.websocketUrl,
+    );
+    return attachment === "waiting"
+      ? {
+          shown: shown.binding?.servingHostId,
+          routed: routedPoolState,
+          enabled: ownerEnabled,
+          sessionAllowed: ownerSessionAllowed,
+          scope: ownerScope,
+          ownerProbeReady,
+          ownerState: ownerPoolState,
+          deferRelay,
+        }
+      : attachment;
+  }
+  useLocalChatAttachmentLog(
+    servingKey,
+    routingOwnerUserId,
+    ownerHandle,
+    attachmentInput(),
+  );
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
       beginWait();
