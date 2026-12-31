@@ -3631,6 +3631,67 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     ).toBeNull();
   });
 
+  it("shows a worker's own Needs you beside Working without leaking archived status", () => {
+    const mounted = mountBotsList([
+      bot("botA", 900),
+      worker("active-worker", "botA", 800),
+      worker("nested-asking", "active-worker", 700),
+      archived(worker("archived-asking", "botA", 600)),
+    ]);
+    act(() =>
+      askApprovalOf(["active-worker", "nested-asking", "archived-asking"]),
+    );
+    setWorking(["active-worker", "archived-asking"]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+
+    screen.getByRole("button", {
+      name: "Worker active-worker",
+      description: exactDescription("Working Needs you"),
+    });
+    const activeLine = workerRowContainer("active-worker");
+    expect(drawnByTestId(activeLine, "thread-needs-you-glyph")).toHaveLength(1);
+    expect(drawn(activeLine, '[aria-label="Needs you"]')).toHaveLength(0);
+    expect(drawn(activeLine, ".working-dots")).toHaveLength(1);
+    const arrow = within(activeLine).getByRole("button", {
+      name: "Show workers of Worker active-worker",
+    });
+    const arrowDescriptionId = arrow.getAttribute("aria-describedby");
+    if (!arrowDescriptionId)
+      throw new Error("active worker arrow has no descendant summary");
+    expect(document.getElementById(arrowDescriptionId)?.textContent).toBe(
+      "1 needs you",
+    );
+    expect(
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .some((row) => row.getAttribute("data-chat-id") === "archived-asking"),
+    ).toBe(false);
+
+    setShowArchived(true);
+    const archivedAskingLine = workerRowContainer("archived-asking");
+    expect(
+      drawnByTestId(archivedAskingLine, "thread-needs-you-glyph"),
+    ).toHaveLength(0);
+    expect(drawn(archivedAskingLine, ".working-dots")).toHaveLength(0);
+
+    act(() => askApprovalOf([]));
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(
+      screen.getByRole("button", {
+        name: "Worker active-worker",
+        description: exactDescription("Working"),
+      }),
+    ).not.toBeNull();
+    const clearedLine = workerRowContainer("active-worker");
+    expect(drawnByTestId(clearedLine, "thread-needs-you-glyph")).toHaveLength(
+      0,
+    );
+    expect(drawn(clearedLine, '[aria-label="Needs you"]')).toHaveLength(0);
+    expect(drawn(clearedLine, ".working-dots")).toHaveLength(1);
+  });
+
   it("summarizes all three priorities on a closed idle worker without copying its own mark", () => {
     botsListState.unreadFailures = new Set(["nested-failed"]);
     const mounted = mountBotsList([

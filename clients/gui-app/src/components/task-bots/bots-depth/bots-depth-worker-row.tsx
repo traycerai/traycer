@@ -41,6 +41,20 @@ export function WorkerRow(props: {
   );
 }
 
+function workerButtonAttributes(
+  panel: { needsYou: ReactNode } | null,
+  stateId: string,
+  needsId: string,
+) {
+  return panel
+    ? {
+        "aria-describedby": panel.needsYou ? `${stateId} ${needsId}` : stateId,
+        "data-slot": "panel-worker-open",
+        "data-testid": "task-panel-worker-row",
+      }
+    : { "data-testid": "bots-depth-worker" };
+}
+
 export function WorkerRowBody(props: {
   readonly epicId: string;
   readonly worker: Pick<ListedWorker, "chat" | "title" | "archived">;
@@ -49,12 +63,14 @@ export function WorkerRowBody(props: {
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly panel: {
     arrow: ReactNode;
+    needsYou: ReactNode;
     renderSummary: (state: WorkerState | "archived") => ReactNode;
     key: string;
   } | null;
 }) {
   const { worker, panel, onOpen } = props;
   const stateId = useId();
+  const needsId = useId();
   const { state, moving } = useDrawnWorkerState(
     props.epicId,
     worker,
@@ -70,17 +86,10 @@ export function WorkerRowBody(props: {
   const marks = (
     <WorkerMarks state={state} chat={worker.chat} moving={moving} />
   );
-  const rowAttributes = panel
-    ? {
-        "aria-describedby": stateId,
-        "data-slot": "panel-worker-open",
-        "data-testid": "task-panel-worker-row",
-      }
-    : { "data-testid": "bots-depth-worker" };
   const button = (
     <button
       type="button"
-      {...rowAttributes}
+      {...workerButtonAttributes(panel, stateId, needsId)}
       data-chat-id={worker.chat.id}
       disabled={onOpen === null}
       ref={setNodeRef}
@@ -122,6 +131,11 @@ export function WorkerRowBody(props: {
         <span id={stateId} className="contents">
           {marks}
         </span>
+        {panel.needsYou ? (
+          <span id={needsId} className="contents">
+            {panel.needsYou}
+          </span>
+        ) : null}
         {panel.renderSummary(state)}
       </span>
     </div>

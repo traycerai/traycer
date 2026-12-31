@@ -17,6 +17,9 @@ import {
   type ReactNode,
 } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import { PanelNeedsYouDot } from "./task-panel-parts";
 import { ChevronRight } from "lucide-react";
 import {
   FailedIcon,
@@ -77,6 +80,7 @@ import type { TaskChatRow } from "./task-bots-model";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 
 interface Status {
+  readonly needs: ReadonlyMap<string, NeedsYouReason>;
   readonly activity: EpicAgentActivity;
   readonly failures: ReadonlyMap<string, boolean>;
   readonly counts: ReadonlyMap<string, WorkerCounts>;
@@ -246,8 +250,8 @@ export function PanelWorkerProvider(props: {
   }
   const counts = held.value.counts;
   const current = useMemo(
-    () => ({ activity, failures, counts }),
-    [activity, failures, counts],
+    () => ({ activity, failures, needs, counts }),
+    [activity, failures, needs, counts],
   );
   const [status] = useState(() => createStore<Status>(() => current));
   useLayoutEffect(() => status.setState(current, true), [current, status]);
@@ -298,12 +302,16 @@ function useActions() {
   if (!actions) throw new Error("Missing panel worker provider");
   return actions;
 }
-function useWorkerRow(chat: TaskChatRow) {
+function useWorkerRow(chat: TaskChatRow, archived: boolean) {
   const { status, open, ready } = useActions();
-  const state = useStore(status, (s) =>
-    workerStateOf(chat, s.activity, s.failures),
+  const { state, asking } = useStore(
+    status,
+    useShallow((s) => ({
+      state: workerStateOf(chat, s.activity, s.failures),
+      asking: archived ? undefined : s.needs.get(chat.id),
+    })),
   );
-  return { state, open, ready };
+  return { state, asking, open, ready };
 }
 
 function description(counts: WorkerCounts | undefined) {
@@ -473,7 +481,7 @@ export const PanelWorkerRow = memo(
     fold: WorkerFold | undefined;
   }) {
     const { chat, fold } = props;
-    const { state, open, ready } = useWorkerRow(chat);
+    const { state, asking, open, ready } = useWorkerRow(chat, props.archived);
     const powers = useChatRowPowers(chat.id, chat.hostId);
 
     const title = displayTitle(chat.title, "agent");
@@ -490,13 +498,14 @@ export const PanelWorkerRow = memo(
         }
         panel={{
           key: `worker:${chat.id}`,
+          needsYou: asking ? <PanelNeedsYouDot reason={asking} /> : null,
           arrow: fold ? <WorkerArrow fold={fold} title={title} /> : null,
           renderSummary: (own) =>
             fold ? (
               <HiddenWorkerMark
                 fold={fold}
                 failed={own === "failed"}
-                asking={false}
+                asking={asking !== undefined}
                 working={own === "working"}
               />
             ) : null,
