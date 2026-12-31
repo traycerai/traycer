@@ -80,7 +80,8 @@ export function hostChoiceSponsored(sandbox: HostScopeSandbox): boolean {
 /**
  * Null means a personal Automations host the server leaves unpriced, which it
  * does only for a pod it does not meter. A priced one has the person as payer.
- * Unknown billing still has a payer record.
+ * Unknown billing still has a payer record. Only its row says who pays for a
+ * person's own sandbox, so one with no row yet has an unknown payer.
  */
 export function hostChoicePayer(
   host: HostScopeOption,
@@ -92,9 +93,11 @@ export function hostChoicePayer(
       : teamOwner(null, sandbox.payerTeamName);
   }
   const payer = hostChoiceOwner(host);
-  return sandbox.summary?.kind === "automation" &&
-    sandbox.summary.priceMcPerHour === null &&
-    payer.kind === "user"
+  if (payer.kind !== "user") return payer;
+  if (sandbox.summary === null)
+    return { kind: "unknown", id: null, name: null };
+  return sandbox.summary.kind === "automation" &&
+    sandbox.summary.priceMcPerHour === null
     ? null
     : payer;
 }

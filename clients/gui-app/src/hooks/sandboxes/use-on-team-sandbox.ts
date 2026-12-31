@@ -69,8 +69,9 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
 
 /**
  * Whose credits a sandbox host runs on: those of the configuration it was
- * created in, or of the team its listed row says pays for a person's own.
- * `null` while that is not known, or for a team the app cannot name.
+ * created in, or for a person's own those its listed row names. `null` while
+ * that is not known, a person's own with no row included, or for a team the app
+ * cannot name.
  */
 export function useSandboxHostPayer(
   hostId: string | null,
@@ -79,13 +80,12 @@ export function useSandboxHostPayer(
   const personal = configuration?.kind === "personal";
   const row = useSandboxRow("hostId", hostId, personal);
   const teams = useAuthStore((state) => state.shareableTeams);
-  return useMemo(
-    () =>
-      personal && row !== undefined
-        ? creditsOfAccount(sandboxPayerAccount(row), teams)
-        : configuration,
-    [configuration, personal, row, teams],
-  );
+  return useMemo(() => {
+    if (!personal) return configuration;
+    return row === undefined
+      ? null
+      : creditsOfAccount(sandboxPayerAccount(row), teams);
+  }, [configuration, personal, row, teams]);
 }
 
 /**

@@ -130,7 +130,12 @@ function wakeKey(startedBy: string | null, hostId: string): string {
  * wake that ended in an error.
  */
 type SandboxWakeRun =
-  | { readonly reports: true; readonly outcome: SandboxWakeOutcome }
+  | {
+      readonly reports: true;
+      readonly outcome: SandboxWakeOutcome;
+      /** The row it read before its verb; `null` when it read none. */
+      readonly row: SandboxSummary | null;
+    }
   | { readonly reports: false; readonly outcome: SandboxWakeOutcome | null };
 
 /**
@@ -221,8 +226,10 @@ const WAKE_TERMS_CHANGED: SandboxWakeOutcome = {
   detail: "the selected sandbox's wake terms changed",
 };
 
-/** What a wake's list reads showed, for a tab open's report at its end. */
+/** What a wake's list reads showed, for its report at its end. */
 interface WakeListObservation {
+  /** The first read's row: who pays for the sandbox the verb was sent for. */
+  row: SandboxSummary | null;
   /**
    * Resolves to whether the latest list read answered with a capacity wait;
    * a failed or rejected read resolves to `false`.
@@ -249,6 +256,7 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
+  observed.row = first.facts;
   observed.lastRead = Promise.resolve(rowListsCapacityWait(first.facts));
   if (origin.acceptsPick?.(first.facts) === false) return WAKE_TERMS_CHANGED;
   const initial = first.facts;
@@ -388,6 +396,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     });
   }
   const observed: WakeListObservation = {
+    row: null,
     lastRead: Promise.resolve(false),
   };
   const answer = wakeSandboxHost(
@@ -425,7 +434,9 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     (origin.automaticTileOpen &&
       outcome.kind !== "awake" &&
       (await waitListedAtEnd(observed)));
-  return silent ? { outcome, reports: false } : { outcome, reports: true };
+  return silent
+    ? { outcome, reports: false }
+    : { outcome, reports: true, row: observed.row };
 }
 
 /**
@@ -863,23 +874,24 @@ function startSandboxWakeWithNotice(input: {
   const remote =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry : null;
   // A row with no owner (an authn before `owner`) or no row says nothing about whose it is.
-  let configuration: SandboxConfigurationCopy | null = null;
-  let payerLost = false;
+  let payerOf: (row: SandboxSummary | null) => SandboxWakePayer = () =>
+    NO_KNOWN_PAYER;
   if (remote !== null && remote.sandbox !== null) {
-    if (remote.sandbox.ownerTeamName !== null) {
-      configuration = { kind: "team", teamName: remote.sandbox.ownerTeamName };
+    const { ownerTeamName } = remote.sandbox;
+    if (ownerTeamName !== null) {
+      payerOf = () => ({
+        credits: { kind: "team", teamName: ownerTeamName },
+        lost: false,
+      });
     } else if (remote.owner?.kind === "user") {
-      const payer = personalSandboxPayer(client, binding.auth, hostId);
-      configuration = payer.credits;
-      payerLost = payer.lost;
+      payerOf = personalSandboxPayer;
     }
   }
   return runSandboxWake({
     client,
     binding,
     hostId,
-    configuration,
-    payerLost,
+    payerOf,
     gesture,
     pickedHost: input.pickedHost,
     report,
@@ -887,41 +899,35 @@ function startSandboxWakeWithNotice(input: {
   });
 }
 
-/** Whose credits wake a person's own sandbox: theirs, or the team's its listed row names. */
-function personalSandboxPayer(
-  client: QueryClient,
-  auth: AuthService,
-  hostId: string,
-): {
+/** Whose credits a wake draws on, and whether the team that paid no longer does. */
+interface SandboxWakePayer {
   readonly credits: SandboxConfigurationCopy | null;
   readonly lost: boolean;
-} {
-  const { contextMetadata, shareableTeams, status } = useAuthStore.getState();
-  const row = client
-    .getQueryData<SandboxListResponse | null>(
-      sandboxQueryKeys.list(auth, contextMetadata?.userId ?? null),
-    )
-    ?.sandboxes.find((sandbox) => sandbox.hostId === hostId);
-  return row === undefined
-    ? { credits: { kind: "personal" }, lost: false }
-    : {
-        credits: creditsOfAccount(sandboxPayerAccount(row), shareableTeams),
-        lost: sandboxPayerLost(row, status, shareableTeams),
-      };
+}
+
+const NO_KNOWN_PAYER: SandboxWakePayer = { credits: null, lost: false };
+
+/** For a person's own sandbox only its row says, so no row names nobody. */
+function personalSandboxPayer(row: SandboxSummary | null): SandboxWakePayer {
+  if (row === null) return NO_KNOWN_PAYER;
+  const { shareableTeams, status } = useAuthStore.getState();
+  return {
+    credits: creditsOfAccount(sandboxPayerAccount(row), shareableTeams),
+    lost: sandboxPayerLost(row, status, shareableTeams),
+  };
 }
 
 function runSandboxWake(input: {
   readonly client: QueryClient;
   readonly binding: SandboxWakeBinding;
   readonly hostId: string;
-  readonly configuration: SandboxConfigurationCopy | null;
-  readonly payerLost: boolean;
+  readonly payerOf: (row: SandboxSummary | null) => SandboxWakePayer;
   readonly gesture: SandboxVerbGesture | null;
   readonly pickedHost: HostScopeOption | null;
   readonly report: (show: () => void) => void;
   readonly onOriginSignIn: (() => boolean) | null;
 }): Promise<SandboxWakeOutcome | null> {
-  const { client, binding, hostId, configuration, gesture, report } = input;
+  const { client, binding, hostId, gesture, report } = input;
   const { auth, directory } = binding;
   // The sign-in this wake runs for. A wake that ends under another sign-in
   // stops polling (see `readSandboxFacts`), and reports and refreshes nothing:
@@ -964,10 +970,11 @@ function runSandboxWake(input: {
         return;
       }
       void refreshHostLists(client, directory);
+      const payer = input.payerOf(run.row);
       report(() => {
-        if (input.payerLost && wakeNeedsPayer(run.outcome))
+        if (payer.lost && wakeNeedsPayer(run.outcome))
           toast.warning(TEAM_NO_LONGER_PAYS);
-        else toastWakeOutcome(run.outcome, configuration);
+        else toastWakeOutcome(run.outcome, payer.credits);
       });
     },
     onError: () => {
