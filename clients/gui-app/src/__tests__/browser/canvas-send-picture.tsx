@@ -495,6 +495,8 @@ function ComposerCards(): ReactNode {
   const imageFetcher = useLandingImageFetcher();
   return records.map((record) => (
     <BrowserAnnotationCard
+      layout="card"
+      onOpenPicture={() => undefined}
       key={record.annotationId}
       record={record}
       onRemove={null}

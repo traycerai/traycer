@@ -255,7 +255,6 @@ import {
 } from "@/lib/composer/annotation-image-atoms";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
-import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -837,6 +836,7 @@ function NewConversationModalAttachmentStrip(props: {
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
 }) {
   const content = useNewConversationModalStore(
     (state) =>
@@ -861,37 +861,31 @@ function NewConversationModalAttachmentStrip(props: {
         content={content}
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
-        leadingAttachments={
-          annotations.length > 0 ? (
-            <div data-testid="browser-annotation-cards" className="contents">
-              {annotations.map((record) => (
-                <BrowserAnnotationCard
-                  key={record.annotationId}
-                  record={record}
-                  onRemove={(annotationId) => {
-                    const viewer = signedInUserId();
-                    if (viewer === null) return;
-                    setNewConversationAnnotations(
-                      props.epicId,
-                      viewer,
-                      readNewConversationAnnotations(props.epicId).filter(
-                        (capture) => capture.annotationId !== annotationId,
-                      ),
-                    );
-                  }}
-                  imageFetcher={annotationImageFetcher}
-                  sessionObjectUrl={sessionObjectUrl}
-                  opensIn={{
-                    epicId: props.epicId,
-                    // The dialog covers what opens, and keeps its draft.
-                    onOpen: () =>
-                      closeRequestOwnedBy(props.epicId, props.tabId, true),
-                  }}
-                />
-              ))}
-            </div>
-          ) : undefined
-        }
+        onReplaceContent={props.onReplaceContent}
+        locked={false}
+        comments={{
+          records: annotations,
+          remove: (ids) => {
+            const viewer = signedInUserId();
+            if (viewer === null) return () => undefined;
+            setNewConversationAnnotations(
+              props.epicId,
+              viewer,
+              readNewConversationAnnotations(props.epicId).filter(
+                (record) => !ids.has(record.annotationId),
+              ),
+            );
+            return () =>
+              setNewConversationAnnotations(props.epicId, viewer, annotations);
+          },
+          imageFetcher: annotationImageFetcher,
+          sessionObjectUrl,
+          opensIn: {
+            epicId: props.epicId,
+            // The dialog covers what opens, and keeps its draft.
+            onOpen: () => closeRequestOwnedBy(props.epicId, props.tabId, true),
+          },
+        }}
         // This composer is hash-first now, so a just-pasted chip has no epic
         // attachment to fetch - its bytes are in this window's composer store,
         // and the session object-URL is what paints it without a placeholder
@@ -1264,7 +1258,11 @@ function NewConversationModalDialog(props: {
         }}
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
-          if (dismissPickerRef.current?.() === true) {
+          // The open attachment list closes itself on Escape.
+          const inList =
+            event.target instanceof Element &&
+            event.target.closest("[data-attachment-list]") !== null;
+          if (inList || dismissPickerRef.current?.() === true) {
             event.preventDefault();
           }
         }}
@@ -3218,6 +3216,9 @@ function ComputerNewConversationModalBody(
   const handleRemoveImage = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
   return (
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
@@ -3269,6 +3270,7 @@ function ComputerNewConversationModalBody(
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}
+            onReplaceContent={replaceContent}
           />
         }
         workspaceControls={workspaceControls}

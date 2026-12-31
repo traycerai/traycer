@@ -1,3 +1,4 @@
+import { attachPrQuote } from "@/lib/composer/attached-pr-quotes";
 import { appendBlocks } from "@/lib/composer/composer-blocks";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -60,12 +61,26 @@ export function appendBlocksToChatDraft(
   address: ChatDraftAddress,
   blocks: ReadonlyArray<JsonContent>,
 ): void {
-  const append = (content: JsonContent) => appendBlocks(content, blocks);
-  if (changeHeldComposerDraft(address, append)) return;
+  changeChatDraft(address, (content) => appendBlocks(content, blocks));
+}
+
+/** Attaches a pull request's quote to a chat's draft, above its text. */
+export function attachPrQuoteToChatDraft(
+  address: ChatDraftAddress,
+  quote: JsonContent,
+): void {
+  changeChatDraft(address, (content) => attachPrQuote(content, quote));
+}
+
+function changeChatDraft(
+  address: ChatDraftAddress,
+  change: (content: JsonContent) => JsonContent,
+): void {
+  if (changeHeldComposerDraft(address, change)) return;
   const draft = readComposerDraftSnapshot(address);
   useComposerDraftStore
     .getState()
-    .replaceDraft(address, append(draft.content), null);
+    .replaceDraft(address, change(draft.content), null);
 }
 
 /**
@@ -83,11 +98,30 @@ export function appendBlocksToNewConversationDraft(
   epicId: string,
   blocks: ReadonlyArray<JsonContent>,
 ): void {
+  changeNewConversationDraft(epicId, (content) =>
+    appendBlocks(content, blocks),
+  );
+}
+
+/** As {@link attachPrQuoteToChatDraft}, for a chat that does not exist yet. */
+export function attachPrQuoteToNewConversationDraft(
+  epicId: string,
+  quote: JsonContent,
+): void {
+  changeNewConversationDraft(epicId, (content) =>
+    attachPrQuote(content, quote),
+  );
+}
+
+function changeNewConversationDraft(
+  epicId: string,
+  change: (content: JsonContent) => JsonContent,
+): void {
   const store = useNewConversationModalStore.getState();
   const current =
     store.draftPatchesByEpicId[epicId]?.content ??
     createEmptyNewConversationContent();
-  store.setContent(epicId, appendBlocks(current, blocks));
+  store.setContent(epicId, change(current));
   store.clearSelection(epicId);
   recordNewChatAuthoredEdit(epicId);
 }

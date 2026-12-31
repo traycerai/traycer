@@ -311,6 +311,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertPlainText: () => undefined,
     insertDictatedText: (text) => {
       host.dictated.push(text);

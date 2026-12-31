@@ -12,6 +12,7 @@ import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { sentPrQuotes } from "@/lib/composer/attached-pr-quotes";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ImageAttachmentWarning } from "@/components/chat/composer/image-attachment-warning";
@@ -2178,6 +2179,7 @@ function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
     () => content !== null && containsImageAtoms(content),
     [content],
   );
+  const { quotes, text } = useMemo(() => sentPrQuotes(content), [content]);
   const settings =
     model.composer.sessionSettingsSeed ?? model.composer.fallbackSettingsSeed;
   return (
@@ -2187,14 +2189,14 @@ function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
       className="invisible col-start-1 row-start-1 min-w-0"
     >
       <div className="px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]">
-        {images ? <div className="h-14 mb-2" /> : null}
+        {images || quotes.length > 0 ? <div className="h-14 mb-2" /> : null}
         <div
           data-composer-draft-space=""
           className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
         >
-          {content === null ? null : (
+          {text === null ? null : (
             <ComposerContentRenderer
-              content={content}
+              content={text}
               variant="draft"
               testId={undefined}
               className={undefined}
