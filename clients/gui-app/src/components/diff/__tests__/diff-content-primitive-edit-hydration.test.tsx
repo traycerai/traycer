@@ -282,6 +282,7 @@ async function assertLibraryRejectsPartialDiff(
 function renderPrimitive(args: {
   readonly patch: string;
   readonly cacheScope: string;
+  readonly ignoreWhitespace?: boolean;
   readonly editSession:
     | {
         readonly oldFile: FileContents | null;
@@ -305,6 +306,7 @@ function renderPrimitive(args: {
           ? undefined
           : {
               editorOptions: EMPTY_EDITOR_OPTIONS,
+              ignoreWhitespace: args.ignoreWhitespace,
               oldFile: args.editSession.oldFile,
               newFile: args.editSession.newFile,
             }
@@ -396,6 +398,133 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     await assertLibraryAcceptsHydratedDiff(hydrated, rehydrated);
   });
 
+  it("attaches an editable diff when the worktree grew after the patch was drawn", async () => {
+    const newFile = {
+      ...CHANGE_NEW,
+      contents: CHANGE_NEW.contents + "extra\n",
+    };
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-append",
+      editSession: { oldFile: CHANGE_OLD, newFile },
+    });
+    const diff = requireCapturedFileDiff();
+    expect(diff.hunks.at(-1)?.additionCount).toBe(4);
+    await assertLibraryAcceptsHydratedDiff(diff, null);
+  });
+
+  it("moves the change marker when a rewrite keeps the same number of lines", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-rewrite",
+      editSession: {
+        oldFile: CHANGE_OLD,
+        newFile: {
+          ...CHANGE_NEW,
+          contents: "replacement\nold line\ncontext after\n",
+        },
+      },
+    });
+    const diff = requireCapturedFileDiff();
+    expect(diff.hunks.flatMap((hunk) => hunk.hunkContent)).toMatchObject([
+      { type: "change", additionLineIndex: 0, additions: 1 },
+      { type: "context", lines: 2 },
+    ]);
+  });
+
+  it("finds a rewrite in the unchanged lines omitted from a Git patch", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-tail-change",
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: CHANGE_OLD.contents + "tail\n" },
+        newFile: { ...CHANGE_NEW, contents: CHANGE_NEW.contents + "updated\n" },
+      },
+    });
+    const changes = requireCapturedFileDiff().hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual([1, 3]);
+  });
+
+  it("keeps Git's narrow hunk for CRLF context and an unterminated last line", () => {
+    const patch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -2,2 +2,2 @@",
+      " context\r",
+      "-old",
+      "\\ No newline at end of file",
+      "+new",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+    renderPrimitive({
+      patch,
+      cacheScope: "crlf",
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: "prefix\r\ncontext\r\nold" },
+        newFile: { ...CHANGE_NEW, contents: "prefix\r\ncontext\r\nnew" },
+      },
+    });
+    expect(requireCapturedFileDiff().hunks).toMatchObject([
+      { additionStart: 2, additionCount: 2 },
+    ]);
+  });
+
+  it.each([
+    ["ignores an indentation change with Git -w", true, "  prefix", "\n", [7]],
+    ["shows an indentation change by default", false, "  prefix", "\n", [0, 7]],
+    ["accepts a CRLF worktree with an LF index", false, "prefix", "\r\n", [7]],
+    [
+      "preserves non-breaking spaces with Git -w",
+      true,
+      "\u00a0prefix",
+      "\n",
+      [0, 7],
+    ],
+  ] as const)("%s", (...args) => {
+    const [, ignoreWhitespace, prefix, eol, expected] = args;
+    const middle = ["2", "3", "4", "5", "6", "7"];
+    const contents = [prefix, ...middle, "new", ""].join(eol);
+    renderPrimitive({
+      patch:
+        "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -7,2 +7,2 @@\n 7\n-old\n+new\n",
+      cacheScope: "whitespace",
+      ignoreWhitespace,
+      editSession: {
+        oldFile: {
+          ...CHANGE_OLD,
+          contents: ["prefix", ...middle, "old", ""].join("\n"),
+        },
+        newFile: { ...CHANGE_NEW, contents },
+      },
+    });
+    const diff = requireCapturedFileDiff();
+    const changes = diff.hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual(expected);
+    expect(diff.additionLines.join("")).toBe(contents);
+  });
+
+  it("shows raw changes and a lost final newline when rebuilding a stale -w patch", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "stale-whitespace",
+      ignoreWhitespace: true,
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: "pre fix\nold\nsame\ntail\n" },
+        newFile: { ...CHANGE_NEW, contents: "prefix\r\nnew\r\nsame\r\ntail" },
+      },
+    });
+    const changes = requireCapturedFileDiff().hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual([0, 3]);
+  });
+
   it("keeps a real non-empty change diff in FileDiff when host metadata incorrectly says zero bytes", () => {
     render(
       <DiffContentPrimitive
@@ -465,7 +594,18 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     expect(requireCapturedFileDiff()).toBe(first);
   });
 
-  it("pre-hydrates rename-pure and rename-changed diffs", async () => {
+  it("opens the full file when the worktree has returned to the index", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "restored",
+      editSession: { oldFile: CHANGE_OLD, newFile: { ...CHANGE_OLD } },
+    });
+    expect(capturedFileRenders).toMatchObject([
+      { edit: true, file: CHANGE_OLD },
+    ]);
+  });
+
+  it("uses the plain editor for pure renames and hydrates changed renames", async () => {
     capturedFileDiffs.length = 0;
     renderPrimitive({
       patch: RENAME_PURE_PATCH,
@@ -475,15 +615,9 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
         newFile: { name: "new.ts", contents: "identical body\n" },
       },
     });
-    expect(capturedFileDiffs).toHaveLength(1);
-    const pure = requireCapturedFileDiff();
-    expect(pure.type).toBe("rename-pure");
-    // hydratePartialDiff clears isPartial and fills line arrays for pure
-    // renames. The editor still refuses to attach when the patch carries zero
-    // hunks (library behaviour independent of this fix) - so we only pin the
-    // non-partial contract here, not applyEdits.
-    expect(pure.isPartial).toBe(false);
-    expect(pure.additionLines.length).toBeGreaterThan(0);
+    expect(capturedFileRenders).toMatchObject([
+      { edit: true, file: { name: "new.ts", contents: "identical body\n" } },
+    ]);
 
     capturedFileDiffs.length = 0;
     renderPrimitive({

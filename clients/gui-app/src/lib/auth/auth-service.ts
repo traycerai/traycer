@@ -1,4 +1,5 @@
 import { listActivity } from "@/lib/list-reads";
+import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import {
   BASE_COUNT,
@@ -4783,7 +4784,7 @@ export class AuthService
    */
   async fetchRegisteredHosts(
     era: AuthEra,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<RegisteredHostList | null> {
     // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
     // the credential is read. Every previous attempt to fence this refresh put
@@ -4852,7 +4853,14 @@ export class AuthService
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
-      listActivity.count(trigger ?? "registry-directory:reconcile", "join", 1);
+      if (typeof trigger === "object") trigger.joined();
+      listActivity.count(
+        typeof trigger === "object"
+          ? "registry-directory:ring"
+          : (trigger ?? "registry-directory:reconcile"),
+        "join",
+        1,
+      );
       return inFlight.request;
     }
     const request = this.performFetchRegisteredHosts(
@@ -4896,7 +4904,7 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<RegisteredHostList | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer, read);
     if (result.kind === "unauthorized") {

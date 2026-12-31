@@ -1,6 +1,8 @@
+import { ringCloudRecoveryHolds } from "@/hooks/host/use-cloud-recovery-ring";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   harness,
+  listOf,
   DIALABLE,
   LEGACY_READY_SETTINGS,
   NEW_HOST_ID,
@@ -362,4 +364,49 @@ it("keeps only the first six settings checks on the delivery line", async () => 
       { afterCreateMs: 1_375, durationMs: 0, verdict: "applying" },
     ],
   });
+});
+
+it("preserves the ordinary create trace through misses, fallback and retry", async () => {
+  const start = Date.now();
+  const trace: string[] = [];
+  const { base, getSandbox, run } = startRun({ answers: [] });
+  const client = base.deps.queryClient;
+  const pending = row({ state: "creating", phase: "proving" });
+  getSandbox.mockImplementation(() => {
+    const at = Date.now() - start;
+    trace.push("single " + at);
+    if (at === 0) return Promise.resolve({ kind: "ok", sandbox: pending });
+    return Promise.reject(new Error("unavailable"));
+  });
+  vi.spyOn(base.auth, "listSandboxes").mockImplementation(() => {
+    const at = Date.now() - start;
+    trace.push("fallback " + at);
+    if (at < 3000) return Promise.reject(new Error("offline"));
+    return Promise.resolve(
+      listOf(at < 5000 ? pending : row({ state: "failed" })),
+    );
+  });
+  void run.then(() => {
+    const stage = stageOf();
+    trace.push(stage.phase + " " + (Date.now() - start));
+    trace.push(JSON.stringify(stage.failure));
+  });
+  for (const tick of [1900, 2000, 2000]) {
+    await vi.advanceTimersByTimeAsync(tick);
+    ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  }
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(trace).toMatchInlineSnapshot(`
+    [
+      "single 0",
+      "single 2000",
+      "fallback 2000",
+      "single 4000",
+      "fallback 4000",
+      "single 6000",
+      "fallback 6000",
+      "creating 6000",
+      "{"kind":"failed","code":"failed","step":"booting","gone":false}",
+    ]
+  `);
 });

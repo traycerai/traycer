@@ -272,6 +272,52 @@ describe("click-to-edit adapter", () => {
     unregister();
   });
 
+  it("follows a uniquely moved diff line when the file changes before attach", async () => {
+    const { result } = renderHook(() =>
+      useDiffClickToEdit({
+        surfaceId: "shifted",
+        enabled: true,
+        active: true,
+        onActivate: () => Promise.resolve({ kind: "activated" }),
+        onActivationError: vi.fn(),
+        onChange: vi.fn(),
+        onBlur: vi.fn(),
+        onSaveShortcut: vi.fn(),
+      }),
+    );
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue(
+      "inserted\r\nbefore\r\nclicked row\r\n",
+    );
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const row = document.createElement("div");
+    row.dataset.line = "2";
+    const token = document.createElement("span");
+    token.textContent = "row";
+    row.append("clicked ", token);
+    act(() => {
+      result.current.diffOptions.onTokenClick?.(
+        {
+          type: "token",
+          side: "additions",
+          lineNumber: 2,
+          lineCharStart: 8,
+          lineCharEnd: 11,
+          tokenText: "row",
+          tokenElement: token,
+        },
+        new PointerEvent("click", { button: 0 }),
+      );
+      result.current.editorOptions.onAttach?.(editor);
+    });
+    await act(async () => Promise.resolve());
+    expect(focus).toHaveBeenCalledWith({
+      lineNumber: 3,
+      character: 8,
+      preventScroll: true,
+    });
+  });
+
   it("focuses the latest serial click without scrolling once attach completes", async () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),
