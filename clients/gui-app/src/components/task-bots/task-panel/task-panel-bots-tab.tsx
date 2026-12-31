@@ -822,9 +822,10 @@ function TaskBotsList(
       if (row?.fold) return true;
       if (row?.worker)
         return (
-          workers?.ready === true &&
-          !row.worker.pendingMove &&
-          !isSetAside(row.worker)
+          !isSetAside(row.worker) &&
+          // On touch no "…" is drawn, so only its title takes the focus.
+          (!pressOpensMenu ||
+            (workers?.ready === true && !row.worker.pendingMove))
         );
       return canFocusBotRow(key, {
         sections: [live, removed],
@@ -832,7 +833,15 @@ function TaskBotsList(
         isSetAside,
       });
     },
-    [isSetAside, live, removed, reportAvailable, workerRows, workers],
+    [
+      isSetAside,
+      live,
+      pressOpensMenu,
+      removed,
+      reportAvailable,
+      workerRows,
+      workers,
+    ],
   );
   return (
     <>
