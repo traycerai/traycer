@@ -1,3 +1,4 @@
+import {holdReservedChat} from "@/lib/composer/phone-stop-hold";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
@@ -100,6 +101,7 @@ export interface TaskReservationStores {
 
 /** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
+ readonly stopDeadline?:number|null;
   /** The draft's document, as the attempt will carry it. */
   readonly content: JsonContent;
   readonly hostId: string;
@@ -365,6 +367,19 @@ export class PendingTask {
   readonly view = createStore<PendingTaskView | null>(() => null);
   private attempt: DraftSubmissionAttempt | null = null;
   private reservation: HeldReservation | null = null;
+  private retryStop: ((ids:TaskLaunchIds|null)=>void)|null=null;
+
+  holdRetryStop(actionId:string,settle:(ids:TaskLaunchIds|null)=>void):boolean{
+    if(!this.sharesIssuedRecord() || this.reservation?.ids.clientActionId!==actionId || this.attempt?.createStarted)return false;
+    this.retryStop=settle;
+    return true;
+  }
+
+  private settleRetryStop(ids:TaskLaunchIds|null):void{
+    const settle=this.retryStop;
+    this.retryStop=null;
+    settle?.(ids);
+  }
   /** Whether the draft's tab shows the reserved task; not once it closed. */
   private shown = false;
   private billing: AccountContext | null = null;
@@ -480,6 +495,7 @@ export class PendingTask {
       close();
       return false;
     }
+    holdReservedChat(ids.chatId,input.stopDeadline??null);
     this.unmade = null;
     this.nothingMade = null;
     this.shown = true;
@@ -554,6 +570,7 @@ export class PendingTask {
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
     from.stores.moveTask(from, ids);
+    this.settleRetryStop(ids);
     const selection = pendingTaskSelection(from.ids.epicId);
     const held = takeHeldText(from.ids.epicId);
     if (held !== null) heldTexts.set(ids.epicId, held);
@@ -595,6 +612,7 @@ export class PendingTask {
       hostId: view.hostId,
       ids: reservation.ids,
     };
+    this.settleRetryStop(reservation.ids);
     return this.issued.request;
   }
 
@@ -747,6 +765,7 @@ export class PendingTask {
   private giveBack(taskMayExist: boolean): void {
     const reservation = this.reservation;
     if (reservation === null) return;
+    this.settleRetryStop(null);
     this.reservation = null;
     this.shown = false;
     let paragraphs: JsonContent[] = [];
@@ -822,4 +841,11 @@ export class PendingTask {
       }
     }
   }
+}
+
+/** Until reconciliation, a second press can still move to another task. */
+export function deferRetryStop(actionId:string,settle:(ids:TaskLaunchIds|null)=>void):boolean{
+ for(const task of pendingTasks.getState().values())
+    if(task.holdRetryStop(actionId,settle))return true;
+ return false;
 }

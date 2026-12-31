@@ -1139,7 +1139,7 @@ describe("<ChatTile />", () => {
     expect(frame.turnId).toBe("turn-1");
   });
 
-  it("draws a new task's Stop live and inert until the chat's own snapshot is in, then stops through the chat", async () => {
+  it.each(["pending","preparing","successor","mismatch","late ack"] as const)("keeps a new task Stop on its first message (%s)", async (scenario) => {
     registerInitialChatHandoff({
       hostId: HOST_ID,
       userId: "owner-1",
@@ -1158,49 +1158,47 @@ describe("<ChatTile />", () => {
     renderChatTile();
     await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
     const callbacks = chatHarness.callbacks();
-    for (const status of ["open", "reconnecting", "open"] as const) {
-      act(() => callbacks.onConnectionStatus(status, null, null, null));
-      const opening = await screen.findByTestId("chat-stop-button");
-      expect(opening.hasAttribute("disabled")).toBe(false);
-      expect(opening.closest("[inert]")).not.toBeNull();
-      fireEvent.click(opening);
-      expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
-        [],
-      );
-    }
 
-    act(() => emitChatSnapshot(callbacks, "owner", [], null));
-    await waitForChatTileLoaded();
-    act(() => {
-      chatHarness.callbacks().onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        runStatus: "running",
-        activeTurn: {
-          agentMode: "regular",
-          sameTurnSteeringSupported: false,
-          turnId: "turn-1",
-          status: "running",
-          harnessId: "claude",
-          model: "haiku",
-          profileId: null,
-          userMessageId: "message-1",
-          startedAt: 2,
-          updatedAt: 2,
-          reasoningEffort: null,
-          serviceTier: null,
-        },
-      });
+    act(() => callbacks.onConnectionStatus("open", null, null, null));
+    const snapshot = () => emitChatSnapshotWithMessages({
+      callbacks, access: "owner", queueItems: [], settings: null, messages: [], activeTurn:null,
+      messageDelivery: {messageId:"msg-test", revision:1, worktreeIntent:null, state:{phase:scenario === "preparing" ? "preparing":"pending"}}
     });
-    const live = screen.getByTestId("chat-stop-button");
-    expect(live.closest("[inert]")).toBeNull();
-    fireEvent.click(live);
-
-    expect(
-      chatHarness.sent.filter((frame) => frame.kind === "stop"),
-    ).toHaveLength(1);
+    if (scenario === "preparing") act(snapshot);
+    fireEvent.click(await screen.findByRole("button", {name:"Stop"}));
+    expect(screen.getByRole("button",{name:"Stopping"}).hasAttribute("disabled")).toBe(true);
+    const stops = () => chatHarness.sent.filter(frame=>frame.kind==="stop");
+    expect(stops()).toHaveLength(0);
+    if (scenario !== "preparing") {
+      act(()=>callbacks.onConnectionStatus("reconnecting", null, null, null));
+      act(()=>callbacks.onConnectionStatus("open", null, null, null));
+      act(snapshot);
+    }
+    await waitForChatTileLoaded();
+    const turn = (userMessageId:string,turnId:string) => act(()=>callbacks.onTurnStateChanged({
+      kind:"turnStateChanged", hasBinaryPayload:false, epicId:EPIC_ID, chatId:CHAT_ARTIFACT.id, runStatus:"running",
+      activeTurn:{...runningActiveTurn(),status:"starting", userMessageId,turnId}
+    }));
+    if (scenario==="successor"){
+      turn("message-1","other");
+      expect(stops()).toHaveLength(0);
+      return;
+    }
+    turn("msg-test","provisional");
+    expect(stops().map(frame=>frame.turnId)).toEqual(["provisional"]);
+    const first=stops()[0].clientActionId;
+    if(scenario==="late ack" || scenario==="mismatch"){
+      const mismatch=scenario==="mismatch";
+      turn(mismatch?"msg-test":"message-1","next");
+      act(()=>callbacks.onActionAck({
+        kind:"actionAck",hasBinaryPayload:false,epicId:EPIC_ID,chatId:CHAT_ARTIFACT.id,
+        clientActionId:first,action:"stop",status:mismatch?"rejected":"accepted",
+        reason:mismatch?"turn changed":null,code:mismatch?"TURN_MISMATCH":null,backgroundStopTaskIds:[],token:null
+      }));
+      if(!mismatch) fireEvent.click(screen.getByRole("button",{name:"Stop"}));
+      expect(stops().map(frame=>frame.turnId)).toEqual(["provisional","next"]);
+      expect(stops()[1].clientActionId).not.toBe(first);
+    }
   });
 
   it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {

@@ -1,3 +1,4 @@
+import {stopHeld,subscribeStopHold,phoneLandingPress,holdChatStop} from "@/lib/composer/phone-stop-hold";
 import { ArrowUp, Square } from "lucide-react";
 import {
   memo,
@@ -68,46 +69,6 @@ const TOUCH_SLOP_CLASS_NAME =
  */
 const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
 
-/**
- * How long Stop stays disabled after a tap on Send on a phone. The send
- * empties the draft, so the button under the finger becomes Stop at once; the
- * second tap of a double tap must not end the turn the first tap fed.
- *
- * Module state, not component state: ending a queued-message edit remounts
- * the composer, and the hold must outlive that. Keyed by the composer's chat
- * (`useComposerTileId`), so a send in one chat never holds another chat's
- * Stop, and opening another chat does not inherit the hold.
- */
-const STOP_HOLD_AFTER_SEND_MS = 500;
-/** Chat id → the timer that ends its hold. */
-const stopHoldTimers = new Map<string, number>();
-const stopHoldListeners = new Set<() => void>();
-
-function notifyStopHold(): void {
-  for (const listener of stopHoldListeners) listener();
-}
-
-/** Starts this chat's hold, or restarts it from now on a second send. */
-function holdStopAfterSend(chatId: string): void {
-  const running = stopHoldTimers.get(chatId);
-  if (running !== undefined) window.clearTimeout(running);
-  stopHoldTimers.set(
-    chatId,
-    window.setTimeout(() => {
-      stopHoldTimers.delete(chatId);
-      notifyStopHold();
-    }, STOP_HOLD_AFTER_SEND_MS),
-  );
-  if (running === undefined) notifyStopHold();
-}
-
-function subscribeStopHold(listener: () => void): () => void {
-  stopHoldListeners.add(listener);
-  return () => {
-    stopHoldListeners.delete(listener);
-  };
-}
-
 function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const {
     canSubmit,
@@ -126,7 +87,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // Once Stop is underway the draft can be submitted for the next turn
   // on either screen. With no draft, keep showing the disabled Stop.
   const sendsMidTurn = (phone || activeTurnStatus === "stopping") && canSubmit;
-  const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
+  const readStopHeld = (): boolean => stopHeld(chatId);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
     readStopHeld,
@@ -136,8 +97,9 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 
   const cancelWait = use(CancelAccountWaitContext);
   const submit = () => {
+    if(phone && chatId==="landing")return phoneLandingPress(onSubmit);
     onSubmit();
-    if (phone) holdStopAfterSend(chatId);
+    if (phone) holdChatStop(chatId);
   };
   const action = cancelWait
     ? { canSubmit: true, onPress: cancelWait, disabledHint: null }
@@ -169,6 +131,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   if (!touchSlop && !(phone && opening === "draft")) return button;
   return <span className={TOUCH_SLOP_CLEARANCE_CLASS_NAME}>{button}</span>;
 }
+
 
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 

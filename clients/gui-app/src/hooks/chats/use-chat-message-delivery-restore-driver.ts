@@ -271,7 +271,7 @@ export function useChatMessageDeliveryRestoreDriver(
       if (ordinary) return mergedIntoDraft(restoration.content, draft);
       frozen = freezeWithdrawnOpening(scope, chatId, messageId);
       if (frozen === undefined) return null;
-      const queued = frozen?.followUps;
+      const queued = frozen ? selectUnsettledFollowUps(useInitialChatHandoffStore.getState(),frozen) : [];
       const prompt = queued?.length
         ? appendBlocks(restoration.content, taskFollowUpBlocks(queued))
         : restoration.content;

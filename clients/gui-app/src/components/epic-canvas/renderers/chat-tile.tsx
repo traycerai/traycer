@@ -759,7 +759,7 @@ import {
   type OpenChatRows,
 } from "@/providers/open-chat-rows-context";
 import {
-  selectOpeningHandoff,
+  openingStopFor,stopOpening,selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -6468,6 +6468,11 @@ function useChatTileSessionViewModel(
   );
   const opening = useChatTileOpening(openingChat, !isCopy);
   const captureOpeningPress = useOpeningPress(openingChat, isActive);
+  const heldOpening=useInitialChatHandoffStore(state=>openingStopFor(state,openingChat));
+  const seed=useInitialChatHandoffStore(state=>selectOpeningHandoff(state,openingChat));
+  useLayoutEffect(()=>{
+    if(heldOpening && !isCopy && (handle.servingHostId??openingChat.hostId)===openingChat.hostId)handle.store.getState().adoptOpeningStop?.(heldOpening);
+  },[handle,heldOpening,isCopy,openingChat.hostId]);
   // A new task's first message stands for its chat until that is loaded.
   const openingText = opening === null ? props.openingText : null;
   // What the tile draws the chat from. What acts on the chat reads the session
@@ -7152,7 +7157,8 @@ function useChatTileSessionViewModel(
   // `resolvedTurnStatus`'s doc comment for the exact derivation.
   const turnStatus = resolvedTurnStatus(state, activeTurnStatus);
   const composerActiveTurnStatus =
-    turnStatus ?? (drawsOpening ? "running" : null);
+    turnStatus ?? (drawsOpening || (seed?.opensNewTask && state.messageDelivery?.messageId===seed.messageId &&
+          (state.messageDelivery.state.phase==="pending" || state.messageDelivery.state.phase==="preparing")) ? "running" : null);
   const workingRowStatus = resolvedTurnStatus(
     { ...state, queueTurnContinuity: false },
     activeTurnStatus,
@@ -7551,7 +7557,7 @@ function useChatTileSessionViewModel(
       state.connectionEpoch,
     ],
   );
-  const stopPending = stopAction.pendingId !== undefined;
+  const stopPending = stopAction.pendingId !== undefined || heldOpening!==undefined;
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -7559,8 +7565,22 @@ function useChatTileSessionViewModel(
   // The chat can already be writable while the first send is waiting
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
+  const stoppingSeed=seed?.opensNewTask && !isCopy && !servedByPool && seed.messageId && seed.clientActionId && openingChat.userId &&
+   !accessRefusesSend(connectionAccessVerdict) && state.access?.canAct!==false &&
+   (!state.activeTurn || (state.activeTurn.userMessageId===seed.messageId && stopUnavailable)) &&
+   (drawsOpening || state.messageDelivery?.messageId===seed.messageId && (state.messageDelivery.state.phase==="pending" || state.messageDelivery.state.phase==="preparing"));
+  const requestOpeningStop=useCallback(()=>{
+     if(!seed?.messageId || !seed.clientActionId || !openingChat.userId)return null;
+     const current=selectOpeningHandoff(useInitialChatHandoffStore.getState(),openingChat);
+     if(current?.messageId!==seed.messageId || current.clientActionId!==seed.clientActionId)return null;
+     const live=handle.store.getState();
+     if(live.activeTurn && live.activeTurn.userMessageId!==seed.messageId)return null;
+     const stop=stopOpening({...openingChat,userId:openingChat.userId, messageId:seed.messageId,clientActionId:seed.clientActionId});
+     live.adoptOpeningStop?.(stop);
+     return stop.id;
+  },[seed,openingChat,handle]);
   const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);
-  const stopDisabled = turnStopBusy || (!drawsOpening && stopUnavailable);
+  const stopDisabled = turnStopBusy || (!stoppingSeed && !drawsOpening && stopUnavailable);
 
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
@@ -8867,7 +8887,9 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
+      const stopped=openingStopFor(useInitialChatHandoffStore.getState(),openingChat);
+      if(stopped && (!opening || activeEditingQueueItemId!==null))return false;
+      if ((stopped && opening) || openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
         return enqueueFollowUp(
           openingChat,
           input,
@@ -9777,7 +9799,8 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      onStopTurn: stopInert ? null : chatActions.stopTurn,
+      openingStop:Boolean(stoppingSeed),
+      onStopTurn: stoppingSeed ? requestOpeningStop : stopInert ? null : chatActions.stopTurn,
     }),
     [
       stopPending,
@@ -9792,7 +9815,7 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      stopInert,
+      stoppingSeed, requestOpeningStop,stopInert,
       chatActions.stopTurn,
     ],
   );
