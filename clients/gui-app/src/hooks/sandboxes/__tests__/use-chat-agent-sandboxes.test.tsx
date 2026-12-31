@@ -135,6 +135,7 @@ describe("useChatAgentSandboxes", () => {
       expect(fetchRegisteredHosts.mock.calls.map(([, read]) => read)).toEqual([
         "registry-query:cold-start",
         "registry-query:user-action",
+        "registry-query:mount",
       ]);
     } finally {
       vi.useRealTimers();
