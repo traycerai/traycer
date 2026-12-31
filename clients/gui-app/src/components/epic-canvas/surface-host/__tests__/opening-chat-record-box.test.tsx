@@ -204,17 +204,21 @@ describe("a new task's opening box", () => {
     const task = await pendingTask("", 1, null);
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     const { profile } = useAuthStore.getState();
-    useAuthStore.setState({profile:null});
+    useAuthStore.setState({ profile: null });
     await showTask(task);
     const stop = screen.getByTestId("chat-stop-button");
     expect(stop.closest("[inert]")).not.toBeNull();
-    await act(async () => { useAuthStore.setState({profile}); });
+    await act(async () => {
+      useAuthStore.setState({ profile });
+    });
     expect(screen.getByTestId("chat-stop-button")).toBe(stop);
     expect(stop.hasAttribute("data-stop-turn")).toBe(true);
     expect(stop.closest("[inert]")).toBeNull();
     fireEvent.pointerDown(stop);
     fireEvent.click(stop);
-    expect(screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled")).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it.each(["desktop", "phone", "refused", "edited"] as const)(
@@ -292,8 +296,11 @@ describe("a new task's opening box", () => {
     vi.useRealTimers();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     const dialog = await screen.findByRole("dialog");
-    const { createLegacyChatSessionHarness, emitLegacySnapshot, emitOpeningTurn } =
-      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const {
+      createLegacyChatSessionHarness,
+      emitLegacySnapshot,
+      emitOpeningTurn,
+    } = await import("@/stores/chats/__tests__/chat-session-test-support");
     const { useInitialChatHandoffStore } =
       await import("@/stores/epics/initial-chat-handoff-store");
     const address = {
@@ -303,18 +310,20 @@ describe("a new task's opening box", () => {
       snapshotHostId: task.hostId,
     };
     const chat = createLegacyChatSessionHarness(address);
-    onTestFinished(() => sessions.forceRelease(address.epicId, address.chatId, address.hostId));
+    onTestFinished(() =>
+      sessions.forceRelease(address.epicId, address.chatId, address.hostId),
+    );
     const callbacks = chat.callbacks();
     act(() => {
-      sessions.acquire(
-        { ...address, scopeKey: "opening" },
-        () => ({ ...chat.handle, servingHostId: task.hostId }),
-      );
+      sessions.acquire({ ...address, scopeKey: "opening" }, () => ({
+        ...chat.handle,
+        servingHostId: task.hostId,
+      }));
       emitLegacySnapshot(callbacks, address, {
         pendingFallback: undefined,
         pendingReturn: undefined,
       });
-      emitOpeningTurn(callbacks,address,address.messageId,"live-turn");
+      emitOpeningTurn(callbacks, address, address.messageId, "live-turn");
       useInitialChatHandoffStore.getState().consume(address);
     });
     expect(chat.sent).toHaveLength(0);

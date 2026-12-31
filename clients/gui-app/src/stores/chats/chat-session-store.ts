@@ -7189,8 +7189,10 @@ function buildChatSessionStore(
 
     const openingWires = new Set<string>();
     let acceptedOpening: OpeningStop | null = null;
+    let parkedOpening: OpeningStop | null = null;
 
     function detachOpening(stop: OpeningStop): void {
+      if (parkedOpening === stop) parkedOpening = null;
       if (get().heldStop?.opening !== stop) return;
       const attempt = stop.attempt;
       rawSet((state) => ({
@@ -7274,11 +7276,20 @@ function buildChatSessionStore(
       if (access === "closed") return endOpening(stop, false);
       if (access === "wait") return;
       const id = stop.target.messageId;
+      if (stop.interrupted && stop.hasHostWork(state)) stop.interrupted = false;
       if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
         return endOpening(stop, false);
       const active = state.activeTurn;
       if (active?.userMessageId !== id) {
-        if (!waitingForOpeningTurn(stop, state)) endOpening(stop, true);
+        if (waitingForOpeningTurn(stop, state)) return;
+        if (stop.interrupted) {
+          detachOpening(stop);
+          parkedOpening = stop;
+          stop.parked = true;
+          stop.settle(true);
+          return;
+        }
+        endOpening(stop, true);
         return;
       }
       stop.seen = true;
@@ -7354,6 +7365,17 @@ function buildChatSessionStore(
         acceptedOpening = null;
       }
       const held = state.heldStop;
+      if (!held && parkedOpening && openingAccess(state) === "ready") {
+        const stop = parkedOpening;
+        const id = stop.target.messageId;
+        if (
+          state.activeTurn?.userMessageId === id ||
+          (!stop.returned && stop.hasHostWork(state))
+        ) {
+          stop.resume(state);
+          return;
+        }
+      }
       if (held?.opening) return flushOpening(held.opening, state);
       if (
         !held ||
@@ -22290,6 +22312,12 @@ function buildChatSessionStore(
         if (stop.owner !== get) stop.detach?.();
         stop.owner = get;
         stop.detach = () => detachOpening(stop);
+        if (stop.returned) handledMessageDeliveryIds.add(stop.target.messageId);
+        if (stop.parked) {
+          parkedOpening = stop;
+          flushHeldStop();
+          return;
+        }
         set({
           heldStop: {
             opening: stop,
@@ -23659,7 +23687,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
-        const opening = get().heldStop?.opening;
+        const opening = get().heldStop?.opening ?? parkedOpening;
         if (opening?.owner === get) {
           opening.owner = null;
           opening.detach = null;

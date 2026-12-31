@@ -1495,28 +1495,46 @@ describe("useLandingComposerActions durable create intent", () => {
     const chat = createLegacyChatStream();
     const { epicId, chatId, hostId, userId } = target;
     const sessions = registry.getChatSessionRegistry();
-    const host = await createLandingAttachmentFixture({ userId, hostId, token:"test", teamEnvironments: [] });
+    const host = await createLandingAttachmentFixture({
+      userId,
+      hostId,
+      token: "test",
+      teamEnvironments: [],
+    });
     const client = new QueryClient();
     const Runtime = hostRuntimeWrapper(host.binding);
     const Queries = queryClientWrapper(client);
-    const wrapper = ({children}: {readonly children: React.ReactNode}) => (
-      <RunnerHostContext value={host.runnerHost}><Runtime><Queries>{children}</Queries></Runtime></RunnerHostContext>
+    const wrapper = ({ children }: { readonly children: React.ReactNode }) => (
+      <RunnerHostContext value={host.runnerHost}>
+        <Runtime>
+          <Queries>{children}</Queries>
+        </Runtime>
+      </RunnerHostContext>
     );
-    registry.__setChatStreamClientFactoryForTests((epic, id, callbacks, servingHost) => {
-      expect([epic,id,servingHost]).toEqual([epicId,chatId,hostId]);
-      return chat.streamClientFactory(epic,id,callbacks);
-    });
+    registry.__setChatStreamClientFactoryForTests(
+      (epic, id, callbacks, servingHost) => {
+        expect([epic, id, servingHost]).toEqual([epicId, chatId, hostId]);
+        return chat.streamClientFactory(epic, id, callbacks);
+      },
+    );
     onTestFinished(() => {
       registry.__setChatStreamClientFactoryForTests(null);
       sessions.forceRelease(epicId, chatId, hostId);
       host.dispose();
       client.clear();
     });
-    render(<MountedOpeningIntentStreams />, {wrapper});
-    const leased = () => sessions.hasSessionWhere(epicId, (id, computer, _handle, demand) =>
-      id === chatId && computer === hostId && demand > 0);
+    render(<MountedOpeningIntentStreams />, { wrapper });
+    const leased = () =>
+      sessions.hasSessionWhere(
+        epicId,
+        (id, computer, _handle, demand) =>
+          id === chatId && computer === hostId && demand > 0,
+      );
     const reopen = () => {
-      const tile = renderHook(() => registry.useFollowedChatSessionHandle(epicId,chatId,hostId), {wrapper});
+      const tile = renderHook(
+        () => registry.useFollowedChatSessionHandle(epicId, chatId, hostId),
+        { wrapper },
+      );
       const handle = tile.result.current;
       if (!handle) throw new Error("Expected an open session");
       return handle;
@@ -1585,7 +1603,8 @@ describe("useLandingComposerActions durable create intent", () => {
     const { result } = setupActionsHarness(draftId);
     loseFirstAnswer();
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-    const { chat, target, leased, reopen, snapshot } = await stopReservedTask(draftId);
+    const { chat, target, leased, reopen, snapshot } =
+      await stopReservedTask(draftId);
     const { epicId, chatId, messageId, userId } = target;
     const queue = ["sent", "unsent"].map((text) => ({
       text,

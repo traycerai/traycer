@@ -112,7 +112,12 @@ function OpeningStopWatch({
   useEffect(() => {
     if (failed) stop.finish(false);
   }, [failed, stop]);
-  if (failed) return null;
+  const parked = stop.parked;
+  useEffect(() => {
+    if (parked && servesOpening(existing, stop))
+      stop.follow(existing.store.getState(), true);
+  }, [existing, parked, stop]);
+  if (failed || parked) return null;
   const confirmed = committed || landed || seed?.opening?.committed;
   if (stop.confirmed || confirmed || servesOpening(existing, stop))
     return (

@@ -72,24 +72,28 @@ export function createLegacyChatStream() {
   let closeCount = 0;
   let supportsSendCheck = false;
   let callbacks: ChatStreamCallbacks | null = null;
-  const streamClientFactory: ChatStreamClientFactory = (_epicId, _chatId, nextCallbacks) => {
-      callbacks = nextCallbacks;
-      return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => false,
-        accessPublicationProtocolSupported: () => true,
-        sendCheckProtocolSupported: () => supportsSendCheck,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        heldRecordsLine: () => null,
-        close: () => {
-          closeCount += 1;
-        },
-      };
+  const streamClientFactory: ChatStreamClientFactory = (
+    _epicId,
+    _chatId,
+    nextCallbacks,
+  ) => {
+    callbacks = nextCallbacks;
+    return {
+      sendAction: (frame) => {
+        sent.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      accessPublicationProtocolSupported: () => true,
+      sendCheckProtocolSupported: () => supportsSendCheck,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => {
+        closeCount += 1;
+      },
     };
+  };
   return {
     streamClientFactory,
     sent,
@@ -166,14 +170,24 @@ export function emitLegacySnapshot(
   });
 }
 
-export function emitOpeningTurn(callbacks: ChatStreamCallbacks, identity: ChatSessionTestIdentity, userMessageId: string, turnId: string): void {
+export function emitOpeningTurn(
+  callbacks: ChatStreamCallbacks,
+  identity: ChatSessionTestIdentity,
+  userMessageId: string,
+  turnId: string,
+): void {
   callbacks.onTurnStateChanged({
     kind: "turnStateChanged",
     hasBinaryPayload: false,
     chatId: identity.chatId,
     epicId: identity.epicId,
     runStatus: "running",
-    activeTurn: {...runningActiveTurn(),status:"starting",turnId,userMessageId},
+    activeTurn: {
+      ...runningActiveTurn(),
+      status: "starting",
+      turnId,
+      userMessageId,
+    },
   });
 }
 

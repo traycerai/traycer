@@ -2131,7 +2131,8 @@ export function openingStopFor(
   chat: InitialChatHandoffScope & { readonly chatId: string | null },
 ): OpeningStop | undefined {
   return state.openingStops.find(
-    ({ stop: { target } }) =>
+    ({ stop: { target, parked } }) =>
+      !parked &&
       target.userId === chat.userId &&
       target.epicId === chat.epicId &&
       target.hostId === chat.hostId &&
@@ -2152,6 +2153,27 @@ export function matchesOpeningSeed(
     row.messageId === target.messageId &&
     row.clientActionId === target.clientActionId
   );
+}
+
+// Each mount owns its own upload. A late completion cannot clear another
+// mount's upload or a repeat of the same action after reconnect.
+const supplying = new Set<{ readonly actionId: string }>();
+export function trackSeedUpload(actionId: string): () => void {
+  const upload = { actionId };
+  supplying.add(upload);
+  return () => {
+    supplying.delete(upload);
+  };
+}
+
+export function interruptedOpening(
+  state: InitialChatHandoffStore,
+  row: InitialChatHandoff | null,
+): OpeningStop | undefined {
+  return state.openingStops.find(
+    ({ stop }) =>
+      stop.parked && !stop.returned && matchesOpeningSeed(stop.target, row),
+  )?.stop;
 }
 
 export function stopOpening(target: OpeningTarget): OpeningStop {
@@ -2185,7 +2207,7 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
         const latest = selectInitialChatHandoff(current, target);
         return {
           openingStops: current.openingStops.filter(
-            (entry) => entry.stop !== stop,
+            (entry) => entry.stop !== stop || !stop.finished,
           ),
           ...(retireFallback &&
           matchesOpeningSeed(target, latest) &&
@@ -2201,6 +2223,12 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
       });
     },
   );
+  stop.interrupted =
+    seed?.opensNewTask === true &&
+    seed.status === "waitingChat" &&
+    !seed.opening &&
+    !isOpeningPendingConsume(state, seed) &&
+    [...supplying].some((upload) => upload.actionId === target.clientActionId);
   stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
     if (stop.finished) return;
     if (ids?.clientActionId === target.clientActionId) {

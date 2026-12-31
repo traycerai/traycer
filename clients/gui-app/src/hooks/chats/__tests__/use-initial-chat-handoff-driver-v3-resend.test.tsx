@@ -36,7 +36,11 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
-import {createLegacyChatSessionHarness,emitLegacySnapshot,emitOpeningTurn} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+  emitOpeningTurn,
+} from "@/stores/chats/__tests__/chat-session-test-support";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import {
   buildAttachmentsFromJSONContent,
@@ -2831,100 +2835,155 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     },
   );
 
-  const firstMessage = { ...ADDRESS, hostId: HOST_ID,snapshotHostId:HOST_ID,userId:USER_ID,messageId:"msg-1",clientActionId:"cai-1" };
+  const firstMessage = {
+    ...ADDRESS,
+    hostId: HOST_ID,
+    snapshotHostId: HOST_ID,
+    userId: USER_ID,
+    messageId: "msg-1",
+    clientActionId: "cai-1",
+  };
 
-  function openChat(){
-    const chat=createLegacyChatSessionHarness(firstMessage);
+  function openChat() {
+    const chat = createLegacyChatSessionHarness(firstMessage);
     handles.push(chat.handle);
-    emitLegacySnapshot(chat.callbacks(),firstMessage,{pendingFallback:undefined,pendingReturn:undefined});
+    emitLegacySnapshot(chat.callbacks(), firstMessage, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
     return chat;
   }
 
-  async function interruptUpload(withQueue:boolean){
-    const file=await deviceFile("opening.csv");
-    const content=textWithFile("first message",file);
-    const computer=fileComputer({hostId:HOST_ID,files:[file],held:[file]});
-    const uploading=Promise.withResolvers<void>();
-    const upload=Promise.withResolvers<{readonly ok:true}>();
-    computer.put.mockImplementationOnce(()=>{uploading.resolve();return upload.promise;});
-    const supply=vi.fn(computer.supply);
-    registerWaitingHandoff(content,true);
-    if(withQueue){
+  async function interruptUpload(withQueue: boolean) {
+    const file = await deviceFile("opening.csv");
+    const content = textWithFile("first message", file);
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const uploading = Promise.withResolvers<void>();
+    const upload = Promise.withResolvers<{ readonly ok: true }>();
+    computer.put.mockImplementationOnce(() => {
+      uploading.resolve();
+      return upload.promise;
+    });
+    const supplied = Promise.withResolvers<void>();
+    const supply: ChatFilesSupply = (prompt, press) =>
+      computer.supply(prompt, press).finally(supplied.resolve);
+    registerWaitingHandoff(content, true);
+    if (withQueue) {
       attachTwoFollowUps();
-      const store=useInitialChatHandoffStore.getState();
-      const row=selectInitialChatHandoff(store,SCOPE);
-      if(!row)throw new Error("Missing opening");
-      store.markFollowUpsSettled(row,["queued-action-1"]);
-      useComposerDraftStore.getState().replaceDraft(ADDRESS,textDoc("new typing"),null);
+      const store = useInitialChatHandoffStore.getState();
+      const row = selectInitialChatHandoff(store, SCOPE);
+      if (!row) throw new Error("Missing opening");
+      store.markFollowUpsSettled(row, ["queued-action-1"]);
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(ADDRESS, textDoc("new typing"), null);
     }
-    const chat=openChat();
-    const mount=()=>mountSending(chat.handle,CHAT_ID,supply);
-    const view=mount();
+    const chat = openChat();
+    const mount = () => mountSending(chat.handle, CHAT_ID, supply);
+    const view = mount();
     await uploading.promise;
-    act(()=>{chat.handle.store.getState().adoptOpeningStop?.(stopOpening(firstMessage));});
-    const finish=async(success:boolean)=>{
-      await act(async()=>{
-        if(success)upload.resolve({ok:true});
+    act(() => {
+      chat.handle.store
+        .getState()
+        .adoptOpeningStop?.(stopOpening(firstMessage));
+    });
+    const finish = async (success: boolean) => {
+      await act(async () => {
+        if (success) upload.resolve({ ok: true });
         else upload.reject(new Error("Upload refused"));
-        await supply.mock.results[0].value;
+        await supplied.promise;
       });
       expect(chat.handle.store.getState().pendingUserMessages).toHaveLength(0);
       expect(chat.handle.store.getState().failedSendRestoration).toBeNull();
     };
-    return {chat,content,finish,view,mount,file};
+    return { chat, content, finish, view, mount, file };
   }
 
-  it.each(["late success","late refusal","late turn"] as const)("returns the unsent opening with files once on Stop during upload (%s)",async scenario=>{
-    const {chat,content,finish,mount,view}=await interruptUpload(false);
-    const draft=()=>useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
-    expect(draft()).toEqual(content);
-    expect(chat.handle.store.getState().heldStop).toBeNull();
-    await finish(scenario!=="late refusal");
-    view.unmount();
-    mount();
-    expect(chat.sent).toEqual([]);
-    if(scenario==="late turn"){
-      act(()=>emitOpeningTurn(chat.callbacks(),firstMessage,"msg-1","late"));
-      expect(chat.sent).toMatchObject([{kind:"stop",turnId:"late"}]);
-    }
-    expect(draft()).toEqual(content);
-  });
+  it.each(["late success", "late refusal", "late turn"] as const)(
+    "returns the unsent opening with files once on Stop during upload (%s)",
+    async (scenario) => {
+      const { chat, content, finish, mount, view } =
+        await interruptUpload(false);
+      const draft = () =>
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+      expect(draft()).toEqual(content);
+      expect(chat.handle.store.getState().heldStop).toBeNull();
+      await finish(scenario !== "late refusal");
+      view.unmount();
+      mount();
+      expect(chat.sent).toEqual([]);
+      if (scenario === "late turn") {
+        act(() =>
+          emitOpeningTurn(chat.callbacks(), firstMessage, "msg-1", "late"),
+        );
+        expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "late" }]);
+        act(() =>
+          chat.handle.store.setState({
+            messageDelivery: openingDelivery(2, {
+              phase: "withdrawn",
+              code: "MESSAGE_START_INTERRUPTED",
+              reason: "Stopped",
+              missingHashes: [],
+              restore: { content },
+              restoreClaimed: false,
+            }),
+          }),
+        );
+        await act(() => locks.idle());
+        expect(
+          chat.handle.store.getState().peekMessageDeliveryRestoration(),
+        ).toBeNull();
+      }
+      expect(draft()).toEqual(content);
+    },
+  );
 
-  it("holds the interrupted upload and unsent suffix through refused draft writes and remount",async()=>{
-    desktopRelease.refuseRestore=true;
-    const {chat,finish,mount,view,file}=await interruptUpload(true);
+  it("holds the interrupted upload and unsent suffix through refused draft writes and remount", async () => {
+    desktopRelease.refuseRestore = true;
+    const { chat, finish, mount, view, file } = await interruptUpload(true);
     await finish(false);
     expect(chat.sent).toEqual([]);
     expect(draftText()).toBe("new typing");
     expect(selectFollowUps()).toHaveLength(2);
     view.unmount();
-    desktopRelease.refuseRestore=false;
+    desktopRelease.refuseRestore = false;
     mount();
     expect(draftText()).toMatch(/first message.*second queued.*new typing/s);
     expect(draftText()).not.toContain("first queued");
-    const restored=useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)].content;
-    expect(messageFiles(restored).map(item=>item.hash)).toEqual([file.hash]);
-    expect(selectInitialChatHandoff(useInitialChatHandoffStore.getState(),SCOPE)).toBeNull();
+    const restored =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)].content;
+    expect(messageFiles(restored).map((item) => item.hash)).toEqual([
+      file.hash,
+    ]);
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE),
+    ).toBeNull();
     expect(chat.sent).toEqual([]);
   });
 
-  it("leaves a blocked return to the host if delivery appears before restoration",async()=>{
-    desktopRelease.refuseRestore=true;
-    const {chat,view,mount,finish}=await interruptUpload(false);
+  it("leaves a blocked return to the host if delivery appears before restoration", async () => {
+    desktopRelease.refuseRestore = true;
+    const { chat, view, mount, finish } = await interruptUpload(false);
     view.unmount();
-    chat.handle.store.setState({messageDelivery:openingDelivery(1,STARTED)});
-    desktopRelease.refuseRestore=false;
+    chat.handle.store.setState({
+      messageDelivery: openingDelivery(1, STARTED),
+    });
+    desktopRelease.refuseRestore = false;
     mount();
     await finish(true);
     expect(draftText()).toBe("");
     expect(chat.sent).toEqual([]);
   });
 
-  it("never infers an upload return from an idle snapshot alone",()=>{
-    registerWaitingHandoff(textDoc("first message"),true);
-    const chat=openChat();
+  it("never infers an upload return from an idle snapshot alone", () => {
+    registerWaitingHandoff(textDoc("first message"), true);
+    const chat = openChat();
     chat.handle.store.getState().adoptOpeningStop?.(stopOpening(firstMessage));
-    mountSending(chat.handle,CHAT_ID,supplyWithNoComputer);
+    mountSending(chat.handle, CHAT_ID, supplyWithNoComputer);
     expect(draftText()).toBe("");
     expect(chat.sent).toEqual([]);
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);

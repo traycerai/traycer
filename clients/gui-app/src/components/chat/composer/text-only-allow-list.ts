@@ -10,8 +10,16 @@ import {
  * button that queues what the editor holds, Stop, a Send that says why it is off,
  * and the controls of an existing call.
  */
-const RESPONDS =
-  "[data-composer-editor], [data-queues-follow-up], [data-stop-turn], [data-send-off], [data-call-bar-control]";
+const RESPONDER_ATTRIBUTES = [
+  "data-composer-editor",
+  "data-queues-follow-up",
+  "data-stop-turn",
+  "data-send-off",
+  "data-call-bar-control",
+];
+const RESPONDS = RESPONDER_ATTRIBUTES.map((name) => "[" + name + "]").join(
+  ", ",
+);
 
 export type TextOnlyAllowListProps = Pick<
   HTMLAttributes<HTMLElement>,
@@ -54,10 +62,20 @@ export function useTextOnlyAllowList(
     };
     apply();
     const observer = new MutationObserver((records) => {
-      if (records.some((record) => !insideResponder(record.target))) apply();
+      if (
+        records.some(
+          (record) =>
+            record.type === "attributes" || !insideResponder(record.target),
+        )
+      )
+        apply();
     });
     for (const root of roots)
-      observer.observe(root, { childList: true, subtree: true });
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributeFilter: RESPONDER_ATTRIBUTES,
+      });
     return () => {
       observer.disconnect();
       for (const element of inert) element.removeAttribute("inert");

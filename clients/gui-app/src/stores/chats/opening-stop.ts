@@ -30,6 +30,41 @@ export class OpeningStop {
   finished = false;
   reserved = false;
   confirmed = false;
+  // An interrupted local upload can be handed back before an older host
+  // names the turn created from initialMessage. Watch only this message
+  // without keeping the composer busy on an idle chat.
+  interrupted = false;
+  parked = false;
+  returned = false;
+
+  resume(session: ChatSessionState): void {
+    this.detach?.();
+    this.interrupted = false;
+    this.parked = false;
+    this.settle(false);
+    session.adoptOpeningStop?.(this);
+  }
+
+  hasHostWork(state: ChatSessionState): boolean {
+    const { messageId, clientActionId } = this.target;
+    return (
+      this.seen ||
+      state.activeTurn?.userMessageId === messageId ||
+      state.messageDelivery?.messageId === messageId ||
+      state.queue.items.some(
+        (row) => row.kind === "prompt" && row.messageId === messageId,
+      ) ||
+      Object.hasOwn(state.pendingActions, clientActionId) ||
+      Object.hasOwn(state.acceptedActions, clientActionId) ||
+      state.pendingUserMessages.some(
+        (message) => message.messageId === messageId,
+      ) ||
+      state.failedSendRestoration?.clientActionId === clientActionId ||
+      state.messages.some(
+        (message) => message.role === "user" && message.messageId === messageId,
+      )
+    );
+  }
 
   constructor(
     readonly target: OpeningTarget,
