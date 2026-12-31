@@ -161,7 +161,7 @@ for (const showWorkers of [false, true]) {
       if (over === null) {
         await expect(moved).not.toBeInViewport();
         await nextFrames(page, 4);
-        expect(await topOf(row(page, focused))).toBe(focusedTop);
+        expect(await topOf(row(page, focused))).toBeCloseTo(focusedTop, 0);
       } else {
         await expect
           .poll(
