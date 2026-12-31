@@ -13697,6 +13697,43 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
       expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
     });
 
+    it("leaves a host running that picked up work while it was written", async () => {
+      const controller = idleHostOwedRefresh();
+      vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
+        existsSync(notePath()),
+      );
+      const register = registerAfterConfirm("enabled");
+
+      expect(
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+      ).toBeNull();
+
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(register.noteAtBootout()).toBeNull();
+      expect(existsSync(notePath())).toBe(false);
+    });
+
+    it("is written again at each later point that can stop the host, and stops the cycle there when that fails", async () => {
+      const controller = idleHostOwedRefresh();
+      vi.mocked(registerHostLoginItem).mockImplementationOnce(
+        async (_revalidate, confirmTarget) => {
+          expect(await confirmTarget?.()).toBe(true);
+          rmSync(notePath());
+          expect(await confirmTarget?.()).toBe(true);
+          expect(existsSync(notePath())).toBe(true);
+          rmSync(notePath());
+          mkdirSync(join(notePath(), "occupied"), { recursive: true });
+          expect(await confirmTarget?.()).toBe(false);
+          return "deferred-busy";
+        },
+      );
+
+      expect(
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+      ).toBeNull();
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    });
+
     it("leaves the host running when it cannot be written", async () => {
       const controller = idleHostOwedRefresh();
       // A folder in its place: the note's rename fails.

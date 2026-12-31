@@ -4297,27 +4297,26 @@ export class HostController {
               ) {
                 return false;
               }
-              // Last, so nothing sits between the note and the bootout this
-              // answer allows: without it the stopping host announces a final
-              // stop and every client drops it. Written again at each edge,
-              // because the host only honours a note under 30s old. A first
-              // write that fails refuses the cycle while the host still runs;
-              // a later one leaves the earlier note in place.
+              // Without this note the stopping host announces a final stop
+              // and every client drops it. Written again at each edge,
+              // because the host only honours a note under 30s old. No note,
+              // no bootout; it throws only when the authority is gone.
               const note = await publishRestartTombstoneWithAttempt(
                 capability,
                 this.layout,
               ).catch(() => null);
-              // Thrown only when this cycle has lost its authority.
               if (note === null) return false;
-              if (note.kind === "published") {
-                restartNoted = true;
-              } else if (!restartNoted) {
+              if (note.kind !== "published") {
                 log.warn(
                   "[host-controller] pending LaunchAgent revision deferred - restart note not written",
                   { cause: note.cause },
                 );
+                return false;
               }
-              return restartNoted;
+              restartNoted = true;
+              // The write can take seconds on a stalled disk, long enough for
+              // the host to pick up work.
+              return (await probeHostBusyVerdict(this.layout)) === "idle";
             },
           );
           // After these four, this cycle brings no host back. Every other
