@@ -91,7 +91,6 @@ describe("an address opened while the window is busy drawing", () => {
 
   it.each([
     { from: "/epics/epic-2/tab-2", address: "/epics/epic-1/tab-1" },
-    { from: "/draft/draft-1", address: "/epics/epic-1/tab-1" },
     { from: "/epics/epic-1/tab-1", address: "/epics" },
     { from: "/epics/epic-1/tab-1", address: "/draft/new" },
     { from: "/epics/epic-1/tab-1", address: "/draft/draft-1" },

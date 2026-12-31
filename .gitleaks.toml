@@ -327,3 +327,10 @@ paths = [
   '''^clients/gui-app/src/components/settings/panels/__tests__/providers-settings-panel\.test\.tsx$''',
 ]
 regexes = ['''^sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs$''']
+
+[[rules.allowlists]]
+description = "The packed xterm module on the unmerged prototype/mobile-expo-chat branch initializes its FourKeyMap and TwoKeyMap exports to undefined. The scanner captures part of that assignment as a key."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^clients/mobile-expo/src/ui/tools/terminal/page/generated\.ts$''']
+regexes = ['''^n\.TwoKeyMap=void$''']

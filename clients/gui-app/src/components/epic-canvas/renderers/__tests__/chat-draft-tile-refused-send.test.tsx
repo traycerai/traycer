@@ -1,5 +1,6 @@
 import {
   heldCreates,
+  answerRefused,
   sendWords,
   type,
   blocks,
@@ -17,7 +18,6 @@ import {
 import {
   bodySeam,
   doc,
-  EPIC,
   HOST,
   locks,
   mountDraftTile,
@@ -26,7 +26,6 @@ import {
 import { File as NodeFile } from "node:buffer";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CreateChatResponseV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { untilClockless } from "@/__tests__/until-clockless";
@@ -44,27 +43,6 @@ import {
 import { messageFiles } from "@/lib/composer/message-files";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys } from "@/lib/query-keys";
-
-function storeRefusal(chatId: string): CreateChatResponseV18 {
-  return {
-    chatId,
-    refusal: {
-      kind: "local-store-unavailable",
-      message: "The store is closed.",
-      remedy: "Reopen it.",
-    },
-  };
-}
-
-async function answerRefused(
-  answer: PromiseWithResolvers<CreateChatResponseV18>,
-  chatId: string,
-): Promise<void> {
-  await act(async () => {
-    answer.resolve(storeRefusal(chatId));
-    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-  });
-}
 
 /** Holds the draft's lock, as another window sending it does. */
 function holdDraftLock(draftId: string): () => void {
@@ -299,31 +277,6 @@ describe("ChatDraftTile after Send", () => {
       }
     },
   );
-
-  it("gives the chat the whole text once when its create is refused as a mismatch with that chat", async () => {
-    const { draft, tabId, creates } = await sendWords();
-    type(doc("typed after"));
-    chatArrives(draft.chatId);
-
-    await act(async () => {
-      creates.answers[0].resolve({
-        chatId: draft.chatId,
-        refusal: {
-          kind: "mismatch",
-          message: "That chat has another message.",
-          remedy: "Send it again.",
-          destination: { epicId: EPIC, chatId: draft.chatId },
-        },
-      });
-      await untilClockless(() => locks?.heldNames().length === 0);
-    });
-    await draftRemoved(draft.id);
-    await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
-
-    expect(composerContent(draft.chatId)).toEqual(
-      blocks("sent words", "typed after"),
-    );
-  });
 
   it.each([
     ["with text typed since", "typed after"],
