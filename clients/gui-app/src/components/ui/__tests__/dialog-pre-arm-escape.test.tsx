@@ -384,9 +384,13 @@ function NestedDialogs(props: {
   readonly innerHasBoundaryPopover: boolean;
   readonly onPopoverOpenChange: ((open: boolean) => void) | undefined;
 }): ReactNode {
-  useEarlyDialogFocus(true);
   const [innerBoundary, setInnerBoundary] = useState<HTMLDivElement | null>(
     null,
+  );
+  useEarlyDialogFocus(
+    !props.showInner ||
+      !props.innerHasBoundaryPopover ||
+      innerBoundary !== null,
   );
 
   return (
@@ -1089,6 +1093,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
 
     expect(result.sawFocusIn).toBe(true);
     expect(result.radixCaptureArmedAtDispatch).toBe(false);
+    expect(result.dispatchedEvent?.defaultPrevented).toBe(true);
     expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
     expect(onOuterOpenChange).not.toHaveBeenCalled();
     expect(onInnerEscapeKeyDown).not.toHaveBeenCalled();
