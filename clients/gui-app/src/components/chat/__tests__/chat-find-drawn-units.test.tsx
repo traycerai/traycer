@@ -1,5 +1,3 @@
-import { buildTerminalQuoteBlocks } from "@/components/chat/quote/append-terminal-quote-to-draft";
-import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import { segmentKey, setSegmentSource } from "@/stores/chats/segment-block-ids";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -930,60 +928,6 @@ describe("the words around a message, counted and drawn", () => {
       message,
       unitId,
       "Make the hero pop\nTighten the spacing\nPay now",
-    );
-  });
-
-  it("opens pull request quotes folded together for a word in one of them", () => {
-    const quotes = ["Memoize this", "Rename that"].map((body) =>
-      buildQuoteBlockquote({
-        text: `PR acme/garden#4\ninline comment maria\nsrc/a.ts:1\n\n${body}`,
-        fenceLanguage: null,
-      }),
-    );
-    const message = userMessage({
-      structuredContent: { type: "doc", content: quotes },
-    });
-    const forceOpen = drawUserWithFind(message);
-    expect(screen.queryByText("Rename that")).toBeNull();
-
-    act(() => forceOpen(matchedUnits(message, "Rename")[0].owningChain));
-
-    const source = "PR acme/garden#4\ninline comment maria\nsrc/a.ts:1";
-    expectUnit(
-      message,
-      chatFindMessageContentUnitId(message.id),
-      `Memoize this\n${source}\nRename that\n${source}`,
-    );
-  });
-
-  it("opens folded quotes of different kinds for a word in one of them", () => {
-    const message = userMessage({
-      structuredContent: {
-        type: "doc",
-        content: [
-          buildQuoteBlockquote({ text: "Keep the sun", fenceLanguage: null }),
-          { type: "paragraph" },
-          ...buildTerminalQuoteBlocks({
-            terminalId: "terminal-1",
-            terminalTitle: "build",
-            terminalCwd: null,
-            epicId: "epic-1",
-            text: "error: no petal",
-          }),
-          { type: "paragraph", content: [{ type: "text", text: "Fix it" }] },
-        ],
-      },
-    });
-    const forceOpen = drawUserWithFind(message);
-    expect(screen.getByRole("button", { name: /^2 quotes/ })).toBeDefined();
-    expect(screen.queryByText("error: no petal")).toBeNull();
-
-    act(() => forceOpen(matchedUnits(message, "petal")[0].owningChain));
-
-    expectUnit(
-      message,
-      chatFindMessageContentUnitId(message.id),
-      "Keep the sun\nerror: no petal\nbuild\nFix it",
     );
   });
 

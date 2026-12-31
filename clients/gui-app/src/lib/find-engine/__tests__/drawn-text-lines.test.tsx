@@ -227,18 +227,22 @@ describe("a sent message's counted text and its drawn elements", () => {
       />,
     );
 
-    expectAgreement(container, drawnComposerText(content), [
-      ["partly bold next line in target.ts", 1],
-      ["now", 1],
-      ["secret-folder", 0],
-      ["apple pear", 0],
-      ["pear", 1],
-      ["quoted twice", 0],
-      ["let b = 2", 1],
-      ["1; let", 0],
-      ["typescript", 0],
-      ["Image#1", 0],
-    ]);
+    expectAgreement(
+      container,
+      drawnComposerText(content, Number.POSITIVE_INFINITY),
+      [
+        ["partly bold next line in target.ts", 1],
+        ["now", 1],
+        ["secret-folder", 0],
+        ["apple pear", 0],
+        ["pear", 1],
+        ["quoted twice", 0],
+        ["let b = 2", 1],
+        ["1; let", 0],
+        ["typescript", 0],
+        ["Image#1", 0],
+      ],
+    );
     // Across the chip's copy text, which is in the range and not on screen.
     expect(drawnTextMatches(container, "in target.ts now", false)).toHaveLength(
       1,
@@ -311,11 +315,15 @@ describe("a sent message's attached files", () => {
       </QueryClientProvider>,
     );
 
-    expectAgreement(container, drawnComposerText(content), [
-      ["see report.pdf", 1],
-      ["KiB", 0],
-      ["unavailable", 0],
-    ]);
+    expectAgreement(
+      container,
+      drawnComposerText(content, Number.POSITIVE_INFINITY),
+      [
+        ["see report.pdf", 1],
+        ["KiB", 0],
+        ["unavailable", 0],
+      ],
+    );
     expect(container.querySelector("button") === null).toBe(scope === null);
   });
 });

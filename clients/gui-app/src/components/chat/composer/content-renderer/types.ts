@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ImageAttachmentDisplayLabel } from "@/lib/composer/image-attachment-labels";
 import type {
@@ -28,15 +27,6 @@ export interface ComposerContentTopLevelNodeRenderArgs {
 export interface ComposerContentBlockRenderArgs {
   readonly children: ReactNode;
   readonly nodeKey: string;
-}
-
-export interface ComposerContentQuoteRenderArgs {
-  readonly node: JsonContent;
-  readonly nodeKey: string;
-  readonly renderNodes: (
-    nodes: ReadonlyArray<JsonContent>,
-    part: string,
-  ) => ReactNode;
 }
 
 export interface ComposerContentOrderedListRenderArgs extends ComposerContentBlockRenderArgs {
@@ -68,7 +58,7 @@ export interface ComposerContentRenderProfile {
   ) => ReactNode;
   readonly renderListItem: (args: ComposerContentBlockRenderArgs) => ReactNode;
   readonly renderBlockquote: (
-    args: ComposerContentQuoteRenderArgs,
+    args: ComposerContentBlockRenderArgs,
   ) => ReactNode;
   readonly renderCodeBlock: (
     args: ComposerContentCodeBlockRenderArgs,

@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { ComposerContentRenderer } from "../composer-content-renderer";
 import {
@@ -41,7 +40,7 @@ describe("blockquote submit round-trip", () => {
     expect(buildSubmittedChatJSONContent(draft, null)).toEqual(draft);
   });
 
-  it("renders the submitted content through ComposerContentRenderer as a quote", () => {
+  it("renders the submitted content through ComposerContentRenderer with the quote styling", () => {
     const submitted = buildSubmittedChatJSONContent(quoteDraft(), null);
     const { container } = render(
       <ComposerContentRenderer
@@ -56,37 +55,11 @@ describe("blockquote submit round-trip", () => {
     expect(blockquote).not.toBeNull();
     if (blockquote === null) throw new Error("expected a rendered blockquote");
     expect(blockquote.textContent).toBe("the original point");
+    expect(blockquote.className).toContain("border-primary/60");
+    expect(blockquote.className).toContain("text-muted-foreground");
     expect(container.textContent).toContain("my reply");
   });
 });
-
-describe("quotes that follow each other", () => {
-  it("stay apart where the writer answers each", () => {
-    render(
-      <ComposerContentRenderer
-        content={{
-          type: "doc",
-          content: [
-            quoteOf("First point"),
-            { type: "paragraph", content: [{ type: "text", text: "Agreed" }] },
-            quoteOf("Second point"),
-          ],
-        }}
-        variant="message"
-        className={undefined}
-        testId={undefined}
-      />,
-    );
-
-    expect(screen.getByText("First point")).toBeDefined();
-    expect(screen.getByText("Second point")).toBeDefined();
-    expect(screen.queryByRole("button", { name: /quotes/ })).toBeNull();
-  });
-});
-
-function quoteOf(text: string): JsonContent {
-  return buildQuoteBlockquote({ text, fenceLanguage: null });
-}
 
 describe("code marks with dropped-path facts", () => {
   it("renders the same inline code markup with and without the facts", () => {

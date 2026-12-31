@@ -67,7 +67,6 @@ import {
 import { ChatComposerAttachmentsStrip } from "@/components/chat/composer/chat-composer-attachments-strip";
 import { REFUSING_DROP_ZONE_PROPS } from "@/components/chat/composer/composer-drop-scope";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
-import { QuoteExpansionContext } from "@/components/chat/composer/content-renderer/quote-expansion-context";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
 import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
@@ -1645,7 +1644,6 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
-  const quoteExpansion = { expanded, setExpanded };
   const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
@@ -1679,7 +1677,9 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a bubble with actions takes focus from a
         // click or tap, and on a touch screen is the tab stop a key selects
-        // it from (`courierBubbleTabIndex`).
+        // it from (`courierBubbleTabIndex`). A markdown quote there is an
+        // inset card on the chat's ground, without a side bar; the ground, not
+        // a tint over the fill, keeps its text 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={userBubbleTabIndex({
@@ -1732,9 +1732,7 @@ function UserMessageDisplayView({
               )}
             >
               <SentImageBytesContext.Provider value={imageBytes}>
-                <QuoteExpansionContext value={quoteExpansion}>
-                  {body}
-                </QuoteExpansionContext>
+                {body}
               </SentImageBytesContext.Provider>
             </div>
             {isOverflowing === true ? (
@@ -1954,8 +1952,16 @@ function userMessageColumnClass(
 }
 
 /**
+ * A quote in the person's bubble in a bot's conversation, cut after its second
+ * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
+ */
+const USER_BUBBLE_QUOTE =
+  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
+
+/**
  * The frame around the person's bubble. In a bot's conversation it caps the
- * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's.
+ * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's, and
+ * draws a reply's quote.
  */
 function userBubbleFrameClass(
   courierSkin: boolean,
@@ -1970,6 +1976,7 @@ function userBubbleFrameClass(
           "outline-none",
           pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
           "@max-xs/thread:max-w-full",
+          USER_BUBBLE_QUOTE,
         ]
       : "max-w-full",
   );

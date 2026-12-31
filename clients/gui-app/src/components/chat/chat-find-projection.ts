@@ -89,6 +89,7 @@ import {
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { attachedCommentText } from "@/lib/composer/attached-comments";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
+import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
@@ -1137,6 +1138,7 @@ function personMessageSearchUnits(
               text: personMessageText(
                 message,
                 externalBatchContent(message.structuredContent),
+                rendering,
               ),
             },
           ],
@@ -1172,6 +1174,7 @@ function personMessageSearchUnits(
       text: personMessageText(
         message,
         replyQuote?.rest ?? message.structuredContent,
+        rendering,
       ),
       // A long message is folded past its first lines.
       owningChain: [
@@ -1224,6 +1227,7 @@ function annotationText(record: BrowserAnnotationRecord): string {
 function personMessageText(
   message: ChatMessageModel,
   content: JsonContent | null,
+  rendering: ChatFindRendering,
 ): string {
   const webhook = message.externalMessage?.webhook;
   if (webhook !== undefined)
@@ -1238,7 +1242,12 @@ function personMessageText(
         )
         .join(""),
     );
-  return drawnComposerText(content);
+  return drawnComposerText(
+    content,
+    rendering.isBotConversationRow(message)
+      ? COURIER_QUOTE_BLOCKS_SHOWN
+      : Number.POSITIVE_INFINITY,
+  );
 }
 
 /**

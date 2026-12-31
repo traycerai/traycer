@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
-// Browser regression: pictures, comments and quotes attached to a message take
-// a small, steady amount of room, in the message box and in the sent message.
+// Browser regression: pictures and comments attached to a message take a small,
+// steady amount of room, in the message box and in the sent message.
 // How tall a row is and whether it fits a phone are decided by layout.
 
 const PHONE = { width: 390, height: 740 };
@@ -62,6 +62,39 @@ test("a comment card stands as tall as the pictures beside it, above the words",
   expect(card.y + card.height).toBeLessThanOrEqual(words.y);
 });
 
+for (const width of [390, 860]) {
+  for (const where of ["box", "sent"] as const) {
+    test(`thirty pictures fill one row, then count the rest: ${where}, ${String(width)} wide`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const open = where === "box" ? openBox : openSent;
+      await open(page, "images=30");
+      const tiles = page.locator("[data-attachment-image-tile]");
+      const more = page.getByRole("button", { name: /^Show \d+ more images$/ });
+      await expect(more).toBeVisible();
+      const shown = await tiles.count();
+      await expect(more).toHaveText(`+${String(30 - shown)}`);
+
+      const first = await boxOf(tiles.first());
+      const last = await boxOf(more);
+      const row = await boxOf(more.locator(".."));
+      expect(last.y).toBeLessThan(first.y + first.height);
+      expect(row.x + row.width - (last.x + last.width)).toBeLessThan(
+        last.width + 8,
+      );
+      await expectNoSidewaysOverflow(page);
+
+      await more.click();
+      const opened =
+        where === "box"
+          ? page.getByText("30 images", { exact: true })
+          : page.getByLabel(`Image ${String(shown + 1)} of 30`);
+      await expect(opened).toBeVisible();
+    });
+  }
+}
+
 for (const where of ["box", "sent"] as const) {
   test(`nine pictures share one row: ${where}`, async ({ page }) => {
     const open = where === "box" ? openBox : openSent;
@@ -90,28 +123,9 @@ test.describe("on a phone", () => {
   test.use({ viewport: PHONE, hasTouch: true });
 
   for (const where of ["box", "sent"] as const) {
-    test(`every picture is reachable: ${where}`, async ({ page }) => {
-      const open = where === "box" ? openBox : openSent;
-      await open(page, "images=30");
-      await expect(page.locator("[data-attachment-image-tile]")).toHaveCount(
-        30,
-      );
-
-      await expectNoSidewaysOverflow(page);
-      const last = page.locator("[data-attachment-image-tile]").last();
-      await last.scrollIntoViewIfNeeded();
-      await expect(last).toBeInViewport();
-      if (where === "box") {
-        const shelf = page.locator("[data-composer-attachment-strip]");
-        expect((await boxOf(shelf)).height).toBeLessThanOrEqual(
-          PHONE.height * 0.4 + 1,
-        );
-      }
-    });
-
     test(`many attachments fit the width: ${where}`, async ({ page }) => {
       const open = where === "box" ? openBox : openSent;
-      await open(page, "images=9&comments=12&pages=3&quotes=prs,terminal");
+      await open(page, "images=9&comments=12&pages=3");
 
       await expectNoSidewaysOverflow(page);
       const card = await boxOf(group(page).first());

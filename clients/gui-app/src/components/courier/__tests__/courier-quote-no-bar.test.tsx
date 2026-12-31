@@ -1,7 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
 import {
   BOT_CHAT_ID,
@@ -10,14 +13,18 @@ import {
 } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { courierQuoteColor } from "@/components/courier/use-courier-quote-color";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
 import {
   clearCourierReply,
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const EXPECTED_BOT_QC = courierQuoteColor(chatMascotColor(BOT_CHAT_ID, null));
 
@@ -174,5 +181,73 @@ describe("CourierReplyBar without the coloured left bar", () => {
     const excerpt = screen.getByText("The rollout plan looks right to me.");
     expect(excerpt.tagName).toBe("SPAN");
     expect(classTokens(excerpt)).toContain("text-foreground");
+  });
+});
+
+describe("UserMessageBody plain markdown blockquote in courier skin", () => {
+  it("keeps the inset rounded box with no left bar and no inline --qc", () => {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "A quoted sentence." }],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "My reply below it." }],
+        },
+      ],
+    };
+    const message: ChatMessage = {
+      ...makeMessage(0, "user"),
+      id: "msg-quote-plain",
+      content: "> A quoted sentence.\n\nMy reply below it.",
+      structuredContent: content,
+    };
+
+    const { container } = render(
+      <ChatExpansionTestProviders tileInstanceId="quote-no-bar-tile">
+        <TabHostProvider hostId={HOST_ID}>
+          <TooltipProvider>
+            <CourierSkinContext value>
+              <UserMessageBody actions={null} message={message} />
+            </CourierSkinContext>
+          </TooltipProvider>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>,
+    );
+
+    const bubbleBox = container.querySelector<HTMLElement>(
+      "[data-courier-bubble-box]",
+    );
+    expect(bubbleBox).not.toBeNull();
+    if (bubbleBox === null) throw new Error("expected courier bubble box");
+
+    const tokens = classTokens(bubbleBox);
+    expect(tokens).toContain("[&_blockquote]:border-l-0");
+    expect(
+      tokens.some(
+        (token) =>
+          /^\[&_blockquote\]:border-l-/.test(token) &&
+          token !== "[&_blockquote]:border-l-0",
+      ),
+    ).toBe(false);
+    expect(tokens).not.toContain("[&_blockquote]:border-(--qc)");
+    expect(tokens).toEqual(
+      expect.arrayContaining([
+        "[&_blockquote]:rounded-md",
+        "[&_blockquote]:bg-background",
+      ]),
+    );
+    expect(bubbleBox.style.getPropertyValue("--qc")).toBe("");
+    expect(container.querySelector("blockquote")?.textContent).toContain(
+      "A quoted sentence.",
+    );
   });
 });

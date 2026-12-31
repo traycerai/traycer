@@ -8,6 +8,7 @@ import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import {
   AttachmentImageTile,
   AttachmentPicture,
+  MoreImagesTile,
 } from "@/components/chat/attachments/attachment-image-tile";
 import {
   AttachmentReader,
@@ -15,6 +16,7 @@ import {
   type ReaderComments,
   type ReaderImage,
 } from "@/components/chat/attachments/attachment-reader";
+import { useImageTilesInRow } from "@/components/chat/attachments/use-image-tiles-in-row";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { Button } from "@/components/ui/button";
@@ -186,6 +188,7 @@ function SentShelf({
   // was), so a viewer opened from a focused tile returns focus to the set,
   // and any other open leaves it to the dialog's own return.
   const openedFromRef = useRef<HTMLElement | null>(null);
+  const tiles = useImageTilesInRow(images.length);
   const openAt = (shownKey: string): void => {
     const focused = document.activeElement;
     openedFromRef.current =
@@ -199,23 +202,31 @@ function SentShelf({
       open={viewer.open}
       onOpenChange={(open) => setViewer((current) => ({ ...current, open }))}
     >
-      <div
-        ref={shelfRef}
-        className={cn(
-          "mb-2 flex w-full min-w-0 flex-wrap gap-2",
-          align === "start" ? "justify-start" : "justify-end",
-        )}
-      >
-        {images.map((image) => (
-          <SentImageTile
-            key={image.key}
-            image={image}
-            onOpen={() => openAt(image.key)}
-          />
-        ))}
-        {annotations === null ? null : (
-          <SentComments annotations={annotations} onOpen={openAt} />
-        )}
+      <div ref={shelfRef} className="mb-2 w-full min-w-0">
+        {images.length === 0 ? null : <div {...tiles.ruler} />}
+        <div
+          className={cn(
+            "flex flex-wrap gap-2",
+            align === "start" ? "justify-start" : "justify-end",
+          )}
+        >
+          {images.slice(0, tiles.shown).map((image) => (
+            <SentImageTile
+              key={image.key}
+              image={image}
+              onOpen={() => openAt(image.key)}
+            />
+          ))}
+          {images.length > tiles.shown ? (
+            <MoreImagesTile
+              count={images.length - tiles.shown}
+              onOpen={() => openAt(images[tiles.shown].key)}
+            />
+          ) : null}
+          {annotations === null ? null : (
+            <SentComments annotations={annotations} onOpen={openAt} />
+          )}
+        </div>
       </div>
       <AttachmentReader
         images={images}

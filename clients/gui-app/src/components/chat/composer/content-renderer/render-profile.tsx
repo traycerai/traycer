@@ -6,12 +6,10 @@ import {
 } from "@/components/chat/composer/nodes/composer-inline-chip-classnames";
 import { cn } from "@/lib/utils";
 
-import { QuoteCard } from "./quote-card";
 import type {
   ComposerContentBlockRenderArgs,
   ComposerContentCodeBlockRenderArgs,
   ComposerContentOrderedListRenderArgs,
-  ComposerContentQuoteRenderArgs,
   ComposerContentRenderProfile,
   ComposerContentRenderVariant,
   ComposerContentRootRenderArgs,
@@ -153,39 +151,17 @@ function renderListItem({ children, nodeKey }: ComposerContentBlockRenderArgs) {
   );
 }
 
-function renderQuoteCard({
-  node,
+function renderBlockquote({
+  children,
   nodeKey,
-  renderNodes,
-}: ComposerContentQuoteRenderArgs) {
-  return <QuoteCard key={nodeKey} node={node} renderNodes={renderNodes} />;
-}
-
-/** Matches the message box's own quote (`index.css`). */
-function renderPreviewQuote({
-  node,
-  nodeKey,
-  renderNodes,
-}: ComposerContentQuoteRenderArgs) {
+}: ComposerContentBlockRenderArgs) {
   return (
     <blockquote
       key={nodeKey}
-      className="my-1 rounded-xl bg-foreground/5 px-3 py-2 leading-snug"
+      className="my-0.5 border-l-2 border-primary/60 pl-3 leading-snug text-muted-foreground"
     >
-      {renderNodes(node.content ?? [], "body")}
+      {children}
     </blockquote>
-  );
-}
-
-function renderQuoteContents({
-  node,
-  nodeKey,
-  renderNodes,
-}: ComposerContentQuoteRenderArgs) {
-  return (
-    <span key={nodeKey} className="contents">
-      {renderNodes(node.content ?? [], "body")}
-    </span>
   );
 }
 
@@ -267,7 +243,7 @@ const BLOCK_RENDERERS = {
   bulletList: renderBulletList,
   orderedList: renderOrderedList,
   listItem: renderListItem,
-  blockquote: renderQuoteCard,
+  blockquote: renderBlockquote,
   codeBlock: renderMessageCodeBlock,
 };
 
@@ -276,7 +252,7 @@ const INLINE_BLOCK_RENDERERS = {
   bulletList: renderBlockContents,
   orderedList: renderBlockContents,
   listItem: renderBlockContents,
-  blockquote: renderQuoteContents,
+  blockquote: renderBlockContents,
   codeBlock: renderMinimapCodeBlock,
 };
 
@@ -299,10 +275,8 @@ const RENDER_PROFILES: Record<
           {children}
         </ol>
       ),
-      blockquote: ({ node, nodeKey, renderNodes }) => (
-        <blockquote key={nodeKey}>
-          {renderNodes(node.content ?? [], "body")}
-        </blockquote>
+      blockquote: ({ nodeKey, children }) => (
+        <blockquote key={nodeKey}>{children}</blockquote>
       ),
       codeBlock: ({ nodeKey, text }) => (
         <pre key={nodeKey}>
@@ -336,7 +310,7 @@ const RENDER_PROFILES: Record<
     root: renderPreviewRoot,
     topLevelNode: renderDefaultTopLevelNode,
     hardBreak: renderLineBreak,
-    block: { ...BLOCK_RENDERERS, blockquote: renderPreviewQuote },
+    block: BLOCK_RENDERERS,
   }),
 };
 

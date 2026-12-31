@@ -10,9 +10,6 @@ import {
   type ComposerPromptEditorHandle,
 } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import { buildArtifactQuoteBlocks } from "@/components/chat/quote/append-artifact-quote-to-draft";
-import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
-import { buildTerminalQuoteBlocks } from "@/components/chat/quote/append-terminal-quote-to-draft";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -32,9 +29,9 @@ import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
  * `?where=box` is the message box with its real editor, draft store and
  * attachments; `?where=sent` the same attachments in a sent message, drawn by
  * the real transcript (`&chat=bot` for a bot's conversation). `?images=9`,
- * `?comments=12`, `?pages=3`, `?canvas=1` and `?quotes=pr,artifact` choose
- * what is attached, and `?theme=light` the theme. The pictures are painted
- * here and read back from the app's own image store.
+ * `?comments=12`, `?pages=3` and `?canvas=1` choose what is attached, and
+ * `?theme=light` the theme. The pictures are painted here and read back from
+ * the app's own image store.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const count = (name: string): number => Number(PARAMS.get(name) ?? "0");
@@ -161,75 +158,10 @@ const records: ReadonlyArray<BrowserAnnotationRecord> = commentHashes.map(
   },
 );
 
-function prQuote(line: string, body: string): JsonContent {
-  return buildQuoteBlockquote({
-    text: `PR acme/garden#482\ninline comment maria\n${line}\n\n${body}`,
-    fenceLanguage: null,
-  });
-}
-const BLANK: JsonContent = { type: "paragraph" };
-const QUOTES: Readonly<Record<string, ReadonlyArray<JsonContent>>> = {
-  pr: [
-    prQuote("src/field.tsx:42", "This runs on every frame. Can we memoize it?"),
-    BLANK,
-  ],
-  prs: [
-    prQuote("src/field.tsx:42", "This runs on every frame. Can we memoize it?"),
-    BLANK,
-    prQuote("src/petal.tsx:9", "Name this after what it draws."),
-    BLANK,
-    prQuote("src/petal.tsx:31", "Dead code since the last change."),
-    BLANK,
-  ],
-  chats: [
-    "I moved the sun behind the hill and kept the old colours.",
-    "The petals now load with the field.",
-    "The build is green.",
-  ].flatMap((text) => [
-    buildQuoteBlockquote({ text, fenceLanguage: null }),
-    BLANK,
-  ]),
-  artifact: buildArtifactQuoteBlocks({
-    artifactKind: "spec",
-    artifactId: "artifact-plan",
-    artifactTitle: "Garden plan",
-    artifactStatus: null,
-    epicId: "saved-conversation-epic",
-    blocks: [
-      {
-        type: "paragraph",
-        content: [
-          {
-            type: "text",
-            text: "The field loads the first twenty flowers, then the rest as the reader scrolls.",
-          },
-        ],
-      },
-    ],
-  }),
-  terminal: buildTerminalQuoteBlocks({
-    terminalId: "terminal-1",
-    terminalTitle: "bun run build",
-    terminalCwd: null,
-    epicId: "saved-conversation-epic",
-    text: "error: Could not resolve './petal'\n  at src/field.tsx:3:22",
-  }),
-  chat: [
-    buildQuoteBlockquote({
-      text: "I moved the sun behind the hill and kept the old colours.",
-      fenceLanguage: null,
-    }),
-    BLANK,
-  ],
-};
-
 const text = PARAMS.get("text") ?? "Fix these, please";
 const content: JsonContent = {
   type: "doc",
   content: [
-    ...(PARAMS.get("quotes") ?? "")
-      .split(",")
-      .flatMap((name) => QUOTES[name] ?? []),
     {
       type: "paragraph",
       content: [

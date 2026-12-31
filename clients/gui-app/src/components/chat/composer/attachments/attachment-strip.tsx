@@ -9,6 +9,8 @@ import {
 } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { MoreImagesTile } from "@/components/chat/attachments/attachment-image-tile";
+import { useImageTilesInRow } from "@/components/chat/attachments/use-image-tiles-in-row";
 import { AttachmentList } from "@/components/chat/attachments/attachment-list";
 import {
   AttachmentReader,
@@ -26,7 +28,6 @@ import {
   contentBeforeRemoval,
   type AttachmentRemoval,
 } from "@/lib/composer/attachment-removal";
-import { cn } from "@/lib/utils";
 import {
   collectImageAtoms,
   type ComposerImageAtom,
@@ -98,6 +99,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
   const [listOpen, setListOpen] = useState(false);
   const [removal, setRemoval] = useState<Removal | null>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
+  const tiles = useImageTilesInRow(atoms.length);
   // The bytes go once this removal can no longer be undone.
   useEffect(() => removal?.releaseBytes, [removal]);
 
@@ -181,11 +183,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       <div
         ref={shelfRef}
         data-composer-attachment-strip=""
-        className={cn(
-          "flex min-w-0 flex-1 flex-wrap gap-2",
-          !listOpen &&
-            "max-h-[min(40vh,20rem)] overflow-y-auto overscroll-y-contain",
-        )}
+        className="min-w-0 flex-1"
       >
         {listOpen ? (
           <AttachmentList
@@ -221,16 +219,27 @@ export function AttachmentStrip(props: AttachmentStripProps) {
           />
         ) : (
           <>
-            {atoms.map((atom) =>
-              imageTile(atom, () => props.onRemoveImage(atom.id)),
-            )}
-            {comments === null ? null : (
-              <ShelfComments
-                comments={comments}
-                onOpenList={() => setListOpen(true)}
-                onOpenPicture={openViewer}
-              />
-            )}
+            {atoms.length === 0 ? null : <div {...tiles.ruler} />}
+            <div className="flex flex-wrap gap-2">
+              {atoms
+                .slice(0, tiles.shown)
+                .map((atom) =>
+                  imageTile(atom, () => props.onRemoveImage(atom.id)),
+                )}
+              {atoms.length > tiles.shown ? (
+                <MoreImagesTile
+                  count={atoms.length - tiles.shown}
+                  onOpen={() => setListOpen(true)}
+                />
+              ) : null}
+              {comments === null ? null : (
+                <ShelfComments
+                  comments={comments}
+                  onOpenList={() => setListOpen(true)}
+                  onOpenPicture={openViewer}
+                />
+              )}
+            </div>
           </>
         )}
       </div>
