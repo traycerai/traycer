@@ -992,9 +992,6 @@ describe("organization bot-order provider saves", () => {
         disposition: "durably-accepted",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("held").textContent).toBe("none"),
-    );
     deliver(
       orders,
       view([order(NEW_ENTRIES, "3")], {
@@ -1008,8 +1005,9 @@ describe("organization bot-order provider saves", () => {
       }),
     );
     await waitFor(() =>
-      expect(screen.getByTestId("edit").textContent).toBe("disabled"),
+      expect(screen.getByTestId("held").textContent).toBe("none"),
     );
+    expect(screen.getByTestId("edit").textContent).toBe("disabled");
     expect(orderAfterRestart()).toEqual(NEW_ENTRIES);
 
     const label = taskLabel("Failure frame received");
@@ -1056,9 +1054,6 @@ describe("organization bot-order provider saves", () => {
         disposition: "durably-accepted",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("held").textContent).toBe("none"),
-    );
     const waiting: Pick<OrganizationView, "pending"> = {
       pending: [
         {
@@ -1070,8 +1065,9 @@ describe("organization bot-order provider saves", () => {
     };
     deliver(orders, view([order(NEW_ENTRIES, "3")], waiting));
     await waitFor(() =>
-      expect(screen.getByTestId("edit").textContent).toBe("disabled"),
+      expect(screen.getByTestId("held").textContent).toBe("none"),
     );
+    expect(screen.getByTestId("edit").textContent).toBe("disabled");
     const failed = taskLabel("Failure frame received");
     deliver(
       ordinary,
@@ -1115,9 +1111,6 @@ describe("organization bot-order provider saves", () => {
         disposition: "durably-accepted",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("held").textContent).toBe("none"),
-    );
     const orders = orderSession();
     const ordinary = ordinarySession();
     if (orders === undefined || ordinary === undefined)
@@ -1127,6 +1120,7 @@ describe("organization bot-order provider saves", () => {
     await waitFor(() =>
       expect(screen.getByTestId("order").textContent).toBe("not served"),
     );
+    expect(screen.getByTestId("held").textContent).toBe("none");
     const label = taskLabel("Unserved failure frame");
     deliver(
       ordinary,
@@ -1158,9 +1152,6 @@ describe("organization bot-order provider saves", () => {
         disposition: "durably-accepted",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("held").textContent).toBe("none"),
-    );
     const orders = orderSession();
     const ordinary = ordinarySession();
     if (orders === undefined || ordinary === undefined)
@@ -1182,8 +1173,9 @@ describe("organization bot-order provider saves", () => {
       ),
     );
     await waitFor(() =>
-      expect(screen.getByTestId("edit").textContent).toBe("disabled"),
+      expect(screen.getByTestId("held").textContent).toBe("none"),
     );
+    expect(screen.getByTestId("edit").textContent).toBe("disabled");
     const label = taskLabel("Late projection failure");
     deliver(
       ordinary,

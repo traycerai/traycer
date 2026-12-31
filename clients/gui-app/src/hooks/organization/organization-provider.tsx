@@ -749,14 +749,15 @@ function toastOrganizationFailure(
 }
 
 /**
- * Sends one Bots-order save and releases it at its answer, as the save
- * lifecycle in `organization-bot-order-edits.ts` says. The pool shows nothing
- * of a save, so any answer of its, taken or refused, is followed by one read
- * of the task's order, and the save is released once that read settles and
- * the page has heard its answer.
+ * Sends one Bots-order save and ends it as the save lifecycle in
+ * `organization-bot-order-edits.ts` says. The pool shows nothing of a save, so
+ * any answer of its, taken or refused, is followed by one read of the task's
+ * order, and the save is released once that read settles and the page has
+ * heard its answer.
  * `viaPool` says whether the pool takes the command; read before the send and
  * again at the answer, either saying so is enough. A save the host took is
- * kept for its failure.
+ * kept for its failure and released by the view that shows it; one it refused
+ * is released here.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
@@ -787,10 +788,12 @@ async function sendBotOrder(input: {
     // answer's, never the one from before the drop.
     await answersShown();
     if (taken) edits.kept(save);
+    edits.release(save);
   } else if (taken) {
     edits.acknowledged(save);
+  } else {
+    edits.release(save);
   }
-  edits.release(save);
 }
 
 /**
