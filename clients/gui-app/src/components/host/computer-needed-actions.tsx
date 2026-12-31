@@ -330,6 +330,7 @@ function StartSandbox(props: {
     defaults,
     scope,
     accountCredits,
+    kept: null,
   });
   // Personal, or the team's own in a team's task.
   const primary = rows.at(0);
@@ -480,6 +481,7 @@ function StartSandbox(props: {
       defaults,
       scope,
       accountCredits,
+      kept: null,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );

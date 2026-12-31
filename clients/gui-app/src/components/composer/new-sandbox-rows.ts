@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type {
   SandboxCatalogue,
@@ -47,6 +48,10 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  nextCreateAccount,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 
 export interface NewRowFacts {
   readonly configuration: StageConfiguration;
@@ -129,23 +134,51 @@ function newRowShape(
       );
 }
 
+/** The create a stage's New row sends again, on the terms it was first sent. */
+interface KeptNewCreate {
+  readonly configuration: StageConfiguration;
+  readonly shape: StageShape;
+  readonly account: AccountContext;
+}
+
+/** `null` when the row's next create is a new one, on the terms of today. */
+export function keptNewCreate(
+  stage: StagedSandbox | null,
+): KeptNewCreate | null {
+  if (stage === null || stage.target.kind !== "new") return null;
+  const account = nextCreateAccount(stage);
+  if (account === null) return null;
+  const { configuration, shape } = stage.target;
+  return { configuration, shape, account };
+}
+
 export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
     readonly scope: TaskSandboxScope;
     readonly accountCredits: AccountCredits;
+    readonly kept: KeptNewCreate | null;
   },
 ): readonly NewRowFacts[] {
   const configurations = stageConfigurations(input.user).filter(
     (configuration) => scopeTakesConfiguration(input.scope, configuration),
   );
   return configurations.map((configuration) => {
-    const shape = newRowShape(input, configuration);
+    const kept =
+      input.kept !== null &&
+      stageConfigurationKey(input.kept.configuration) ===
+        stageConfigurationKey(configuration)
+        ? input.kept
+        : null;
+    const shape = kept?.shape ?? newRowShape(input, configuration);
     const price =
       input.catalogue === null || shape === null
         ? null
         : stagePrice(input.catalogue, shape);
-    const credits = input.accountCredits(configuration, null);
+    const credits = input.accountCredits(
+      configuration,
+      kept === null ? null : kept.account,
+    );
     return {
       configuration,
       credits,

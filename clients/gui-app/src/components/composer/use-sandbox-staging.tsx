@@ -47,6 +47,7 @@ import {
 } from "@/components/settings/host-scope/host-choice-consequence";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 import {
+  keptNewCreate,
   newRowFacts,
   newRowPresentation,
   useNewSandboxRowInputs,
@@ -361,7 +362,12 @@ export function useSandboxStaging(input: {
     [surfaceKey],
   );
 
+  const created = listedCreatedSandbox(stage, input.hosts);
   const accountCredits = useAccountCredits();
+  const kept = useMemo(
+    () => (created === null ? keptNewCreate(stage) : null),
+    [created, stage],
+  );
   const rows = useMemo(
     () =>
       newRowFacts({
@@ -371,8 +377,9 @@ export function useSandboxStaging(input: {
         defaults: defaultsFor,
         scope,
         accountCredits,
+        kept,
       }),
-    [catalogue, accountCredits, defaultsFor, scope, teamBalanceMc, user],
+    [catalogue, accountCredits, defaultsFor, kept, scope, teamBalanceMc, user],
   );
   const audienceFor = useCallback(
     (configuration: StageConfiguration): StageAudience =>
@@ -408,8 +415,6 @@ export function useSandboxStaging(input: {
     },
     [surfaceKey],
   );
-
-  const created = listedCreatedSandbox(stage, input.hosts);
 
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
