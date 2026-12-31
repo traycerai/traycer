@@ -2,6 +2,7 @@ import {
   LIST_CHECK_HEADER,
   LIST_CHECK_ROUTES,
 } from "@traycer/protocol/common/list-check";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import {
   listVolume,
@@ -1173,8 +1174,9 @@ export async function destroySandboxViaHttp(
 
 /**
  * `PATCH /api/sandboxes/:id`: rename the row and change its idle and resting
- * periods (each `null` in `request` leaves that setting as it is). The answer's
- * row is not read: the sandbox list is what every surface renders from.
+ * periods (each `null` in `request` leaves that setting as it is), and who pays
+ * for it. The answer's row is read only for who pays: the sandbox list is what
+ * every surface renders from.
  */
 export async function patchSandboxViaHttp(
   serverBaseUrl: string,
@@ -1202,7 +1204,28 @@ export async function patchSandboxViaHttp(
       kind: "network-error",
       detail: "The server did not confirm hiding the disk warning.",
     };
+  if (
+    request.accountContext !== undefined &&
+    !answersPayer(raw.body, request.accountContext)
+  )
+    return {
+      kind: "network-error",
+      detail: "The server did not confirm who pays for the sandbox.",
+    };
   return { kind: "ok", settled: raw.status !== 202 };
+}
+
+/**
+ * Whether a patch's answered row names the account it asked for. A server
+ * before the field ignores it, and its row says nothing about who pays.
+ */
+function answersPayer(body: unknown, account: AccountContext): boolean {
+  const parsed = sandboxLifecycleVerbResponseSchema.safeParse(body);
+  return (
+    parsed.success &&
+    parsed.data.sandbox.payerTeamId ===
+      (account.type === "TEAM" ? account.teamId : null)
+  );
 }
 
 /**
@@ -1556,6 +1579,8 @@ export type SandboxWakeOutcome =
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly burnMcPerHour: number | null;
+      /** The server's own sentence, for a refusal that is not about a balance. */
+      readonly message?: string;
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
@@ -2070,6 +2095,9 @@ function outcomeOfWakeFailure(
       shortfallMc: failure.shortfallMc,
       creditSource: failure.creditSource ?? null,
       burnMcPerHour: failure.currentAwakeBurnMcPerHour,
+      ...(failure.message === null || failure.message.length === 0
+        ? {}
+        : { message: failure.message }),
     };
   }
   return {
