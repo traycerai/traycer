@@ -26,7 +26,11 @@ import type {
   OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
 import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { markRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -42,6 +46,7 @@ import {
   useTaskBotOrderEdit,
   useTaskBotOrderPending,
   useTaskBotsOrdering,
+  useChooseTaskBotsOrdering,
   BOT_ORDER_CONFLICT_MESSAGE,
 } from "@/hooks/organization/organization-bot-orders";
 import {
@@ -71,6 +76,7 @@ const CLOUD_ENTRIES = ["t:c", "me:d"];
 const TASK_B_ENTRIES = ["me:b-initial"];
 const TASK_B_STREAM_ENTRIES = ["me:b-stream"];
 const BY_NAME = { field: "name", direction: "asc" } as const;
+const BY_NAME_REVERSED = { field: "name", direction: "desc" } as const;
 const noSubscription = (): (() => void) => () => undefined;
 const openTabByTask = new Map<string, string>();
 
@@ -388,6 +394,7 @@ function Probe() {
   }, [edit]);
   const pending = useTaskBotOrderPending(TASK_ID);
   const ordering = useTaskBotsOrdering(TASK_ID)?.field ?? "custom";
+  const chooseOrdering = useChooseTaskBotsOrdering(TASK_ID);
   useLayoutEffect(() => {
     state.drawn.push(drawnAs(entries ?? [], ordering));
   });
@@ -419,6 +426,9 @@ function Probe() {
       <output data-testid="labels">{labels}</output>
       <output data-testid="held">{held?.join(",") ?? "none"}</output>
       <output data-testid="ordering">{ordering}</output>
+      <button onClick={() => chooseOrdering(BY_NAME_REVERSED)}>
+        choose reverse name
+      </button>
       <button
         onClick={() => {
           edit?.save(
@@ -1654,4 +1664,226 @@ describe("a Bots-order save the host took", () => {
       expect(read("order")).toBe(shown);
     },
   );
+});
+
+function sendFailure(message: string): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message,
+    requestId: "request-no-answer",
+    method: "organization.command",
+    fatalDetails: null,
+  });
+}
+
+/** The send of `call` ends with `error`, and its held order goes. */
+async function endSend(call: CommandCall, error: Error): Promise<void> {
+  await act(() => {
+    call.reject(error);
+    return Promise.resolve();
+  });
+  await waitFor(() => expect(read("held")).toBe("none"));
+}
+
+/** The send of `call` ends with no answer: sent, then timed out. */
+function noAnswer(call: CommandCall): Promise<void> {
+  return endSend(call, sendFailure("timed out"));
+}
+
+/** A view from each stream that shows the command of `call` waiting. */
+async function deliverWaiting(
+  call: CommandCall,
+  entries: ReadonlyArray<string>,
+): Promise<void> {
+  const pending: OrganizationView["pending"] = [
+    {
+      commandIds: [commandIdOf(call)],
+      scope: `botOrder:${TASK_ID}`,
+      status: "queued",
+    },
+  ];
+  const orders = orderSession();
+  if (orders === undefined) throw new Error("expected bot-order stream");
+  deliver(orders, view([order(entries, "3")], { pending }));
+  const ordinary = ordinarySession();
+  if (ordinary === undefined) throw new Error("expected ordinary stream");
+  deliver(ordinary, view(undefined, { pending }));
+  await waitFor(() => expect(read("pending")).toBe("queued"));
+}
+
+describe("a Bots-order save no answer came for", () => {
+  it("turns Ordering Custom once the task is served past it with the dropped order", async () => {
+    const call = await drop(true);
+
+    await noAnswer(call);
+
+    expect(state.drawn.at(-1)).toBe(BEFORE_IN_SORT);
+    expect(storedOrdering()).toEqual(BY_NAME);
+
+    deliverOrders([order(NEW_ENTRIES, "4")]);
+
+    await waitFor(() => expect(state.drawn.at(-1)).toBe(DROPPED_IN_CUSTOM));
+    expect(storedOrdering()).toBeUndefined();
+  });
+
+  it("leaves the sort when the task is served past it with another order", async () => {
+    const call = await drop(true);
+    await noAnswer(call);
+
+    deliverOrders([order(CLOUD_ENTRIES, "4")]);
+
+    await waitFor(() => expect(read("order")).toBe(CLOUD_ENTRIES.join(",")));
+    expect(storedOrdering()).toEqual(BY_NAME);
+    expect(read("ordering")).toBe("name");
+  });
+
+  it("draws it in Custom while a later view names it waiting, then keeps Custom", async () => {
+    const call = await drop(true);
+    await noAnswer(call);
+
+    await deliverWaiting(call, NEW_ENTRIES);
+
+    await waitFor(() => expect(state.drawn.at(-1)).toBe(DROPPED_IN_CUSTOM));
+    expect(storedOrdering()).toEqual(BY_NAME);
+
+    deliverOrders([order(CLOUD_ENTRIES, "4")]);
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+  });
+
+  it("goes from held to Custom in one update when a view named it waiting first", async () => {
+    const call = await drop(true);
+    await deliverWaiting(call, NEW_ENTRIES);
+    state.drawn.length = 0;
+
+    await noAnswer(call);
+
+    expect(state.drawn).not.toEqual([]);
+    expect(state.drawn.filter((at) => at !== DROPPED_IN_CUSTOM)).toEqual([]);
+
+    deliverOrders([order(CLOUD_ENTRIES, "4")]);
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+  });
+
+  it("leaves the sort for one a view names failed, whatever is served later", async () => {
+    const call = await drop(true);
+    await noAnswer(call);
+    const ordinary = ordinarySession();
+    if (ordinary === undefined) throw new Error("expected ordinary stream");
+    const label = taskLabel("Heard");
+    deliver(
+      ordinary,
+      view(undefined, {
+        failures: [failureFor(commandIdOf(call), BOT_ORDER_CONFLICT_MESSAGE)],
+        labels: [label],
+      }),
+    );
+    await waitFor(() => expect(read("labels")).toBe(label.name));
+
+    deliverOrders([order(NEW_ENTRIES, "4")]);
+
+    await waitFor(() => expect(read("order")).toBe(NEW_ENTRIES.join(",")));
+    expect(storedOrdering()).toEqual(BY_NAME);
+    expect(read("ordering")).toBe("name");
+  });
+
+  it("is not taken for the same drop made again and named waiting", async () => {
+    const first = await drop(true);
+    await noAnswer(first);
+    await waitFor(() => expect(read("edit")).not.toBe("disabled"));
+    fireEvent.click(screen.getByRole("button", { name: "save sorted drop" }));
+    await waitFor(() => expect(state.commands).toHaveLength(2));
+    const again = lastCommand();
+    await take(again);
+    // The waiting view serves what both drops left, at the version of both.
+    await deliverWaiting(again, NEW_ENTRIES);
+    await waitFor(() => expect(read("held")).toBe("none"));
+    deliverFailure(again);
+    await waitFor(() => expect(read("order")).toBe(SERVED_ENTRIES.join(",")));
+
+    deliverOrders([order(CLOUD_ENTRIES, "4")]);
+
+    await waitFor(() => expect(read("order")).toBe(CLOUD_ENTRIES.join(",")));
+    expect(storedOrdering()).toEqual(BY_NAME);
+    expect(read("ordering")).toBe("name");
+  });
+
+  it("waits while the task is not served", async () => {
+    const call = await drop(true);
+    await noAnswer(call);
+
+    deliverOrders([]);
+    await waitFor(() => expect(read("order")).toBe("not served"));
+    expect(storedOrdering()).toEqual(BY_NAME);
+    deliverOrders([order(NEW_ENTRIES, "4")]);
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+  });
+
+  it("leaves an ordering chosen after it as chosen", async () => {
+    const call = await drop(true);
+    await noAnswer(call);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "choose reverse name" }),
+    );
+    deliverOrders([order(NEW_ENTRIES, "4")]);
+
+    await waitFor(() => expect(read("order")).toBe(NEW_ENTRIES.join(",")));
+    expect(storedOrdering()).toEqual(BY_NAME_REVERSED);
+  });
+
+  it("puts the earlier order back when a view later names a Custom drop failed", async () => {
+    const call = await drop(false);
+    await noAnswer(call);
+    deliverOrders([order(NEW_ENTRIES, "3")]);
+    await waitFor(() => expect(read("order")).toBe(NEW_ENTRIES.join(",")));
+
+    deliverFailure(call);
+
+    await waitFor(() => expect(read("order")).toBe(SERVED_ENTRIES.join(",")));
+  });
+
+  it.each([
+    ["was sent and timed out", sendFailure("timed out"), undefined],
+    [
+      "was refused by the computer",
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Task organization access denied",
+        requestId: "request-no-answer",
+        method: "organization.command",
+        fatalDetails: null,
+      }),
+      BY_NAME,
+    ],
+    [
+      "failed before it was sent",
+      markRequestNotSent(sendFailure("socket closed")),
+      BY_NAME,
+    ],
+  ])(
+    "keeps the drop's mark only for a send that %s",
+    async (_how, error, ordering) => {
+      const call = await drop(true);
+      await endSend(call, error);
+
+      deliverOrders([order(NEW_ENTRIES, "4")]);
+
+      await waitFor(() => expect(read("order")).toBe(NEW_ENTRIES.join(",")));
+      expect(storedOrdering()).toEqual(ordering);
+    },
+  );
+
+  it("turns Ordering Custom at the end of the pool's read that serves it", async () => {
+    state.routeToPool.current = true;
+    const call = await drop(true);
+    state.hostView.current = view([order(NEW_ENTRIES, "4")], {});
+
+    await noAnswer(call);
+
+    expect(read("order")).toBe(NEW_ENTRIES.join(","));
+    expect(storedOrdering()).toBeUndefined();
+  });
 });

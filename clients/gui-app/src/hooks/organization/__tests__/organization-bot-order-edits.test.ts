@@ -309,3 +309,169 @@ describe("createBotOrderEdits after the host took a save", () => {
     expect([...edits.getSnapshot().custom]).toEqual(custom);
   });
 });
+
+describe("createBotOrderEdits after a send no answer came for", () => {
+  const sorted: BotOrderSave = { ...save("task-a", "command-a"), sorted: true };
+  const servedPast = view([order("task-a", "4", sorted.entries)], [], []);
+
+  function waitingFor(saveValue: BotOrderSave): OrganizationView["pending"] {
+    return [
+      {
+        commandIds: [saveValue.commandId],
+        scope: `botOrder:${saveValue.taskId}`,
+        status: "queued",
+      },
+    ];
+  }
+
+  function sent() {
+    const edits = createBotOrderEdits();
+    const onFailed = vi.fn<(value: BotOrderSave) => void>();
+    const onKept = vi.fn<(value: BotOrderSave) => void>();
+    edits.onFailed(onFailed);
+    edits.onSortedDropKept(onKept);
+    edits.shown(["task-a"]);
+    edits.begin(sorted);
+    return { edits, onFailed, onKept };
+  }
+
+  it("releases the save in one update", () => {
+    const { edits } = sent();
+    const listener = vi.fn<() => void>();
+    edits.subscribe(listener);
+
+    edits.unanswered(sorted);
+
+    expect(listener).toHaveBeenCalledOnce();
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+    expect([...edits.getSnapshot().custom]).toEqual([]);
+  });
+
+  it("goes to Custom in that update when the view already names it waiting", () => {
+    const { edits } = sent();
+    edits.settle(
+      view([order("task-a", "3", sorted.entries)], [], waitingFor(sorted)),
+    );
+    const listener = vi.fn<() => void>();
+    edits.subscribe(listener);
+
+    edits.unanswered(sorted);
+
+    expect(listener).toHaveBeenCalledOnce();
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+    expect([...edits.getSnapshot().custom]).toEqual(["task-a"]);
+  });
+
+  it.each([
+    [
+      "serves the old version",
+      view([order("task-a", "3", sorted.shownBefore)], [], []),
+    ],
+    ["does not serve the task", view([], [], [])],
+    ["carries no orders", view(undefined, [], [])],
+  ])("waits through a view that %s", (_how, next) => {
+    const { edits, onKept } = sent();
+    edits.unanswered(sorted);
+
+    edits.settle(next);
+    expect(onKept).not.toHaveBeenCalled();
+    edits.settle(servedPast);
+
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(sorted);
+  });
+
+  it.each([
+    ["its entries", sorted.entries, 1],
+    ["other entries", sorted.shownBefore, 0],
+  ])("ends at a newer version with %s", (_what, entries, keptCount) => {
+    const { edits, onKept } = sent();
+    edits.unanswered(sorted);
+
+    edits.settle(view([order("task-a", "4", entries)], [], []));
+    edits.settle(view([order("task-a", "5", sorted.entries)], [], []));
+
+    expect(onKept).toHaveBeenCalledTimes(keptCount);
+  });
+
+  it("ends as failed when a view names it failed", () => {
+    const { edits, onFailed, onKept } = sent();
+    edits.unanswered(sorted);
+
+    edits.settle(
+      view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
+    );
+    edits.settle(servedPast);
+
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith(sorted);
+    expect(edits.failed(sorted.commandId)).toBe(true);
+    expect(onKept).not.toHaveBeenCalled();
+  });
+
+  it("becomes a save the host took when a view names it waiting", () => {
+    const { edits, onKept } = sent();
+    edits.unanswered(sorted);
+
+    edits.settle(
+      view([order("task-a", "3", sorted.entries)], [], waitingFor(sorted)),
+    );
+    expect([...edits.getSnapshot().custom]).toEqual(["task-a"]);
+    // Taken, so any newer version keeps it, whatever it serves.
+    edits.settle(view([order("task-a", "4", sorted.shownBefore)], [], []));
+
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(sorted);
+    expect([...edits.getSnapshot().custom]).toEqual([]);
+  });
+
+  it("judges each of a task's saves", () => {
+    const { edits, onFailed, onKept } = sent();
+    edits.unanswered(sorted);
+    const second: BotOrderSave = {
+      ...sorted,
+      commandId: "command-b",
+      entries: ["me:c", "me:a"],
+    };
+    edits.begin(second);
+    edits.unanswered(second);
+
+    edits.settle(view([order("task-a", "4", second.entries)], [], []));
+    edits.settle(
+      view(
+        [order("task-a", "3", sorted.entries)],
+        [failure(sorted), failure(second)],
+        [],
+      ),
+    );
+
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(second);
+    // Both ended at the newer version, so neither is heard failed after it.
+    expect(edits.failed(sorted.commandId)).toBe(false);
+    expect(edits.failed(second.commandId)).toBe(false);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("is not heard as kept once the person orders the list", () => {
+    const { edits, onKept } = sent();
+    edits.unanswered(sorted);
+
+    edits.ordered("task-a");
+    edits.settle(servedPast);
+
+    expect(onKept).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["before", true],
+    ["after", false],
+  ])("is forgotten by a reset %s the send ended", (_when, resetFirst) => {
+    const { edits } = sent();
+    if (resetFirst) edits.reset();
+    edits.unanswered(sorted);
+    if (!resetFirst) edits.reset();
+
+    edits.settle(
+      view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
+    );
+
+    expect(edits.failed(sorted.commandId)).toBe(false);
+  });
+});
