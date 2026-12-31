@@ -1037,6 +1037,7 @@ interface FixtureConfig {
   }) => boolean;
   readonly probe?: boolean;
   readonly dialDemand?: RemoteDialInterest;
+  readonly door?: RemoteSessionAuth["door"];
   readonly issueKeys: boolean;
   readonly advertiseCredentialUpdate?: boolean;
   readonly advertiseBodyCompression?: boolean;
@@ -1089,7 +1090,10 @@ async function openFixture(
     permit: config.permit,
     ...(config.dialDemand && { dialDemand: config.dialDemand }),
     grantProvider: grants,
-    auth: hostAuth(config.revalidate, () => openBearer),
+    auth: {
+      ...hostAuth(config.revalidate, () => openBearer),
+      ...(config.door && { door: config.door }),
+    },
     clock: null,
     rpcRegistry,
     streamRegistry,
@@ -1351,6 +1355,58 @@ function onlyTunnel(relay: FakeRelay): HostTunnelEnd {
 }
 
 describe("RemoteSession relink on an own-leg loss", () => {
+  describe.each([false, true])("release observers (throws=%s)", (throws) => {
+    it("reports the host refusal after releasing admission and stays closed", async () => {
+      const events: string[] = [];
+      const { relay, session } = await readyFixture({
+        ...LIVE,
+        issueKeys: false,
+        door: {
+          admitted: () => () => {
+            events.push("release");
+            if (throws) throw new Error("admission release failed");
+          },
+          refused: (details) => events.push(details.doorReason ?? "unknown"),
+        },
+      });
+
+      await relay.sendSessionFatal("UNAUTHORIZED", false, "host_claimed");
+      await step(30_000);
+
+      expect(events).toEqual(["release", "host_claimed"]);
+      expect(session.terminalFatal()?.doorReason).toBe("host_claimed");
+      expect(session.isClosed()).toBe(true);
+      expect(relay.openPayloads).toHaveLength(1);
+      expect(relay.legs).toHaveLength(1);
+    });
+
+    it("retires a suspended leg and reconnects after releasing dial demand", async () => {
+      const release = vi.fn<() => void>();
+      const { relay, session } = await readyFixture({
+        ...LIVE,
+        dialDemand: {
+          read: () => "interactive",
+          subscribe: () => () => {},
+          release,
+        },
+      });
+      const suspended = relay.currentLeg();
+      let releasedBeforeClose = false;
+      release.mockImplementationOnce(() => {
+        releasedBeforeClose = !suspended.closed;
+        if (throws) throw new Error("dial demand release failed");
+      });
+
+      expect(() => suspended.deliverKilled("suspended")).not.toThrow();
+      expect(releasedBeforeClose).toBe(true);
+      expect(suspended.closed).toBe(true);
+      expect(session.isReady()).toBe(false);
+      await until(() => session.isReady());
+      expect(relay.legs).toHaveLength(2);
+      expect(relay.currentLeg()).not.toBe(suspended);
+    });
+  });
+
   it("immediately replaces each suspended current leg for a held observer and parks while the host is away", async () => {
     const fixture = await readyFixture(LIVE);
     const { relay, session, spies, statuses } = fixture;
