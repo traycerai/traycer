@@ -1,3 +1,4 @@
+import { AuthService } from "@/lib/auth/auth-service";
 import {
   doc,
   endDraftTileCase,
@@ -54,3 +55,42 @@ it.each([null, "awake", "resuming"] as const)(
     );
   },
 );
+it("keeps main's requests on Send to an existing computer", async () => {
+  const issued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(() => release.resolve());
+  const { messenger } = await mountDraftTile(
+    (created) => editChatDraft(created, { content: doc("hello") }),
+    [],
+    {
+      "epic.createChat": async ({ chatId }) => {
+        issued.resolve();
+        await release.promise;
+        return { chatId, resolution: "created" };
+      },
+    },
+  );
+  const from = messenger.calls.length;
+  const single = vi.spyOn(AuthService.prototype, "getSandbox");
+  const list = vi.spyOn(AuthService.prototype, "listSandboxes");
+  onTestFinished(() => {
+    single.mockRestore();
+    list.mockRestore();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await issued.promise;
+  expect({
+    requests: messenger.calls.slice(from).map((call) => call.method),
+    singles: single.mock.calls.length,
+    lists: list.mock.calls.length,
+  }).toMatchInlineSnapshot(`
+    {
+      "lists": 6,
+      "requests": [
+        "agent.gui.listModels",
+        "epic.createChat",
+      ],
+      "singles": 0,
+    }
+  `);
+});

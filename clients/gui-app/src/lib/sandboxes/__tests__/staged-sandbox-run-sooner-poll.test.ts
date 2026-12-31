@@ -33,7 +33,10 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { ringCloudRecoveryHolds } from "@/hooks/host/use-cloud-recovery-ring";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { appLogger } from "@/lib/logger";
 import {
   finishSandboxDelivery,
@@ -1128,4 +1131,173 @@ it("preserves the applying pause after the proof window expires", async () => {
   expect(stageOf().step).toBe("applying");
   await vi.advanceTimersByTimeAsync(250);
   expect(getSandbox).toHaveBeenCalledTimes(reads + 1);
+});
+
+it.each([
+  ["failed", row({ state: "failed" })],
+  [
+    "frozen",
+    row({
+      state: "awake",
+      frozen: true,
+      phase: "ready",
+      guestConfigured: true,
+    }),
+  ],
+] as const)(
+  "a probe answering %s does not move the failure ahead of the ordinary round",
+  async (_name, bad) => {
+    const { getSandbox, asleep } = startRun({ answers: [provingRow()] });
+    await asleep;
+    getSandbox.mockResolvedValue({ kind: "ok", sandbox: bad });
+    await vi.advanceTimersByTimeAsync(401);
+    expect(stageOf().failure).toBeNull();
+    await vi.advanceTimersByTimeAsync(1599);
+    expect(stageOf().failure).not.toBeNull();
+  },
+);
+it("counts single reads when the single route fails slowly", async () => {
+  const { base, getSandbox, asleep } = startRun({ answers: [provingRow()] });
+  await asleep;
+  const list = vi
+    .spyOn(base.auth, "listSandboxes")
+    .mockResolvedValue(listOf(provingRow()));
+  const from = Date.now();
+  const at: number[] = [];
+  getSandbox.mockImplementation(() => {
+    at.push(Date.now() - from);
+    return new Promise((_resolve, reject) =>
+      setTimeout(() => reject(new Error("slow single")), 2500),
+    );
+  });
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(list).toHaveBeenCalledTimes(4);
+  expect(at).toHaveLength(6);
+});
+
+it("allows one timed probe per wait, coalesces each ring burst and stops at window close", async () => {
+  const { base, getSandbox, asleep } = startRun({ answers: [provingRow()] });
+  await asleep;
+  const start = Date.now();
+  const extra: number[] = [];
+  const key = sandboxRowQueryOptions(
+    base.auth,
+    null,
+    SANDBOX_ID,
+    true,
+  ).queryKey;
+  const client = base.deps.queryClient;
+  getSandbox.mockImplementation(() => {
+    if (client.getQueryState(key)?.fetchStatus !== "fetching")
+      extra.push(Date.now() - start);
+    return Promise.resolve({ kind: "ok", sandbox: provingRow() });
+  });
+  for (const tick of [900, 2000, 8000]) {
+    await vi.advanceTimersByTimeAsync(tick);
+    for (let i = 0; i < 3; i++) ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  }
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(extra).toEqual([400, 900, 2900]);
+  expect(getSandbox).toHaveBeenCalledTimes(10);
+});
+
+it("publishes a clean timed answer to the cached list before create hands off", async () => {
+  const { base, asleep, run } = startRun({
+    answers: [provingRow(), confirmedRow()],
+  });
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  await asleep;
+  const key = sandboxListQueryOptions(base.auth, null, true).queryKey;
+  const client = base.deps.queryClient;
+  const other = { ...provingRow(), id: "another" };
+  client.setQueryData<SandboxListResponse>(
+    key,
+    { sandboxes: [other, provingRow()] },
+    { updatedAt: 42 },
+  );
+  await vi.advanceTimersByTimeAsync(401);
+  expect(stageOf().phase).toBe("handoff");
+  await run;
+  expect(client.getQueryData(key)?.sandboxes).toEqual([other, confirmedRow()]);
+  expect(client.getQueryState(key)?.dataUpdatedAt).toBe(42);
+});
+
+it("leaves an in-flight list alone even if a ready probe returns first", async () => {
+  const { base, asleep, getSandbox, readSettings } = startRun({
+    answers: [provingRow(), confirmedRow()],
+  });
+  const client = base.deps.queryClient;
+  await asleep;
+  const key = sandboxRowQueryOptions(
+    base.auth,
+    null,
+    SANDBOX_ID,
+    true,
+  ).queryKey;
+  const before = client.getQueryState(key);
+  await vi.advanceTimersByTimeAsync(100);
+  const held = Promise.withResolvers<void>();
+  vi.spyOn(base.auth, "listSandboxes").mockImplementation(async () => {
+    await held.promise;
+    return listOf(provingRow());
+  });
+  const list = client.fetchQuery(
+    sandboxListQueryOptions(base.auth, null, true),
+  );
+  await vi.advanceTimersByTimeAsync(301);
+  held.resolve();
+  expect((await list)?.sandboxes[0]).toEqual(provingRow());
+  expect(client.getQueryState(key)).toBe(before);
+  expect(getSandbox).toHaveBeenCalledOnce();
+  expect(readSettings).not.toHaveBeenCalled();
+});
+
+// Captured on main 7ed9d566de with the same clock and transport script.
+it("preserves the ordinary create trace through misses, fallback and retry", async () => {
+  const start = Date.now();
+  const trace: string[] = [];
+  const { base, getSandbox, run } = startRun({ answers: [] });
+  const client = base.deps.queryClient;
+  const key = sandboxRowQueryOptions(
+    base.auth,
+    null,
+    SANDBOX_ID,
+    true,
+  ).queryKey;
+  const pending = row({ state: "creating", phase: "proving" });
+  getSandbox.mockImplementation(() => {
+    if (client.getQueryState(key)?.fetchStatus !== "fetching")
+      return Promise.resolve({ kind: "ok", sandbox: row({ state: "failed" }) });
+    const at = Date.now() - start;
+    trace.push("single " + at);
+    if (at === 0) return Promise.resolve({ kind: "ok", sandbox: pending });
+    return Promise.reject(new Error("unavailable"));
+  });
+  vi.spyOn(base.auth, "listSandboxes").mockImplementation(() => {
+    const at = Date.now() - start;
+    trace.push("fallback " + at);
+    if (at < 3000) return Promise.reject(new Error("offline"));
+    return Promise.resolve(
+      listOf(at < 5000 ? pending : row({ state: "failed" })),
+    );
+  });
+  void run.then(() => trace.push(stageOf().phase + " " + (Date.now() - start)));
+  for (const tick of [1900, 2000, 2000]) {
+    await vi.advanceTimersByTimeAsync(tick);
+    ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  }
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(trace).toMatchInlineSnapshot(`
+    [
+      "single 0",
+      "single 2000",
+      "fallback 2000",
+      "single 4000",
+      "fallback 4000",
+      "single 6000",
+      "fallback 6000",
+      "creating 6000",
+    ]
+  `);
 });

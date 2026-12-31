@@ -1375,6 +1375,193 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     },
   );
 
+  it("leaves an unconfirmed operation to the wake list", async () => {
+    signInForWakeTerms();
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const waking: SandboxSummary = { ...resting, state: "resuming" };
+    scriptRows(binding, [waking, awakeB]);
+    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+    binding.auth.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...awakeB, guestConfigured: true, phase: "ready" },
+    });
+    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(100);
+    ringCloudRecoveryHolds(queryClient, HOST_ID);
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(await wake).toEqual({ kind: "awake" });
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(binding.auth.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 6])(
+    "ordinary list read stays on time after %s not-yet-awake ring answers",
+    async (rings) => {
+      signInForWakeTerms();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const waking: SandboxSummary = {
+        ...resting,
+        state: "resuming",
+        wakeOperationId: OPERATION_B,
+      };
+      const start = Date.now();
+      const lists: number[] = [];
+      binding.auth.listSandboxes.mockImplementation(() => {
+        const at = Date.now() - start;
+        lists.push(at);
+        const row = lists.length === 1 ? waking : awakeB;
+        return Promise.resolve({ kind: "ok", response: { sandboxes: [row] } });
+      });
+      vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+      binding.auth.getSandbox.mockImplementation(() =>
+        Promise.resolve({ kind: "ok", sandbox: waking }),
+      );
+      let done: number | null = null;
+      const wake = startSandboxWake(
+        queryClient,
+        liveBinding(),
+        HOST_ID,
+        "send",
+      );
+      void wake.then(() => {
+        done = Date.now() - start;
+      });
+      await vi.advanceTimersByTimeAsync(1900);
+      for (let n = 0; n < rings; n += 1) {
+        ringCloudRecoveryHolds(queryClient, HOST_ID);
+        await vi.advanceTimersByTimeAsync(n === rings - 1 ? 1 : 1900);
+      }
+      await vi.advanceTimersByTimeAsync(20000);
+      await wake;
+      expect(lists).toEqual([0, 2000]);
+      expect(done).toBe(2000);
+    },
+  );
+
+  it("a wake ended by a ring answer leaves the list cache awake", async () => {
+    signInForWakeTerms();
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const waking: SandboxSummary = {
+      ...resting,
+      state: "resuming",
+      wakeOperationId: OPERATION_B,
+    };
+    scriptRows(binding, [waking, awakeB]);
+    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+    binding.auth.getSandbox.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        sandbox: { ...awakeB, phase: "ready", guestConfigured: true },
+      }),
+    );
+    await queryClient.prefetchQuery(
+      sandboxListQueryOptions(liveBinding().auth, WAKE_TERMS_VIEWER, true),
+    );
+    binding.auth.listSandboxes.mockClear();
+    scriptRows(binding, [waking, awakeB]);
+    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(100);
+    ringCloudRecoveryHolds(queryClient, HOST_ID);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await wake).toEqual({ kind: "awake" });
+    const key = sandboxListQueryOptions(
+      liveBinding().auth,
+      WAKE_TERMS_VIEWER,
+      true,
+    ).queryKey;
+    expect
+      .soft(queryClient.getQueryData(key)?.sandboxes[0]?.state)
+      .toBe("awake");
+    await vi.advanceTimersByTimeAsync(30000);
+    const cached = queryClient.getQueryData(
+      sandboxListQueryOptions(liveBinding().auth, WAKE_TERMS_VIEWER, true)
+        .queryKey,
+    );
+    expect(cached?.sandboxes[0]?.state).toBe("awake");
+  });
+
+  it("a ring answer carrying a failure does not end the wake early", async () => {
+    signInForWakeTerms();
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const waking: SandboxSummary = {
+      ...resting,
+      state: "resuming",
+      wakeOperationId: OPERATION_B,
+    };
+    scriptRows(binding, [waking, waking]);
+    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+    binding.auth.getSandbox.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        sandbox: {
+          ...waking,
+          state: "failed",
+          lastTransitionAt: waking.lastTransitionAt + 1,
+        },
+      }),
+    );
+    let done: unknown = null;
+    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    void wake.then((outcome) => {
+      done = outcome;
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    ringCloudRecoveryHolds(queryClient, HOST_ID);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(done).toBeNull();
+    scriptRows(binding, [awakeB]);
+    await vi.advanceTimersByTimeAsync(1890);
+    expect(await wake).toEqual({ kind: "awake" });
+  });
+
+  // Captured on main 7ed9d566de with the same clock and transport script.
+  it("preserves the ordinary wake trace through an unread list and retry", async () => {
+    signInForWakeTerms();
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const waking: SandboxSummary = {
+      ...resting,
+      state: "resuming",
+      wakeOperationId: OPERATION_B,
+    };
+    const start = Date.now();
+    const trace: string[] = [];
+    binding.auth.listSandboxes.mockImplementation(() => {
+      const at = Date.now() - start;
+      trace.push("list " + at);
+      if (at === 2000)
+        return Promise.resolve({ kind: "network-error", detail: "offline" });
+      return Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: [at < 6000 ? waking : awakeB] },
+      });
+    });
+    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+    binding.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: waking });
+    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    void wake.then((result) =>
+      trace.push((result?.kind ?? "no result") + " " + (Date.now() - start)),
+    );
+    for (const tick of [1900, 2000, 2000]) {
+      await vi.advanceTimersByTimeAsync(tick);
+      ringCloudRecoveryHolds(queryClient, HOST_ID);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(trace).toMatchInlineSnapshot(`
+      [
+        "list 0",
+        "list 2000",
+        "list 4000",
+        "list 6000",
+        "awake 6000",
+      ]
+    `);
+  });
+
   it("joins the older single, then observes one fresh row without spending a list or accepting a replaced operation", async () => {
     signInForWakeTerms();
     const binding = createFakeSandboxBinding();
