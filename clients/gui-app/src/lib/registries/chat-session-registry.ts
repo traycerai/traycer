@@ -1117,6 +1117,14 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    retryComputer: () => {
+      if (ownerHandle) {
+        ownerHandle.store.getState().retryFromUser();
+        return;
+      }
+      redialHostForRetry(hostId);
+      reacquireOwner();
+    },
     ownerHandle,
     hostRefuses,
     hostCannotOpen,
@@ -2002,6 +2010,7 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  readonly retryComputer: () => void;
   /** Only this session can decide access for messages waiting behind a cloud copy. */
   readonly ownerHandle: ChatSessionStoreHandle | null;
   /**

@@ -1,3 +1,4 @@
+import { afterPlacement } from "@/lib/query/placement-read";
 import { isGithubConnector } from "./connector-labels";
 import { usePersonalMoveGithubLogins } from "./use-move-github-logins";
 import {
@@ -441,8 +442,12 @@ async function showsStopped(
   );
   try {
     // A read already out may have been answered before the stop.
-    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
-    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
+    const query = queryClient
+      .getQueryCache()
+      .find({ queryKey: read.queryKey, exact: true });
+    const status = await afterPlacement(query, () =>
+      queryClient.fetchQuery({ ...read, staleTime: 0 }),
+    );
     return status.stoppedAt !== null;
   } catch {
     return false;

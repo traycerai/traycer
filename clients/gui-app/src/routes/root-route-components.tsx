@@ -1,3 +1,5 @@
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
@@ -220,6 +222,9 @@ export function RootComponent() {
           top-level host are always mounted, and host-dependent bridges opt
           into their declared default-host scope rather than each creating its
           own route gate. */}
+      {/* A move has to keep observing even when the only host disappears. */}
+      <MoveProgressDialog />
+      {isStandalone ? null : <OnePlanMoveDialog />}
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />

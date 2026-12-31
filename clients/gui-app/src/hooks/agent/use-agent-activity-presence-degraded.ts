@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useState } from "react";
 import type { AgentActivityCloudSyncStatus } from "@traycer/protocol/host/agent/activity";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -92,6 +93,7 @@ export function useAgentActivityPresenceDegraded(): AgentActivityPresenceDegrade
   const localHostId = useReactiveLocalHostId();
   const relayServingHostId = useActivityServingHostId();
   const servingHostId = localHostId ?? relayServingHostId;
+  const moving = useMovingHost(servingHostId);
   const reason = useAgentActivityStore((state) =>
     servingHostId === null
       ? null
@@ -119,6 +121,7 @@ export function useAgentActivityPresenceDegraded(): AgentActivityPresenceDegrade
       window.clearTimeout(timer);
     };
   }, [reason]);
+  if (moving && reason === "stream-down") return null;
   return reason !== null && sustained === reason ? reason : null;
 }
 

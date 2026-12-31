@@ -105,6 +105,8 @@ export interface SnapshotFetchError {
   readonly localStoreRemedy?: string;
   /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
   readonly hostAccessRevoked?: true;
+  /** A non-retryable rejection on a stream that had already opened, without a sign-in verdict. */
+  readonly rejectedAfterAdmission?: true;
 }
 
 /**
