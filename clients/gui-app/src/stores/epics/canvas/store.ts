@@ -30,6 +30,7 @@ import {
 // - `canvas-title-timers.ts`  title-pending timers + visibility predicates
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
+import { syncWorkerPages } from "@/stores/task-bots/worker-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
@@ -5593,6 +5594,7 @@ function openCommGraphEpicIds(
 // only a close can drop them. The open tabs tell a close, not the canvases: a
 // closed tab keeps its canvas for a reopen.
 useEpicCanvasStore.subscribe((state, previous) => {
+  syncWorkerPages(state, previous);
   if (
     state.openTabOrder === previous.openTabOrder &&
     state.canvasByTabId === previous.canvasByTabId
