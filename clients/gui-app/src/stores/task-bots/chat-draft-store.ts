@@ -25,7 +25,7 @@ import { browserTabId } from "@/lib/browser-tab-identity";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { isWebApp } from "@/lib/mobile-app";
-import { PERSIST_PREFIX } from "@/lib/persist/keys";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import {
   epicsOpenInOtherWindowRows,
   readOpenWindowRows,
@@ -297,7 +297,7 @@ let changes: BroadcastChannel | undefined;
 function changedChannel(): BroadcastChannel | null {
   if (!isWebApp()) return null;
   if (changes === undefined) {
-    changes = new BroadcastChannel(`${PERSIST_PREFIX}:chat-draft-sent:v1`);
+    changes = new BroadcastChannel(persistKey(STORE_KEYS.chatDraftSentChannel));
     changes.addEventListener("message", (event: MessageEvent<unknown>) => {
       const message = changedMessageSchema.safeParse(event.data);
       if (!message.success) return;

@@ -785,6 +785,7 @@ export function EpicAccessCoordinator() {
       // Kept across the opens one search leads to, so a server that says it
       // has the task and then refuses it is not tried again and again.
       const refusedHostIds = new Set(searches.get(epicId)?.refusedHostIds);
+      dropSearch(epicId);
       if (refusedBy !== null) refusedHostIds.add(refusedBy);
       const userId = signedInViewer();
       const search: HolderSearch = {
@@ -1201,7 +1202,10 @@ export function EpicAccessCoordinator() {
         };
         noteAccess(initialState);
         const noteLoaded = (state: OpenEpicState): void => {
-          if (state.snapshotLoaded) loaded.add(epicId);
+          if (state.snapshotLoaded && !loaded.has(epicId)) {
+            loaded.add(epicId);
+            dropSearch(epicId);
+          }
         };
         noteLoaded(initialState);
         const unsubscribe = handle.store.subscribe((state, prev) => {

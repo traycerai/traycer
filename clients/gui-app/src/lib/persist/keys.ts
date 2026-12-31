@@ -802,6 +802,11 @@ export const PERSIST_STORES = [
     leaf: "deleted-epic-events:v1",
     kind: "channel",
   },
+  {
+    camelName: "chatDraftSentChannel",
+    leaf: "chat-draft-sent:v1",
+    kind: "channel",
+  },
   // Ephemeral exact-turn completion acks shared across renderer windows.
   {
     camelName: "liveChatCompletionAcknowledgementsChannel",

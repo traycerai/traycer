@@ -4,7 +4,11 @@ import { createStore, set } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
-import { epicCanvasWindowKey, persistKey } from "@/lib/persist/keys";
+import {
+  epicCanvasWindowKey,
+  persistKey,
+  PERSIST_STORES,
+} from "@/lib/persist/keys";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
@@ -1039,7 +1043,11 @@ describe("a box two website tabs show", () => {
         if (row?.destination === draft.chatId) sent.resolve();
       }),
     );
-    const other = new BroadcastChannel(persistKey("chat-draft-sent:v1"));
+    const channel = PERSIST_STORES.find(
+      (entry) => entry.leaf === "chat-draft-sent:v1",
+    );
+    if (channel?.kind !== "channel") throw new Error("Missing draft channel");
+    const other = new BroadcastChannel(persistKey(channel.leaf));
     onTestFinished(() => other.close());
     other.postMessage({ userId: "user-2", id: draft.id });
 

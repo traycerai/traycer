@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import * as holder from "@/lib/epics/search-task-holder";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
@@ -382,6 +383,36 @@ describe("a task refused on its first open", () => {
 
     await waitFor(() => expect(lastRefusal()?.unserved).toBe("not-found"));
     expect(mocks.openOnHost).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a pending lookup before a second refusal takes its place", async ({
+    onTestFinished,
+  }) => {
+    const searches = vi.spyOn(holder, "searchTaskHolder");
+    onTestFinished(() => {
+      searches.mockRestore();
+    });
+    const first = Promise.withResolvers<TaskContextResult>();
+    const asked = installCloud(() => first.promise);
+    mount();
+    refuse(openSession(COMPUTER_ID));
+    await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    const [, initial] = searches.mock.calls[0];
+
+    act(() => __getOpenEpicRegistryForTests().disposeAll());
+    refuse(openSession("host-b"));
+    await waitFor(() => expect(searches).toHaveBeenCalledTimes(2));
+    expect(initial.aborted).toBe(true);
+    expect(searches.mock.calls[1][0].refusedHostIds).toEqual(
+      new Set([COMPUTER_ID, "host-b"]),
+    );
+    first.resolve(FOUND);
+    await waitFor(() =>
+      expect(mocks.openOnHost).toHaveBeenCalledExactlyOnceWith(
+        EPIC_ID,
+        POOL_HOST_ID,
+      ),
+    );
   });
 
   it("asks again after a Retry", async () => {
