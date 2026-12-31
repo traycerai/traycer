@@ -67,6 +67,7 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { attachedPrQuoteNodes } from "./editor/extensions/attached-pr-quote-extension";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import {
   composerDocumentJson,
@@ -131,27 +132,52 @@ const useComposerEditor: (
   deps: DependencyList,
 ) => Editor | null = useEditor;
 
-function replaceChangedBlocks(tr: Transaction, next: ProseMirrorNode): void {
-  const { doc } = tr;
-  const shorter = Math.min(doc.childCount, next.childCount);
-  let start = 0;
-  while (start < shorter && doc.child(start).eq(next.child(start))) start += 1;
-  let kept = 0;
-  while (
-    kept < shorter - start &&
-    doc
-      .child(doc.childCount - 1 - kept)
-      .eq(next.child(next.childCount - 1 - kept))
-  ) {
-    kept += 1;
+/**
+ * Each quote and image goes in or out on its own, so that a place in the text
+ * someone holds, such as where a file is still to go, stays where it is.
+ */
+function changeAttachedNodes(tr: Transaction, next: ProseMirrorNode): void {
+  const attached = [...attachedPrQuoteNodes(tr.doc)];
+  const wanted = [...attachedPrQuoteNodes(next)];
+  const adding = wanted.length > attached.length;
+  let position = 0;
+  while (attached.length + wanted.length > 0) {
+    const held = attached.at(0);
+    const quote = wanted.at(0);
+    if (quote !== undefined && held?.eq(quote) === true) {
+      attached.shift();
+      wanted.shift();
+      position += quote.nodeSize;
+    } else if (quote !== undefined && (adding || held === undefined)) {
+      wanted.shift();
+      tr.insert(position, quote);
+      position += quote.nodeSize;
+    } else if (held !== undefined) {
+      attached.shift();
+      tr.delete(position, position + held.nodeSize);
+    }
   }
-  const sizeOf = (node: ProseMirrorNode, from: number, to: number): number =>
-    node.children
-      .slice(from, to)
-      .reduce((size, child) => size + child.nodeSize, 0);
-  const from = sizeOf(doc, 0, start);
-  const to = from + sizeOf(doc, start, doc.childCount - kept);
-  tr.replaceWith(from, to, next.children.slice(start, next.childCount - kept));
+  let start = tr.doc.content.findDiffStart(next.content);
+  while (start !== null) {
+    const added = next.nodeAt(start);
+    const removed = tr.doc.nodeAt(start);
+    if (isAttachedImage(added)) tr.insert(start, added);
+    else if (isAttachedImage(removed)) {
+      tr.delete(start, start + removed.nodeSize);
+    } else {
+      tr.replaceWith(0, tr.doc.content.size, next.content);
+    }
+    start = tr.doc.content.findDiffStart(next.content);
+  }
+}
+
+function isAttachedImage(
+  node: ProseMirrorNode | null,
+): node is ProseMirrorNode {
+  return (
+    node?.type.name === "imageAttachment" ||
+    node?.type.name === "attachmentGroup"
+  );
 }
 
 function isEditorDomEligible(editor: Editor): boolean {
@@ -1338,7 +1364,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       if (editor === null || editor.isDestroyed) return;
       applyComposerAttachmentResult(editor, () =>
         editor.commands.command(({ tr }) => {
-          replaceChangedBlocks(tr, editor.schema.nodeFromJSON(content));
+          changeAttachedNodes(tr, editor.schema.nodeFromJSON(content));
           return true;
         }),
       );

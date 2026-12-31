@@ -155,14 +155,16 @@ function startsWithCommand(nodes: ReadonlyArray<JsonContent>): boolean {
   return false;
 }
 
-/** A web address in plain text can have become a link. */
+/** A web address in plain text can have become a link, which reads the same. */
 function isPlainLine(node: JsonContent): boolean {
   return (
     node.type === "paragraph" &&
     (node.content ?? []).every(
       (inline) =>
         inline.type === "text" &&
-        (inline.marks ?? []).every((mark) => mark.type === "link"),
+        (inline.marks ?? []).every(
+          (mark) => mark.type === "link" && mark.attrs?.href === inline.text,
+        ),
     )
   );
 }

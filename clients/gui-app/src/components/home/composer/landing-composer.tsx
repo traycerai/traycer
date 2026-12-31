@@ -3873,13 +3873,9 @@ function ComputerLandingComposer(
     [mutationsDisabled],
   );
 
-  const replaceContent = useCallback(
-    (content: JsonContent) => {
-      if (mutationsDisabled) return;
-      editorRef.current?.changeAttachments(content);
-    },
-    [mutationsDisabled],
-  );
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   const notices = (
     <>
@@ -4003,6 +3999,7 @@ function ComputerLandingComposer(
                 content={runtimeState.content}
                 onRemoveImage={handleRemoveImage}
                 onReplaceContent={replaceContent}
+                locked={mutationsDisabled}
                 hostId={resolvedHostId}
               />
             }
@@ -4198,6 +4195,7 @@ function landingDraftSetupFields(
  * exists to catch.
  */
 export function LandingComposerAttachmentStrip(props: {
+  readonly locked: boolean;
   readonly content: JsonContent;
   readonly onRemoveImage: (id: string) => void;
   readonly onReplaceContent: (content: JsonContent) => void;
@@ -4225,6 +4223,7 @@ export function LandingComposerAttachmentStrip(props: {
       content={props.content}
       onRemoveImage={props.onRemoveImage}
       onReplaceContent={props.onReplaceContent}
+      locked={props.locked}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
       comments={null}

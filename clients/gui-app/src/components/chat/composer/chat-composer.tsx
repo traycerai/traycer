@@ -1821,6 +1821,7 @@ function ChatComposerImpl(
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
                       onReplaceContent={replaceContent}
+                      locked={false}
                     />
                   }
                   editor={

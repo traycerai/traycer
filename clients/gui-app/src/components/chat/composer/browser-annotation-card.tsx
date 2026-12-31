@@ -39,9 +39,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   const { stale, dropped } = useCommentWarnings(records);
   const { text, detail, place } = attachedCommentText(record);
   const counts = formatAnnotationCounts(record.counts);
-  const about = [stale ?? (layout === "card" ? place : null), dropped]
-    .filter((part) => part !== null)
-    .join(" · ");
+  const about = stale ?? (layout === "card" ? place : null);
   const words = text ?? "No comment";
   const thumbnail = <AttachmentPicture image={picture} alt="" />;
   const body = (
@@ -61,7 +59,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
           {detail}
         </span>
       )}
-      {about.length === 0 ? null : (
+      {about === null ? null : (
         <span
           data-find-skip=""
           className={cn(
@@ -70,6 +68,11 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
           )}
         >
           {about}
+        </span>
+      )}
+      {dropped === null ? null : (
+        <span data-find-skip="" className="text-ui-xs text-foreground/75">
+          {dropped}
         </span>
       )}
       {counts.length > 0 ? (

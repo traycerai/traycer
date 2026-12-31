@@ -872,6 +872,7 @@ function NewConversationModalAttachmentStrip(props: {
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
         onReplaceContent={props.onReplaceContent}
+        locked={false}
         comments={{
           records: annotations,
           remove: (ids) => {

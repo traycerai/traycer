@@ -259,6 +259,50 @@ test("selecting and replacing all the text keeps an attached quote", async ({
   await expect(editor.locator("p:visible")).toHaveText(["again"]);
 });
 
+test("replacing all the text replaces a quote of a terminal with it", async ({
+  page,
+}) => {
+  const editor = page.locator("[data-composer-editor]");
+  const visible = editor.locator(":scope > :visible");
+  for (const erase of [false, true]) {
+    await openBox(page, "prquotes=2&terminal=1");
+    await expect(visible.first()).toContainText("bun test");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    if (erase) await page.keyboard.press("Backspace");
+    await page.keyboard.type("mine");
+    await expect(visible).toHaveCount(1);
+    await expect(editor.locator(":scope > p:visible")).toHaveText(["mine"]);
+    await expect(page.getByTestId("quote-group-card")).toContainText(
+      "2 quotes",
+    );
+  }
+  await openBox(page, "prquotes=2&terminal=1");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+x");
+  await expect(visible).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(visible.first()).toContainText("bun test");
+  await expect(page.getByTestId("quote-group-card")).toContainText("2 quotes");
+});
+
+test("closing a picture opened from the list goes back to the list", async ({
+  page,
+}) => {
+  await openBox(page, "images=2&comments=2");
+  await group(page).click();
+  const list = page.getByRole("group", { name: "Attachments" });
+  await list.getByRole("button", { name: /^Open Image#1/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(list).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(page.locator("[data-composer-editor]")).toBeFocused();
+});
+
 test("a reply's quote takes a row of its own above the attachments", async ({
   page,
 }) => {

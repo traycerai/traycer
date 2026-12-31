@@ -89,6 +89,7 @@ export function Fixture(): ReactElement {
           <AttachmentStrip
             content={content}
             onRemoveImage={() => undefined}
+            locked={false}
             onReplaceContent={() => undefined}
             comments={null}
             fetcher={fetcher}

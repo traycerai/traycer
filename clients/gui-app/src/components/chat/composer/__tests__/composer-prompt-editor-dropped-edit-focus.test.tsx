@@ -132,6 +132,67 @@ describe("an edit dropped into a box that was not focused", () => {
     expect(words).not.toContain("Fix this");
   });
 
+  it("commits pending paths where they were dropped after a removal is undone", async () => {
+    const handle = await unfocusedEditor();
+    const image: JsonContent = {
+      type: "imageAttachment",
+      attrs: { id: "one", fileName: "a.png", b64content: "aW1n" },
+    };
+    const quotes = ["Fix this", "Name that"].map((said) => ({
+      type: "blockquote",
+      content: [paragraph("PR acme/garden#1"), paragraph(said)],
+    }));
+    const text = (value: string): JsonContent => ({
+      type: "text",
+      text: value,
+    });
+    const last = paragraph("efgh");
+    act(() =>
+      handle.setContent(
+        {
+          type: "doc",
+          content: [
+            ...quotes,
+            { type: "paragraph", content: [text("a"), image, text("bcd")] },
+            last,
+          ],
+        },
+        null,
+      ),
+    );
+    const before = handle.getJSON();
+    const quotesEnd = quotes.reduce(
+      (size, { content }) =>
+        size + 2 + content.reduce((sum, line) => sum + 2 + lengthOf(line), 0),
+      0,
+    );
+    act(() =>
+      handle.setContent(before, { from: quotesEnd + 4, to: quotesEnd + 4 }),
+    );
+    const commit = handle.beginPathInsertion();
+    if (commit === null) throw new Error("Expected a path insertion commit");
+
+    act(() =>
+      handle.changeAttachments({
+        type: "doc",
+        content: [paragraph("abcd"), last],
+      }),
+    );
+    act(() => handle.changeAttachments(before));
+    expect(handle.getJSON()).toEqual(before);
+    act(() => {
+      commit([{ text: "src/path.ts", droppedPath: null }]);
+    });
+
+    const blocks = handle.getJSON().content ?? [];
+    expect(blocks.map(wordsOf)).toEqual([
+      "PR acme/garden#1Fix this",
+      "PR acme/garden#1Name that",
+      expect.stringMatching(/^ab\s*src\/path\.ts\s*cd$/),
+      "efgh",
+    ]);
+  });
+
   it("does not commit pending paths into a replacement draft", async () => {
     const handle = await unfocusedEditor();
     const commit = handle.beginPathInsertion();
@@ -206,4 +267,12 @@ describe("an edit dropped into a box that was not focused", () => {
 
 function paragraph(text: string): JsonContent {
   return { type: "paragraph", content: [{ type: "text", text }] };
+}
+
+function wordsOf(node: JsonContent): string {
+  return node.text ?? (node.content ?? []).map(wordsOf).join("");
+}
+
+function lengthOf(node: JsonContent): number {
+  return wordsOf(node).length;
 }

@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { ChatComposerAttachmentsStrip } from "@/components/chat/composer/chat-composer-attachments-strip";
+import { buildTerminalQuoteBlocks } from "@/components/chat/quote/append-terminal-quote-to-draft";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
   ComposerPromptEditor,
@@ -33,6 +34,7 @@ import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
  * the real transcript (`&chat=bot` for a bot's conversation). `?images=9`,
  * `?comments=12`, `?pages=3`, `?canvas=1` and `?prquotes=3` (`&prs=2` for two
  * pull requests, `&long=1` for a long one) choose what is attached,
+ * `?terminal=1` starts the text with a terminal's quote,
  * `?written=1` writes quotes between lines of text, and `?theme=light` the
  * theme. The pictures are painted here and read back from the app's own image
  * store.
@@ -196,12 +198,23 @@ const written =
       ]
     : [];
 
+const terminal = PARAMS.has("terminal")
+  ? buildTerminalQuoteBlocks({
+      epicId: "attachments-epic",
+      terminalId: "terminal-1",
+      terminalTitle: "Tests",
+      terminalCwd: null,
+      text: "bun test\n3 passed",
+    })
+  : [];
+
 const text = PARAMS.get("text") ?? "Fix these, please";
 const content: JsonContent = {
   type: "doc",
   content: [
     ...prQuotes,
     ...written,
+    ...terminal,
     {
       type: "paragraph",
       content: [
@@ -257,6 +270,7 @@ function Box(): ReactNode {
                 editingQueueItemId={null}
                 onCancelQueueEdit={null}
                 queueEditNote={null}
+                locked={false}
                 onRemoveImage={(id) =>
                   editorRef.current?.removeImageAttachmentById(id)
                 }

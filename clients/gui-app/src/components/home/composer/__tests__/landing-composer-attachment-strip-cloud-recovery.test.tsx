@@ -204,6 +204,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
+            locked={false}
             onReplaceContent={() => undefined}
             hostId="host-a"
           />
@@ -214,6 +215,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
+            locked={false}
             onReplaceContent={() => undefined}
             hostId="host-a"
           />
@@ -224,6 +226,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashB)}
             onRemoveImage={() => undefined}
+            locked={false}
             onReplaceContent={() => undefined}
             hostId="host-a"
           />
@@ -269,6 +272,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(hash)}
         onRemoveImage={() => undefined}
+        locked={false}
         onReplaceContent={() => undefined}
         hostId="host-a"
       />,
@@ -286,6 +290,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(unrecordedHash)}
         onRemoveImage={() => undefined}
+        locked={false}
         onReplaceContent={() => undefined}
         hostId="host-a"
       />,
