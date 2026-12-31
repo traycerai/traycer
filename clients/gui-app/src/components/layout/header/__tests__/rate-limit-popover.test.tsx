@@ -4600,6 +4600,46 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     ]);
   });
 
+  it("highlights a plan at 80% used without repeating its amount", () => {
+    const base = authUserFixture({ status: "PRO_V3", withTeam: false });
+    const credit = base.userSubscription.credit;
+    if (!credit) throw new Error("Missing plan credit");
+    mocks.authUser = readyAuthUser({
+      ...base,
+      userSubscription: {
+        ...base.userSubscription,
+        credit: { ...credit, consumedFromPlan: 80 },
+      },
+      creditLeft: {
+        total: 20,
+        lines: [
+          {
+            pays: "any",
+            left: 20,
+            low: true,
+            parts: [
+              {
+                source: "plan",
+                name: null,
+                left: 20,
+                endsAt: null,
+                renewsAt: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    renderPopover();
+    const summary = screen.getByTestId("credit-left-summary");
+    expect(summary.textContent).toBe("$20.00 left");
+    expect(
+      within(summary)
+        .getByText("$20.00 left")
+        .classList.contains("text-warning-foreground"),
+    ).toBe(true);
+  });
+
   it("shows the Traycer tab only while a free account has trial credit left", () => {
     const base = authUserFixture({ status: "FREE", withTeam: false });
     const free = {
@@ -4649,12 +4689,9 @@ describe("<RateLimitPopover /> Traycer tab", () => {
         mobile
           ? [
               "88.00 credits left",
-              "Model use: 2.00 left, then the 86.00 for anything",
+              "Model use: 2.00 left, For anything: 86.00 left",
             ]
-          : [
-              "$88.00 left",
-              "Model use: $2.00 left, then the $86.00 for anything",
-            ],
+          : ["$88.00 left", "Model use: $2.00 left, For anything: $86.00 left"],
       );
       expect(
         Array.from(memberSummary.children, (line) => line.textContent),

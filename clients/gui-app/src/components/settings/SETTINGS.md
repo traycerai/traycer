@@ -3873,10 +3873,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `teamCreditLeft` on the user record) and
     `@traycer/protocol/auth/credit-left` holds the words, shared with the web
     dashboard. The header popover's account cards show the small version
-    (`CreditLeftSummary`): one number, and a line under it only when a kind of
-    use is low or trial credit is about to end. When the record carries neither
-    field, both show a consumed/total bar per bucket instead - **Plan**,
-    **Bonus**, **Bundle**, each only when that bucket's total > 0. There is no
+    (`CreditLeftSummary`): one number, highlighted when it runs low as a whole,
+    and a line under it only when one kind of use is low or trial credit is
+    about to end. When the record carries neither
+    field, the two cards show a consumed/total bar per bucket instead -
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0. There is no
     tier badge and no Trial badge (feedback: "badge is not needed"); the tier
     chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by

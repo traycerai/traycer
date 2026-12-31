@@ -18,11 +18,12 @@ import {
   TEAM_CREDIT_TITLES,
   budgetText,
   creditLeftAt,
-  creditLeftNotes,
-  creditPartText,
+  creditLeftWarnings,
+  creditPartsText,
   seatCreditText,
-  teamCreditLeftNotes,
+  teamCreditLeftWarnings,
   type CreditLeftLine,
+  type CreditLeftWarnings,
 } from "@traycer/protocol/auth/credit-left";
 import type { ReactNode } from "react";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
@@ -69,21 +70,26 @@ export function CreditLeftSummary({
   const installedApp = isMobileApp();
   const amountInText = installedApp ? formatCreditsPlain : formatCredits;
   let total: number;
-  let notes: readonly string[];
+  let warnings: CreditLeftWarnings;
   if (account.kind === "personal") {
     const creditLeft = creditLeftAt(account.creditLeft, now);
     total = creditLeft.total;
-    notes = creditLeftNotes(creditLeft, now, amountInText);
+    warnings = creditLeftWarnings(creditLeft, now, amountInText);
   } else {
     total = account.creditLeft.total;
-    notes = teamCreditLeftNotes(account.creditLeft, amountInText);
+    warnings = teamCreditLeftWarnings(account.creditLeft, amountInText);
   }
   return (
     <div className="flex flex-col gap-0.5" data-testid="credit-left-summary">
-      <span className="text-ui-sm font-semibold tabular-nums text-foreground">
+      <span
+        className={cn(
+          "text-ui-sm font-semibold tabular-nums",
+          warnings.totalLow ? "text-warning-foreground" : "text-foreground",
+        )}
+      >
         {CREDITS_PAGE.remaining(formatCreditAmount(total, installedApp))}
       </span>
-      {notes.map((note) => (
+      {warnings.notes.map((note) => (
         <span key={note} className="text-ui-xs text-warning-foreground">
           {note}
         </span>
@@ -103,7 +109,7 @@ function AccountCreditLeftView({
   readonly creditLeft: AuthenticatedUserCreditLeft;
 }): ReactNode {
   const now = useSampledNow();
-  const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
+  const installedApp = isMobileApp();
   const { total, lines } = creditLeftAt(creditLeft, now);
   const shown = lines.filter((line) => line.left > 0);
   const split = shown.length > 1;
@@ -139,9 +145,11 @@ function AccountCreditLeftView({
             >
               {line.pays === "any" ? <p>{CREDIT_FOR_ANYTHING_USES}</p> : null}
               <p>
-                {line.parts
-                  .map((part) => `${creditPartText(part, now, amountInText)}.`)
-                  .join(" ")}
+                {creditPartsText(
+                  line.parts,
+                  now,
+                  installedApp ? formatCreditsPlain : formatCredits,
+                )}
               </p>
             </CreditLeftRow>
           ))}
@@ -162,6 +170,8 @@ function MemberCreditLeftView({
   const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
   const { total, seat, budget } = creditLeft;
   const seatText = seatCreditText(seat);
+  // A budget of nothing is still one the team's admin set.
+  const budgetSet = budget.renewsAt !== null;
   return (
     <div className="flex w-full flex-col gap-3" data-testid="credit-left">
       <CreditLeftHeadline
@@ -169,7 +179,7 @@ function MemberCreditLeftView({
         credits={total}
         unit="left"
       />
-      {seat.left > 0 || budget.of > 0 ? (
+      {seat.left > 0 || budgetSet ? (
         <ul className="flex flex-col gap-3">
           {seat.left > 0 ? (
             <CreditLeftRow
@@ -180,25 +190,27 @@ function MemberCreditLeftView({
               {seatText === null ? null : <p>{seatText}</p>}
             </CreditLeftRow>
           ) : null}
-          {budget.of > 0 ? (
+          {budgetSet ? (
             <CreditLeftRow
               title={TEAM_CREDIT_TITLES.budget}
               color={null}
               credits={budget.left}
             >
               <p>{budgetText(budget, amountInText)}</p>
-              {/* Decoration for the two figures above, which already say it. */}
-              <div
-                aria-hidden="true"
-                className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-foreground/15"
-              >
+              {budget.of > 0 ? (
+                // Decoration for the two figures above, which already say it.
                 <div
-                  className="h-full rounded-full bg-primary"
-                  style={{
-                    width: `${String(Math.min(100, (budget.left / budget.of) * 100))}%`,
-                  }}
-                />
-              </div>
+                  aria-hidden="true"
+                  className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-foreground/15"
+                >
+                  <div
+                    className="h-full rounded-full bg-primary"
+                    style={{
+                      width: `${String(Math.min(100, (budget.left / budget.of) * 100))}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
             </CreditLeftRow>
           ) : null}
         </ul>

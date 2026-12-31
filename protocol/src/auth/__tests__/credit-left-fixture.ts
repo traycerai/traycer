@@ -39,5 +39,5 @@ export const member: AuthenticatedUserTeamCreditLeft = {
   teamId: "team-1",
   total: 10.6,
   seat: { left: 10, renewsAt: null },
-  budget: { left: 0.6, of: 3, renewsAt: "2026-06-15T00:00:00.000Z" },
+  budget: { left: 0.6, of: 3, low: true, renewsAt: "2026-06-15T00:00:00.000Z" },
 };

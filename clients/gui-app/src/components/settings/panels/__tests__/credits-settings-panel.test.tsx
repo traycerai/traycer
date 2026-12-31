@@ -1,4 +1,7 @@
-import { fundedUser } from "@/lib/auth/__tests__/credit-left-fixture";
+import {
+  fundedUser,
+  teamCreditLeft,
+} from "@/lib/auth/__tests__/credit-left-fixture";
 import type {
   AuthenticatedUser,
   AuthenticatedUserCampaignCredit,
@@ -37,7 +40,7 @@ const mocks = vi.hoisted(() => ({
   isPending: false,
   isError: false,
   isFetching: false,
-  refetch: vi.fn(() => Promise.resolve({})),
+  refetch: vi.fn<() => Promise<{ data: AuthenticatedUser | null }>>(),
   openLink: vi.fn(() => Promise.resolve()),
   auth: {
     listCreditOffers:
@@ -99,6 +102,9 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  mocks.refetch
+    .mockReset()
+    .mockImplementation(() => Promise.resolve({ data: mocks.data }));
   mocks.auth.listCreditOffers.mockReset();
   mocks.auth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
   mocks.auth.claimCreditOffer.mockReset();
@@ -115,6 +121,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
   queryClient.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
@@ -127,12 +135,10 @@ describe("CreditsSettingsPanel", () => {
     mocks.isError = false;
     mocks.isFetching = false;
     mocks.openLink.mockClear();
-    mocks.refetch.mockClear();
     setMobileApp(false);
   });
 
   afterEach(() => {
-    cleanup();
     setMobileApp(false);
   });
 
@@ -152,9 +158,53 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.getByText("Your credit in acme")).toBeTruthy();
     expect(screen.getByText("$23.00")).toBeTruthy();
     expect(screen.getByText("With your seat")).toBeTruthy();
-    expect(screen.getByText("Of your $15.00 budget.")).toBeTruthy();
+    expect(
+      screen.getByText(/^Of your \$15\.00 budget\. Starts again on /),
+    ).toBeTruthy();
     expect(screen.queryByText("Only for model use")).toBeNull();
   });
+
+  it.each([true, false])(
+    "distinguishes a zero budget from an unassigned seat (assigned: %s)",
+    (assigned) => {
+      const member = teamCreditLeft[0];
+      const reset = "2999-01-15T00:00:00Z";
+      mocks.data = {
+        ...fundedUser,
+        teamCreditLeft: [
+          {
+            ...member,
+            total: member.seat.left,
+            budget: {
+              left: 0,
+              of: 0,
+              low: false,
+              renewsAt: assigned ? reset : null,
+            },
+          },
+        ],
+      };
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" });
+      renderPanel();
+      expect(screen.getByText("With your seat")).toBeTruthy();
+      if (!assigned) {
+        expect(screen.queryByText("Your budget")).toBeNull();
+        return;
+      }
+      const day = new Intl.DateTimeFormat(undefined, {
+        day: "numeric",
+        month: "short",
+      }).format(Date.parse(reset));
+      expect(
+        screen.getByText(`Of your $0.00 budget. Starts again on ${day}.`),
+      ).toBeTruthy();
+      const row = screen.getByText("Your budget").closest("li");
+      if (!row) throw new Error("Missing budget row");
+      expect(row.querySelector('[aria-hidden="true"]')).toBeNull();
+    },
+  );
 
   it("keeps both the amounts and their explanations currency-free on installed mobile", () => {
     setMobileApp(true);
@@ -162,7 +212,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
     const personal = screen.getByTestId("credit-left");
     expect(personal.textContent).toContain("88.00 credits");
-    expect(personal.textContent).toContain("2.00 trial");
+    expect(personal.textContent).toContain("Trial, ends in");
     expect(personal.textContent).not.toContain("$");
 
     act(() =>
@@ -316,7 +366,6 @@ describe("CreditsSettingsPanel credit offers", () => {
   });
 
   afterEach(() => {
-    cleanup();
     setMobileApp(false);
   });
 
@@ -528,7 +577,6 @@ describe("CreditsSettingsPanel claiming offers", () => {
   });
 
   afterEach(() => {
-    cleanup();
     setMobileApp(false);
   });
 
@@ -624,9 +672,7 @@ describe("CreditsSettingsPanel claiming offers", () => {
     const recorded = rowNamed(launch.name);
     expect(within(recorded).getByText("Claimed")).toBeTruthy();
     expect(recorded.textContent).not.toContain("$");
-    expect(screen.getByTestId("credit-left").textContent).toContain(
-      "$12.50 Launch offer",
-    );
+    expect(screen.getByTestId("credit-left").textContent).toContain("$12.50");
     expect(
       within(rowNamed("Second offer")).getByTestId("credits-offer-remaining")
         .textContent,

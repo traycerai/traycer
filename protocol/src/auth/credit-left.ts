@@ -1,7 +1,4 @@
-/**
- * The words and the two thresholds of "credit left", one place for the server
- * that computes it and the web dashboard and apps that draw it.
- */
+/** The words the web dashboard and the apps share to draw "credit left". */
 import type {
   AuthenticatedUserCreditLeft,
   AuthenticatedUserTeamCreditLeft,
@@ -10,11 +7,8 @@ import type {
 export type CreditLeftLine = AuthenticatedUserCreditLeft["lines"][number];
 export type CreditLeftPart = CreditLeftLine["parts"][number];
 
-/** Credit is low once this much of what was given is used, the share a spending limit first warns at. */
-const CREDIT_LOW_USED_PERCENT = 80;
-
 /** Trial credit is about to end from this many days before its end. */
-export const TRIAL_ENDS_SOON_DAYS = 2;
+const TRIAL_ENDS_SOON_DAYS = 2;
 
 export const CREDIT_LEFT_LINE_TITLES: Record<CreditLeftLine["pays"], string> = {
   model: "Only for model use",
@@ -32,7 +26,11 @@ export const TEAM_CREDIT_TITLES = {
   budget: "Your budget",
 } as const;
 
-const KIND_WORDS = { model: "Model use", sandbox: "Sandboxes" } as const;
+const KIND_WORDS: Record<CreditLeftLine["pays"], string> = {
+  model: "Model use",
+  sandbox: "Sandboxes",
+  any: CREDIT_LEFT_LINE_TITLES.any,
+};
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -43,7 +41,7 @@ const dayFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 /** "1 Feb", in the reader's own language and time zone. */
-export function creditDay(at: string): string {
+function creditDay(at: string): string {
   return dayFormat.format(Date.parse(at));
 }
 
@@ -66,15 +64,6 @@ function sumCredits(amounts: readonly number[]): number {
   return Math.round(amounts.reduce((sum, left) => sum + left, 0) * 100) / 100;
 }
 
-/** Counted in whole cents: 80% of $3 is not exactly 2.4 as a decimal number. */
-export function isCreditLow(left: number, given: number): boolean {
-  const givenCents = Math.round(given * 100);
-  const usedCents = givenCents - Math.round(left * 100);
-  return (
-    givenCents > 0 && usedCents * 100 >= givenCents * CREDIT_LOW_USED_PERCENT
-  );
-}
-
 /**
  * The credit left at `now`: a record is read now and then, and credit that has
  * ended since is no longer there to spend.
@@ -92,18 +81,33 @@ export function creditLeftAt(
   return { total: sumCredits(lines.map((line) => line.left)), lines };
 }
 
-/** "$5 trial, ends in 9 days", or "$12 plan, new amount on 1 Feb". */
-export function creditPartText(
-  part: CreditLeftPart,
+/**
+ * What a line is made of: "$5 trial, ends in 9 days. $12 plan, new amount on
+ * 1 Feb." The amount of a single part is the line's own, which stands above it:
+ * "Bundle, never ends."
+ */
+export function creditPartsText(
+  parts: readonly CreditLeftPart[],
   now: number,
   formatAmount: (credits: number) => string,
 ): string {
-  const credit = `${formatAmount(part.left)} ${part.name ?? part.source}`;
-  if (part.renewsAt !== null) {
-    return `${credit}, new amount on ${creditDay(part.renewsAt)}`;
+  if (parts.length === 1) {
+    const [{ source, name }] = parts;
+    const label = name ?? `${source[0].toUpperCase()}${source.slice(1)}`;
+    return `${label}, ${partDate(parts[0], now)}.`;
   }
-  if (part.endsAt !== null) return `${credit}, ${endsIn(part.endsAt, now)}`;
-  return `${credit}, never ends`;
+  return parts
+    .map(
+      (part) =>
+        `${formatAmount(part.left)} ${part.name ?? part.source}, ${partDate(part, now)}.`,
+    )
+    .join(" ");
+}
+
+function partDate(part: CreditLeftPart, now: number): string {
+  if (part.renewsAt !== null)
+    return `new amount on ${creditDay(part.renewsAt)}`;
+  return part.endsAt === null ? "never ends" : endsIn(part.endsAt, now);
 }
 
 /** Under "With your seat"; null when the seat's credit does not start again. */
@@ -126,59 +130,87 @@ export function budgetText(
     : `${of} Starts again on ${creditDay(budget.renewsAt)}.`;
 }
 
+/** What the small version adds to its one number. */
+export interface CreditLeftWarnings {
+  /** The number itself is what runs low, so no note repeats it. */
+  readonly totalLow: boolean;
+  readonly notes: readonly string[];
+}
+
 /**
- * What the small version says under its one number: which kind of use is
- * running low, then the trial credit that is about to end. Empty when neither.
- * A kind whose own credit is used up is named only when nothing else pays it.
+ * Which kinds of use run low, then the trial credit that is about to end. A
+ * kind whose own credit is used up is named only when nothing else pays it. A
+ * low kind comes with what is left for anything, which it can use too.
  */
-export function creditLeftNotes(
+export function creditLeftWarnings(
   creditLeft: AuthenticatedUserCreditLeft,
   now: number,
   formatAmount: (credits: number) => string,
-): readonly string[] {
-  const notes: string[] = [];
-  const forAnything =
-    creditLeft.lines.find((line) => line.pays === "any")?.left ?? 0;
-  const low = creditLeft.lines.flatMap((line) =>
-    line.pays !== "any" && line.low && (line.left > 0 || forAnything === 0)
-      ? [`${KIND_WORDS[line.pays]}: ${formatAmount(line.left)} left`]
-      : [],
+): CreditLeftWarnings {
+  const { total, lines } = creditLeft;
+  const forAnything = lines.find((line) => line.pays === "any")?.left ?? 0;
+  const low = lines.filter(
+    (line) =>
+      line.low && (line.pays === "any" || line.left > 0 || forAnything === 0),
   );
-  if (low.length > 0) {
-    notes.push(
-      forAnything > 0
-        ? `${low.join(", ")}, then the ${formatAmount(forAnything)} for anything`
-        : low.join(", "),
-    );
-  }
-  const endingTrial = creditLeft.lines
-    .flatMap((line) => line.parts)
-    .flatMap((part) =>
-      part.source === "trial" &&
-      part.endsAt !== null &&
-      Date.parse(part.endsAt) - now <= TRIAL_ENDS_SOON_DAYS * DAY_MS
-        ? [{ left: part.left, endsAt: part.endsAt }]
-        : [],
+  const named = low.filter((line) => line.left !== total);
+  const amounts = lines
+    .filter(
+      (line) =>
+        named.includes(line) ||
+        (named.length > 0 && line.pays === "any" && line.left > 0),
     )
-    .sort((a, b) => Date.parse(a.endsAt) - Date.parse(b.endsAt));
-  if (endingTrial.length > 0) {
-    const left = sumCredits(endingTrial.map((part) => part.left));
-    notes.push(
-      `Trial credit: ${formatAmount(left)} left, ${endsIn(endingTrial[0].endsAt, now)}`,
-    );
-  }
-  return notes;
+    .map((line) => `${KIND_WORDS[line.pays]}: ${formatAmount(line.left)} left`);
+  const trial = trialNote(creditLeft, now, formatAmount);
+  return {
+    totalLow: low.length > named.length,
+    notes: [
+      ...(amounts.length > 0 ? [amounts.join(", ")] : []),
+      ...(trial === null ? [] : [trial]),
+    ],
+  };
 }
 
-/** The small version's second line for a member: their budget, once it is low. */
-export function teamCreditLeftNotes(
-  creditLeft: AuthenticatedUserTeamCreditLeft,
+/** The trial credit that ends first, once that is near: other trial credit can last longer. */
+function trialNote(
+  { total, lines }: AuthenticatedUserCreditLeft,
+  now: number,
   formatAmount: (credits: number) => string,
-): readonly string[] {
-  const { left, of } = creditLeft.budget;
-  return isCreditLow(left, of)
-    ? [
-        `${TEAM_CREDIT_TITLES.budget}: ${formatAmount(left)} of ${formatAmount(of)} left`,
-      ]
-    : [];
+): string | null {
+  const ending = lines
+    .flatMap((line) => line.parts)
+    .flatMap(({ source, left, endsAt }) =>
+      source === "trial" &&
+      endsAt !== null &&
+      Date.parse(endsAt) - now <= TRIAL_ENDS_SOON_DAYS * DAY_MS
+        ? [{ left, endsAt, at: Date.parse(endsAt) }]
+        : [],
+    )
+    .sort((a, b) => a.at - b.at);
+  if (ending.length === 0) return null;
+  const [first] = ending;
+  const ends = endsIn(first.endsAt, now);
+  const left = sumCredits(
+    ending.filter((part) => part.at === first.at).map((part) => part.left),
+  );
+  return left === total
+    ? `Trial credit ${ends}`
+    : `Trial credit: ${formatAmount(left)} left, ${ends}`;
+}
+
+/** The small version's warnings for a member: their budget, once it is low. */
+export function teamCreditLeftWarnings(
+  { total, budget }: AuthenticatedUserTeamCreditLeft,
+  formatAmount: (credits: number) => string,
+): CreditLeftWarnings {
+  const totalLow = budget.low && budget.left === total;
+  return {
+    totalLow,
+    notes:
+      budget.low && !totalLow
+        ? [
+            `${TEAM_CREDIT_TITLES.budget}: ${formatAmount(budget.left)} of ${formatAmount(budget.of)} left`,
+          ]
+        : [],
+  };
 }

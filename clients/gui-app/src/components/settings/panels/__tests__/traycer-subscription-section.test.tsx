@@ -249,7 +249,9 @@ describe("TraycerSubscriptionSection", () => {
     );
     expect(screen.getByText("Your credit in acme")).toBeTruthy();
     expect(screen.getByText("With your seat")).toBeTruthy();
-    expect(screen.getByText("Of your $15.00 budget.")).toBeTruthy();
+    expect(
+      screen.getByText(/^Of your \$15\.00 budget\. Starts again on /),
+    ).toBeTruthy();
     expect(screen.queryByText("For anything")).toBeNull();
   });
 

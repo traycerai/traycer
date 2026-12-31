@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   creditLeftAt,
-  creditLeftNotes,
-  creditPartText,
-  teamCreditLeftNotes,
+  creditLeftWarnings,
+  creditPartsText,
+  teamCreditLeftWarnings,
   type CreditLeftLine,
 } from "../credit-left";
 import {
@@ -46,30 +46,85 @@ it.each([
   [2 * hour - 1, "1 hour"],
   [hour - 1, "under an hour"],
 ] as const)("describes %i ms left without rounding up", (duration, time) => {
-  expect(creditPartText(trial, end - duration, dollars)).toBe(
-    `$2.00 trial, ends in ${time}`,
+  expect(creditPartsText([trial], end - duration, dollars)).toBe(
+    `Trial, ends in ${time}.`,
   );
 });
 
-describe("creditLeftNotes", () => {
+const bundle = { ...trial, source: "bundle" as const, endsAt: null };
+it("keeps a single part's label and shows amounts only when there are several parts", () => {
+  const offer = {
+    ...trial,
+    source: "offer" as const,
+    name: "iOS Launch",
+    left: 3,
+  };
+  expect(creditPartsText([bundle], now, dollars)).toBe("Bundle, never ends.");
+  expect(creditPartsText([offer], now, dollars)).toBe(
+    "iOS Launch, ends in 3 days.",
+  );
+  expect(creditPartsText([offer, bundle], now, dollars)).toBe(
+    "$3.00 iOS Launch, ends in 3 days. $2.00 bundle, never ends.",
+  );
+});
+
+describe("creditLeftWarnings", () => {
   it("mentions trial credit starting exactly two days before expiry", () => {
-    expect(creditLeftNotes(creditLeft, end - 2 * day - 1, dollars)).toEqual([]);
-    expect(creditLeftNotes(creditLeft, end - 2 * day, dollars)).toEqual([
-      "Trial credit: $2.00 left, ends in 2 days",
-    ]);
+    expect(creditLeftWarnings(creditLeft, end - 2 * day - 1, dollars)).toEqual({
+      totalLow: false,
+      notes: [],
+    });
+    expect(
+      creditLeftWarnings(creditLeft, end - 2 * day, dollars).notes,
+    ).toEqual(["Trial credit: $2.00 left, ends in 2 days"]);
   });
 
-  it("names the low kind and the credit that can cover it next", () => {
+  it.each(["model", "sandbox", "any"] as const)(
+    "highlights the total alone when only %s is present and low",
+    (pays) => {
+      expect(
+        creditLeftWarnings(
+          { total: 2, lines: [{ ...model, pays, low: true }] },
+          now,
+          dollars,
+        ),
+      ).toEqual({ totalLow: true, notes: [] });
+    },
+  );
+
+  it("names every low balance, including general credit", () => {
     expect(
-      creditLeftNotes(
-        { ...creditLeft, lines: [{ ...model, low: true }, anything] },
+      creditLeftWarnings(
+        {
+          total: 49,
+          lines: [
+            { ...model, low: true },
+            { ...model, pays: "sandbox", low: true },
+            { ...anything, low: true },
+          ],
+        },
         now,
         dollars,
       ),
-    ).toEqual(["Model use: $2.00 left, then the $45.00 for anything"]);
+    ).toEqual({
+      totalLow: false,
+      notes: [
+        "Model use: $2.00 left, Sandboxes: $2.00 left, For anything: $45.00 left",
+      ],
+    });
   });
 
-  it("mentions an exhausted kind only once the general balance runs out", () => {
+  it("pairs a low restricted balance with healthy general credit without implying spend order", () => {
+    expect(
+      creditLeftWarnings(
+        { ...creditLeft, lines: [{ ...model, low: true }, anything] },
+        now,
+        dollars,
+      ).notes,
+    ).toEqual(["Model use: $2.00 left, For anything: $45.00 left"]);
+  });
+
+  it("names a spent kind only when general credit can no longer cover it", () => {
     const spent: CreditLeftLine = {
       pays: "sandbox",
       left: 0,
@@ -77,32 +132,57 @@ describe("creditLeftNotes", () => {
       parts: [],
     };
     expect(
-      creditLeftNotes({ total: 45, lines: [spent, anything] }, now, dollars),
+      creditLeftWarnings({ total: 45, lines: [spent, anything] }, now, dollars)
+        .notes,
     ).toEqual([]);
     expect(
-      creditLeftNotes(
-        { total: 0, lines: [spent, { ...spent, pays: "any" }] },
-        now,
-        dollars,
-      ),
+      creditLeftWarnings({ total: 2, lines: [spent, model] }, now, dollars)
+        .notes,
     ).toEqual(["Sandboxes: $0.00 left"]);
   });
+
+  it.each([
+    { hours: 36, amount: "$2.00" },
+    { hours: 12.5, amount: "$2.00" },
+    { hours: 12, amount: "$5.00" },
+  ])(
+    "counts only the first expiring trials when another expires in $hours hours",
+    ({ hours, amount }) => {
+      const at = end - 12 * hour;
+      const second = {
+        ...trial,
+        left: 3,
+        endsAt: new Date(at + hours * hour).toISOString(),
+      };
+      expect(
+        creditLeftWarnings(
+          {
+            total: 50,
+            lines: [{ ...model, left: 5, parts: [second, trial] }, anything],
+          },
+          at,
+          dollars,
+        ).notes,
+      ).toEqual([`Trial credit: ${amount} left, ends in 12 hours`]);
+    },
+  );
 });
 
-it("warns from 80% of a member's budget used and never for an unassigned budget", () => {
+it("uses the member's low flag and avoids repeating the total when the seat is spent", () => {
   expect(
-    teamCreditLeftNotes(
-      { ...member, total: 10.61, budget: { ...member.budget, left: 0.61 } },
+    teamCreditLeftWarnings(
+      { ...member, budget: { ...member.budget, low: false } },
       dollars,
     ),
-  ).toEqual([]);
-  expect(teamCreditLeftNotes(member, dollars)).toEqual([
-    "Your budget: $0.60 of $3.00 left",
-  ]);
+  ).toEqual({ totalLow: false, notes: [] });
+  expect(teamCreditLeftWarnings(member, dollars)).toEqual({
+    totalLow: false,
+    notes: ["Your budget: $0.60 of $3.00 left"],
+  });
   expect(
-    teamCreditLeftNotes(
-      { ...member, total: 10, budget: { left: 0, of: 0, renewsAt: null } },
+    teamCreditLeftWarnings(
+      { ...member, total: 0.6, seat: { ...member.seat, left: 0 } },
       dollars,
     ),
-  ).toEqual([]);
+  ).toEqual({ totalLow: true, notes: [] });
 });

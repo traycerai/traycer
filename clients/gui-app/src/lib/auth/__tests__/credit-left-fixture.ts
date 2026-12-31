@@ -51,12 +51,17 @@ const creditLeft: AuthenticatedUserCreditLeft = {
     },
   ],
 };
-const teamCreditLeft: AuthenticatedUserTeamCreditLeft[] = [
+export const teamCreditLeft: AuthenticatedUserTeamCreditLeft[] = [
   {
     teamId: "team-1",
     total: 23,
     seat: { left: 20, renewsAt: null },
-    budget: { left: 3, of: 15, renewsAt: null },
+    budget: {
+      left: 3,
+      of: 15,
+      low: true,
+      renewsAt: "2999-02-01T00:00:00.000Z",
+    },
   },
 ];
 export const fundedUser: AuthenticatedUser = {
