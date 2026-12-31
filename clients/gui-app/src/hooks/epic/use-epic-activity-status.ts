@@ -126,13 +126,17 @@ export function epicActivityStatusFromSources(
  * calls `onChange` when `select` reads a different value from one of them or
  * the set of live chats changes.
  */
-function subscribeLiveChatSessions<T>(
+export function subscribeLiveChatSessions<T>(
   epicId: string | null,
-  candidateIds: ReadonlySet<string> | null,
+  candidateIds: "all" | ReadonlySet<string> | null,
   select: (state: ChatSessionState) => T,
   onChange: () => void,
 ): () => void {
-  if (epicId === null || candidateIds === null || candidateIds.size === 0) {
+  if (
+    epicId === null ||
+    candidateIds === null ||
+    (candidateIds !== "all" && candidateIds.size === 0)
+  ) {
     return noopUnsubscribe;
   }
   const handleSubs = new Map<ChatSessionStoreHandle, () => void>();
@@ -140,7 +144,9 @@ function subscribeLiveChatSessions<T>(
   const resync = (): void => {
     reconcileStoreSubscriptions(
       CHAT_REGISTRY.listHandles().filter(
-        (handle) => handle.epicId === epicId && candidateIds.has(handle.chatId),
+        (handle) =>
+          handle.epicId === epicId &&
+          (candidateIds === "all" || candidateIds.has(handle.chatId)),
       ),
       handleSubs,
       (handle) => {

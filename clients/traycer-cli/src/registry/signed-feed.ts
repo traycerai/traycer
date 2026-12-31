@@ -190,13 +190,11 @@ async function advanceWatermark(
           throw feedError("FEED_WATERMARK_INVALID");
         current = parsePolicy(raw as Record<string, unknown>);
       } catch (cause) {
-        if (
-          !(
-            cause instanceof Error &&
-            "code" in cause &&
-            cause.code === "ENOENT"
-          )
-        )
+        if (!(
+          cause instanceof Error &&
+          "code" in cause &&
+          cause.code === "ENOENT"
+        ))
           throw cause;
       }
       if (current !== null) {

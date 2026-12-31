@@ -115,7 +115,7 @@ Generated — don't hand-edit: `src/routeTree.gen.ts`, `dist/`, `.tanstack/`.
   - A full-screen dim is not a surface and stays edge to edge.
   - **The one sanctioned full-bleed surface** is `StandaloneShell`
     (`routes/root-route-components.tsx`) — sign-in and the tour. It is `fixed
-inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
+    inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
     instead of sitting inside `#root`'s reservation, and its edge-to-edge
     artwork reaches the status bar. The exception covers the BACKGROUND only:
     each surface inside it insets its own content layer, because artwork and
@@ -395,7 +395,7 @@ Wireframes and MCP Apps render in ONE frame component,
 other way.
 
 - **One frame, one loader.** The frame is `sandbox="allow-scripts
-allow-forms"`, never `allow-same-origin`, on the loader's own origin
+  allow-forms"`, never `allow-same-origin`, on the loader's own origin
   (`lib/sandbox/sandbox-url.ts`: `traycer-sandbox:` on desktop, `/sandbox/`
   elsewhere). The loader (`lib/sandbox/sandbox-loader.ts`, built alone and
   inlined into `sandbox/index.html` as a classic script) waits for the
@@ -411,7 +411,7 @@ allow-forms"`, never `allow-same-origin`, on the loader's own origin
   page URLs only, so a `<video>` on the page can go fullscreen. That is the
   browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
-frame.contentWindow` (the origin is always `"null"`), armed by the loader's
+  frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   nonce; any later document disposes the bridge. App methods go to
   `lib/sandbox/mcp-app-bridge.ts`, which reaches the host through the
   `McpAppRpc` seam (`lib/sandbox/mcp-app-rpc.ts`).

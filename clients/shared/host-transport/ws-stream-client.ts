@@ -1,4 +1,8 @@
 import {
+  notifySubscribeWritten,
+  type SubscribeWriteObserver,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
   hostDispatchIsCurrent,
   hostWithdrawal,
   noteHostHandoff,
@@ -797,6 +801,7 @@ export class WsStreamClient<
     const session = new StreamSession<Registry>({
       method,
       paramsProvider,
+      onSubscribeWritten: paramsProvider.onSubscribeWritten,
       claimDeclaration: paramsProvider.claimDeclaration,
       declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       requiredSchemaVersion,
@@ -1927,6 +1932,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * `IStreamClient` seam this is invoked from.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly onSubscribeWritten: SubscribeWriteObserver | undefined;
   readonly claimDeclaration: (() => boolean) | undefined;
   readonly declarationStillAuthorized: (() => boolean) | undefined;
   /** Exact client version to declare; rejects older peers before subscribe. */
@@ -3536,6 +3542,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.onSendFailure(socket);
       return;
     }
+    notifySubscribeWritten(this.config.onSubscribeWritten, "legacy");
     if (this.firstDial) {
       this.firstDial.dial = socket.dialTiming;
       delete this.firstDial;

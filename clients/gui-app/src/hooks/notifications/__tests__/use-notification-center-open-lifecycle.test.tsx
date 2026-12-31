@@ -291,9 +291,8 @@ describe("useNotificationCenterOpenLifecycle", () => {
     if (heading === null) throw new Error("missing heading");
     expect(document.activeElement).not.toBe(heading);
 
-    act(() => {
-      useNotificationsPopoverStore.getState().setOpen(false);
-    });
+    fireEvent.pointerDown(bell);
+    fireEvent.click(bell);
     await waitFor(() => {
       expect(screen.queryByTestId("notifications-popover")).toBeNull();
     });

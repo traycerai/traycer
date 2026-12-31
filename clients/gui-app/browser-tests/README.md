@@ -92,7 +92,7 @@ run), and two things read them:
   device-pixel-ratio switch, or any other DevTools command, open
   `page.context().newCDPSession(page)`. Chrome flags (a fine hovering pointer,
   for instance) go through `test.use({ launchOptions:
-chromeLaunchOptions([...]) })`; assert the premise they create positively
+  chromeLaunchOptions([...]) })`; assert the premise they create positively
   before relying on it.
 - **One load per configuration.** A fixture that exposes a probe (for example
   `window.__layoutCanvasProbe`) switches variants live: prefer that to a fresh

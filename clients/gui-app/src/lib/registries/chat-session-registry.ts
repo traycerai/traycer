@@ -182,6 +182,10 @@ const registry = new ChatSessionRegistry({
   maxWarmSessions: () => getRetentionProfile().maxWarmChatSessions,
 });
 
+export function readChatOwnerEntry({ epicId, chatId, hostId }: ChatServingKey) {
+  return registry.peekOwner(epicId, chatId, hostId);
+}
+
 const managedDataByteBudget = createManagedDataByteBudget({
   readAccountedBytes: () =>
     readProcessMemoryRuntime()?.accountant.snapshot().totalChargedBytes ?? null,
@@ -1117,6 +1121,10 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerVerdict,
+    ownerEnabled: ownerBinding.enabled,
+    ownerSessionAllowed: ownerBinding.sessionAllowed,
+    ownerScope: ownerBinding.hasScope,
     retryComputer: () => {
       if (ownerHandle) {
         ownerHandle.store.getState().retryFromUser();
@@ -1854,13 +1862,24 @@ function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
     : "unknown";
 }
 
+// The existing copy-owner subscription wakes the tile when a pending
+// read resolves. Its "unknown" result alone is not proof of a baseline.
+export function legacyOwnerBaseline(
+  handle: ChatSessionStoreHandle | null,
+  read: CopyOwnerRead,
+): boolean | "unknown" {
+  if (!handle) return "unknown";
+  if (read !== "unknown") return false;
+  return ownerStreamVerdict(handle.store.getState(), undefined) === "snapshot";
+}
+
 type OwnerStreamVerdict =
   | "snapshot"
   | "unproven"
   | "failed"
   | FatalErrorDetails;
 
-function ownerStreamVerdict(
+export function ownerStreamVerdict(
   state: ChatSessionState,
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {
@@ -2002,6 +2021,9 @@ export interface AcquiredChatSessionBinding {
 }
 
 interface ChatSessionPeerBinding {
+  readonly enabled: boolean;
+  readonly sessionAllowed: boolean;
+  readonly hasScope: boolean;
   readonly binding: AcquiredChatSessionBinding | null;
   readonly servingHostId: string;
   /** Re-runs this reader's gated acquisition when there is no store to retry. */
@@ -2010,6 +2032,10 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  readonly ownerVerdict: OwnerStreamVerdict;
+  readonly ownerEnabled: boolean;
+  readonly ownerSessionAllowed: boolean;
+  readonly ownerScope: boolean;
   readonly retryComputer: () => void;
   /** Only this session can decide access for messages waiting behind a cloud copy. */
   readonly ownerHandle: ChatSessionStoreHandle | null;
@@ -2330,6 +2356,7 @@ function useChatSessionBinding(
     let windowStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
       null;
     let activeHandle: ChatSessionStoreHandle | null = null;
+    let primarySend: ChatSessionStoreHandle["primarySend"];
     const readsComputerExpectation = !fromPool && expectation !== null;
     const openStream = (
       [
@@ -2338,6 +2365,7 @@ function useChatSessionBinding(
         callbacks,
       ]: Parameters<ChatStreamClientFactory>,
       bind: (ws: IHostStreamClient<HostStreamRpcRegistry>) => void,
+      primary: boolean,
     ): ChatStreamClientHandle => {
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
@@ -2378,6 +2406,14 @@ function useChatSessionBinding(
             currentExpectation.checked;
           return new ChatStreamClient({
             wsStreamClient: ws,
+            onSubscribeWritten:
+              primary && primarySend
+                ? (lane) => {
+                    if (boundStreamClient !== ws || !primarySend) return;
+                    primarySend.writtenAt = Date.now();
+                    primarySend.lane = lane;
+                  }
+                : undefined,
             epicId: factoryEpicId,
             chatId: factoryChatId,
             expected: fromPool
@@ -2479,14 +2515,22 @@ function useChatSessionBinding(
           );
         },
       };
-      return openStream([factoryEpicId, factoryChatId, callbacks], (ws) => {
-        boundStreamClient = ws;
-      });
+      return openStream(
+        [factoryEpicId, factoryChatId, callbacks],
+        (ws) => {
+          boundStreamClient = ws;
+        },
+        true,
+      );
     };
     const windowFactory: ChatStreamClientFactory = (...stream) =>
-      openStream(stream, (ws) => {
-        windowStreamClient = ws;
-      });
+      openStream(
+        stream,
+        (ws) => {
+          windowStreamClient = ws;
+        },
+        false,
+      );
 
     // Decided on the host the stream is opened on, never the chat's own: a
     // chat at rest is served by the pool, which presents the sign-in.
@@ -2516,8 +2560,16 @@ function useChatSessionBinding(
           scopeKey,
           ...(tileInstanceId === undefined ? {} : { tileInstanceId }),
         },
-        (factoryEpicId, factoryChatId) =>
-          createChatSessionStore({
+        (factoryEpicId, factoryChatId) => {
+          // A ready mux can write synchronously during construction.
+          if (!fromPool && servingHostId === hostId)
+            primarySend = {
+              generation: 0,
+              lane: "unknown",
+              writtenAt: null,
+              disposal: "unknown",
+            };
+          const handle = createChatSessionStore({
             hostId,
             epicId: factoryEpicId,
             chatId: factoryChatId,
@@ -2608,7 +2660,13 @@ function useChatSessionBinding(
                     streamClientFactory: windowFactory,
                   },
                 }),
-          }),
+          });
+          if (primarySend) {
+            primarySend.generation = handle.sessionGeneration;
+            handle.primarySend = primarySend;
+          }
+          return handle;
+        },
       );
       activeHandle = next;
       if (readsComputerExpectation) {
@@ -2702,6 +2760,9 @@ function useChatSessionBinding(
   // Never render that prior peer's access as the new peer's verdict.
   return {
     servingHostId,
+    enabled,
+    sessionAllowed,
+    hasScope: scopeKey !== null,
     retryAcquisition,
     reacquire: retryAcquire,
     binding: selectCurrentChatBinding(

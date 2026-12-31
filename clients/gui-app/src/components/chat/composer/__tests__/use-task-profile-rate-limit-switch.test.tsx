@@ -126,6 +126,19 @@ const SELECTED_MODEL: ModelOption = {
   metadata: {},
 };
 
+function renderSwitch() {
+  return renderHook(() =>
+    useTaskProfileRateLimitSwitch({
+      enabled: true,
+      harnessId: "claude",
+      profileId: "limited",
+      selectedModel: SELECTED_MODEL,
+      epicId: EPIC_ID,
+      chatId: CURRENT_CHAT_ID,
+    }),
+  );
+}
+
 describe("useTaskProfileRateLimitSwitch", () => {
   beforeEach(() => {
     epicRecords.setState({
@@ -139,9 +152,13 @@ describe("useTaskProfileRateLimitSwitch", () => {
 
   afterEach(cleanup);
 
-  it("switches matching registry chats on the tab host without reading legacy or cross-host chats", () => {
+  it("switches matching open chats without reading archived, legacy or cross-host chats", () => {
     const sameHostMatch = chat("chat-same-match", TAB_HOST_ID);
     const sameHostDifferentModel = chat("chat-same-other-model", TAB_HOST_ID);
+    const archivedSameHostMatch = {
+      ...chat("chat-archived-same-match", TAB_HOST_ID),
+      archivedAt: 2,
+    };
     const crossHostMatch = chat("chat-cross-host", OTHER_HOST_ID);
     const current = chat(CURRENT_CHAT_ID, TAB_HOST_ID);
     const legacy = chat("chat-legacy", TAB_HOST_ID);
@@ -151,6 +168,7 @@ describe("useTaskProfileRateLimitSwitch", () => {
         current,
         sameHostMatch,
         sameHostDifferentModel,
+        archivedSameHostMatch,
         crossHostMatch,
       ]),
       // A doc-only chat appears in the combined projection but deliberately
@@ -159,6 +177,7 @@ describe("useTaskProfileRateLimitSwitch", () => {
         current,
         sameHostMatch,
         sameHostDifferentModel,
+        archivedSameHostMatch,
         crossHostMatch,
         legacy,
       ]),
@@ -168,19 +187,11 @@ describe("useTaskProfileRateLimitSwitch", () => {
       sameHostDifferentModel.id,
       settings({ model: "sonnet" }),
     );
+    batch.settingsByChatId.set(archivedSameHostMatch.id, settings(undefined));
     batch.settingsByChatId.set(crossHostMatch.id, settings(undefined));
     batch.settingsByChatId.set(legacy.id, settings(undefined));
 
-    const { result } = renderHook(() =>
-      useTaskProfileRateLimitSwitch({
-        enabled: true,
-        harnessId: "claude",
-        profileId: "limited",
-        selectedModel: SELECTED_MODEL,
-        epicId: EPIC_ID,
-        chatId: CURRENT_CHAT_ID,
-      }),
-    );
+    const { result } = renderSwitch();
 
     expect(batch.chatIds).toEqual([
       CURRENT_CHAT_ID,
@@ -197,5 +208,37 @@ describe("useTaskProfileRateLimitSwitch", () => {
       chatId: sameHostMatch.id,
       profileId: "fresh",
     });
+  });
+
+  it("does not count or request an archived sibling beside the current chat", () => {
+    const current = chat(CURRENT_CHAT_ID, TAB_HOST_ID);
+    const archivedSibling = {
+      ...chat("chat-archived-sibling", TAB_HOST_ID),
+      archivedAt: 3,
+    };
+    const records = slice([current, archivedSibling]);
+    epicRecords.setState({ chatRecords: records, chats: records });
+    batch.settingsByChatId.set(archivedSibling.id, settings(undefined));
+
+    const { result } = renderSwitch();
+
+    expect(result.current.affectedChatCount).toBe(1);
+    expect(batch.chatIds).toEqual([CURRENT_CHAT_ID]);
+    act(() => result.current.switchOtherTaskChats("fresh"));
+    expect(updateProfile).not.toHaveBeenCalled();
+  });
+
+  it("counts an archived current chat as affected", () => {
+    const archivedCurrent = {
+      ...chat(CURRENT_CHAT_ID, TAB_HOST_ID),
+      archivedAt: 2,
+    };
+    const records = slice([archivedCurrent]);
+    epicRecords.setState({ chatRecords: records, chats: records });
+
+    const { result } = renderSwitch();
+
+    expect(result.current.affectedChatCount).toBe(1);
+    expect(batch.chatIds).toEqual([]);
   });
 });

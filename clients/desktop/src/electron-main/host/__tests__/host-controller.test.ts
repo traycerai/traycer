@@ -15495,11 +15495,10 @@ describe("F3: routeForceRestartContinuation via respawn", () => {
     report: Record<string, unknown>,
     restartResponse: Record<string, unknown>,
   ): void {
-    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
-      async (options) =>
-        options.args.includes("update-verify")
-          ? { data: report }
-          : { data: restartResponse },
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (options) =>
+      options.args.includes("update-verify")
+        ? { data: report }
+        : { data: restartResponse },
     );
   }
 

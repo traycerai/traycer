@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   holdScreenLandscape,
@@ -11,6 +17,7 @@ import {
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
 import {
   getTerminalKeyBarModifiers,
+  applyTerminalKeyBarLatchToTypedInput,
   resetTerminalKeyBarLatchForTests,
 } from "@/lib/terminals/terminal-key-bar-latch";
 import {
@@ -73,6 +80,27 @@ describe("MobileTerminalKeyBar", () => {
     expect(input).toHaveBeenLastCalledWith("\x1bOA");
   });
 
+  it("keeps Ctrl on the terminal where it was latched", () => {
+    render(
+      <>
+        <MobileTerminalKeyBar instanceId={INSTANCE_ID} keyboardOpen={false} />
+        <MobileTerminalKeyBar instanceId="other" keyboardOpen={false} />
+      </>,
+    );
+    const [first, other] = screen.getAllByTestId("terminal-key-ctrl");
+    fireEvent.pointerDown(first);
+
+    expect(other.getAttribute("aria-pressed")).toBe("false");
+    expect(applyTerminalKeyBarLatchToTypedInput("c", "other")).toBe("c");
+    expect(first.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      expect(applyTerminalKeyBarLatchToTypedInput("c", INSTANCE_ID)).toBe(
+        "\x03",
+      );
+    });
+    expect(first.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("sends Shift+Tab as back-tab", () => {
     const input = setupTarget("normal");
     render(
@@ -104,7 +132,7 @@ describe("MobileTerminalKeyBar", () => {
     );
     fireEvent.pointerDown(screen.getByTestId("terminal-key-ctrl"));
     view.unmount();
-    expect(getTerminalKeyBarModifiers()).toEqual({
+    expect(getTerminalKeyBarModifiers(INSTANCE_ID)).toEqual({
       ctrl: false,
       alt: false,
       shift: false,
@@ -217,7 +245,7 @@ describe("MobileTerminalKeyBar", () => {
       fireEvent.pointerDown(screen.getByTestId("terminal-key-ctrl"));
 
       raiseNativeKeyboard(IPHONE_17);
-      expect(getTerminalKeyBarModifiers()).toEqual({
+      expect(getTerminalKeyBarModifiers(INSTANCE_ID)).toEqual({
         ctrl: true,
         alt: false,
         shift: false,

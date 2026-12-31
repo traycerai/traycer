@@ -312,6 +312,26 @@ describe("ChatTurnMinimap", () => {
     expect(screen.getByTestId("chat-turn-minimap-card")).toBeTruthy();
   });
 
+  it("handles hover and Escape after the rail returns from mobile width", async () => {
+    renderMinimap(undefined);
+    await flushFrame();
+    const region = { name: "Message minimap controls" };
+    screen.getByRole("group", region);
+    try {
+      vi.stubGlobal("innerWidth", 600);
+      fireEvent.resize(window);
+      expect(screen.queryByRole("group", region)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      fireEvent.resize(window);
+    }
+    const rail = screen.getByRole("group", region);
+    fireEvent.mouseEnter(rail);
+    screen.getByTestId("chat-turn-minimap-card");
+    fireEvent.keyDown(rail, { key: "Escape" });
+    expect(screen.queryByTestId("chat-turn-minimap-card")).toBeNull();
+  });
+
   it("closes from a focused row with Escape", async () => {
     renderMinimap(undefined);
     await flushFrame();
