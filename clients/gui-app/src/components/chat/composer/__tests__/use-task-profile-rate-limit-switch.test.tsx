@@ -239,5 +239,6 @@ describe("useTaskProfileRateLimitSwitch", () => {
     const { result } = renderSwitch();
 
     expect(result.current.affectedChatCount).toBe(1);
+    expect(batch.chatIds).toEqual([]);
   });
 });
