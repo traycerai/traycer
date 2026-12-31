@@ -6,17 +6,13 @@ import type {
 import { itemLabel } from "@/components/settings/personal/personal-page-status";
 
 /*
- * The words and the state rules of a host's setup, its terminal sign-ins,
- * and the notices on Personal pages.
- * Pure, so the copy and the rules are tested without a host.
- *
  * Copy rule: the person's words only. The sentences say what happens to the
  * person and their computer, never how.
  */
 
 // ── Setup ────────────────────────────────────────────────────────────────────
 
-/** The stages a first start passes through, in order, with their names. */
+/** First-start stages and their labels. */
 export const SETUP_STEPS: ReadonlyArray<{
   readonly stage: string;
   readonly label: string;

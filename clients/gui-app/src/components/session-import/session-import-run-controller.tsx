@@ -50,12 +50,9 @@ function newChatPermissionModeFor(hostId: string): PermissionMode {
  * `auto`.
  *
  * `permissionMode` rides in the `sessionImport.run` OPEN request. `1.0` and
- * `1.1` bind `sessionImportRunOpenRequestSchemaPreAuto` and only `1.2` binds the
- * live enum, so a pre-`1.2` host REJECTS the value - after the user has picked
- * their sessions, which is the cost this check exists to avoid. (An earlier
- * version of this note said all three lines shared one live-enum request; they
- * were separated when the frozen pre-Auto request was introduced, and the
- * client-owes-the-check conclusion is unchanged either way.)
+ * `1.1` bind `sessionImportRunOpenRequestSchemaPreAuto`. Versions `1.2` and
+ * `1.3` bind the live enum, so older hosts reject `auto` after the user
+ * has already picked their sessions.
  *
  * Demotion is one-way and never elevates: `auto` is `auto_accept_edits` plus a
  * judge, so dropping the judge is the honest half-measure, while
@@ -94,34 +91,12 @@ function importPermissionModeFor(input: {
  * `useSessionImportScan` opens a `sessionImport.scan` subscription on this
  * same binding's client while the user is still picking sessions, and that
  * handshake's manifest covers `sessionImport.run` too. So the line is warm by
- * the time the Import button exists, on a remote host as much as a local one -
- * which is why the wizard no longer prefetches a harness catalog to stand in
- * for it (see `session-import-wizard.tsx`).
+ * the time a scan supplies rows if the peer advertises a compatible run
+ * method. Check the current binding at import because a reconnect can
+ * change the version or leave it unknown.
  *
- * **The unary manifest is not one of them, and used to be.** This fell back to
- * `getNegotiatedHostMethodVersion(hostId, "sessionImport.run")` on the stated
- * reasoning that `ws-rpc-client.ts` records "the host's whole manifest" on
- * every unary openAck. It records the whole UNARY manifest:
- * `sessionImport.run` is a stream method
- * (`HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`), the host derives its unary
- * openAck manifest from the unary registry alone, and so that read returned
- * `null` for every host that has ever connected. The fallback could not fire,
- * and a capable host silently got `auto_accept_edits` instead of the user's
- * `auto`. `src/__tests__/stream-method-not-in-unary-manifest.test.ts` is the
- * scan that stops this being written a third time.
- *
- * **What is deliberately NOT a proof any more: the harness catalog.** This used
- * to fall through to `agent.gui.listHarnesses` rows offering `auto`, with a
- * manifest-based veto in front of it. That is a different method's fact, and
- * per-method negotiation is exactly the rule it breaks: a catalog at `9.1`
- * says the host can spell `auto` in a catalog ROW and says nothing about which
- * `sessionImport.run` line the eventual stream negotiates. A host advertising
- * `run@1.1` would have had `auto` put into an open request that rejects it,
- * losing the import the user had already picked sessions for. The stream
- * handshake's cached manifest covers every case the catalog was introduced for
- * - it is filled by any stream to this host - without inferring across methods,
- * and it is CONNECTION-scoped, so a host that came back on an older build has
- * already overwritten it.
+ * The unary manifest excludes stream methods. A cached harness catalog says
+ * nothing about which `sessionImport.run` version accepts `auto`.
  *
  * The read is synchronous because the mode rides the stream's OPEN request;
  * nothing on this path can await one.
@@ -150,12 +125,6 @@ function hostUnderstandsAutoPermissionMode(input: {
     // connection the open request is about to ride.
     if (versionIsBelow(negotiated, required)) return false;
   }
-  // Nothing further to ask. The advertised line is already folded into the read
-  // above - `getMethodSchemaVersion` answers from the live session first and
-  // the stream handshake's cached manifest second - so a separate lookup here
-  // would either restate that answer or, as the unary-manifest read it used to
-  // be, answer `null` forever. Unproven demotes, which is the direction this
-  // whole predicate is built around.
   return false;
 }
 
@@ -334,8 +303,7 @@ export function SessionImportRunController(): null {
     },
     // No dependencies: the permission-mode resolution reads the live session's
     // negotiated version and the connection manifest, neither of which is a
-    // React value. It used to close over `queryClient` for a cached catalog
-    // read that is no longer consulted.
+    // React value.
     [],
   );
 

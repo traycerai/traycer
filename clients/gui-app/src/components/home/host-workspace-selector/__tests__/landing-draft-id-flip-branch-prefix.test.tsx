@@ -356,11 +356,6 @@ function stagedBranchName(draftId: string | null): string | null {
   return entry.branch.name;
 }
 
-/**
- * Mirrors landing-composer.tsx handleDocumentChange after createDraftWithId:
- * migrate the null-draft staging slot onto the minted id, then re-render the
- * picker under the new draftId (as HomeSurface does once activeDraftId flips).
- */
 function mintLandingDraftMidSetup(
   rerenderWithDraftId: (nextDraftId: string | null) => void,
   mintedDraftId: string,

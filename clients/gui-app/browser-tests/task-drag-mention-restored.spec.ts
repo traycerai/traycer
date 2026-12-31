@@ -126,8 +126,7 @@ test.beforeEach(async () => {
 /**
  * A point inside the visible box and as near as it gets to the corner of the
  * hidden chat's box under it, where the two overlap: the drop collision would
- * give the hidden box if it took drops. The reviewer's repro dropped on the
- * left of the visible box for the same reason.
+ * give the hidden box if it took drops.
  */
 async function pointNearHiddenBox(page: Page): Promise<Point> {
   const visible = await releaseBox(page).boundingBox();

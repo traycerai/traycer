@@ -311,8 +311,7 @@ export function useWorktreeListing(
   >(
     withHostMutationLifecycleBoundary("worktree.listAllForHost", {
       mutationKey: worktreeMutationKeys.refreshListing(),
-      // The Refresh button's only failure signal was the spinner stopping - the
-      // rejected promise is swallowed by useRefreshSpinner.
+      // Show the failure here because useRefreshSpinner swallows rejection.
       onError: (error) =>
         toastFromHostError(error, "Couldn't refresh worktrees."),
       // Annotated to the version this panel reads, exactly as
@@ -409,8 +408,8 @@ export function useWorktreeListing(
     },
     [],
   );
-  // Perf telemetry (gated + non-throwing). Both legs now track the BASE query -
-  // the real time-to-usable-list, which is what "snappy in any environment" means.
+  // Measure the base listing without waiting for enrichment. Both hooks
+  // use the gated, non-throwing logPerfEvent.
   useWorktreeListQueryPerf({
     includeActivity: false,
     fetchStatus,

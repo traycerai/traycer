@@ -37,9 +37,6 @@ import { createPageQueryClient } from "./page-query-client";
  * The real `ChatMessages` list under the bubble view's skin, in a bot's
  * conversation, over forty of the person's messages. The final reply starts
  * with its stored quote and its editor is open at load.
- * opens the real inline editor in place of its bubble and its Cancel closes
- * it, as the tile's message actions do; the fixture holds only which message
- * is being edited.
  */
 const EPIC_ID = "edit-reply-epic";
 const CHAT_ID = "edit-reply-chat";

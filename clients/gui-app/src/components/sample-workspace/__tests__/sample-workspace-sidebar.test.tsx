@@ -36,13 +36,8 @@ const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railSimulators",
 ]);
 
-/**
- * The surface a session's rail drag happens on (L-115), plus
- * the sidebar's own body, drawn from the same real components the epic
- * sidebar renders. The rail is `arrangement.rail`, entry for entry, inside
- * one toolbar cluster; the body follows the canvas selection like the real
- * sidebar's own panel section does.
- */
+// Exercise rail dragging and selection with the same rail and body
+// components as the epic sidebar.
 
 function toolbar(): HTMLElement {
   return screen.getByRole("toolbar", { name: "Sample sidebar panels" });
@@ -146,7 +141,6 @@ describe("the sample sidebar's icon rail", () => {
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    // Terminals now contributes its own region node to the toolbar.
     expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });

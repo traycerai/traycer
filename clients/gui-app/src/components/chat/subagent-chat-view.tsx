@@ -53,22 +53,11 @@ interface SubagentChatViewProps {
 }
 
 /**
- * One subagent's conversation as a full-height, read-only chat INSIDE the
- * chat tile: a breadcrumb back to the transcript (and to every ancestor card),
- * the task the parent handed over, then the conversation drawn by the same
- * `SubagentConversation` the card uses. It covers the transcript rather than
- * replacing it, so the transcript keeps its scroll position and window.
- *
- * Read-only all the way down: no harness takes a message for a subagent, so
- * the tile swaps the parent chat's composer and dock for a notice while this
- * is open (`useSubagentDockView`). Left in place they read as this
- * subagent's - its model, its running work, a box that messages it.
- *
- * Reads the card from the rendered messages on every render, so a running
- * subagent keeps streaming here exactly as it does in its card.
- *
- * Escape steps back one breadcrumb level, and focus follows every step - see
- * `useStepBackOnEscape` and `useDrillInFocus`.
+ * Overlay the transcript to preserve its scroll position and window. Read
+ * rendered messages on each render so the conversation keeps streaming.
+ * No harness accepts messages for a subagent. Replace the parent composer
+ * and dock with a notice to avoid implying they control the subagent.
+ * Escape goes back one breadcrumb and focus follows each step.
  */
 export function SubagentChatView(props: SubagentChatViewProps) {
   const { bottomInset, drillIn, messages, scrollRef, transcriptRef } = props;
@@ -139,16 +128,9 @@ export function SubagentChatView(props: SubagentChatViewProps) {
   );
 }
 
-/**
- * Escape steps back one breadcrumb level while focus is inside the view.
- *
- * A NATIVE listener on the view, never a React one: React delivers a portalled
- * dialog's or menu's keydown to its React ancestors, so a dialog opened from
- * inside the conversation would close the view along with itself. A layer that
- * keeps focus in the view (a tooltip) dismisses on the document's capture
- * phase first and marks the event handled - Radix's escape layer
- * `preventDefault`s it - so that Escape is its, and the next one is ours.
- */
+// Use native keydown so React portal events cannot close both the dialog
+// and the view. Honor defaultPrevented when a layer such as a Radix tooltip
+// consumes Escape during document capture.
 function useStepBackOnEscape(
   sectionRef: RefObject<HTMLElement | null>,
   isOpen: boolean,

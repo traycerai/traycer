@@ -187,9 +187,7 @@ import {
  * Stands in for the two real callers (`SessionImportDialog`,
  * `FirstRun`): both start their own `useSessionImportScan` and hand the
  * handle down as a prop, gated on the run store being idle exactly like the
- * dialog does. Routing through this keeps every test's scan-client mock
- * (`scanClient.callbacks`) working unchanged - only the wizard's own prop
- * shape moved.
+ * dialog does.
  */
 function TestWizard(props: {
   readonly surface: SessionImportSurface;
@@ -492,8 +490,6 @@ describe("<SessionImportWizard />", () => {
     expect(screen.getByTestId("session-import-submit").textContent).toBe(
       "Import 3 sessions",
     );
-    // The "Folder not found" pill is gone: a missing folder now renders under
-    // the shared "Deleted Folders" header instead of its own per-folder pill.
     expect(screen.getByText("Deleted Folders")).toBeTruthy();
   });
 
@@ -520,7 +516,6 @@ describe("<SessionImportWizard />", () => {
       );
     });
 
-    // Both missing folders fold into ONE rendered group.
     expect(screen.getAllByTestId("session-import-group")).toHaveLength(1);
     expect(screen.getByText("Deleted Folders")).toBeTruthy();
 
@@ -532,7 +527,6 @@ describe("<SessionImportWizard />", () => {
       expect.arrayContaining(["/repo/gone-a", "/repo/gone-b"]),
     );
 
-    // The group's own checkbox governs every row across both folders.
     fireEvent.click(screen.getByTestId("session-import-group-select"));
     for (const row of screen.getAllByTestId("session-import-row")) {
       expect(row.getAttribute("aria-checked")).not.toBe("true");
@@ -816,7 +810,6 @@ describe("<SessionImportWizard />", () => {
       );
     });
 
-    // n = 2: same two surfaces, same shared source.
     expect(screen.getByTestId("session-import-submit").textContent).toBe(
       `Import 2 ${importedCountNoun(2)}`,
     );
@@ -1155,7 +1148,6 @@ describe("<SessionImportWizard />", () => {
     expect(notice.textContent).toContain("Some Codex sessions are missing.");
     expect(notice.textContent).not.toContain("Couldn’t read");
     expect(notice.textContent).toContain("then Codex stopped responding.");
-    // The row the walk did produce is still on offer.
     expect(screen.getAllByTestId("session-import-group")).toHaveLength(1);
   });
 
@@ -1295,8 +1287,7 @@ describe("<SessionImportWizard />", () => {
 
     const codexPillAfterRescan = findProviderPill("codex");
     expect(codexPillAfterRescan.getAttribute("aria-checked")).toBe("false");
-    // The scan settled with nothing for codex, so the pill says 0 plainly -
-    // the old "—" placeholder read as a minus control.
+    // Show zero explicitly so it cannot be mistaken for a minus control.
     expect(codexPillAfterRescan.textContent).toContain("0");
 
     fireEvent.click(codexPillAfterRescan);
@@ -1463,9 +1454,7 @@ describe("<SessionImportWizard />", () => {
       );
     });
 
-    // Both surfaces submit through the wizard's own button now - the tour used
-    // to submit through its Continue instead, which imported the default
-    // selection without an explicit ask.
+    // The tour also requires an explicit Import to submit the selection.
     expect(
       screen.getByTestId("session-import-selection-count").textContent,
     ).toBe("1 of 1 selected");
@@ -1834,8 +1823,6 @@ describe("<SessionImportWizard /> on a phone", () => {
   it("collapses the toolbar into one bar: a filter control, a search that expands, and no loose scope chips", () => {
     renderTour(393);
 
-    // One bar. The four controls the pointer toolbar spreads over five rows are
-    // behind the filter sheet, so none of them is on the act.
     expect(screen.getByTestId("session-import-filters")).toBeTruthy();
     expect(screen.queryByTestId("session-import-scan-window")).toBeNull();
     expect(

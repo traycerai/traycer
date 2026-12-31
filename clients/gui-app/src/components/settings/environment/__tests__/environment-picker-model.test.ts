@@ -69,7 +69,6 @@ const partlyMoved = environmentStatusFixture({
   // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
   // fixture that sets it here invites a reader to key on it.
 });
-/** The same planes once the move has stopped: no longer running. */
 const partlyMovedStopped = {
   ...partlyMoved,
   setup: { stage: "moving_settings", state: "stalled" },

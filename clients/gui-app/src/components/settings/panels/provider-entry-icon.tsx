@@ -3,12 +3,7 @@ import type { ReactNode } from "react";
 /**
  * A plugin row's artwork tile - the provider's OWN icon, or nothing.
  *
- * There is deliberately no fallback glyph. An earlier version drew a monogram
- * (initials over a hashed tone) for plugins with no artwork, which asserted a
- * visual identity the plugin never declared; sitting beside real vendor logos
- * it read as a rendering fault rather than as "this one has no icon". Most
- * providers ship no plugin artwork at all, so that fallback was the common
- * case, not the rare one.
+ * A fallback glyph would give the plugin an identity it never supplied.
  *
  * `reserveSpace` keeps the text column aligned in a MIXED list - some rows
  * with artwork, some without - by holding the same footprint empty. Rendering
@@ -20,9 +15,7 @@ import type { ReactNode } from "react";
  * resolve to nothing against a remote host.
  */
 export function ProviderEntryIcon(props: {
-  /** Provider-supplied artwork, or null when this plugin ships none. */
   readonly iconUrl: string | null;
-  /** True when some other row in the same list does have artwork. */
   readonly reserveSpace: boolean;
 }): ReactNode {
   if (props.iconUrl === null) {

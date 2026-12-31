@@ -99,11 +99,7 @@ const state = vi.hoisted<MockState>(() => ({
   sessionHostId: "session-host",
 }));
 
-// Mocked at the hooks the component actually reads. It used to stub
-// `useHostClient` / `useAddressableHostId`, which resolved the APP-WIDE
-// pointer; those two now name modules this component no longer imports, so
-// they stubbed nothing and the suite stamped every opened tile with the
-// unknown-host placeholder while still passing.
+// The epic session determines which host serves the artifact mirror.
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => null,
 }));
@@ -330,8 +326,6 @@ describe("SearchRunView - code target", () => {
   });
 
   it("drops a late payload whose echoed root no longer matches the target", () => {
-    // The response echoes a DIFFERENT root than the current target, so it is a
-    // stale result for a previous selection and must not render.
     state.codeResult = {
       data: {
         epicId: "epic-1",
@@ -352,7 +346,6 @@ describe("SearchRunView - code target", () => {
     };
     renderView(CODE_TARGET, "foo");
     expect(screen.queryByText("stale.ts")).toBeNull();
-    // Falls back to the in-flight state rather than showing the stale match.
     expect(screen.getByRole("status")).not.toBeNull();
   });
 
@@ -369,7 +362,6 @@ describe("SearchRunView - code target", () => {
     expect(
       screen.getByRole("button", { name: /match whole word/i }),
     ).not.toBeNull();
-    // The include/exclude glob fields are labeled, focusable text inputs.
     expect(
       screen.getByRole("textbox", { name: /files to include/i }),
     ).not.toBeNull();
@@ -389,7 +381,6 @@ describe("SearchRunView - code target", () => {
       "*.ts",
       "src/**",
     ]);
-    // Whitespace / stray separators impose no filter.
     fireEvent.change(
       screen.getByRole("textbox", { name: /files to exclude/i }),
       { target: { value: "   ,  " } },
@@ -564,7 +555,6 @@ describe("SearchRunView - artifact target (workspace.searchText)", () => {
     expect(opened?.ref.type).toBe("ticket");
     expect(opened === undefined ? null : opened.ref.name).toBe("Known");
     expect(opened?.groupId).toBe("group-1");
-    // Authoritative artifact open - NOT a workspace-file reveal of the mirror.
     expect(state.setReveal).not.toHaveBeenCalled();
     expect(state.toast).not.toHaveBeenCalled();
   });
@@ -632,7 +622,6 @@ describe("SearchRunView - artifact target (workspace.searchText)", () => {
   });
 
   it("drops a code (root) response for the artifact target (source echo)", () => {
-    // A payload echoing `root` instead of the artifact source is stale here.
     state.artifactResult = {
       data: {
         epicId: "epic-1",
@@ -646,7 +635,6 @@ describe("SearchRunView - artifact target (workspace.searchText)", () => {
     };
     renderView(ARTIFACT_TARGET, "body");
     expect(screen.queryByRole("option")).toBeNull();
-    // Falls back to the in-flight state rather than rendering the wrong source.
     expect(screen.getByRole("status")).not.toBeNull();
   });
 
@@ -734,7 +722,6 @@ describe("SearchRunView - query debounce", () => {
       rerender(codeTree("n", CODE_TARGET));
       rerender(codeTree("ne", CODE_TARGET));
       rerender(codeTree("nee", CODE_TARGET));
-      // Nothing settled yet: no intermediate keystroke reached the hook / RPC.
       expect(state.codeIssued).toEqual([]);
       act(() => {
         vi.advanceTimersByTime(DEBOUNCE_ADVANCE_MS);
@@ -773,7 +760,6 @@ describe("SearchRunView - query debounce", () => {
         vi.advanceTimersByTime(DEBOUNCE_ADVANCE_MS);
       });
       expect(state.lastCodeArgs?.query).toBe("nee");
-      // Clearing takes effect WITHOUT advancing timers - back/clear is instant.
       rerender(codeTree("", CODE_TARGET));
       expect(state.lastCodeArgs?.query).toBe("");
     } finally {

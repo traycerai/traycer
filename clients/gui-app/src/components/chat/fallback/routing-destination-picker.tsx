@@ -1002,7 +1002,7 @@ function RoutingCatalogSync({
 /**
  * The countdown's hold, as the chooser drives it: hold on open, release on
  * close (unless the pick applied), re-ask when a frame retires it, release on
- * unmount. Lifted from the countdown card's old menu. For the waiting card
+ * unmount. For the waiting card
  * and the error row every verb here is a no-op and `ready` is true - there is
  * no clock to stop.
  *

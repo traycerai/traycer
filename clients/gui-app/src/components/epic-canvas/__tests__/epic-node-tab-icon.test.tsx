@@ -294,8 +294,7 @@ describe("artifact glyphs on mention surfaces", () => {
 });
 
 // Returns what the REGISTRY returns, which is the production handle type -
-// the registry narrows whatever it is handed. The only caller discards it, so
-// nothing here needs the harness's extra members.
+// the registry narrows the harness handle to that type.
 function registerEpicSession(epicId: string): OpenEpicStoreHandle {
   return __getOpenEpicRegistryForTests().acquire(epicId, () =>
     openStoreForTest({

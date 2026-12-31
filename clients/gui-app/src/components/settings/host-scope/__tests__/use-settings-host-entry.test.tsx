@@ -1315,7 +1315,6 @@ describe("Settings entry host resolution", () => {
   });
 
   describe("a failed status read when the computer comes back", () => {
-    /** The named computer's status read, failing with `error` until `answer` is set. */
     const TRANSPORT_LOST = new RetryableTransportError({
       replaySafetyFromKey: false,
       code: "RPC_ERROR",

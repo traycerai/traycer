@@ -193,16 +193,8 @@ function TabStripBody() {
               onActivate={handleActivateHiddenTab}
             />
           ) : null}
-          {/* The task tabs are non-editable chrome and dim while a layout
-              session is live (4.2).
-
-              The `-members` spelling dims each tab rather than the
-              scroller's own box, because one of those tabs is the
-              session's own chrome: the sample workspace tab, which draws
-              itself as the customizing mark (L-87, L-138). `opacity` on
-              this box could not be undone below it, so the one mark that
-              says "you are customizing" was drawn at 45% of itself
-              (L-132). */}
+          {/* Dim non-editable tabs individually during layout editing. The
+              sample workspace tab cannot undo opacity on its parent. */}
           <div
             // Two owners, one node: dnd-kit's trailing drop slot, and the
             // reveal above, which needs the scrolling box itself.
@@ -341,9 +333,7 @@ const HeaderStripItemRenderer = memo(function HeaderStripItemRenderer(
     showDropIndicatorAfter,
   } = props;
   if (item === null) return null;
-  // Computed once, above the branch, because it applies to every strip item.
-  // Restating it inside only the tab branch is what left a split group with no
-  // trailing hairline, so the group-to-tab boundary rendered as a blank gap.
+  // Share the separator check to avoid gaps where a split precedes a tab.
   const isSplitGroupBoundary = item.kind === "split" && nextIsSplit;
   const showSeparatorAfter =
     !isLastItem && (isSplitGroupBoundary || (!isActive && !isNextActive));

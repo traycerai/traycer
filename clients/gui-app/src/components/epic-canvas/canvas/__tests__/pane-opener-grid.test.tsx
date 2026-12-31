@@ -1,19 +1,9 @@
 /**
- * The pane opener's categorized root, held by this file (the focus contract on
- * the synthetic root is `pane-opener.test.tsx`; the keyboard and filter repros
- * are `pane-opener-chat-filters.test.tsx`):
- *
- * - Root layout: three headings, every cell in row-major order, and Workspace
- *   ending at Artifacts when recovery is unsupported.
+ * See pane-opener.test.tsx for focus and pane-opener-chat-filters.test.tsx
+ * for keyboard and filtering.
  * - Root arrows: ArrowRight/Left walk reading order and wrap; ArrowUp/Down stay
  *   in the column across headings and wrap, skipping a missing cell.
  * - One column (narrower than 20⅓rem): ArrowUp/Down move linearly.
- * - The selection moves on when its option disappears.
- * - Typing switches to one ranked list that reaches the moved chat pages by
- *   their old name, and clearing restores the grid.
- * - Back and Escape pop one sub-page and clear the query; two panes keep their
- *   own stacks and queries.
- * - Every destination opens into the invoking pane.
  * - A selected cell stays scrolled into view when the layout resizes (the
  *   browser spec holds this: jsdom has no layout).
  */

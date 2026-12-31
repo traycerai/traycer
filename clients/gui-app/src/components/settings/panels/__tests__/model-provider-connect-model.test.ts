@@ -5,11 +5,6 @@ import {
   sourceBadgeLabel,
 } from "@/components/settings/panels/model-provider-connect-model";
 
-/**
- * Upstream lifts the code with `instructions.split(":").pop().trim()`. We
- * deliberately do not copy that rule unguarded - see the URL case below, which
- * is the one that made it worth diverging.
- */
 describe("extractConfirmationCode", () => {
   it("lifts a code that follows a colon", () => {
     expect(

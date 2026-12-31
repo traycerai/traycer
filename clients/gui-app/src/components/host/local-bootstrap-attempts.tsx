@@ -22,12 +22,8 @@ import { useRunnerTraycerHostStatusQuery } from "@/hooks/runner/use-runner-trayc
  * beat it takes - a wrong attempt panel that corrects itself is still a wrong
  * attempt panel on a crash report.
  *
- * Shared by the two surfaces that can be on screen for a failed local start -
- * the window narrator's settled arm and the gate's `provisioning-error` card.
- * It lived inside the narrator's host, and the gate's card, which WINS over
- * the narrator on exactly that state (see `gateCardReadiness`), had no attempt
- * panel and no log path at all - so the one launch that most needed the
- * bootstrap.log path was the one that did not get it.
+ * The provisioning error card can take precedence over the window narrator, so
+ * both need the attempt details and bootstrap.log path.
  */
 export function LocalBootstrapAttempts(): ReactNode {
   const status = useRunnerTraycerHostStatusQuery({

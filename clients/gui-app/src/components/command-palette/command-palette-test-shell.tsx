@@ -22,8 +22,6 @@ import { helpSource } from "@/lib/commands/sources/help.source";
 import { navigationSource } from "@/lib/commands/sources/navigation.source";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 
-// Mirror of the prod `PaletteRootList`, restricted to the provider-free sources
-// (sync + keybinding-only React sources); mounted by the shell only when open.
 function TestRootList(props: PaletteRootListProps) {
   const syncItems = useMemo(() => getAllItems(props.ctx), [props.ctx]);
   const actionItems = actionsSource.useItems(props.ctx);

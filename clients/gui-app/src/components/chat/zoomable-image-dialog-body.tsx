@@ -29,10 +29,8 @@ export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
  * with the shared zoom cluster floating at the bottom right beside the
  * image's own actions, where a thumb reaches.
  *
- * The stage takes a fixed viewport-capped height rather than hugging the
- * image, as the SVG lightbox already does: a zoomable image needs room to
- * be zoomed into, and a stage that grew with the image would jump as the
- * fit changed.
+ * A fixed, viewport-capped stage leaves room to zoom without jumping when
+ * the fit changes.
  */
 export function ZoomableImageDialogBody(props: {
   readonly src: string;

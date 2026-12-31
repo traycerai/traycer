@@ -657,9 +657,7 @@ describe("composer picker store", () => {
 // A held GitHub row (see `GithubMentionSectionContext.rowsHeld` and
 // `GITHUB_MENTION_HELD_ROWS_DISABLED_REASON` in providers.tsx) carries its
 // disabled reason on the ENTRY, not on the wrapping picker item the way a
-// disabled slash command does. `pickerItemDisabledReason` used to hard-return
-// null for every mention item, which let a held row's chip commit anyway;
-// this pins that it now defers to the entry.
+// disabled slash command does.
 describe("pickerItemDisabledReason", () => {
   it("returns a mention item's own disabledReason instead of hard-returning null", () => {
     const heldEntry: MentionMenuEntry = {

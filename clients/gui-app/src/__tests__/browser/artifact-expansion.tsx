@@ -152,7 +152,6 @@ export function ArtifactExpansionFixture(): ReactElement {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
-// The surface draws a running call, whose controls have tooltips.
 createRoot(root).render(
   <TooltipProvider>
     <ArtifactExpansionFixture />

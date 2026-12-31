@@ -47,11 +47,6 @@ vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: toasts.error,
 }));
 
-/**
- * `/btw` interception inside `useChatComposerSubmit`, modeled on
- * `chat-composer-submit-gate.test.tsx`'s `mountSubmitHook` helper.
- */
-
 interface ChatComposerSubmitInput {
   readonly content: JsonContent;
   readonly contentText: string;
@@ -127,8 +122,7 @@ function mountSubmit(args: {
         onSideChat: args.onSideChat,
         targetHostId: null,
         queueEditTargetId: null,
-        // The gate is off in these fixtures: they predate it and assert the
-        // inline behaviour, which is what `false` preserves exactly.
+        // Disable the blob bridge to exercise inline delivery.
         supplyFiles: args.supplyFiles,
         getDraftBlobBridgeSupported: () => false,
       }),

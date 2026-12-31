@@ -34,8 +34,7 @@ const clients = vi.hoisted(() => ({
   session: { label: "session-client" },
 }));
 const listCalls = vi.hoisted<{ clients: unknown[] }>(() => ({ clients: [] }));
-// The client each ROW hands to its kill / rename mutation - the two reads
-// that stayed on the ambient host after the list moved (PR #1243).
+// Kill and rename must stay on the session host when the ambient host changes.
 const mutationClients = vi.hoisted<{ kill: unknown[]; rename: unknown[] }>(
   () => ({ kill: [], rename: [] }),
 );
@@ -190,9 +189,6 @@ describe("terminals panel resolves through the Epic session host", () => {
   });
 
   it("a row's kill and rename mutations take the session's client, not the ambient one", () => {
-    // The list moved to the session client in an earlier round; kill and
-    // rename in the same row still rode the app-wide wrappers, so during a
-    // re-point host A's rows killed and renamed host B's sessions.
     render(wrapper(<TerminalsPanelBody epicId="epic-1" tabId={TAB_ID} />));
 
     expect(mutationClients.kill.length).toBeGreaterThan(0);

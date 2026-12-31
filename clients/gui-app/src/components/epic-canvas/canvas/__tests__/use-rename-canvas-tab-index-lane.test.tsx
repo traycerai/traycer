@@ -70,7 +70,6 @@ function tabName(tabId: string): string | undefined {
   ]?.name;
 }
 
-/** A rename of `t` to "Renamed" the host refuses, with the pin as given. */
 async function refusedRename(pin: {
   readonly pending: boolean;
   readonly title: string;

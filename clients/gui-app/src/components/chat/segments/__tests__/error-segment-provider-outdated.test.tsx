@@ -1,12 +1,7 @@
 /**
- * The error row of a turn the provider refused because its command-line tool
- * is out of date (Tracy Bots T71), through the real `ErrorSegment` inside a
- * transcript: it reads as an interruption in the host's words, and offers
- * Update only for the code the host gives where it can update the provider.
- * Update reaches the host that ran the turn over a host client whose
- * messenger plays that host: it records what it is asked and holds the
- * provider's install slot, which the row reports as the host's list presents
- * it.
+ * Exercise the real ErrorSegment in a transcript with an outdated provider.
+ * The recording messenger stands in for the host that ran the turn, records
+ * the Update request and holds the install slot reported in its provider list.
  */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

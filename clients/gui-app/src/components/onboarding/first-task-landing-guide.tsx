@@ -139,12 +139,8 @@ const TASKS_SELECTORS = {
  * route advances and closing it without picking returns to step 1. Opening a
  * task from the drawer is what ends the guide.
  *
- * The count comes from the drawer's own query, not a second one: the same key,
- * so this is a cache read wherever the drawer has already asked. While it is
- * still outstanding this renders NOTHING rather than the folder flow - a guide
- * that starts teaching "add a folder" and swaps mid-sentence is worse than one
- * that arrives a beat late. An error or an empty list falls through to the
- * folder flow, which is what a user with no tasks needs either way.
+ * The guide can reuse the drawer's cached history when both use the
+ * default search.
  */
 function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
   const history = useHistoryQuery({

@@ -539,7 +539,6 @@ async function sendFirst(page: Page, query: string): Promise<void> {
     .not.toBeNull();
 }
 
-/** Answers the create and grants the tab's claim. */
 async function answerAndGrant(page: Page): Promise<void> {
   const task = await page.evaluate(() =>
     window.__newTaskRealScreen?.reserved(),
@@ -562,7 +561,6 @@ async function answerAndGrant(page: Page): Promise<void> {
     .toContain("stream:chat.subscribe");
 }
 
-/** Sends the first message, answers the create and grants the tab's claim. */
 async function sendAndGrant(page: Page, query: string): Promise<void> {
   await sendFirst(page, query);
   await answerAndGrant(page);
@@ -690,7 +688,6 @@ interface BotFrame {
   readonly bubbles: readonly string[];
 }
 
-/** Samples the Bots heading, its rows and the bubbles in every frame. */
 async function recordBotFrames(page: Page): Promise<void> {
   await page.evaluate(
     ([section, bubble]) => {
@@ -1003,7 +1000,6 @@ async function queueFrames(page: Page): Promise<readonly QueueFrame[]> {
   );
 }
 
-/** Types the follow-up in the box and presses Enter. */
 async function sendFollowUp(page: Page): Promise<void> {
   const box = page
     .locator("[data-chat-composer] [contenteditable=true]")

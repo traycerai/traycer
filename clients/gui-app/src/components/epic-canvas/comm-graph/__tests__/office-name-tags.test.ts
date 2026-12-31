@@ -156,12 +156,7 @@ describe("layoutNameTags", () => {
   });
 });
 
-/**
- * A cluster is the case this exists for: the user's screenshot had
- * "Serendipity" printed through "The Multi Agent C…" at adjacent cafeteria
- * seats. Two agents side by side, both seated, both tags anchored a few pixels
- * apart.
- */
+// Adjacent cafeteria seats can put two tag anchors just pixels apart.
 describe("layoutNameTags on a cluster", () => {
   it("keeps both names readable when two agents sit side by side", () => {
     const placed = layoutNameTags(
@@ -178,16 +173,7 @@ describe("layoutNameTags on a cluster", () => {
   });
 });
 
-/**
- * THE OTHER HALF OF THE SAME COMPLAINT, and the half this module could not see
- * until the space was shared.
- *
- * The screenshot has `#1158 — DEL…` - an agent's tag -
- * printed a dozen pixels off `TRAYCER ISS…`, a board sign. Both were "correct"
- * by their own channel's rules, because neither channel had ever been told the
- * other one existed. A tag now places into a space the signage has already
- * filled, so the two resolve against each other exactly as two tags do.
- */
+// Reserve space for existing signs before placing tags.
 describe("layoutNameTags against lettering it did not draw", () => {
   it("moves a tag off a sign plate that is already on the floor", () => {
     const plate: OfficeLabelBox = {

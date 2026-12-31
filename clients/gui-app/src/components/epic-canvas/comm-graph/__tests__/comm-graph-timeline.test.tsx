@@ -47,9 +47,6 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 
-// Threw until `EpicSessionProvider` started opening its transport
-// unconditionally - see the fuller note in the sibling `comm-graph-tile`
-// suite for what the throw was pinning and what still pins it.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -184,17 +181,7 @@ const CONTEXT = { userId: "user-1", username: "U" };
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
 
-/**
- * There is exactly ONE relay stream per epic now, not one subscription per
- * origin host - so `openedByHost` is no longer a record of real per-host
- * dials. It stays as the per-test-case seam this file drives, keyed by the
- * SAME constant host ids as before: each entry is a thin adapter matching the
- * OLD per-host handler shape, and every one of them forwards to the single
- * live relay, stamping its own key on as `originHostId`. Every call site below
- * (`deliverSnapshot`, `deliverEventFrom`, and the handful of direct
- * `openedByHost.get(...)` calls) is therefore unchanged - what changed is only
- * what is on the other end.
- */
+// Per-host adapters tag events with originHostId on the shared epic relay.
 const relayHandlers: { current: CommGraphCloudSubscriptionHandlers | null } = {
   current: null,
 };
@@ -680,13 +667,7 @@ describe("CommGraphTile projection", () => {
     // There is ONE relay per epic now, not one per-host dial with its own
     // boundary - the cloud feed hands over every origin host's history
     // together, in a single delivery, and the whole feed shares one
-    // boundary. This replaces two prior cases that pinned per-host
-    // boundaries independently: "does not pulse a second host's history
-    // that lands after the first host is live" (the race it guarded against
-    // - one host's backlog arriving in a SEPARATE delivery after another
-    // host was already live - cannot happen against a single relay) and
-    // "pulses live rows from every host once each has its own boundary"
-    // (there is no longer a per-host boundary to have).
+    // boundary.
     await renderTile();
     act(() => {
       relayHandlers.current?.onSnapshot(
@@ -1263,18 +1244,8 @@ describe("comm-graph agent detail", () => {
     expect(body.textContent).not.toContain("## Heading");
   });
 
-  /**
-   * INVERTED. This previously asserted the snippet was the literal source
-   * (`## Heading`) and called it "plain", which codified the bug: a reader
-   * scanning the timeline was shown markdown syntax, and the markers ate a
-   * budget already only one line wide.
-   *
-   * "Plain" means PROSE, not source. The timeline still renders no markdown -
-   * no element comes out of it - but the text it shows is the projection.
-   *
-   * The lexer keeps character references encoded, so before this the snippet
-   * read `R&amp;D` while expanding the same row in the detail panel read `R&D`.
-   */
+  // Show prose in previews and render markdown on expansion.
+  // Decode references like &amp; so the preview matches expanded text.
   it("shows projected prose in the collapsed detail preview too", async () => {
     await renderTile();
     deliverSnapshot([
@@ -1617,10 +1588,7 @@ describe("comm-graph transport", () => {
   });
 
   it("cycles playback speed through the whole ladder and back to the start", async () => {
-    // IT USED TO ASSERT ONE PRESS, 1x to 2x - which is green for any ladder
-    // that starts the same way, including the one that stopped at 4x and made
-    // a long replay unwatchable. Walking the whole cycle is what makes this a
-    // test of the control rather than of its first step.
+    // A single speed change cannot detect a truncated ladder.
     await renderWithEvents(2);
     // What a screen reader hears, and the label a person sees: the button also
     // holds its longest label, hidden, to keep one width.

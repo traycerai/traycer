@@ -27,7 +27,6 @@ import {
   openProfileEditor,
 } from "./team-providers-test-support";
 
-/** The team Providers page, with a computer that answers a hand-over. */
 async function openTeamProviders(provider: ProviderCliState) {
   const harness = mountTeamPageThroughBoundary(
     "admin",
@@ -133,7 +132,6 @@ describe("team provider record writes are handed to the computer", () => {
 
     await press(await openProfileEditor());
 
-    // The editor closes once the write is accepted and settled.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(authnWrites()).toContain(
       `POST /api/v3/environments/env-a/profile-records/team-api-key/${path}`,

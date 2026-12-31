@@ -143,10 +143,8 @@ export interface GitDiffEditingModel {
   /**
    * Ready-to-pass `editSession` for `FileDiffContent`/`DiffContentPrimitive`:
    * `undefined` whenever editing isn't active/hydrated yet, otherwise the
-   * same `editorOptions`/`oldFile`/`newFile` every surface used to construct
-   * itself from `active`/`hydrated`/`editableFiles`. Centralized here so the
-   * gating rule for "is this diff actually editable right now" lives in one
-   * place instead of being duplicated at each rendering surface.
+   * shared `editorOptions`/`oldFile`/`newFile` if editable files are ready.
+   * Keep this gate consistent for both components.
    */
   readonly editSession: GitDiffEditSession | undefined;
   readonly retry: () => void;

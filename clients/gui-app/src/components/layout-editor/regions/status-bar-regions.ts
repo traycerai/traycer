@@ -69,9 +69,7 @@ export const USAGE_LIMITS_REGION: LayoutRegion<"usageLimits"> = {
     "bar",
     "reading style",
     "everything",
-    // Where it can LIVE, not only what it says: the page's own "Show these
-    // in" row carried these words and is gone with L-156, and a search entry
-    // is generated from this list (L-126).
+    // Each reading chooses its own bar, so both search lists need locations.
     "header",
     "top bar",
     "status bar",
@@ -167,8 +165,6 @@ export const RESOURCE_MONITOR_REGION: LayoutRegion<"resourceMonitor"> = {
     "density",
     "compact",
     "detailed",
-    // The same four as the usage cluster's: since L-156 this reading picks
-    // its own bar, so "header" and "move" have to find it too.
     "header",
     "top bar",
     "status bar",

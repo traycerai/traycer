@@ -887,8 +887,6 @@ describe("<BrowserSettingsSection /> Agents group", () => {
     expect(group.contains(screen.getByTestId("agent-opened-tabs-stub"))).toBe(
       true,
     );
-    // The agent-access switch moved to Personal > Browser agent access; the
-    // Browser page never draws it, whatever the host advertises.
     expect(
       screen.queryByRole("switch", {
         name: "Let agents use the in-app browser",

@@ -73,11 +73,7 @@ function HoveredElementOutline({
 function SelectionActionBar(props: {
   readonly frame: HTMLIFrameElement;
   readonly box: CanvasBox;
-  /**
-   * Painted invisible rather than unmounted: the Send to button inside
-   * owns the capture in flight, and unmounting it would drop that mutation's
-   * completion on the floor.
-   */
+  /** Keep Send to mounted so an in-flight capture can complete. */
   readonly hidden: boolean;
   readonly children: ReactNode;
 }) {
@@ -130,9 +126,8 @@ export function CanvasSelectionOverlay(props: {
   readonly actionControls?: ReactNode;
   readonly hideAction?: boolean;
   /**
-   * Paint the action bar invisible but keep it mounted: another surface is
-   * offering the same actions for the moment, and the bar's send keeps state
-   * worth coming back to (which chat it attached to).
+   * Keep the bar mounted while another surface offers its actions so Send to
+   * remembers the attached chat.
    */
   readonly concealAction?: boolean;
   readonly commenting?: boolean;
@@ -380,9 +375,8 @@ export function CanvasSelectionOverlay(props: {
               props.onEscape();
               return;
             }
-            // Shift+Enter widens the selection to the parent element, as design
-            // tools do. There is no visible control for it: the hit test picks
-            // the deepest element, and this is the quiet way up.
+            // Hit testing picks the deepest element. Shift+Enter selects its
+            // parent.
             if (
               event.key === "Enter" &&
               event.shiftKey &&
@@ -490,10 +484,8 @@ export function CanvasSelectionOverlay(props: {
         selection={selection}
         box={box}
         frame={frame}
-        // A press while the bar is concealed is the user working in the
-        // surface standing in for it (typing in the draft box, pressing its
-        // buttons); the bar is already out of sight, and unmounting it would
-        // drop the chat its send remembers.
+        // Keep the concealed bar mounted during draft presses so it
+        // remembers which chat received the annotation.
         hideAction={
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }

@@ -3,18 +3,9 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 /**
  * The OPENING guess at an unhydrated row's rendered height, in px.
  *
- * `byteLength` is the only size signal the skeleton carries, and the schema
- * puts it there for exactly this ("it lets the list give an unhydrated row a
- * plausible height instead of the flat default, which is what stops the
- * scrollbar from lurching as rows hydrate"). It is a HINT and is treated as
- * one - LegendList remeasures the moment a real body lands, and the follow
- * latch is what keeps the tail pinned across that correction.
- *
- * This is only the opening guess. Once the transcript has MEASURED some rows,
- * `chat-transcript-row-height-memory.ts` supersedes it - exactly for a row it
- * has measured before, and scaled by what this function's error turned out to
- * be for every other row. Read that module's doc for the division of labour;
- * the constants here only have to be reasonable before any row has been seen.
+ * Use the skeleton's byteLength until row measurements can calibrate or
+ * replace the estimate. When LegendList remeasures on hydration, the
+ * latch keeps the tail pinned if the reader is following it.
  *
  * ## Why bytes alone are capped so hard
  *
@@ -29,24 +20,12 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
  *
  * A long user message is clamped to a bubble; an assistant turn of the same
  * size draws every line of it. So the linear byte model cannot be trusted far
- * from the floor until something has actually been MEASURED - which is why the
- * uncalibrated cap stays where it has always been, and only the CALIBRATED
- * estimate in `chat-transcript-row-height-memory.ts` is allowed to reach the
- * heights real rows reach. Raising this cap on its own was tried and made user
- * rows worse (212px rows standing at 3200) exactly as fast as it made assistant
- * rows better.
+ * from the floor without measured calibration. A higher uncalibrated cap
+ * can overestimate long user rows.
  *
- * Lives here rather than in `chat-transcript-placeholder-row.tsx` so that
- * component file keeps exporting only components (Fast Refresh) - same split
- * as `chat-messages-scroll-helpers.ts`.
+ * Keep these exports separate so the row component supports Fast Refresh.
  */
 export const PLACEHOLDER_MIN_HEIGHT_PX = 44;
-/**
- * The cap while NOTHING about this chat has been measured. Deliberately the
- * long-standing value: with no evidence, a big byte count is not evidence of a
- * tall row (see the table above), so the no-evidence answer should stay the
- * conservative one it has always been.
- */
 export const PLACEHOLDER_UNCALIBRATED_MAX_HEIGHT_PX = 320;
 /**
  * The floor of the CALIBRATED ceiling. Once a scale factor exists the estimate

@@ -10,47 +10,16 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * The box the usage readings scroll in, when there are more of them than the
- * strip is wide.
+ * Keep all selected readings reachable. A 6px scrollbar takes too much of a
+ * 24px row, so fade edges with hidden content. Touch scrolls natively.
+ * Apply the dominant wheel delta horizontally on this single line.
  *
- * Nothing is hidden to make the readings fit: every drawn account prints
- * every part the preferences ask for, at every width, and what the strip has
- * no room for is a scroll away. The one give is on a phone, where account
- * names truncate to a short floor before the row overflows. The affordance is the fade rather than a
- * scrollbar - `no-scrollbar` because a 6px bar under a 24px row would be most
- * of the row - and it fades ONLY the edge that hides something
- * (`useHorizontalScrollEdges`): the right edge while the tail is off-screen,
- * the left once the head is, both mid-scroll, neither when everything fits.
- * A static both-ends mask would dim the first reading on a strip that had
- * nothing to scroll.
+ * The outer span clips the row. Observe the row itself so changes in
+ * reading width update the fades without depending on the trigger node.
  *
- * Touch and a trackpad scroll it natively. A mouse wheel is turned sideways
- * (`useHorizontalWheelScroll`, the tab strip's), since a vertical wheel over
- * a one-line strip has nowhere else to go.
- *
- * Two boxes rather than one. The outer is the SCROLLPORT: it takes the room
- * the strip gives it (`min-w-0 flex-1`) and clips. The inner is the row at its
- * natural width (`shrink-0`), which is what makes `scrollWidth` exceed
- * `clientWidth` in the first place - a row allowed to shrink would squeeze
- * its readings instead of overflowing, and there would be nothing to scroll
- * to. The row is also the box worth observing for change: a countdown ticking
- * from `4h 15m` to `4h` moves it and nothing else, and the fade has to be
- * re-decided when it does. The children are rendered INSIDE the row rather
- * than as the row, because the strip's child is a `PopoverTrigger` whose
- * button Radix re-wraps after its first commit - a ref held on that button
- * would sit on the node Radix discarded, while the row around it is never
- * swapped.
- *
- * The scroll position is reset to the start when the host or the SET of
- * segments changes (`statusBarUsageScrollKey`: a host switch, a provider
- * hidden or shown, an account checked or unchecked), so the first account is
- * never off-screen by default after the strip's contents were replaced. The
- * host is named explicitly because the strip keeps this subtree across a
- * switch and two hosts can draw identical segment ids. It is deliberately NOT
- * reset when a reading inside a segment moves - a countdown tick or a
- * percentage update - because that happens every minute and would throw away
- * where the user scrolled to. A DOM write from an effect rather than state:
- * the position is the scroller's to keep, and nothing rendered depends on it.
+ * Reset the DOM scroll position on host or segment changes. Hosts can share
+ * segment IDs. Preserve the user's position across frequent reading updates.
+ * Only the edge fades need state. The DOM owns the scroll offset.
  *
  * The ROW is also `usageLimits`'s canvas node. Usage limits is ONE
  * region however many accounts it draws, so it registers ONCE here instead of
@@ -60,30 +29,19 @@ import { cn } from "@/lib/utils";
  * each of the others, where the artifact draws one ring around the whole
  * cluster.
  *
- * The row and not the scrollport, which is where this differs from the audit's
- * recommendation and from the prototype's own `.usage-cluster-wrap`. That
- * wrapper hugs its readings and clips only when it must; the scrollport here
- * is `flex-1` because it is the strip's grower (`app-status-bar.tsx`), so it
- * is as wide as everything the resource readout leaves - and a ring around it
- * would enclose half the status bar rather than the cluster. The row is the
- * natural-width cluster, which is the box the artifact rings. The cost is the
- * overflow case: with more readings than the strip is wide, the ring is drawn
- * around the whole row and runs past the strip's edge. That case is rare, it
- * still names the right thing, and the ring re-measures every frame so it
- * tracks the scroll.
+ * The scrollport fills the remaining space, so its ring would include
+ * empty space. The row's ring can extend beyond the strip on overflow,
+ * but it tracks the scroll by measuring every frame.
  *
- * Only the live strip mounts this; every passive picture of the cluster (the
- * specimen stage, the Settings preview, a ghost) renders `StatusBarUsageReadings`
- * directly, so there is no `interactive` gate to thread through.
+ * Only the live strip needs this wrapper. Passive previews render the
+ * readings directly.
  */
 export function StatusBarUsageScroller(props: {
   /** The host the readings belong to, `null` while none is resolved. */
   readonly hostId: string | null;
   readonly cluster: StatusBarRateLimitCluster;
   /**
-   * The scroller's own `data-testid`. The strip and the Settings preview can
-   * be on screen at once, and one id naming two live boxes is a trap for the
-   * next test that queries it.
+   * Give the scrollport its own test ID to distinguish it from the trigger.
    */
   readonly testId: string;
   readonly children: ReactNode;
@@ -120,10 +78,10 @@ export function StatusBarUsageScroller(props: {
         horizontalScrollFadeClass(edges),
       )}
     >
-      {/* A phone lets the row give first: account names shorten to a floor
-        (`StatusBarProviderSegment`) before anything scrolls, since a strip
-        one reading too wide there fades the last reading's tail against the
-        refresh control rather than showing a scroll worth taking. */}
+      {/*
+        On phones, shorten account names to their minimum before scrolling so a
+        small overflow doesn't fade the last reading into refresh.
+      */}
       <span ref={setRow} className="flex shrink-0 items-center max-md:shrink">
         {props.children}
       </span>

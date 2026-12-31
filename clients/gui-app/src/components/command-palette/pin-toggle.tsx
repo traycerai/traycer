@@ -8,9 +8,6 @@
  * Keyboard users reach pin via cmdk's arrow-key selection, which
  * sets `data-selected` on the row; that's the second reveal
  * trigger below.
- *
- * The host row passes `pinned` + `onToggle`; host reads
- * `command-palette-store` and calls `togglePin`.
  */
 import { Pin, PinOff } from "lucide-react";
 import { cn } from "@/lib/utils";

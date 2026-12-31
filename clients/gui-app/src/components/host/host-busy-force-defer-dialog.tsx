@@ -18,14 +18,8 @@ export interface HostBusyForceDeferDialogProps {
   readonly purpose: "restart" | "update";
   readonly open: boolean;
   /**
-   * The dialog's heading, and REQUIRED rather than defaulted.
-   *
-   * This used to hard-code "Host is busy", which was true of the two
-   * confirmations it was written for and false of the third. The bound
-   * activation offer opens on a host that has PARKED waiting for a restart,
-   * whose own `message` may well be counting zero blocking sessions — heading
-   * that with "Host is busy" contradicts the sentence directly underneath it.
-   * A default would have preserved that: every call site states its own.
+   * Supply a title per use. A parked activation can have zero blockers,
+   * making a default busy heading misleading.
    */
   readonly title: string;
   readonly message: string;

@@ -17,8 +17,6 @@ import {
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 /**
- * The header's two clusters (L-156).
- *
  * The desktop header's own children need host, query and auth providers, so
  * they are stubbed to the markers this suite is about: what is asserted is
  * WHERE each reading is drawn and under whose name, which is the header's own
@@ -57,17 +55,8 @@ vi.mock("@/components/layout/header/use-desktop-menu-bar-active", () => ({
 vi.mock("@/components/layout/header/desktop-menu-bar", () => ({
   DesktopMenuBar: () => null,
 }));
-/**
- * The two live triggers, stubbed at their own boundary.
- *
- * Both reach for the host runtime, the query client and the rate-limit
- * subscription the moment they mount, which is a provider stack this suite
- * has no business standing up to answer a question about WHERE the header
- * draws them. What the stubs keep is the two props the header decides:
- * `claimsOpenAction` (the header's claim on `app.resources.open`) and `form`
- * (the Compact `"strip"` form, or Detailed `"inline"` - not the
- * glyph either trigger drew here before).
- */
+// Preserve form and claimsOpenAction so the tests see how the header
+// displays each reading and who handles app.resources.open.
 vi.mock("@/components/layout/header/rate-limit-icon", () => ({
   RateLimitIconButton: (props: { readonly form: string }) => (
     <button
@@ -168,7 +157,6 @@ describe("the header's bar clusters (L-156)", () => {
 
       const group = screen.getByRole("group", { name: "Activity" });
       expect(group).toBe(activity());
-      // Both halves are their own buttons, usage first, in the one group.
       const halves = [
         ...group.querySelectorAll("[data-testid$='-trigger']"),
       ].map((node) => node.getAttribute("data-testid"));
@@ -228,8 +216,6 @@ describe("the header's bar clusters (L-156)", () => {
     place({ resourceHost: "header" });
     render(<AppHeader variant="app" />);
 
-    // The monitor's trigger is here and the gauge is not: before L-156 this
-    // state was unreachable, because one field moved both.
     expect(headerRegions()).toEqual(["resourceMonitor"]);
     expect(screen.queryByTestId("header-usage-trigger")).toBeNull();
     // One handler slot, two possible owners, and they are exclusive by
@@ -248,9 +234,7 @@ describe("the header's bar clusters (L-156)", () => {
       .setRegionValues("resourceMonitor", { shown: "hidden" });
     render(<AppHeader variant="app" />);
 
-    // The region is still the header's, named by its own id, so a right-click
-    // lands on it and the editor can point at it (L-129) - and the live
-    // control, which streams, is not mounted (L-62).
+    // Keep the region for right-click editing without mounting its stream.
     expect(headerRegions()).toEqual(["resourceMonitor"]);
     expect(screen.queryByTestId("header-resource-trigger")).toBeNull();
   });

@@ -87,8 +87,7 @@ vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
     client: WorktreeScriptsContext["hostClient"],
   ) => ({
     mutate: mocks.setRepoScriptsMutate,
-    // The dialog now drives its success state off `mutateAsync`'s promise; route
-    // it through the same spy so the per-target call assertions still hold.
+    // Share the spy so per-target assertions cover the async save too.
     mutateAsync: (variables: unknown) => {
       const pending = mocks.setRepoScriptsMutate(variables, client);
       if (pending) return pending;
@@ -129,10 +128,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       }>;
     };
   }) => {
-    // The source-branch preview rides `worktree.listByWorkspacePaths` v1.1 as a
-    // point-read (`scriptRefs: [{ workspacePath, ref }]` -> `scriptsAtRefs`).
-    // Adapt the single-ref `readScriptsAtRef` fixture into that response shape so
-    // the existing per-test fixtures keep working unchanged.
     if (opts.method === "worktree.listByWorkspacePaths") {
       // The preview is a pure point-read: it must list NO workspaces (empty
       // `workspacePaths`) and carry the scripts read on `scriptRefs`. Fail loudly

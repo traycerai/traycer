@@ -23,17 +23,9 @@ import {
 } from "./canvas-annotation-send";
 
 export interface CanvasAnnotationNewChat {
-  /**
-   * Whether the tab's host can create a chat whose first message carries the
-   * card. Below that, New chat is not offered at all: offering it and
-   * delivering a message without the card would be worse than its absence.
-   */
+  /** Hide New chat unless the host can include the card in message one. */
   readonly supported: boolean;
-  /**
-   * Captures the element, puts the annotation into
-   * the new-conversation modal's draft and opens the modal. Nothing is
-   * created until the user sends.
-   */
+  /** Capture the element and open a draft. Sending creates the chat. */
   readonly send: (
     input: CanvasAnnotationCapture & {
       readonly record: CanvasAnnotationRecord;

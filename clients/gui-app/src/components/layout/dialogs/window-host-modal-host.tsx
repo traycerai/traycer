@@ -55,12 +55,8 @@ import {
  * the cold start it exists for) and inside the router, which is what lets the
  * `/settings` bypass below be a route question.
  *
- * WHY THE LIFECYCLE IS NOT MOUNTED HERE (ruled after measuring). An
- * earlier draft of this comment promised the opposite - that the redesign would wrap
- * this component's body in `HostProvisioningController` and read its lifecycle
- * in place of `presentation`, "since the fields are already exactly the shape
- * it hands back". That was wrong three ways, and the note survives so nobody
- * re-derives it:
+ * Share the readiness lifecycle instead of mounting another
+ * `HostProvisioningController` here for three reasons.
  *
  *  1. Of the fields read below, only `retryProvisioning`/`forceProvisioning`/
  *     `provisioning` come from that controller. `configureShell`,
@@ -211,14 +207,8 @@ function useUpdatingHostCard(
 /**
  * Everything the modal needs to DRAW, read only once it is actually drawing.
  *
- * Split from the component above so that a silent narrator - which is every
- * window, almost all of the time - reads nothing but the authority projection.
- * That is not a micro-optimization: this mounts at the app root, and reading
- * the host controller's lane unconditionally there made the ROOT depend on
- * `RunnerHostProvider`, so two root-route suites that had never needed one
- * lost their whole tree to a throw. Narrowing the dependency to the narrating
- * case is the honest contract - the lane is only interesting when there is
- * something to say about it.
+ * Read the controller lane here so a silent narrator can mount at the app
+ * root without requiring `RunnerHostProvider`.
  */
 function NarratingWindowHostModal(props: {
   readonly narration: Extract<
@@ -262,18 +252,11 @@ function NarratingWindowHostModal(props: {
   // directory is not a recovery for a local install that just failed. It also
   // names the actual error, where this surface says "No host is available".
   //
-  // GATED ON THE LATCH, NOT ON THE KIND. After the gate latches it stops
-  // replacing the app and draws no card at all, and this modal is then the only
-  // thing that can narrate. Standing down on the kind alone would go silent there
-  // too - a failure nobody reports, which is strictly worse than two cards.
-  // `gateCardReadiness` is the gate's own predicate, shared rather than restated:
-  // a second copy of it here would be the very defect this suppression fixes,
-  // planted by hand.
-  //
-  // Read HERE rather than in `WindowHostModalHost`, deliberately. That component
-  // mounts at the app root and reading the controller there made the ROOT depend
-  // on `RunnerHostProvider`, costing two root-route suites their whole tree. By
-  // this point the narrator has already decided it is speaking.
+  // Check whether the gate draws a card, including a cover over an app
+  // opened before its host. After the gate latches, the readiness kind
+  // alone cannot tell us that. Suppressing the modal when no gate card
+  // is visible could leave a failure unreported.
+  // Share `gateCardReadiness` so suppression cannot drift from the gate.
   const predicateInput = {
     readiness: controller.readinessFor("default-host", null),
     ...gateLatch(controller),

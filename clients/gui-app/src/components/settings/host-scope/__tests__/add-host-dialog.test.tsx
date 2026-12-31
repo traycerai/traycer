@@ -13,16 +13,9 @@ import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog"
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 
 /**
- * The arrival watcher's contract: announce a host that was NOT in the last
- * COMPLETE picture of the account, and say only what is true of it. Both
- * halves broke in different releases:
- *
- *   - requiring `connectable` stranded free-plan users, whose newly enrolled
- *     remote hosts stay non-connectable by design — the dialog watched forever
- *     over a host already in the account;
- *   - trusting the click-time snapshot let a dialog opened during a list
- *     failure diff against an empty baseline, so the failed list's PRE-EXISTING
- *     hosts were announced as the new machine when the retry landed.
+ * Wait for both lists so the baseline includes long-standing hosts hidden
+ * by a failure. A fast enrollment can also land in that first complete read.
+ * Check registration because free-plan remote hosts can stay non-connectable.
  */
 
 const scopeMocks: { scope: Partial<HostScope> } = vi.hoisted(() => ({
@@ -72,9 +65,6 @@ async function hostOption(overrides: {
 
 describe("<AddHostDialog /> arrival", () => {
   it("announces a registered host the plan keeps non-connectable", async () => {
-    // The free-plan case: the remote machine enrolled, the registry lists it,
-    // and the plan gate keeps `connectable` false forever. `registered &&
-    // connectable` spun on "Watching…" here for good.
     const newcomer = await hostOption({
       hostId: "host-new",
       name: "Office Linux",
@@ -91,7 +81,6 @@ describe("<AddHostDialog /> arrival", () => {
     render(<AddHostDialog />);
 
     expect(screen.getByTestId("add-host-arrived")).not.toBeNull();
-    // ...and the copy claims registration, not a connection that is not there.
     expect(
       screen.getByRole("heading", { name: "Host registered" }),
     ).not.toBeNull();
@@ -138,7 +127,6 @@ describe("<AddHostDialog /> arrival", () => {
     const { rerender } = render(<AddHostDialog />);
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // The retry lands: the union now holds the pre-existing host.
     scopeMocks.scope = {
       hosts: [preExisting],
       isLoading: false,
@@ -146,10 +134,8 @@ describe("<AddHostDialog /> arrival", () => {
     };
     rerender(<AddHostDialog />);
 
-    // Not an arrival — it forms the baseline. Still watching.
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // A host that appears AFTER the complete picture is the real newcomer.
     const newcomer = await hostOption({
       hostId: "host-new",
       name: "Office Linux",
@@ -213,8 +199,6 @@ describe("<AddHostDialog /> arrival", () => {
     const { rerender } = render(<AddHostDialog />);
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // The retry lands with BOTH: the failed list's pre-existing host and the
-    // machine that enrolled during the failure window.
     scopeMocks.scope = {
       hosts: [preExisting, fastEnroller],
       isLoading: false,
@@ -300,17 +284,9 @@ describe("<AddHostDialog /> arrival", () => {
 });
 
 /**
- * The instructions are a contract with a machine nobody in this window can
- * see, and every line of the previous version was wrong: it printed a
- * `curl … | sh` installer for a URL that redirects to an HTML docs page, an
- * `install.ps1` that 404s, and then stopped at `traycer login` — which
- * authenticates and deliberately provisions nothing (`commands/login.ts`). A
- * person who followed it exactly ended with no host, and this dialog watched
- * for an arrival that could not come.
- *
- * So these lock the two facts that made it wrong, not the prose around them:
- * the fictional installers are gone, and the steps end on the command that
- * actually installs and starts the host.
+ * Omit unsupported curl and install.ps1 URLs. End with traycer host
+ * ensure because traycer login can give a running host credentials
+ * but does not install or start one.
  */
 describe("<AddHostDialog /> setup instructions", () => {
   beforeEach(() => {
@@ -328,7 +304,6 @@ describe("<AddHostDialog /> setup instructions", () => {
     expect(steps).toHaveLength(3);
     expect(steps[0].textContent).toContain("npm install -g @traycerai/cli");
     expect(steps[1].textContent).toContain("traycer login");
-    // The step whose absence made the whole dialog unreachable.
     expect(steps[2].textContent).toContain("traycer host ensure");
   });
 

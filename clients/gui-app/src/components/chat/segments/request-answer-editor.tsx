@@ -70,7 +70,6 @@ export function RequestAnswerEditor(props: {
 }): ReactNode {
   const [live, setLive] = useState(props.startLive);
   if (props.disabled && live) setLive(false);
-  // ponytail: stays live until the row unmounts; deactivate on blur if many fields are ever live at once
   if (live && !props.disabled) {
     return <LiveAnswerEditor {...props} />;
   }

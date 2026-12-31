@@ -58,7 +58,6 @@ export interface CanvasZoomModel {
   readonly onZoom: (zoom: number) => void;
 }
 
-/** The pages and tools pill floating at the canvas's top left. */
 export function CanvasToolbar(props: {
   readonly viewOnly: boolean;
   readonly pages: ReactNode;
@@ -89,7 +88,6 @@ export function CanvasToolbar(props: {
   );
 }
 
-/** Comments and the zoom menu at the top right. */
 export function CanvasViewControls(props: {
   readonly viewOnly: boolean;
   readonly commenting?: boolean;

@@ -1293,7 +1293,6 @@ class WindowedHostDouble {
     this.restream();
   }
 
-  /** Subscribe: the connection opens, then the index is streamed. */
   bootstrap(): void {
     this.cb().onConnectionStatus("open", null, null, null);
     this.restream();
@@ -3471,9 +3470,6 @@ function WindowedFixtureBody({
     // unmounts in one commit and mounts in a later one (eviction, close and
     // reopen), or a structural move flushes the live capture first.
     Object.assign(window.__chatScrollProbe, {
-      // The bots view's burst: the host appends the steps' rows on the page's
-      // own clock, `atMs` after the call, so what a frame sampler sees is not
-      // paced by a round trip to the test. Resolves after the last step.
       remountLater: (sameInstance: boolean): void => {
         setBlank(true);
         if (!sameInstance) setInstanceLive(instance.id, false);

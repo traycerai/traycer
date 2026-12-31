@@ -1066,13 +1066,8 @@ describe("getEpicCanvasDropPreview", () => {
   });
 
   /**
-   * The corridor's WIRING, not its geometry.
-   *
-   * `pane-corridor-geometry.test.ts` covers the pure function exhaustively, but
-   * nothing asserted that `getEpicCanvasDropPreview` actually consults it - the
-   * `useNeutralCorridor === true` branch had no direct test, so the pure
-   * geometry could have been correct while the consumer ignored it. These are
-   * the two answers that differ between the branches.
+   * Geometry tests alone cannot catch getEpicCanvasDropPreview ignoring
+   * useNeutralCorridor. Compare both settings at the same point.
    */
   describe("neutral corridor wiring", () => {
     const paneRect = { left: 0, top: 0, width: 600, height: 600 };

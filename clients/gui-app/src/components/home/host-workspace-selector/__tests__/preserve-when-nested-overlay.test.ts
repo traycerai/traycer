@@ -50,8 +50,6 @@ describe("preserveWhenNestedOverlay", () => {
 
     const outside = document.createElement("div");
 
-    // Append in open order: dialog + its overlay precede the popover content;
-    // the stacked listbox (a Select opened inside the popover) follows it.
     document.body.append(dialog, ancestorOverlay, content, stacked, outside);
     return { content, ancestorClick, ancestorOverlay, stackedClick, outside };
   }

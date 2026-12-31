@@ -603,9 +603,6 @@ function useChatForkActions(
 /**
  * Encapsulates the inline-edit lifecycle (begin, update, submit, delete) and the
  * `messageActionsFor` factory that wires them into the per-message action surface.
- *
- * All callbacks preserve the same `useCallback` dependency structure as the
- * original view-model so memoized children are not disturbed.
  */
 export function useChatMessageActions(
   input: ChatMessageActionsInput,
@@ -744,13 +741,8 @@ export function useChatMessageActions(
     dispatchUi({ type: "setRevertOnEditOpen", open: false });
   }, [agentClosesOpenEdit, dispatchUi]);
   /**
-   * The last COMMITTED edit, and its ONLY job is to re-seed the live record.
-   *
-   * The reducer lives above this hook, so its state can outlive this hook's own
-   * instance - a tile whose renderer remounts around an open editor would find
-   * `liveInlineEditRef` empty and refuse to save. Effect timing is fine for a
-   * fallback: it is consulted only when there is no live record at all, never to
-   * second-guess one.
+   * The reducer can outlive this hook. Keep the committed edit so a
+   * remounted renderer can recover the open editor and still save.
    */
   const committedInlineEditRef = useRef(activeInlineEdit);
 
@@ -1003,13 +995,8 @@ export function useChatMessageActions(
   /**
    * The edit SESSION whose image preparation is in flight, or `null`.
    *
-   * A session rather than a boolean. The continuation'"'"'s `sessionId` checks
-   * already stop an obsolete preparation from sending, but a bare flag stayed
-   * set until that obsolete I/O settled - so an edit cancelled and reopened
-   * while a read was outstanding met the guard below and its Send did nothing,
-   * silently and with no pending state shown, for as long as a host or cloud
-   * timeout takes. Keyed by session, a new edit is never blocked by an old
-   * one'"'"'s flight, and the old flight still cannot send.
+   * A reopened edit must not wait for an obsolete read to finish.
+   * The continuation checks sessionId so the old read cannot send.
    */
   const editImagePrepFlight = useRef<string | null>(null);
 
@@ -1180,7 +1167,6 @@ export function useChatMessageActions(
               // A cancelled-and-reopened edit of the SAME message is a new
               // session, and this preparation belongs to the old one.
               if (current.sessionId !== sessionId) return;
-              // Already sent and awaiting its acknowledgement.
               if (
                 inlineEditSendOutstanding(
                   current,
@@ -1219,10 +1205,8 @@ export function useChatMessageActions(
           { targetMessageId },
           error,
         );
-        // And the user is TOLD. Third surface with this shape - the chat
-        // composer toasts and the new-conversation modal raises a notice - and
-        // the one where silence reads worst: Save simply finishes with the
-        // editor still open and nothing changed.
+        // Without feedback, Save appears to do nothing and leaves the
+        // editor open.
         toast.error("Couldn't prepare the images in this edit.", {
           description: "The edit is still open - try saving again.",
         });

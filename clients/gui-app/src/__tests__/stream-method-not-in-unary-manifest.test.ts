@@ -37,20 +37,8 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  *
  * ## Why this scan is not a `grep`
  *
- * The call that shipped the round-17 defect spans four lines:
- *
- * ```ts
- * const advertised = getNegotiatedHostMethodVersion(
- *   input.hostId,
- *   "sessionImport.run",
- * );
- * ```
- *
- * A line-oriented search for `getNegotiatedHostMethodVersion(.*"method"` finds
- * nothing here and reports the tree clean - which is what a first pass at this
- * scan actually did, while simultaneously flagging two prose mentions inside
- * doc comments. So the scan reads whole files, strips comments first, and
- * matches across newlines.
+ * Read whole files to catch multiline calls and strip comments first
+ * so documentation examples cannot trigger the guard.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));

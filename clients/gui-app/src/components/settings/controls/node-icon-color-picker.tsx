@@ -16,7 +16,6 @@ interface ArtifactIconColorPickerProps {
   onReset: () => void;
 }
 
-/** A swatch for each kind of icon, as many to a line as its row has room for. */
 export function EpicNodeIconColorPicker(props: ArtifactIconColorPickerProps) {
   const { colors, onChange, onReset } = props;
 

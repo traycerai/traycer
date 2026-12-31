@@ -9,12 +9,8 @@ import { harnessDisplayName } from "@/components/session-import/session-import-m
  * saved, and inventing a friendly name for a harness this surface cannot
  * describe would be a label with nothing behind it.
  *
- * Takes a plain `string` rather than `TierCandidate["harnessId"]`, because the
- * `safeParse` below is the whole mechanism and it does not care where the id
- * came from. A narrower parameter only forced the next caller with a
- * `string`-typed id - the host-switch clone toast - to re-implement this body,
- * which is the second way to name one vendor that this module exists to
- * prevent.
+ * Accept plain strings so callers with unparsed harness IDs can use
+ * the same label lookup.
  */
 export function harnessLabel(harnessId: string): string {
   const parsed = guiHarnessIdSchema.safeParse(harnessId);
