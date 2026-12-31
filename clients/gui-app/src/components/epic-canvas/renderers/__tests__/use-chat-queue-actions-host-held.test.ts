@@ -12,8 +12,8 @@ import {
   cleanup,
   render,
   renderHook,
-  screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -60,6 +60,7 @@ import {
 } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
@@ -215,6 +216,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   useComposerDraftStore.setState({ drafts: {} });
   __resetComposerContentImageRootsForTests();
 });
@@ -338,6 +340,8 @@ describe("confirmed Move returns a queued row to the live composer", () => {
       current: null,
     };
     const harness = createLegacyChatSessionHarness(IDENTITY);
+    tileCounter += 1;
+    const tileInstanceId = `${NODE_ID}-move-test-${String(tileCounter)}`;
     emitLegacySnapshot(harness.callbacks(), IDENTITY, {
       queue: { status: "idle", items: [...rows] },
       pendingFallback: undefined,
@@ -347,23 +351,37 @@ describe("confirmed Move returns a queued row to the live composer", () => {
       useComposerDraftStore
         .getState()
         .replaceDraft(epic1Chat(NODE_ID), initialDraft, null);
-    const { result } = renderHook(() =>
-      useChatQueueActions(
-        baseInput({
-          handle: harness.handle,
-          chatActions: fakeChatActions({
-            queueCancel: harness.handle.store.getState().queueCancel,
+    const initialProps: Pick<
+      ChatQueueActionsInput,
+      "editingQueueItemId" | "activeEditingQueueItemId"
+    > = {
+      editingQueueItemId: null,
+      activeEditingQueueItemId: null,
+    };
+    const hook = renderHook(
+      ({ editingQueueItemId, activeEditingQueueItemId }: typeof initialProps) =>
+        useChatQueueActions(
+          baseInput({
+            handle: harness.handle,
+            tileInstanceId,
+            editingQueueItemId,
+            activeEditingQueueItemId,
+            chatActions: fakeChatActions({
+              queueCancel: harness.handle.store.getState().queueCancel,
+            }),
+            replaceDraftContent: (address, content, selection) => {
+              useComposerDraftStore
+                .getState()
+                .replaceDraft(address, content, selection);
+              handleRef.current?.syncContent(content, selection);
+            },
           }),
-          replaceDraftContent: (address, content, selection) => {
-            useComposerDraftStore
-              .getState()
-              .replaceDraft(address, content, selection);
-            handleRef.current?.syncContent(content, selection);
-          },
-        }),
-      ),
+        ),
+      {
+        initialProps,
+      },
     );
-    render(
+    const mounted = render(
       createElement(ComposerPromptEditor, {
         ref: (value: ComposerPromptEditorHandle | null) => {
           handleRef.current = value;
@@ -411,18 +429,23 @@ describe("confirmed Move returns a queued row to the live composer", () => {
     if (handleRef.current === null)
       throw new Error("expected mounted composer");
     return {
-      actions: result.current,
-      editor: editorOf(screen.getByTestId("composer-editor")),
+      actions: hook.result.current,
+      editor: editorOf(
+        within(mounted.container).getByTestId("composer-editor"),
+      ),
       handle: handleRef.current,
       harness,
       stopDraftSync,
+      unmount: mounted.unmount,
+      unmountHook: hook.unmount,
+      rerender: hook.rerender,
     };
   }
 
   const subscriptions: Array<() => void> = [];
   const harnesses: LegacyChatSessionHarness[] = [];
+  let tileCounter = 0;
   afterEach(() => {
-    cleanup();
     subscriptions.splice(0).forEach((stop) => stop());
     harnesses.splice(0).forEach((harness) => {
       harness.handle.store.getState().dispose();
@@ -521,6 +544,9 @@ describe("confirmed Move returns a queued row to the live composer", () => {
     act(() => mounted.actions.editQueuedItem(row));
     const firstId = lastCancelId(mounted.harness.sent);
     reconnectWithRows(mounted.harness, [row]);
+    expect(mounted.harness.handle.store.getState().connectionStatus).toBe(
+      "open",
+    );
     expect(mounted.handle.getJSON()).toEqual(lines("draft"));
     act(() => mounted.actions.editQueuedItem(row));
     const secondId = lastCancelId(mounted.harness.sent);
@@ -683,6 +709,232 @@ describe("confirmed Move returns a queued row to the live composer", () => {
     expect(hostHeldImageHashes(NODE_ID, null).has(movedHash)).toBe(true);
     expect(landingLiveImageRootHashes().has(inheritedHash)).toBe(true);
     expect(landingLiveImageRootHashes().has(movedHash)).toBe(true);
+  });
+
+  it("keeps a confirmed Move when its origin tile closes and a sibling stays open", async () => {
+    const row = moveRow("queue-A", "message-A", lines("A"));
+    const sibling = await mountedMove(lines("draft"), [row]);
+    const origin = await mountedMove(lines("draft"), [row]);
+    subscriptions.push(sibling.stopDraftSync, origin.stopDraftSync);
+    harnesses.push(sibling.harness, origin.harness);
+    act(() => origin.actions.editQueuedItem(row));
+    const actionId = lastCancelId(origin.harness.sent);
+
+    const previousCanvases = useEpicCanvasStore.getState().canvasByTabId;
+    useEpicCanvasStore.setState({ canvasByTabId: {} });
+    try {
+      origin.unmount();
+      origin.unmountHook();
+      origin.stopDraftSync();
+      act(() => acknowledge(origin.harness, actionId, "accepted"));
+    } finally {
+      useEpicCanvasStore.setState({ canvasByTabId: previousCanvases });
+    }
+
+    expect(sibling.handle.getJSON()).toEqual(lines("A", "", "draft"));
+  });
+
+  it("delivers a confirmed Move from a disposed session when the chat reopens", async () => {
+    const row = moveRow("queue-A", "message-A", lines("A"));
+    const mounted = await mountedMove(lines("draft"), [row]);
+    subscriptions.push(mounted.stopDraftSync);
+    harnesses.push(mounted.harness);
+    act(() => mounted.actions.editQueuedItem(row));
+    lastCancelId(mounted.harness.sent);
+    const previousCanvases = useEpicCanvasStore.getState().canvasByTabId;
+    useEpicCanvasStore.setState({ canvasByTabId: {} });
+    try {
+      mounted.unmount();
+      mounted.unmountHook();
+      mounted.stopDraftSync();
+      mounted.harness.handle.store.getState().dispose();
+
+      const reopened = createLegacyChatSessionHarness(IDENTITY);
+      harnesses.push(reopened);
+      emitLegacySnapshot(reopened.callbacks(), IDENTITY, {
+        queue: { status: "idle", items: [] },
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+
+      expect(reopened.handle.store.getState().connectionStatus).toBe("open");
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat(NODE_ID))
+        ]?.content,
+      ).toEqual(lines("A", "", "draft"));
+    } finally {
+      useEpicCanvasStore.setState({ canvasByTabId: previousCanvases });
+    }
+  });
+
+  it("sends only one request for two rapid presses on the same row", async () => {
+    const row = moveRow("queue-A", "message-A", lines("A"));
+    const mounted = await mountedMove(lines("draft"), [row]);
+    subscriptions.push(mounted.stopDraftSync);
+    harnesses.push(mounted.harness);
+    act(() => {
+      mounted.actions.editQueuedItem(row);
+      mounted.actions.editQueuedItem(row);
+    });
+    expect(
+      mounted.harness.sent.filter((frame) => frame.kind === "queueCancel"),
+    ).toHaveLength(1);
+    expect(mounted.handle.getJSON()).toEqual(lines("draft"));
+    act(() =>
+      acknowledge(
+        mounted.harness,
+        lastCancelId(mounted.harness.sent),
+        "accepted",
+      ),
+    );
+    expect(mounted.handle.getJSON()).toEqual(lines("A", "", "draft"));
+  });
+
+  it("composes over a replacement draft written while the Move waits", async () => {
+    const row = moveRow("queue-A", "message-A", lines("A"));
+    const mounted = await mountedMove(lines("draft"), [row]);
+    subscriptions.push(mounted.stopDraftSync);
+    harnesses.push(mounted.harness);
+    act(() => mounted.actions.editQueuedItem(row));
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat(NODE_ID), lines("replacement"), null);
+    expect(mounted.handle.getJSON()).toEqual(lines("replacement"));
+    act(() =>
+      acknowledge(
+        mounted.harness,
+        lastCancelId(mounted.harness.sent),
+        "accepted",
+      ),
+    );
+    expect(mounted.handle.getJSON()).toEqual(lines("A", "", "replacement"));
+  });
+
+  it("leaves the composer unchanged when the session is offline", async () => {
+    const row = moveRow("queue-A", "message-A", lines("A"));
+    const mounted = await mountedMove(lines("draft"), [row]);
+    subscriptions.push(mounted.stopDraftSync);
+    harnesses.push(mounted.harness);
+    mounted.harness.callbacks().onConnectionStatus("closed", null, null, null);
+    act(() => mounted.actions.editQueuedItem(row));
+    expect(
+      mounted.harness.sent.filter((frame) => frame.kind === "queueCancel"),
+    ).toEqual([]);
+    expect(mounted.handle.getJSON()).toEqual(lines("draft"));
+  });
+
+  it.each(["save", "cancel"] as const)(
+    "keeps pending Move A when a different tile opens B and then %s",
+    async (decision) => {
+      const rowA = moveRow("queue-A", "message-A", lines("A"));
+      const rowB: ChatQueuedPromptItem = {
+        ...moveRow("queue-B", "message-B", lines("B")),
+        delivery: "next_turn",
+      };
+      const origin = await mountedMove(lines("draft"), [rowA, rowB]);
+      const pencil = await mountedMove(lines("draft"), [rowA, rowB]);
+      subscriptions.push(origin.stopDraftSync, pencil.stopDraftSync);
+      harnesses.push(origin.harness, pencil.harness);
+      act(() => origin.actions.editQueuedItem(rowA));
+      const moveId = lastCancelId(origin.harness.sent);
+      expect(origin.handle.getJSON()).toEqual(lines("draft"));
+      act(() => pencil.actions.editQueuedItem(rowB));
+      expect(pencil.handle.getJSON()).toEqual(lines("B"));
+      act(() => acknowledge(origin.harness, moveId, "accepted"));
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat(NODE_ID))
+        ]?.content,
+      ).toEqual(lines("B"));
+
+      act(() => {
+        if (decision === "save") pencil.actions.finishQueueEdit();
+        else pencil.actions.cancelQueueEditMode();
+      });
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat(NODE_ID))
+        ]?.content,
+      ).toEqual(lines("A", "", "draft"));
+    },
+  );
+
+  it("keeps confirmed words through a pencil unmount", async () => {
+    const rowA = moveRow("queue-A", "message-A", lines("A"));
+    const rowB: ChatQueuedPromptItem = {
+      ...moveRow("queue-B", "message-B", lines("B")),
+      delivery: "next_turn",
+    };
+    const origin = await mountedMove(lines("draft"), [rowA, rowB]);
+    const pencil = await mountedMove(lines("draft"), [rowA, rowB]);
+    subscriptions.push(origin.stopDraftSync, pencil.stopDraftSync);
+    harnesses.push(origin.harness, pencil.harness);
+    act(() => origin.actions.editQueuedItem(rowA));
+    act(() => pencil.actions.editQueuedItem(rowB));
+    act(() =>
+      acknowledge(
+        origin.harness,
+        lastCancelId(origin.harness.sent),
+        "accepted",
+      ),
+    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
+        ?.content,
+    ).toEqual(lines("B"));
+
+    pencil.unmount();
+    pencil.unmountHook();
+    pencil.stopDraftSync();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
+        ?.content,
+    ).toEqual(lines("A", "", "B"));
+  });
+
+  it("keeps both host hashes when changed B leaves after hash-only A was confirmed", async () => {
+    const hashA = "1".repeat(64);
+    const hashB = "2".repeat(64);
+    const rowA = moveRow("queue-A", "message-A", docWithImageHash(hashA));
+    const rowB: ChatQueuedPromptItem = {
+      ...moveRow("queue-B", "message-B", docWithImageHash(hashB)),
+      delivery: "next_turn",
+    };
+    const mounted = await mountedMove(lines("draft"), [rowA, rowB]);
+    subscriptions.push(mounted.stopDraftSync);
+    harnesses.push(mounted.harness);
+
+    act(() => mounted.actions.editQueuedItem(rowA));
+    const moveId = lastCancelId(mounted.harness.sent);
+    act(() => mounted.actions.editQueuedItem(rowB));
+    const normalizedB = mounted.handle.getJSON();
+    mounted.rerender({
+      editingQueueItemId: "queue-B",
+      activeEditingQueueItemId: "queue-B",
+    });
+    expect(mounted.handle.getJSON()).toEqual(normalizedB);
+    act(() => acknowledge(mounted.harness, moveId, "accepted"));
+    expect(mounted.handle.getJSON()).toEqual(normalizedB);
+    act(() => {
+      mounted.editor.commands.insertContent(" changed");
+    });
+    mounted.rerender({
+      editingQueueItemId: "queue-B",
+      activeEditingQueueItemId: null,
+    });
+
+    expect(hostHeldImageHashes(NODE_ID, null).has(hashA)).toBe(true);
+    expect(hostHeldImageHashes(NODE_ID, null).has(hashB)).toBe(true);
+    let imageA = 0;
+    let imageB = 0;
+    mounted.editor.state.doc.descendants((node) => {
+      if (node.type.name !== "imageAttachment") return;
+      if (node.attrs.hash === hashA) imageA += 1;
+      if (node.attrs.hash === hashB) imageB += 1;
+    });
+    expect(imageA).toBe(1);
+    expect(imageB).toBe(1);
   });
 });
 

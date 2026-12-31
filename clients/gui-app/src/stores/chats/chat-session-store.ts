@@ -6083,6 +6083,9 @@ function buildChatSessionStore(
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
+    // A rejected transcript can sweep old pending actions before an admitted
+    // queue arrives. Keep the unanswered Moves independent of that fold.
+    detachQueueMoves(Object.keys(store.getState().pendingActions));
     // The last confirmed role and verdict stay in force: a reconnect waits
     // for nothing it already knows, and the new snapshot replaces them.
     store.setState({
@@ -9915,12 +9918,6 @@ function buildChatSessionStore(
           ...status,
         };
       });
-      if (namedOwner)
-        reconcileQueueMoves(
-          options,
-          sweep.sweptActionIds,
-          frame.snapshot.queue,
-        );
       acceptOwnerStoreProof(proof);
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
@@ -9988,30 +9985,38 @@ function buildChatSessionStore(
     };
 
     let provenOwnerUserId: string | null = null;
-    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
-      if (
-        !namedOwner ||
-        proof?.connectionEpoch !== connectionEpoch ||
-        get().connectionStatus !== "open"
-      ) {
-        return;
-      }
+    function ownerMatches(proof: SnapshotProof): boolean {
       const { chat, access } = proof;
-      if (
-        chat.id !== options.chatId ||
-        chat.hostId !== servingHostId ||
-        chat.userId !== access.ownerUserId
-      ) {
-        return;
-      }
-      const expectedOwnerUserId =
+      const expected =
         provenOwnerUserId ?? (access.role === "owner" ? options.userId : null);
+      return (
+        namedOwner &&
+        proof.connectionEpoch === connectionEpoch &&
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId &&
+        (expected === null || access.ownerUserId === expected)
+      );
+    }
+
+    function admitMoveQueue(
+      proof: SnapshotProof,
+      queue: OpenChatQueueState,
+    ): void {
+      // A returning computer can keep its visible status at connecting until
+      // the tail is loaded. The actual socket has already opened this epoch.
       if (
-        expectedOwnerUserId !== null &&
-        access.ownerUserId !== expectedOwnerUserId
-      ) {
+        (get().connectionStatus === "open" ||
+          heldOpenEpoch === connectionEpoch) &&
+        ownerMatches(proof)
+      )
+        reconcileQueueMoves(options, queue);
+    }
+
+    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
+      if (!proof || get().connectionStatus !== "open" || !ownerMatches(proof))
         return;
-      }
+      const { access } = proof;
       provenOwnerUserId = access.ownerUserId;
       const fatalClose = ownerRefusalAtRead;
       ownerRefusalAtRead = undefined;
@@ -16187,12 +16192,14 @@ function buildChatSessionStore(
     ): SnapshotProof | null {
       if (!accepted) return null;
       // Queue evidence is complete on admission, even while the tail hydrates.
-      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
-      return {
+      const proof = {
         chat: snapshot.chat,
         access: snapshot.access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, snapshot.queue);
+      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
+      return proof;
     }
 
     const applyLegacyTranscriptEvent = (
@@ -16209,6 +16216,7 @@ function buildChatSessionStore(
         access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, frame.snapshot.queue);
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
