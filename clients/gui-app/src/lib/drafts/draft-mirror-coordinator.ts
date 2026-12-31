@@ -1634,8 +1634,8 @@ class ComposerListingInstalls {
               currentDraftBlobOwnerId() !== row.sessionOwner
             )
               return row.settle(false);
-            if (!saved)
-              return row.fail(new Error("Could not persist composer draft"));
+            // Its journal tries the save again, not another listing.
+            if (!saved) return row.settle(false);
             installed();
           })
           .catch(row.fail);

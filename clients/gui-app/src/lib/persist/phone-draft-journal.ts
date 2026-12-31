@@ -1,3 +1,5 @@
+import { isWebApp } from "@/lib/mobile-app";
+import { storageIsFull } from "./setting-storage";
 import type { ReplacedDraftStore } from "@/lib/drafts/checked-draft-delete";
 import {
   draftsDeleteCheckedRequestSchema,
@@ -1028,6 +1030,19 @@ function rowHoldsInput(row: PreferenceFieldRecord | null): boolean {
     row !== null &&
     (rowAnnotations(row) > 0 ||
       (isJsonContent(row.content, 0) && contentHasInput(row.content)))
+  );
+}
+
+/**
+ * The website has no room for drafts that a computer sent. It has them, and
+ * they show in this tab: waiting for room, they would hold up what the person
+ * types, and tell them that a draft of theirs is not saved.
+ */
+function notWorthKeeping(batch: Batch, error: unknown): boolean {
+  return (
+    isWebApp() &&
+    storageIsFull(error) &&
+    batch.changes.every((change) => composerWrites.get(change) === "host")
   );
 }
 
@@ -2209,6 +2224,10 @@ export class PhoneDraftJournal {
             this.queued.delete(batch);
           }
           this.drain();
+        } catch (error) {
+          if (!notWorthKeeping(batch, error)) throw error;
+          if (durable) this.options.local.removeItem(this.activeKey);
+          this.queued.delete(batch);
         } finally {
           this.applying = false;
         }

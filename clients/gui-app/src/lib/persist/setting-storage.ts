@@ -20,6 +20,17 @@ export function writeSetting(key: string, value: string): boolean {
   }
 }
 
+/** Whether a write failed for want of room, which asking again does not cure. */
+export function storageIsFull(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error.name === "QuotaExceededError" ||
+      error.name === "NS_ERROR_DOM_QUOTA_REACHED")
+  );
+}
+
 export const settingStorage = {
   getItem: (key: string): string | null => window.localStorage.getItem(key),
   setItem: (key: string, value: string): void => {

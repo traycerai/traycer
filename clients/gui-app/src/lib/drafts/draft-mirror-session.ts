@@ -36,6 +36,7 @@ import {
   currentDraftOwner,
   subscribeDraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
+import { storageIsFull } from "@/lib/persist/setting-storage";
 import {
   afterPhoneDraftSave,
   observePhoneDraftCommits,
@@ -3997,9 +3998,11 @@ export class DraftMirrorSession {
               if (taken === false) row.uninstalled = "refused";
               return taken !== false;
             },
-            () => {
+            (error: unknown) => {
               row.uninstalled = "refused";
-              failure.first ??= installed;
+              // This browser has no room to keep the draft. The computer has
+              // it, and listing it again would find no more room.
+              if (!storageIsFull(error)) failure.first ??= installed;
               return false;
             },
           ),
