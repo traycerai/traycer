@@ -1,7 +1,7 @@
 import { it, expect, vi } from "vitest";
-import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
-import { act, screen, fireEvent } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import {
+  hidePersonalRow,
   installCutoff,
   retainReader,
   required,
@@ -14,23 +14,10 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
   chatHarness,
-  publishPoolDirectoryChange,
 } from "./chat-tile-test-support";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 
 installCutoff();
-
-function hidePersonalRow() {
-  const find = MOCK_HOST_DIRECTORY.findById;
-  const spy = vi
-    .spyOn(MOCK_HOST_DIRECTORY, "findById")
-    .mockImplementation((id) => (id === HOST_ID ? null : find(id)));
-  publishPoolDirectoryChange();
-  return () => {
-    spy.mockRestore();
-    publishPoolDirectoryChange();
-  };
-}
 
 it("loses continuity through a personal row gap even with a ready sibling", async () => {
   const chat = await retainReader();
@@ -101,48 +88,3 @@ it("a missing row restored in one render still ends retention", async () => {
   });
   chat.released();
 });
-
-it.each(["before", "after"])(
-  "a grant restored %s the personal row cannot revive the expired reader",
-  async (order) => {
-    const chat = await retainReader();
-    let restore: (() => void) | undefined;
-    act(() => {
-      restore = hidePersonalRow();
-    });
-    expect(chat.authority.snapshot().editorRecoveries ?? []).toHaveLength(0);
-    expect(
-      screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
-    ).toBe(true);
-    const publication = {
-      kind: "accessPublicationChanged" as const,
-      hasBinaryPayload: false as const,
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      publication: { kind: "published" as const },
-      chatRole: { kind: "bot" as const },
-    };
-    act(() =>
-      chat.owner.onAccessPublicationChanged({
-        ...publication,
-        accessVerdict: { kind: "refused", code: "not-owner" },
-      }),
-    );
-    await advanceLegendListTime(0);
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    const grant = () =>
-      chat.owner.onAccessPublicationChanged({
-        ...publication,
-        accessVerdict: { kind: "allowed" },
-      });
-    const row = required(restore);
-    act(order === "before" ? grant : row);
-    chat.released();
-    act(order === "before" ? row : grant);
-    await advanceLegendListTime(0);
-    const send = screen.queryByRole("button", { name: "Send" });
-    if (send) fireEvent.click(send);
-    chat.released();
-    expect(chatHarness.sent).toHaveLength(0);
-  },
-);

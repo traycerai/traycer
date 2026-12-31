@@ -1,4 +1,4 @@
-import type { ContextType } from "react";
+import { useLayoutEffect, type ReactNode, type ContextType } from "react";
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -14,7 +14,7 @@ import {
 } from "./chat-tile-test-support";
 import { drawQueueAsRows } from "./queue-rows-test-support";
 import { afterEach, beforeEach, expect, vi, onTestFinished } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { act, renderHook, screen } from "@testing-library/react";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -23,6 +23,16 @@ import * as runtime from "@/lib/host/runtime";
 import * as streams from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { WireOpen } from "@/lib/registries/__tests__/negotiating-chat-wire";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { useRecoveredLocalReader } from "../renderers/use-recovered-local-reader";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
+import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 
 export function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined)
@@ -220,4 +230,118 @@ export async function retainReader() {
   await chat.expire();
   chat.check();
   return chat;
+}
+
+export function hidePersonalRow() {
+  const find = MOCK_HOST_DIRECTORY.findById;
+  const spy = vi
+    .spyOn(MOCK_HOST_DIRECTORY, "findById")
+    .mockImplementation((id) => (id === HOST_ID ? null : find(id)));
+  publishPoolDirectoryChange();
+  return () => {
+    spy.mockRestore();
+    publishPoolDirectoryChange();
+  };
+}
+
+// A keyed tile remount or parking can release the registry entry independently.
+// Exercise the real hook with the same live primary while varying one input.
+export const initialSelection = {
+  tile: CHAT_ARTIFACT.instanceId,
+  owner: "owner-1",
+  parked: false,
+  dropHeld: false,
+};
+export async function observeSelection(scope: "current" | "stale") {
+  const chat = await openReturningChat();
+  await chat.content("Recovered", true);
+  const task = required(getOpenEpicRegistry().peek(EPIC_ID));
+  const registry = getChatSessionRegistry();
+  const key = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID };
+  const binding = {
+    handle: chat.handle,
+    servingHostId: HOST_ID,
+    address: key.chatId,
+    scopeKey: required(registry.peekScopeKey(EPIC_ID, key.chatId, HOST_ID)),
+  };
+  if (scope === "stale") binding.scopeKey = "previous-" + binding.scopeKey;
+  const observer = renderHook(
+    (input: typeof initialSelection) => {
+      const reader = useRecoveredLocalReader(key, input.tile, input.owner, {
+        parked: input.parked,
+        dropHeld: input.dropHeld,
+        peer: "holding",
+      });
+      useLayoutEffect(() => reader.remember(binding));
+      return reader.continued;
+    },
+    {
+      initialProps: initialSelection,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <EpicSessionContext value={task}>{children}</EpicSessionContext>
+      ),
+    },
+  );
+  await chat.expire();
+  expect(observer.result.current).toBe(scope === "current");
+  return { chat, observer, registry };
+}
+
+export async function checkPermanentRefusal(kind: HostDoorState["kind"]) {
+  const chat = await retainReader();
+  act(() => {
+    noteHostDoorState({ hostId: HOST_ID, kind, detail: null });
+    clearHostDoorState(HOST_ID);
+  });
+  chat.released();
+}
+
+export async function checkRestoredBaseline(
+  reason:
+    | "closed"
+    | "stale"
+    | "denied"
+    | "owner"
+    | "epoch"
+    | "grant"
+    | "mismatch",
+) {
+  const chat = await retainReader();
+  const { store } = chat.handle;
+  const old = store.getState();
+  act(() => {
+    switch (reason) {
+      case "closed":
+        store.setState({ connectionStatus: "closed" });
+        break;
+      case "stale":
+        store.setState({ transcriptBaselineEpoch: old.connectionEpoch - 1 });
+        break;
+      case "denied":
+        store.setState({
+          accessVerdict: { kind: "refused", code: "not-owner" },
+        });
+        break;
+      case "owner":
+        store.setState({
+          access: { ...required(old.access), ownerUserId: "different" },
+        });
+        break;
+      case "grant":
+        store.setState({ accessVerdictEpoch: old.connectionEpoch - 1 });
+        break;
+      case "mismatch":
+        store.setState({ poolChatIdentityMismatch: true });
+        break;
+      case "epoch":
+        store.setState({
+          connectionEpoch: old.connectionEpoch + 1,
+          transcriptBaselineEpoch: old.connectionEpoch + 1,
+          accessVerdictEpoch: old.connectionEpoch + 1,
+        });
+        break;
+    }
+    store.setState(old);
+  });
+  chat.released();
 }
