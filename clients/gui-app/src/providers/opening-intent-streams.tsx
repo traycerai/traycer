@@ -25,6 +25,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useInitialChatHandoffStore,
   noteOpeningAnswer,
+  matchesOpeningSeed,
   selectInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { settleOpeningAnswer } from "@/components/home/hooks/use-landing-composer-actions";
@@ -92,35 +93,25 @@ function OpeningStopWatch({
   const { hostId, epicId, chatId, userId, clientActionId } = stop.target;
   const existing = useExistingChatSessionHandle(epicId, chatId, hostId);
   const landed = useInitialChatLanded(hostId, epicId, chatId);
-  const row = useInitialChatHandoffStore((state) =>
-    selectInitialChatHandoff(state, stop.target),
-  );
-  const same =
-    row?.chatId === chatId &&
-    row.clientActionId === clientActionId &&
-    row.messageId === stop.target.messageId &&
-    row.hostId === hostId;
-  const failed = same && row.status === "failed";
+  const seed = useInitialChatHandoffStore((state) => {
+    const row = selectInitialChatHandoff(state, stop.target);
+    return matchesOpeningSeed(stop.target, row) ? row : null;
+  });
+  const failed = seed?.status === "failed";
   useEffect(() => {
     if (failed) stop.finish(false);
   }, [failed, stop]);
   if (failed) return null;
+  const confirmed = committed || landed || seed?.opening?.committed;
   if (
     stop.confirmed ||
-    committed ||
-    landed ||
-    (existing &&
-      existing.servingHostId === hostId &&
-      existing.userId === userId) ||
-    (same && row.opening?.committed)
+    confirmed ||
+    (existing?.servingHostId === hostId && existing.userId === userId)
   )
     return (
-      <FollowOpeningStop
-        stop={stop}
-        ready={committed || landed || stop.readyForIdle()}
-      />
+      <FollowOpeningStop stop={stop} ready={confirmed || stop.readyForIdle()} />
     );
-  if (intent && (!same || row.opening?.intent?.intentId !== intent.intentId))
+  if (intent && seed?.opening?.intent?.intentId !== intent.intentId)
     return (
       <OpeningIntentStream
         hostId={hostId}

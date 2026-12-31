@@ -1689,15 +1689,18 @@ function useEditedQueueItem(
 }
 
 /** No later message may overtake the opening or its queued messages. */
-function openingHoldsMessage(
+function openingSendRoute(
+  chat: OpeningChat,
   opening: ChatTileOpening | null,
   state: ChatSessionState,
   editingQueueItemId: string | null,
-): boolean {
-  return (
-    editingQueueItemId === null &&
+): "wait" | "enqueue" | "live" {
+  if (openingStopFor(useInitialChatHandoffStore.getState(), chat))
+    return opening && editingQueueItemId === null ? "enqueue" : "wait";
+  return editingQueueItemId === null &&
     waitsForOpeningSend(opening, state, selectUserMessageIds(state))
-  );
+    ? "enqueue"
+    : "live";
 }
 
 /** Whose chat the session says it is, once its snapshot is loaded. */
@@ -8964,16 +8967,14 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      const stopped = openingStopFor(
-        useInitialChatHandoffStore.getState(),
+      const route = openingSendRoute(
         openingChat,
+        opening,
+        liveState,
+        activeEditingQueueItemId,
       );
-      if (stopped && (!opening || activeEditingQueueItemId !== null))
-        return false;
-      if (
-        (stopped && opening) ||
-        openingHoldsMessage(opening, liveState, activeEditingQueueItemId)
-      ) {
+      if (route === "wait") return false;
+      if (route === "enqueue") {
         return enqueueFollowUp(
           openingChat,
           input,
@@ -9867,6 +9868,7 @@ function useChatTileSessionViewModel(
         connectionEpoch: live.connectionEpoch,
       };
     }, [handle.store]);
+  const liveStop = stopInert ? null : chatActions.stopTurn;
   const lowerTurn = useMemo(
     () => ({
       // The local Stop can precede the host's stopping frame.
@@ -9884,11 +9886,7 @@ function useChatTileSessionViewModel(
       getStopConfirmationTarget,
       stopDisabled,
       openingStop: stoppingSeed ? readOpeningTarget : null,
-      onStopTurn: stoppingSeed
-        ? requestOpeningStop
-        : stopInert
-          ? null
-          : chatActions.stopTurn,
+      onStopTurn: stoppingSeed ? requestOpeningStop : liveStop,
     }),
     [
       stopPending,
@@ -9906,8 +9904,7 @@ function useChatTileSessionViewModel(
       stoppingSeed,
       readOpeningTarget,
       requestOpeningStop,
-      stopInert,
-      chatActions.stopTurn,
+      liveStop,
     ],
   );
 

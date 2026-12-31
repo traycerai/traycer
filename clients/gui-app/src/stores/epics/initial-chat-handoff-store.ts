@@ -1914,7 +1914,7 @@ export function pauseChatCreateProjection(
 }
 
 function matchesOpeningIntent(
-  row: InitialChatHandoff,
+  row: Pick<InitialChatHandoff, "epicId" | "chatId" | "messageId">,
   prior: TaskOpening["intent"],
   intent: EpicCreateIntentSummary,
 ): boolean {
@@ -2139,7 +2139,7 @@ export function openingStopFor(
   )?.stop;
 }
 
-function matchesSeed(
+export function matchesOpeningSeed(
   target: OpeningTarget,
   row: InitialChatHandoff | null,
 ): row is InitialChatHandoff {
@@ -2157,7 +2157,7 @@ function matchesSeed(
 export function stopOpening(target: OpeningTarget): OpeningStop {
   const state = useInitialChatHandoffStore.getState();
   const row = selectInitialChatHandoff(state, target);
-  const seed = matchesSeed(target, row) ? row : null;
+  const seed = matchesOpeningSeed(target, row) ? row : null;
   const previous = openingStopFor(state, target);
   if (
     previous &&
@@ -2173,7 +2173,7 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
         target,
       );
       return (
-        !matchesSeed(target, latest) ||
+        !matchesOpeningSeed(target, latest) ||
         (latest.opening !== undefined && latest.unsent !== true) ||
         latest.status === "waitingChat" ||
         latest.status === "sending" ||
@@ -2187,7 +2187,9 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
           openingStops: current.openingStops.filter(
             (entry) => entry.stop !== stop,
           ),
-          ...(retireFallback && matchesSeed(target, latest) && !latest.opening
+          ...(retireFallback &&
+          matchesOpeningSeed(target, latest) &&
+          !latest.opening
             ? {
                 pendingConsumeKeys: withPendingConsumeKey(
                   current.pendingConsumeKeys,
@@ -2224,6 +2226,13 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
   return stop;
 }
 
+function refusedOpening(response: CreateEpicResponseV17): boolean {
+  const kind = response.intent?.step.kind;
+  return (
+    Boolean(response.refusal) || kind === "task-refused" || kind === "abandoned"
+  );
+}
+
 export function noteOpeningAnswer(
   scope: InitialChatHandoffScope,
   actionId: string,
@@ -2240,21 +2249,8 @@ export function noteOpeningAnswer(
   if (!entry || entry.stop.reserved) return;
   const { intent } = response;
   const { target } = entry.stop;
-  if (
-    intent &&
-    (intent.epicId !== target.epicId ||
-      intent.chatId !== target.chatId ||
-      intent.messageId !== target.messageId ||
-      (entry.intent &&
-        (entry.intent.intentId !== intent.intentId ||
-          entry.intent.revision >= intent.revision)))
-  )
-    return;
-  if (
-    response.refusal ||
-    (intent &&
-      (intent.step.kind === "task-refused" || intent.step.kind === "abandoned"))
-  ) {
+  if (intent && !matchesOpeningIntent(target, entry.intent, intent)) return;
+  if (refusedOpening(response)) {
     if (!entry.committed) entry.stop.finish(false);
     return;
   }

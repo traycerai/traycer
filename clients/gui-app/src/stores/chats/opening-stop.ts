@@ -47,6 +47,23 @@ export class OpeningStop {
     this.settle(retireFallback);
   }
 
+  currentAttempt(
+    owner: () => ChatSessionState,
+    wireId: string,
+  ): Attempt | null {
+    const attempt = this.attempt;
+    if (
+      this.finished ||
+      this.accepted ||
+      this.owner !== owner ||
+      attempt?.owner !== owner ||
+      attempt.epoch !== owner().connectionEpoch ||
+      attempt.wireId !== wireId
+    )
+      return null;
+    return attempt;
+  }
+
   reserve(owner: () => ChatSessionState, turnId: string): Attempt | null {
     const epoch = owner().connectionEpoch;
     if (
@@ -60,7 +77,7 @@ export class OpeningStop {
     if (
       previous?.owner === owner &&
       previous.epoch === epoch &&
-      owner().pendingActions[previous.wireId]
+      Object.hasOwn(owner().pendingActions, previous.wireId)
     )
       return null;
     const wireId = previous?.turnId === turnId ? previous.wireId : uuidv4();

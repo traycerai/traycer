@@ -277,7 +277,7 @@ export function useChatMessageDeliveryRestoreDriver(
             frozen,
           )
         : [];
-      const prompt = queued?.length
+      const prompt = queued.length
         ? appendBlocks(restoration.content, taskFollowUpBlocks(queued))
         : restoration.content;
       return mergedIntoDraft(prompt, draft);

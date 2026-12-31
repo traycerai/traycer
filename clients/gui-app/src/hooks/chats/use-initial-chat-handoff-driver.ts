@@ -823,6 +823,15 @@ function giveBackFollowUps(
   return true;
 }
 
+function followUpPolicy(
+  item: TaskFollowUp,
+  steerSupported: boolean,
+): ChatQueueDeliveryPolicy {
+  return item.deliveryPolicy === "after_safe_point" && steerSupported
+    ? "after_safe_point"
+    : "after_turn";
+}
+
 /**
  * Sends the follow-ups in order. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
@@ -845,10 +854,7 @@ function deliverFollowUps(
       connectionChatAccessVerdict(live).kind !== "allowed"
     )
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
-    const deliveryPolicy: ChatQueueDeliveryPolicy =
-      item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
-        ? "after_safe_point"
-        : "after_turn";
+    const deliveryPolicy = followUpPolicy(item, live.steerProtocolSupported);
     const prepared = followUpSend(item, index, input);
     if (prepared === null)
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
@@ -905,6 +911,19 @@ function keepUnsentFollowUps(
   return false;
 }
 
+// File preparation may finish after Stop or after a new handoff took its place.
+function maySendSeed(
+  input: ApplyInitialChatHandoffStepInput,
+  row: InitialChatHandoff,
+): boolean {
+  const state = useInitialChatHandoffStore.getState();
+  return (
+    !openingStopFor(state, row) &&
+    !isOpeningPendingConsume(state, row) &&
+    selectInitialChatHandoff(state, input.scope) === row
+  );
+}
+
 /**
  * A handoff finishes for the account that registered it, once that account
  * signs back in or the app reloads, and never goes out under another
@@ -949,13 +968,7 @@ function applyInitialChatHandoffStep(
       // Reuse the handoff's pre-minted ids so this send reconciles the
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
-      const latest = useInitialChatHandoffStore.getState();
-      if (
-        openingStopFor(latest, input.handoff) ||
-        isOpeningPendingConsume(latest, input.handoff) ||
-        selectInitialChatHandoff(latest, input.scope) !== input.handoff
-      )
-        return;
+      if (!maySendSeed(input, input.handoff)) return;
       const sent = live.sendSeededUserMessage({
         draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,

@@ -4,6 +4,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
   openingStopFor,
+  matchesOpeningSeed,
   selectOpeningHandoff,
   stopOpening,
   useInitialChatHandoffStore,
@@ -134,6 +135,19 @@ function OpeningChatDockOwner(
     chat.chatId,
     chat.hostId,
   );
+  function stillOpening(target: OpeningTarget): boolean {
+    const row = selectOpeningHandoff(
+      useInitialChatHandoffStore.getState(),
+      chat,
+    );
+    if (matchesOpeningSeed(target, row)) return true;
+    const delivery = handle?.store.getState().messageDelivery;
+    return (
+      delivery?.messageId === target.messageId &&
+      (delivery.state.phase === "pending" ||
+        delivery.state.phase === "preparing")
+    );
+  }
   const request = useMemo(() => {
     if (!owner || environment?.presentation.readOnly) return null;
     return () => {
@@ -273,29 +287,12 @@ function OpeningChatDockOwner(
               confirmation.hostId !== chat.hostId
             )
               return;
-            const row = selectOpeningHandoff(
-              useInitialChatHandoffStore.getState(),
-              chat,
-            );
             const live = handle?.store.getState();
-            const delivery = live?.messageDelivery;
-            const same =
-              live?.activeTurn?.userMessageId === confirmation.messageId;
-            if (live?.activeTurn && !same) return;
-            if (
-              !same &&
-              !(
-                row?.messageId === confirmation.messageId &&
-                row.clientActionId === confirmation.clientActionId
-              ) &&
-              !(
-                delivery?.messageId === confirmation.messageId &&
-                (delivery.state.phase === "pending" ||
-                  delivery.state.phase === "preparing")
-              )
-            )
-              return;
-            if (same && offerChildren.current?.(confirmation.messageId)) return;
+            if (live?.activeTurn) {
+              if (live.activeTurn.userMessageId !== confirmation.messageId)
+                return;
+              if (offerChildren.current?.(confirmation.messageId)) return;
+            } else if (!stillOpening(confirmation)) return;
             const stop = stopOpening(confirmation);
             live?.adoptOpeningStop?.(stop);
           }}
