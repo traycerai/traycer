@@ -57,6 +57,35 @@ function pickerPanel(server: HistoryServer): ReactElement {
   );
 }
 
+async function tickRecentWithTwoTasks(server: HistoryServer): Promise<void> {
+  const panel = await mountPanel(server, {});
+  const beforeTick = server.reads().length;
+  server.serve((params) => {
+    const page = settledPoolHistoryPage(
+      [row("alice"), row("bob")],
+      false,
+      undefined,
+    );
+    if (params.omitFacets === "all") {
+      const { facets: _facets, ...rowsOnly } = page;
+      return Promise.resolve(rowsOnly);
+    }
+    return Promise.resolve(page);
+  });
+  await tick(15_000);
+  await server.settle();
+  expect(server.reads()).toHaveLength(beforeTick + 1);
+  expect(server.reads().at(-1)).toHaveProperty("omitFacets", "all");
+  panel.unmount();
+}
+
+function changeSort(from: string, to: string): void {
+  fireEvent.keyDown(screen.getByRole("button", { name: from }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("menuitemradio", { name: to }));
+}
+
 describe("History facet refresh", () => {
   afterEach(async () => {
     cleanup();
@@ -227,25 +256,7 @@ describe("History facet refresh", () => {
 
   it("opens picker filters with full counts after a rows-only tick", async () => {
     const server = await historyServerWithFacetOmission(onePage);
-    const panel = await mountPanel(server, {});
-    const beforeTick = server.reads().length;
-    server.serve((params) => {
-      const page = settledPoolHistoryPage(
-        [row("alice"), row("bob")],
-        false,
-        undefined,
-      );
-      if (params.omitFacets === "all") {
-        const { facets: _facets, ...rowsOnly } = page;
-        return Promise.resolve(rowsOnly);
-      }
-      return Promise.resolve(page);
-    });
-    await tick(15_000);
-    await server.settle();
-    expect(server.reads()).toHaveLength(beforeTick + 1);
-    expect(server.reads().at(-1)).toHaveProperty("omitFacets", "all");
-    panel.unmount();
+    await tickRecentWithTwoTasks(server);
 
     const beforePicker = server.reads().length;
     render(pickerPanel(server));
@@ -263,6 +274,35 @@ describe("History facet refresh", () => {
     );
     expect(server.reads()).toHaveLength(beforeFilter);
   });
+
+  it.each(["sort", "Clear"] as const)(
+    "shows fresh counts when %s returns the picker to a cached page with filters closed",
+    async (action) => {
+      const server = await historyServerWithFacetOmission(onePage);
+      render(pickerPanel(server));
+      await server.settle();
+      changeSort("Most recent", "Title A → Z");
+      await server.settle();
+      // History updates the cached Recent rows while the picker shows Title.
+      await tickRecentWithTwoTasks(server);
+
+      const beforeReturn = server.reads().length;
+      if (action === "Clear") await press("Clear");
+      else changeSort("Title A → Z", "Most recent");
+      await server.settle();
+      expect(screen.getByRole("button", { name: "Most recent" })).toBeTruthy();
+      const beforeOpen = server.reads().length;
+
+      // Capture the first visible counts before opening filters can repair them.
+      fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+      const shown = screen.getByTestId("epics-filter-popover").textContent;
+      await server.settle();
+      expect(shown).toContain("Mine2");
+      expect(beforeOpen).toBe(beforeReturn + 1);
+      expect(server.reads()[beforeReturn]).not.toHaveProperty("omitFacets");
+      expect(server.reads()).toHaveLength(beforeOpen);
+    },
+  );
 
   it("keeps the full picker rows when its request beats a pending 1.13 tick", async () => {
     const server = await historyServerWithFacetOmission(onePage);
