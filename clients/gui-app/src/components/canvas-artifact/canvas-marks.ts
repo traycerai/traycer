@@ -10,10 +10,12 @@ import {
 } from "./canvas-geometry";
 import { isInkNote, noteDimensions, type PlacedNote } from "./canvas-model";
 import { clipCanvasBox } from "./canvas-selection-geometry";
-import { stickyBoxes, titleWords } from "./canvas-title-fit";
 
-/** How far past its box a sticky note's `shadow-sm` can show. */
-const SHADOW_REACH = 4;
+/** How far a mark can show past its box or its words: a note's `shadow-sm`. */
+const REACH = 4;
+
+/** Further than anything on a canvas. */
+const FAR = 10_000_000;
 
 /** The longest edge of the unseen picture that the marks are painted into. */
 const LONGEST_EDGE = 1000;
@@ -25,19 +27,40 @@ const grown = (box: CanvasBox, by: number): CanvasBox => ({
   height: box.height + 2 * by,
 });
 
-/** What the marks that are no lines cover on their canvas. */
-function boxesOf(marks: readonly PlacedNote[]): readonly CanvasBox[] {
-  const notes = marks.filter(
-    ({ note }) => (note.type ?? "sticky") === "sticky",
-  );
-  const others = marks.flatMap(({ note, frame }): readonly CanvasBox[] => {
-    const { x, y, w, h } = frame;
-    if (note.type === "image") return [{ x, y, width: w, height: h }];
-    if (note.type !== "title") return [];
-    const words = titleWords(note, w, undefined);
-    return [{ ...words, x: x + words.x, y: y + words.y }];
-  });
-  return [...stickyBoxes(notes), ...others];
+/**
+ * What a mark that is no line covers, by where the canvas has it laid out: words
+ * can hang out of their box, and how they are set is for the whole app to say.
+ */
+function boxesOf(
+  canvas: Element | null,
+  id: string,
+  { note, frame }: PlacedNote,
+): readonly CanvasBox[] {
+  if (isInkNote(note)) return [];
+  if (note.type === "image")
+    return [{ x: frame.x, y: frame.y, width: frame.w, height: frame.h }];
+  const node = canvas?.querySelector(`[data-id="note:${CSS.escape(id)}"]`);
+  const box = node?.querySelector("[data-canvas-note-box]");
+  const words = node?.querySelector("[data-canvas-note-text]");
+  const place = node?.getBoundingClientRect();
+  // As on a page that is not on show. Its words go right and down from its
+  // corner, and nobody can tell how far.
+  if (!box || !words || !place?.width)
+    return [{ x: frame.x, y: frame.y, width: FAR, height: FAR }];
+  const lines = document.createRange();
+  lines.selectNodeContents(words);
+  const scale = place.width / frame.w;
+  return [
+    words.getBoundingClientRect(),
+    ...lines.getClientRects(),
+    // A title shows nothing but its words.
+    ...(note.type === "title" ? [] : [box.getBoundingClientRect()]),
+  ].map(({ x, y, width, height }) => ({
+    x: frame.x + (x - place.x) / scale,
+    y: frame.y + (y - place.y) / scale,
+    width: width / scale,
+    height: height / scale,
+  }));
 }
 
 /** Paints a line where `CanvasNoteContent` has it. */
@@ -85,7 +108,11 @@ function paintInk(
 }
 
 /** Whether any of these marks covers any of an area of their canvas. */
-function isCovered(marks: readonly PlacedNote[], area: CanvasBox): boolean {
+function isCovered(
+  marks: ReadonlyMap<string, PlacedNote>,
+  canvas: Element | null,
+  area: CanvasBox,
+): boolean {
   const scale = Math.min(1, LONGEST_EDGE / Math.max(area.width, area.height));
   const width = Math.ceil(area.width * scale);
   const height = Math.ceil(area.height * scale);
@@ -93,11 +120,12 @@ function isCovered(marks: readonly PlacedNote[], area: CanvasBox): boolean {
   if (context === null) return true;
   context.scale(scale, scale);
   context.translate(-area.x, -area.y);
-  for (const box of boxesOf(marks)) {
-    const covered = grown(box, SHADOW_REACH);
-    context.fillRect(covered.x, covered.y, covered.width, covered.height);
-  }
-  for (const mark of marks) {
+  for (const [id, mark] of marks)
+    for (const box of boxesOf(canvas, id, mark)) {
+      const covered = grown(box, REACH);
+      context.fillRect(covered.x, covered.y, covered.width, covered.height);
+    }
+  for (const mark of marks.values()) {
     if (!isInkNote(mark.note) || !showsInk(mark.note)) continue;
     context.save();
     paintInk(context, mark);
@@ -114,10 +142,11 @@ function isCovered(marks: readonly PlacedNote[], area: CanvasBox): boolean {
  * something that the reader does not see.
  */
 export function isPictureMarked(
-  { view }: CanvasFrameRegistry,
+  registry: CanvasFrameRegistry,
   boardPath: string,
   box: CanvasBox,
 ): boolean {
+  const { view } = registry;
   if (view === null) return true;
   // An html artifact lies on no canvas.
   if (view.page === null) return false;
@@ -134,6 +163,7 @@ export function isPictureMarked(
   });
   if (inPage === null) return true;
   const area = { ...inPage, x: frame.x + inPage.x, y: frame.y + inPage.y };
+  const canvas = registry.get(boardPath).frame?.closest(".react-flow") ?? null;
   // A pixel more on each side: no two painters round a mark's edge the same.
-  return isCovered([...notes.values()], grown(area, 1));
+  return isCovered(notes, canvas, grown(area, 1));
 }

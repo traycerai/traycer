@@ -22,8 +22,6 @@ import {
 import {
   fittedTitleSize,
   setTitleLineWidth,
-  STICKY_FONT_SIZE,
-  STICKY_TYPE_CLASS,
   TITLE_TYPE_CLASS,
 } from "./canvas-title-fit";
 /**
@@ -224,7 +222,7 @@ function CanvasTextNote({
     height: number;
   } | null>(null);
   const titleMeasure = useRef<HTMLSpanElement>(null);
-  const fontSize = note.size ?? (title ? TITLE_FONT_SIZE : STICKY_FONT_SIZE);
+  const fontSize = note.size ?? (title ? TITLE_FONT_SIZE : 14);
   useLayoutEffect(() => {
     const container = content.current;
     const measureText = titleMeasure.current;
@@ -279,7 +277,7 @@ function CanvasTextNote({
       className={cn(
         "h-full w-full text-(--canvas-note-color) text-(length:--canvas-note-size)",
         title && "relative",
-        title ? TITLE_TYPE_CLASS : STICKY_TYPE_CLASS,
+        title ? TITLE_TYPE_CLASS : "leading-normal",
       )}
       style={
         {

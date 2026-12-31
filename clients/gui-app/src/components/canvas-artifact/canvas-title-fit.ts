@@ -2,12 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
-import {
-  NO_WORDS,
-  TITLE_FONT_SIZE,
-  titleLine,
-  type PlacedNote,
-} from "./canvas-model";
+import { NO_WORDS, TITLE_FONT_SIZE, titleLine } from "./canvas-model";
 
 /** The room a Text keeps around its words, in canvas pixels. */
 export const TITLE_PADDING = 4;
@@ -15,12 +10,6 @@ export const TITLE_PADDING = 4;
 export const TITLE_TYPE_CLASS =
   "font-heading font-semibold leading-normal whitespace-pre";
 const TITLE_LINE_HEIGHT = 1.5;
-/** The type a Note's words are set in, and how large they are unless it says. */
-export const STICKY_TYPE_CLASS =
-  "leading-normal whitespace-pre-wrap break-words";
-export const STICKY_FONT_SIZE = 14;
-/** What a Note has around its words: its border and its padding. */
-const STICKY_INSET = 13;
 
 /** The size a Text's line is drawn at: its own, or what fits it in the box. */
 export function fittedTitleSize(
@@ -115,43 +104,4 @@ export function titleWords(
       fittedTitleSize(note.size ?? TITLE_FONT_SIZE, lineWidth, room) *
       TITLE_LINE_HEIGHT,
   };
-}
-
-/**
- * What Notes cover on their canvas. A Note is never smaller than what it has
- * around its words, and they hang out of a box that is too small for them: it
- * grows with them only on a canvas that can be edited.
- */
-export function stickyBoxes(
-  notes: readonly PlacedNote[],
-): readonly CanvasBox[] {
-  const sheet = document.createElement("div");
-  sheet.className = "invisible fixed top-0 left-0";
-  const laidOut = notes.map(({ note, frame }) => {
-    const words = document.createElement("div");
-    words.className = STICKY_TYPE_CLASS;
-    words.style.width = `${Math.max(0, frame.w - 2 * STICKY_INSET)}px`;
-    words.style.fontSize = `${note.size ?? STICKY_FONT_SIZE}px`;
-    words.textContent = note.text || NO_WORDS;
-    sheet.append(words);
-    return { frame, words };
-  });
-  // In one go: to lay out a single one takes the browser as long as all of them.
-  document.body.append(sheet);
-  const boxes = laidOut.map(({ frame, words }) => ({
-    x: frame.x,
-    y: frame.y,
-    width: Math.max(
-      frame.w,
-      2 * STICKY_INSET,
-      STICKY_INSET + words.scrollWidth,
-    ),
-    height: Math.max(
-      frame.h,
-      2 * STICKY_INSET,
-      STICKY_INSET + words.scrollHeight,
-    ),
-  }));
-  sheet.remove();
-  return boxes;
 }
