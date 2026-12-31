@@ -255,7 +255,8 @@ it("ignores a rejected same-epoch tail until the window accepts the message", as
   expect(draft().content).toEqual(MESSAGE_CONTENT);
   callbacks.onWindowedSnapshot(windowedFrame(9, [userMessage(messageId)]));
   await main.flush();
-  expect(state().messages).toMatchObject([{ messageId }]);
+  expect(state().transcriptWindow.indexRevision).toBe(9);
+  expect(state().messages).toContainEqual(userMessage(messageId));
   expect(draft().content).toEqual(empty);
 });
 

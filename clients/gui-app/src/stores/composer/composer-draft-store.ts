@@ -2109,6 +2109,41 @@ export function composerShowsHandBack(
     : "pending";
 }
 
+/** Clear only the untouched slot main returned for this send. */
+export function withdrawUntouchedHandBack(
+  address: ChatDraftAddress,
+  handBack: MainDraftHandBack,
+  sent: Pick<DraftState, "content" | "browserAnnotations">,
+): "settled" | "pending" | "unavailable" {
+  const shown = composerShowsHandBack(address, handBack);
+  if (shown === "pending") return "pending";
+  if (shown !== "shown") return "settled";
+
+  const untouched = () => {
+    const draft = readComposerDraftSnapshot(address);
+    return (
+      draft.draftId === handBack.returnedTo?.draftId &&
+      draft.draftEditId === undefined &&
+      draft[TYPED_ON] === undefined &&
+      jsonValuesEqual(draft.content, sent.content) &&
+      jsonValuesEqual(draft.browserAnnotations, sent.browserAnnotations)
+    );
+  };
+  const result = restoreComposerDraft(
+    address,
+    () => {
+      // Recheck when main reports a sibling’s intervening edit.
+      if (!untouched()) return false;
+      useComposerDraftStore.getState().clearDraft(address);
+      return true;
+    },
+    null,
+  );
+  // A refusal can also mean the bridge failed. Only retry if the rollback
+  // left exactly the same untouched return in this window.
+  return result === "refused" && untouched() ? "unavailable" : "settled";
+}
+
 // A projection of the take (an empty slot) can arrive after Edit. Protect
 // just the document on screen, and only while main still holds that slot.
 const claimedDocuments = new WeakMap<JsonContent, DraftOwnerLifetime>();

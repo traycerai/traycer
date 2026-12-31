@@ -60,10 +60,8 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import {
   composerShowsHandBack,
-  readComposerDraftSnapshot,
   removeConfirmedDraftPrompts,
-  restoreComposerDraft,
-  useComposerDraftStore,
+  withdrawUntouchedHandBack,
   useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -5682,43 +5680,47 @@ function buildChatSessionStore(
     readonly messageId: string;
     readonly handBack: MainDraftHandBack;
     readonly restore: ChatSendRestore;
-    confirmed: boolean;
+    awaitingProjection: boolean;
   } | null = null;
 
-  const withdrawConfirmedReturn = (messages: readonly OpenMessage[]): void => {
+  const withdrawConfirmedReturn = (): void => {
     const returned = refusedReturn;
     if (!returned) return;
-    returned.confirmed ||= messageExists(messages, returned.messageId);
-    if (!returned.confirmed) return;
     const { handBack, restore } = returned;
-    // Proof can beat the projection of the return into this window.
-    const shown = composerShowsHandBack(options, handBack);
-    if (shown === "pending") return;
-    refusedReturn = null;
-    if (
-      shown !== "shown" ||
-      !restore.lifetime ||
-      !draftWriteStillCurrent(restore.lifetime)
-    )
+    if (!restore.lifetime || !draftWriteStillCurrent(restore.lifetime)) {
+      refusedReturn = null;
       return;
-    restoreComposerDraft(
-      options,
-      () => {
-        // Main installs an unedited slot. Recheck inside the guarded write:
-        // a sibling may have edited it and even typed the original text again.
-        const draft = readComposerDraftSnapshot(options);
-        if (
-          draft.draftId !== handBack.returnedTo?.draftId ||
-          draft.draftEditId !== undefined ||
-          !jsonValuesEqual(draft.content, restore.content) ||
-          !jsonValuesEqual(draft.browserAnnotations, restore.browserAnnotations)
-        )
-          return false;
-        useComposerDraftStore.getState().clearDraft(options);
-        return true;
-      },
-      null,
-    );
+    }
+    // Proof can precede the projection of the return into this window. A
+    // failed desktop write waits for fresh proof before trying again.
+    returned.awaitingProjection = false;
+    const result = withdrawUntouchedHandBack(options, handBack, restore);
+    if (result === "settled") refusedReturn = null;
+    else returned.awaitingProjection = result === "pending";
+  };
+
+  const observeReturnedMessage = (
+    before: TranscriptWindow,
+    seated: TranscriptWindow,
+  ): void => {
+    if (!refusedReturn) return;
+    const { messageId } = refusedReturn;
+    const entry = seated.records.messages.get(messageId);
+    if (entry?.record.role !== "user") return;
+    // A carried row can still be on screen. Ordinary windows stamp each
+    // newly served body with their clock. Tagged turns have their own clock
+    // and only a current, published selection counts.
+    const layout = seated.turnLayout;
+    if (layout) {
+      const owner = layout.messageOwners.get(messageId);
+      if (
+        owner === undefined ||
+        layout.unchecked.has(owner) ||
+        seated.turns?.frozen.has(owner)
+      )
+        return;
+    } else if (entry.servedAt <= before.clock) return;
+    withdrawConfirmedReturn();
   };
 
   const noteSendSnapshot = (
@@ -5732,7 +5734,6 @@ function buildChatSessionStore(
       ),
     ];
     observeDesktopChatDraftSends(chatDraftScope, shown);
-    withdrawConfirmedReturn(messages);
     dropUnsentMessages(shown);
     removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
       shown.includes(id),
@@ -15827,6 +15828,7 @@ function buildChatSessionStore(
       );
 
     const publishSeatedRange = (window: TranscriptWindow): void => {
+      observeReturnedMessage(get().transcriptWindow, window);
       // Rides the same `set` as the rows it describes, so no consumer can
       // observe the rows without the fact that a range delivered them.
       const hydrated = {
@@ -16222,6 +16224,11 @@ function buildChatSessionStore(
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
+      if (
+        refusedReturn &&
+        messageExists(frame.snapshot.chat.messages, refusedReturn.messageId)
+      )
+        withdrawConfirmedReturn();
       noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       const { chat, access } = frame.snapshot;
       const proof = {
@@ -17560,7 +17567,7 @@ function buildChatSessionStore(
               messageId,
               handBack,
               restore: { content, browserAnnotations, lifetime },
-              confirmed: false,
+              awaitingProjection: false,
             };
           }
         }
@@ -18491,7 +18498,10 @@ function buildChatSessionStore(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
-        if (snapshotAccepted) advancePoolWindow(windowBeforeSnapshot, seated);
+        if (snapshotAccepted) {
+          advancePoolWindow(windowBeforeSnapshot, seated);
+          observeReturnedMessage(windowBeforeSnapshot, seated);
+        }
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
@@ -19601,7 +19611,8 @@ function buildChatSessionStore(
           frame.message.messageId,
           true,
         );
-        withdrawConfirmedReturn([frame.message]);
+        if (refusedReturn?.messageId === frame.message.messageId)
+          withdrawConfirmedReturn();
         dropUnsentMessages([frame.message.messageId]);
         removeConfirmedDraftPrompts(
           options,
@@ -21261,7 +21272,7 @@ function buildChatSessionStore(
     const stopResumedHandBackReview = useComposerDraftProjection.subscribe(
       () => {
         reviewPendingResumedHandBacks();
-        withdrawConfirmedReturn([]);
+        if (refusedReturn?.awaitingProjection) withdrawConfirmedReturn();
         removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
           chatSendConfirmed(get(), id),
         );
