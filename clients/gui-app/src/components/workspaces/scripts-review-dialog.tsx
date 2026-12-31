@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   useCallback,
   useEffect,
@@ -106,9 +107,14 @@ export function ScriptsReviewDialog(props: {
       onOpenChange: props.onOpenChange,
     });
 
+  const { ask, question, onFocusCapture } = useDiscardChanges();
+  const close = () =>
+    canSave ? ask(() => handleOpenChange(false)) : handleOpenChange(false);
   return (
-    <Dialog open onOpenChange={handleOpenChange}>
+    <Dialog open onOpenChange={close}>
+      {question}
       <DialogContent
+        onFocusCapture={onFocusCapture}
         layout="banded"
         className="flex max-h-[calc(var(--spacing-safe-svh)-var(--safe-area-inset-bottom)-2rem)] w-full flex-col overflow-hidden sm:max-w-[min(52rem,var(--safe-area-width),calc(100%-2rem))]"
         data-testid={props.testId}
@@ -172,7 +178,7 @@ export function ScriptsReviewDialog(props: {
             variant="ghost"
             size="sm"
             disabled={saveBusy}
-            onClick={() => props.onOpenChange(false)}
+            onClick={close}
           >
             Close
           </Button>
