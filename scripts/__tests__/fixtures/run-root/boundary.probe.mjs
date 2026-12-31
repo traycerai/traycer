@@ -2,6 +2,7 @@ import { it, expect, inject, vi } from "vitest";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  realpathSync,
   mkdirSync,
   rmSync,
   symlinkSync,
@@ -134,4 +135,28 @@ it("keeps an inward alias and missing descendants usable", () => {
   const moved = fixture();
   relocate(home, moved);
   expect(resolveDataRoot(home, platform).root).toBe(moved);
+});
+
+it("keeps the native probe across module resets without consuming a suite's spy", async () => {
+  const home = fixture();
+  vi.resetModules();
+  const spy = vi.spyOn(realpathSync, "native");
+  try {
+    const { defaultDataRoot: freshRoot } =
+      await import("../../../../protocol/src/config/data-root");
+    spy.mockClear();
+    expect(freshRoot(home)).toBe(join(home, ".traycer"));
+    expect(spy).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("accepts an absolute foreign profile but refuses relative and parent components", () => {
+  const profile =
+    platform === "win32" ? "/profiles/example" : "D:\\profiles\\example";
+  expect(withDataRootPaths(profile, traycerDataRoot)).toBe(profile);
+  for (const path of ["D:relative", profile + "/../other"]) {
+    expect(() => withDataRootPaths(path, traycerDataRoot)).toThrow(refusal);
+  }
 });

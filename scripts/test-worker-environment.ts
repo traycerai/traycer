@@ -1,3 +1,5 @@
+// Capture native path operations before any suite can replace them.
+import "../protocol/src/config/worker-path.ts";
 import process from "node:process";
 
 // Run before any other setup or test import. Only these named OS/runner and

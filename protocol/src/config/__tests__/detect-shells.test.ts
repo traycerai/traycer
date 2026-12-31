@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withDataRootPaths } from "../data-root";
+import { useShellEnvironment } from "./shell-environment";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Detection is pure filesystem + env inspection, so the tests drive it against
 // a virtual filesystem and a chosen platform rather than the host's real one.
@@ -74,7 +76,7 @@ import {
   probeShellPath,
 } from "../store";
 
-const ORIGINAL_ENV = { ...process.env };
+useShellEnvironment();
 
 beforeEach(() => {
   world.platform = "linux";
@@ -82,13 +84,12 @@ beforeEach(() => {
   world.realpaths = new Map();
   world.etcShells = null;
   world.configJson = null;
-  // Start from a clean env so only what a test sets influences detection.
-  for (const key of Object.keys(process.env)) delete process.env[key];
 });
 
-afterEach(() => {
-  for (const key of Object.keys(process.env)) delete process.env[key];
-  Object.assign(process.env, ORIGINAL_ENV);
+it("surfaces a refused data root instead of hiding configured shells", async () => {
+  await expect(withDataRootPaths("relative", listShells)).rejects.toThrow(
+    "Run the tests from inside the package.",
+  );
 });
 
 function names(shells: readonly { readonly name: string }[]): string[] {

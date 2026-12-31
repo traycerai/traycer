@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { platform as osPlatform, userInfo } from "node:os";
 import * as nodePath from "node:path";
+import { WorkerPathError } from "./worker-path";
 import { cliConfigDir, cliConfigPath } from "./paths";
 import {
   acquireCliConfigLock,
@@ -425,7 +426,10 @@ export async function listShells(): Promise<readonly DetectedShell[]> {
   // Best-effort like detection itself: a corrupt config must not take the
   // whole picker down - the list degrades to detected shells only, while
   // `config shell get/set` still surface the corruption loudly.
-  const config = await readCliConfig().catch(() => EMPTY_CLI_CONFIG);
+  const config = await readCliConfig().catch((error: unknown) => {
+    if (error instanceof WorkerPathError) throw error;
+    return EMPTY_CLI_CONFIG;
+  });
   const entryRows: DetectedShell[] = await Promise.all(
     config.shell.entries
       // Dedupe hand-edited duplicate entries against each other too (exact,

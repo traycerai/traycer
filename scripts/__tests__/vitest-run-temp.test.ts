@@ -1,3 +1,4 @@
+import { checkScratchBase } from "../check-scratch-base";
 import { usePrivateHome } from "../vitest-private-home";
 import {
   mkdirSync,
@@ -185,4 +186,19 @@ it("refuses a temp base under the launch data tree before allocation", async () 
     }),
   ).rejects.toThrow("Unsafe Vitest scratch directory");
   expect(readdirSync(base)).toEqual([]);
+});
+
+it("rejects scratch in a relocated data directory", () => {
+  const bootstrap = join(launcherHome, ".traycer-bootstrap");
+  const root = mkdtempSync(join(launcherHome, "selected-"));
+  mkdirSync(bootstrap);
+  try {
+    writeFileSync(join(bootstrap, "location.json"), JSON.stringify({ root }));
+    expect(() => checkScratchBase(root)).toThrow(
+      "Unsafe Vitest scratch directory",
+    );
+    expect(() => checkScratchBase(tmpdir())).not.toThrow();
+  } finally {
+    rmSync(bootstrap, { recursive: true });
+  }
 });

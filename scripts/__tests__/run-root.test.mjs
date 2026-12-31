@@ -65,7 +65,7 @@ it.each([
     expect(result.error).toBeUndefined();
     const output = result.stdout + result.stderr;
     expect(result.status, output).toBe(0);
-    expect(output).toContain(kind === "boundary" ? "17 passed" : "1 passed");
+    expect(output).toContain(kind === "boundary" ? "19 passed" : "1 passed");
   },
   60000,
 );

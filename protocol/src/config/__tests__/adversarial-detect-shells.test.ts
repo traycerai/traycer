@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useShellEnvironment } from "./shell-environment";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Virtual filesystem + platform, mirroring the sibling detect-shells.test.ts,
 // with two extra hostile seams: realpath can be made to throw a chosen errno
@@ -63,7 +64,7 @@ vi.mock("node:fs/promises", async (importActual) => {
 
 import { detectShells, listShells } from "../store";
 
-const ORIGINAL_ENV = { ...process.env };
+useShellEnvironment();
 
 beforeEach(() => {
   world.platform = "linux";
@@ -73,12 +74,6 @@ beforeEach(() => {
   world.accessThrowsHard = new Map();
   world.etcShells = null;
   world.configJson = null;
-  for (const key of Object.keys(process.env)) delete process.env[key];
-});
-
-afterEach(() => {
-  for (const key of Object.keys(process.env)) delete process.env[key];
-  Object.assign(process.env, ORIGINAL_ENV);
 });
 
 describe("adversarial: detectShells never throws under hostile filesystems", () => {
