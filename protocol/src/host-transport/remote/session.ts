@@ -968,8 +968,9 @@ export interface IRemoteSession<
    * read, a disposed host binding). It matters because `sendUnary` can now
    * park waiting for the session to become ready: without it a cancelled read
    * would still be dispatched at the ready boundary or after a relay mask
-   * lifted. Once the scheduler starts sealing the request, the host may
-   * receive it. `null` for callers that own no authority.
+   * lifted. On the relay, abort can still stop a request during sealing.
+   * Once the writer commits it after the seal and permission check, the
+   * host may receive it. `null` for callers that own no authority.
    */
   sendUnary<Method extends keyof RpcRegistry & string>(
     method: Method,
@@ -7601,10 +7602,9 @@ export class RemoteSession<
     // Its own attempt id, NOT the generation's: a generation that reached
     // ready already reported success under `#<generation>`, and the authority
     // deduplicates by attempt id - so reusing it would swallow the very first
-    // refusal after a live session died, the most common death there is. This
-    // funnel runs at most once per generation (`isCurrent` fails the moment
-    // `dropConnection` nulls the connection), so the suffixed id stays a
-    // faithful one-attempt-one-outcome report.
+    // refusal after a live session died, the most common death there is. A
+    // subsequent veto during relink belongs to that same loss and leaves
+    // its redial in place.
     this.reportEvidenceOutcome(
       lostAttempt,
       provenance === "not-host-evidence"
@@ -8830,6 +8830,10 @@ export class RemoteSession<
     armedBy: WaitArmedBy,
     failure: LocalCarrierExit["closeClass"],
   ): number {
+    // A relink can lose its ledger to a withheld write in the same turn.
+    // The armed timer will see the retired connection and dial afresh.
+    if (this.backoffTimer !== null && generation === this.connectGeneration)
+      return this.backoffDelayMs;
     // Arming the timer finishes the dial. Remember only the ordinal and
     // rung on this stack, before the scheduler advances them.
     const opening = this.localOpening();
@@ -9828,16 +9832,8 @@ export class RemoteSession<
       this.appendFrame(connection, muxFrame, declaration);
       if (start.bulkBytes !== null)
         connection.scheduler.spendBulkCredit(start.bulkBytes);
-      if (!(start.owner instanceof LogicalStream)) {
+      if (!(start.owner instanceof LogicalStream))
         this.commitRequest(start.owner);
-        // Handoff can re-enter the session. A revoked attempt cannot become
-        // an unsent retry or escape later as a replay on a different leg.
-        if (!leg.permits(kind, streamId)) {
-          if (this.connection === connection) this.writeWithheld(generation);
-          return;
-        }
-        if (!current()) return;
-      }
     }
     // A SUBSCRIBE is sent from here on, whatever the socket answers: the host
     // may act on a write that reports failure. Before here (a seal that
@@ -9856,15 +9852,20 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
-    if (index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME) {
-      connection.withdrawable.handedOff(index);
-      if (!current()) {
-        // The handoff listener can revoke this send and start a relink in
-        // one call. Check before the counted frame can replay as a new kind.
-        if (this.connection === connection && !leg.permits(kind, streamId))
-          this.writeWithheld(generation);
+    const countedStream =
+      index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME;
+    if (countedStream) connection.withdrawable.handedOff(index);
+
+    // Signal handoff and the caller's dial capture can both reenter. Before
+    // leaving a counted attempt for replay, check its original permission
+    // even if the callback already detached the leg.
+    if (start !== null || subscribeStreamId !== null || countedStream) {
+      if (this.connection !== connection) return;
+      if (!leg.permits(kind, streamId)) {
+        if (this.connection === connection) this.writeWithheld(generation);
         return;
       }
+      if (!current()) return;
     }
     // Charged whatever the socket answers: the bytes may have left.
     reportSent(

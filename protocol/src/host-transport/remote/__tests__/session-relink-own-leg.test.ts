@@ -75,11 +75,12 @@ import type {
   StreamWebSocketLike,
   StreamWebSocketMessageEvent,
 } from "../../stream-websocket";
-import type {
-  IStreamSession,
-  StreamConnectionStatus,
-  StreamContinuity,
-  StreamFrameEnvelope,
+import {
+  signalsBackoff,
+  type IStreamSession,
+  type StreamConnectionStatus,
+  type StreamContinuity,
+  type StreamFrameEnvelope,
 } from "../../stream-session";
 import type {
   WebSocketCloseEvent,
@@ -1042,6 +1043,19 @@ interface FixtureConfig {
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
   readonly identityAdmitted: () => boolean;
+}
+
+function observeBackoff(stream: IStreamSession) {
+  if (!signalsBackoff(stream)) throw new Error("expected a backoff signal");
+  const entered = vi.fn();
+  stream.onBackoffEntered(entered);
+  return entered;
+}
+
+function loseLeg({ relay, session }: Fixture, loss: string) {
+  if (loss === "drop") relay.dropLeg(1006, "net");
+  else if (loss === "reconnect") session.requestSessionReconnect("reentered");
+  else if (loss === "force") session.forceReconnect("reentered");
 }
 
 function readyFixture(config: FixtureConfig): Promise<Fixture> {
@@ -3359,6 +3373,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
     it.each([
       { loss: "none", revoke: true },
+      { loss: "force", revoke: true },
+      { loss: "force", revoke: false },
       { loss: "drop", revoke: true },
       { loss: "reconnect", revoke: true },
       { loss: "drop", revoke: false },
@@ -3373,13 +3389,12 @@ describe("RemoteSession relink on an own-leg loss", () => {
         });
         const { relay, session, spies } = fixture;
         const { stream } = await chat(fixture, "a");
+        const backoff = observeBackoff(fixture.stream);
         let refusals = 0;
         let indeterminate = 0;
         const handed = vi.fn(() => {
           withdrawn = revoke;
-          if (loss === "drop") relay.dropLeg(1006, "net");
-          if (loss === "reconnect")
-            session.requestSessionReconnect("reentered");
+          loseLeg(fixture, loss);
           // The leg loss reports its own outcome before handoff returns.
           refusals = spies.reportDialRefusal.mock.calls.length;
           indeterminate = spies.reportDialIndeterminate.mock.calls.length;
@@ -3389,6 +3404,11 @@ describe("RemoteSession relink on an own-leg loss", () => {
         stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
         await settleNoise();
         expect(relay.applicationFrames).toEqual([]);
+        await step(0);
+        expect({
+          legs: relay.legs.length,
+          waits: backoff.mock.calls.length,
+        }).toEqual({ legs: 2, waits: 0 });
         if (revoke) {
           await advanceUntil(
             () => relay.legs.length >= 2 && session.isReady(),
@@ -4001,6 +4021,76 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(call.value).toEqual({ ready: true });
       expect(relay.requestStreamIds).toHaveLength(1);
     });
+
+    it.each([
+      { loss: "drop", revoke: true },
+      { loss: "reconnect", revoke: true },
+      { loss: "drop", revoke: false },
+      { loss: "reconnect", revoke: false },
+    ])(
+      "counted SUBSCRIBE at dial capture (loss=$loss, revoke=$revoke)",
+      async ({ loss, revoke }) => {
+        let withdrawn = false;
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind }) => kind !== "subscribe" || !withdrawn,
+        });
+        const { session, relay } = fixture;
+        const captured = vi.fn(() => {
+          withdrawn = revoke;
+          loseLeg(fixture, loss);
+        });
+        const stream = session.subscribe(STREAM_METHOD, { cursor: null });
+        stream.captureFirstSubscribeDial?.({
+          set dial(_value) {
+            captured();
+          },
+          get dial() {
+            return undefined;
+          },
+        });
+        await settleNoise();
+        expect(captured).toHaveBeenCalledOnce();
+        await advanceUntil(
+          () => relay.legs.length >= 2 && session.isReady(),
+          30_000,
+        );
+        await relay.host().queue;
+        expect(relay.subscribedStreams).toEqual(revoke ? [1] : [1, 2]);
+        expect(relay.resumes).toHaveLength(revoke ? 0 : 1);
+        expect(captured).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([true, false])(
+      "counted REQUEST at handoff during a drop (revoke=%s)",
+      async (revoke) => {
+        let withdrawn = false;
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind }) => kind !== "request" || !withdrawn,
+        });
+        const { session, relay } = fixture;
+        const backoff = observeBackoff(fixture.stream);
+        const handed = vi.fn(() => {
+          withdrawn = revoke;
+          relay.dropLeg(1006, "net");
+        });
+        const call = request(session, handed);
+        await settleNoise();
+        await step(0);
+        expect({
+          legs: relay.legs.length,
+          waits: backoff.mock.calls.length,
+        }).toEqual({ legs: 2, waits: 0 });
+        await until(() => session.isReady());
+        await relay.host().queue;
+        expect(handed).toHaveBeenCalledOnce();
+        expect(relay.requestStreamIds).toEqual(revoke ? [] : [2]);
+        if (revoke) expect(mayHaveReachedHost(call.error)).toBe(true);
+        else expect(call.value).toEqual({ ready: true });
+      },
+    );
 
     it("never replays a counted request vetoed at the socket", async () => {
       let checks = 0;
