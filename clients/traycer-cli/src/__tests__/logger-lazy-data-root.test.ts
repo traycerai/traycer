@@ -1,3 +1,4 @@
+import { useHome } from "../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -12,25 +13,18 @@ import { createCliLogger } from "../logger";
 
 describe("createCliLogger with an unusable data location record", () => {
   let home: string;
-  let savedHome: string | undefined;
-  let savedUserProfile: string | undefined;
+  let restoreHome: (() => void) | undefined;
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "cli-logger-lazy-root-"));
-    savedHome = process.env.HOME;
-    savedUserProfile = process.env.USERPROFILE;
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
+    restoreHome = useHome(home);
     const bootstrap = join(home, ".traycer-bootstrap");
     mkdirSync(bootstrap, { mode: 0o700 });
     writeFileSync(join(bootstrap, "location.json"), "{ not valid json");
   });
 
   afterEach(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
-    if (savedUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = savedUserProfile;
+    restoreHome?.();
     rmSync(home, { recursive: true, force: true });
   });
 

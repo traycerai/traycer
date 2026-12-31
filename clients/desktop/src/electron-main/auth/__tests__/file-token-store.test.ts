@@ -316,7 +316,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
   let homeDir: string;
   let testDataRoot: string;
-  let previousHome: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let restoreFetch: () => void = () => undefined;
   let testPathGraph: TestPathGraph | null = null;
   let testPathGraphReloadIdentity: object | null = null;
@@ -766,8 +766,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
     );
     testDataRoot = join(homeDir, "credential-data-root");
-    previousHome = process.env.HOME;
-    sandboxHome(homeDir);
+
+    restoreHome = sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
     diskWriteFault.blockedWalPrefix = null;
@@ -797,11 +797,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     stores.length = 0;
     vi.useRealTimers();
     restoreFetch();
-    if (previousHome === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = previousHome;
-    }
+    restoreHome?.();
     // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 

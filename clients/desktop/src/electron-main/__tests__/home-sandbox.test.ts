@@ -12,20 +12,10 @@ import { sandboxHome } from "./sandbox-home";
 // Bun's `os.homedir()` ignores a mid-process `process.env.HOME` mutation
 // while Node's follows it.
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
 });
 
 describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
@@ -42,7 +32,7 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // contract is the same: after sandboxHome(dir), homedir() IS dir.
     const dir = mkdtempSync(join(tmpdir(), "home-sandbox-contract-"));
     try {
-      sandboxHome(dir);
+      restoreHome = sandboxHome(dir);
       expect(homedir()).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });

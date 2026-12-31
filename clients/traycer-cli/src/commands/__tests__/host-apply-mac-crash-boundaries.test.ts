@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -169,8 +170,7 @@ async function readBytes(path: string): Promise<string> {
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "traycer-host-apply-crash-"));
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
+  stubHome(home, vi);
   await seedInstallAndStage();
 });
 

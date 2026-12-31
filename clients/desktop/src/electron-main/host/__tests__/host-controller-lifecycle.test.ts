@@ -167,8 +167,7 @@ import {
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
 import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 const TEARDOWN_INSTALL_VERSION = "1.7.0";
@@ -176,7 +175,7 @@ let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-lifecycle-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
@@ -214,16 +213,7 @@ afterEach(() => {
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {

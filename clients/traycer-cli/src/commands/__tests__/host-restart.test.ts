@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -403,8 +404,7 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 type RestartProgress = Mock<(info: ProgressInfo) => void>;
 
@@ -491,8 +491,7 @@ describe("buildHostRestartCommand", () => {
       join(tmpdir(), "traycer-host-restart-cmd-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test (and the dynamic import below) sees its
     // own tmp HOME, matching host-restart-finalize.test.ts's pattern.
@@ -507,16 +506,7 @@ describe("buildHostRestartCommand", () => {
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   });
 

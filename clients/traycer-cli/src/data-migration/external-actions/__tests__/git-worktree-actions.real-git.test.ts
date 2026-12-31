@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../../scripts/test-home";
 import { execFileSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../../../../scripts/git-output-limit.cjs";
 import { createHash } from "node:crypto";
@@ -46,7 +47,7 @@ import {
 
 let base = "";
 let home = "";
-const savedHome = process.env.HOME;
+let restoreHome: (() => void) | undefined;
 
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -106,12 +107,11 @@ beforeAll(async () => {
     join(home, "gitconfig"),
     "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
   );
-  process.env.HOME = home;
+  restoreHome = useHome(home);
 });
 
 afterAll(async () => {
-  if (savedHome === undefined) Reflect.deleteProperty(process.env, "HOME");
-  else process.env.HOME = savedHome;
+  restoreHome?.();
   await rm(base, { recursive: true, force: true });
 });
 

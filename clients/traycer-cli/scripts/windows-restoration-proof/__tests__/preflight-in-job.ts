@@ -220,6 +220,7 @@ printf '%s' '${startedAt}'
         ? ["prepare", "in-job"]
         : ["in-job"]) {
         native.execFileSync(bun, [self, "driver", root, id, mode, phase], {
+          env: { HOME: root, USERPROFILE: root, TMPDIR: os.tmpdir() },
           stdio: "inherit",
           timeout: 20_000,
         });

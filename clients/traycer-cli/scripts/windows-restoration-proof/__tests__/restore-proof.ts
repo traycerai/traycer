@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import commands from "../commands.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -126,8 +127,7 @@ if (
 }
 
 const slot = `restoreproof-${id}`;
-process.env.HOME = root;
-process.env.USERPROFILE = root;
+useHome(root);
 process.env.DEV_DESKTOP_SLOT = slot;
 const windows = process.env.SystemRoot ?? "C:\\Windows";
 const powershell = join(

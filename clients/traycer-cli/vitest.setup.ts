@@ -1,3 +1,4 @@
+import { useHome } from "../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,13 +15,7 @@ import { afterAll, afterEach, beforeEach } from "vitest";
 // Several did (`ensure`, `host-install`, `provision*`). Per-suite `node:os`
 // mocks cannot be trusted to cover it: replacing one `store/paths` export
 // leaves every helper that calls the module's own `hostHomeDir` on the real
-// home. `os.homedir()` answers from HOME (USERPROFILE on Windows) on every
-// call, so setting both here redirects every module, mocked or not; a
-// suite's own per-test isolation nests inside this one.
-//
-// Per test file, not per worker: setup files run before each file, and a
-// worker's environment carries over between them, so the ORIGINAL home is
-// kept in the environment on the first pass and never re-read from HOME.
+// home. The suite's per-test isolation nests inside the verified file home.
 // Keep the first home across file/module resets without trusting an inherited
 // environment marker or exposing it to children and assertion diffs.
 const originalHomeKey = Symbol.for("traycer.vitest.originalHome");
@@ -29,8 +24,7 @@ const originalHome =
   typeof previousHome === "string" ? previousHome : homedir();
 Reflect.set(process, originalHomeKey, originalHome);
 const testHome = mkdtempSync(join(tmpdir(), "traycer-cli-test-home-"));
-process.env.HOME = testHome;
-process.env.USERPROFILE = testHome;
+useHome(testHome);
 if (homedir() !== testHome || homedir() === originalHome) {
   throw new Error(
     "vitest.setup: os.homedir() does not resolve to this file's temp home - refusing to run a suite against the developer's home",

@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -187,15 +188,9 @@ let tempHome = "";
 let originalPlatform: PropertyDescriptor | undefined;
 let children: ChildProcess[] = [];
 
-/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
-function stubHome(home: string): void {
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
-}
-
 beforeEach(async () => {
   tempHome = await mkdtemp(join(tmpdir(), "traycer-install-home-binding-"));
-  stubHome(tempHome);
+  stubHome(tempHome, vi);
   vi.stubEnv("DEV_DESKTOP_SLOT", undefined);
   mocks.accountHome = tempHome;
   mocks.platform = process.platform;
@@ -271,7 +266,7 @@ describe("install lifecycle home binding", () => {
     async ({ command, force }) => {
       const child = await publishLiveHost();
       mocks.accountHome = tempHome;
-      stubHome(join(tempHome, "second-home"));
+      stubHome(join(tempHome, "second-home"), vi);
 
       const lifecycle = createServiceInstallLifecycle({
         stagedUpdate: false,

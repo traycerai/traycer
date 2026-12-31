@@ -1,4 +1,4 @@
-import { useHome } from "@traycer-clients/shared/test-fixtures/private-home";
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
