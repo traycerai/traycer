@@ -1,4 +1,3 @@
-import { withComposerBlockMapping } from "@/lib/composer/composer-block-mapping";
 import {
   FirstChatInstance,
   useFirstChatHidden,
@@ -673,7 +672,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           },
         },
       },
-      onUpdate({ editor: updatedEditor, transaction, appendedTransactions }) {
+      onUpdate({ editor: updatedEditor, transaction }) {
         const onUserInput = onUserInputRef.current;
         const onDocumentChange = onDocumentChangeRef.current;
         const onAuthoredDocumentChange = onAuthoredDocumentChangeRef.current;
@@ -695,18 +694,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        const content = composerDocumentJson(updatedEditor);
-        withComposerBlockMapping(
-          content,
-          transaction,
-          appendedTransactions,
-          () => {
-            onDocumentChange(content, {
-              from: updatedEditor.state.selection.from,
-              to: updatedEditor.state.selection.to,
-            });
-          },
-        );
+        onDocumentChange(composerDocumentJson(updatedEditor), {
+          from: updatedEditor.state.selection.from,
+          to: updatedEditor.state.selection.to,
+        });
         if (authored)
           onAuthoredDocumentChange?.(() => {
             const before: unknown = transaction.before.toJSON();

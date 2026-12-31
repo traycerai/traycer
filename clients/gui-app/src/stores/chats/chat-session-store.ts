@@ -1,4 +1,12 @@
 import {
+  answerQueueMove,
+  detachQueueMoves,
+  discardQueueMoves,
+  holdQueueMove,
+  reconcileQueueMoves,
+  type QueueMove,
+} from "./pending-queue-moves";
+import {
   appendedFacts,
   approvalsForTurn,
   emptyEventFacts,
@@ -3266,7 +3274,9 @@ export interface ChatSessionState extends ChatEventFacts {
    * naming the message, or its ack, confirms it.
    */
   checkSendDelivery: () => void;
-  queueCancel: (queueItemId: string) => string | null;
+  queueCancel: (
+    target: string | { readonly queueItemId: string; readonly move: QueueMove },
+  ) => string | null;
   queueReorder: (
     queueItemId: string,
     beforeQueueItemId: string | null,
@@ -6743,6 +6753,7 @@ function buildChatSessionStore(
     });
 
   const sendQueueCancelFrame = (input: {
+    readonly move?: QueueMove | undefined;
     readonly source: "stopButton" | "queue";
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
@@ -6774,12 +6785,15 @@ function buildChatSessionStore(
     // when that fails, leaving the row exactly where it was. Restoring
     // optimistically would flash the prompt into a composer that still has
     // its row in the dock, then have to take it back.
-    const cancelRestore = setupFailedQueueRowRestore(
-      get(),
-      options.epicId,
-      options.chatId,
-      queueItemId,
-    );
+    // A Move owns this hand-back, including on a setup-failed row.
+    const cancelRestore = input.move
+      ? null
+      : setupFailedQueueRowRestore(
+          get(),
+          options.epicId,
+          options.chatId,
+          queueItemId,
+        );
     const sent = sendAction({
       set,
       get,
@@ -9901,6 +9915,12 @@ function buildChatSessionStore(
           ...status,
         };
       });
+      if (namedOwner)
+        reconcileQueueMoves(
+          options,
+          sweep.sweptActionIds,
+          frame.snapshot.queue,
+        );
       acceptOwnerStoreProof(proof);
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
@@ -19527,6 +19547,8 @@ function buildChatSessionStore(
         // are that large. The obligation `chatSlicesOf` states is about every
         // write, not every growth.
         commitWholeSetSliceBudget();
+        // Only a Move has a hold under its unique cancellation action ID.
+        answerQueueMove(frame.clientActionId, frame.status === "accepted");
         // AFTER the updater above, which is this evidence's last reader.
         retireConsumedRetryEvidence(rejectedPending);
         settleUnacknowledgedDeliveryRestore(set, get, frame.clientActionId);
@@ -22536,14 +22558,29 @@ function buildChatSessionStore(
         }
         requestResnapshotOnceForEpoch(get().transcriptWindow.epoch);
       },
-      queueCancel: (queueItemId) =>
-        sendQueueCancelFrame({
-          source: "queue",
-          set,
-          get,
-          clientActionId: uuidv4(),
-          queueItemId,
-        }),
+      queueCancel: (target) => {
+        const { queueItemId, move } =
+          typeof target === "string"
+            ? { queueItemId: target, move: undefined }
+            : target;
+        const clientActionId = uuidv4();
+        if (move && !holdQueueMove(options, queueItemId, clientActionId, move))
+          return null;
+        let sent: string | null = null;
+        try {
+          sent = sendQueueCancelFrame({
+            source: "queue",
+            set,
+            get,
+            clientActionId,
+            queueItemId,
+            move,
+          });
+          return sent;
+        } finally {
+          if (move && sent === null) answerQueueMove(clientActionId, false);
+        }
+      },
       queueReorder: (queueItemId, beforeQueueItemId) => {
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
@@ -23414,6 +23451,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        detachQueueMoves(Object.keys(get().pendingActions));
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
@@ -25389,6 +25427,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
   // Bumped FIRST, so a capture already in flight is stale before any of the
   // teardown below runs.
   identityGeneration += 1;
+  discardQueueMoves();
   // The closed chats' skeletons belong to the identity that is leaving.
   forgetAllSkeletonsForResume();
   // Bumping it is now enough on its own. The handoff's last step is a
