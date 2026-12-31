@@ -62,6 +62,9 @@ export const PanelMigrationContext = createContext<
   WorkerInventory["migration"] | undefined
 >(undefined);
 export interface WorkerStatus {
+  readonly scope: string;
+  readonly isCurrent: () => boolean;
+  readonly inventory: WorkerInventory;
   readonly chats: readonly TaskChatRow[];
   readonly census: TaskChatCensus;
   readonly needs: ReadonlyMap<string, NeedsYouReason>;
