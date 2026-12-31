@@ -114,7 +114,10 @@ export class HostKeyPinMismatchError extends Error {
 
 interface InstalledPinning {
   readonly store: HostKeyPinStore;
-  readonly onMismatch: (error: HostKeyPinMismatchError) => void;
+  readonly onMismatch: (
+    error: HostKeyPinMismatchError,
+    displayName: string | null,
+  ) => void;
   /** Report a failed pin read or write without failing the other hosts in the list. */
   readonly onPinWriteFailed: (hostId: string, cause: unknown) => void;
 }
@@ -162,8 +165,7 @@ function cancelPqPinAttempts(): void {
  * that mismatch and fence future dials as soon as its result arrives. */
 function persistPqKey(
   pinning: InstalledPinning,
-  hostId: string,
-  publicKey: string,
+  { hostId, publicKey, displayName }: HostListItem,
   pqPublicKey: string | null,
   isCurrent: () => boolean,
 ): void {
@@ -227,6 +229,7 @@ function persistPqKey(
                   offeredKey: bytesToHex(pqDigest(held)),
                   pinLocation: pinning.store.describeLocation(),
                 }),
+                displayName,
               );
             } catch {
               console.error("[host-key-pin] could not report a key mismatch");
@@ -264,6 +267,7 @@ function persistPqKey(
               offeredKey: publicKey,
               pinLocation: pinning.store.describeLocation(),
             }),
+            displayName,
           );
         } catch {
           console.error("[host-key-pin] could not report a key mismatch");
@@ -292,6 +296,7 @@ function persistPqKey(
               offeredKey: bytesToHex(pqDigest(key)),
               pinLocation: pinning.store.describeLocation(),
             }),
+            displayName,
           );
         } catch {
           console.error("[host-key-pin] could not report a key mismatch");
@@ -716,7 +721,7 @@ export async function applyHostKeyPinsGuarded(
         offeredKey,
         pinLocation: pinning.store.describeLocation(),
       });
-      notices.push(() => pinning.onMismatch(mismatch));
+      notices.push(() => pinning.onMismatch(mismatch, host.displayName));
     };
     if (pinning !== null) {
       let classical: string | null = null;
@@ -865,7 +870,7 @@ export async function applyHostKeyPinsGuarded(
     held ??= offered;
     if (held === null) {
       if (pinning !== null && readFailed)
-        persistPqKey(pinning, host.hostId, host.publicKey, null, isCurrent);
+        persistPqKey(pinning, host, null, isCurrent);
       admitted.push(host);
       continue;
     }
@@ -873,7 +878,7 @@ export async function applyHostKeyPinsGuarded(
     // A `held` listener may have fenced the host: no K of it is persisted.
     if (conflictingPqKeys.has(identity)) continue;
     if (pinning !== null && durable === null) {
-      persistPqKey(pinning, host.hostId, host.publicKey, held, isCurrent);
+      persistPqKey(pinning, host, held, isCurrent);
     }
     admitted.push({ ...host, pqPublicKey: held });
   }

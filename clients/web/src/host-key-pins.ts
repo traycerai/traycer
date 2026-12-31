@@ -378,12 +378,12 @@ export async function installHostKeyPins(): Promise<HostKeyPins> {
         cause,
       });
     },
-    onMismatch: (error) => {
+    onMismatch: (error, displayName) => {
       console.error(
         "[host-key-pin] refusing a host whose key changed",
         error.hostId,
       );
-      showHostKeyPinMismatch(error.hostId);
+      showHostKeyPinMismatch(error.hostId, displayName);
     },
   });
   return pins;

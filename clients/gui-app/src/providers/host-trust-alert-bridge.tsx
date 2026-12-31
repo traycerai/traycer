@@ -29,7 +29,7 @@ export function HostTrustAlertBridge(): null {
     const bridge = resolveHostTrustBridge(runnerHost);
     if (bridge === null) return;
     const pin = bridge.hostKeyPin.onMismatch((entry) => {
-      showHostKeyPinMismatch(entry.hostId);
+      showHostKeyPinMismatch(entry.hostId, null);
     });
     // Servers are refused one by one, so an open toast gains each new one and a
     // closed toast never comes back.

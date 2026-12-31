@@ -285,7 +285,10 @@ describe("the browser's computer keys", () => {
       await expect(list()).resolves.toMatchObject(refused);
       const { showHostKeyPinMismatch } =
         await import("@traycer-clients/gui-app");
-      expect(showHostKeyPinMismatch).toHaveBeenCalledWith(original.hostId);
+      expect(showHostKeyPinMismatch).toHaveBeenCalledWith(
+        changed.hostId,
+        changed.displayName,
+      );
       expect(host.temporaryHostKeys).toBe(loss === "blocked at startup");
       await expect(host.verifyHostKey(original.hostId, "wrong")).resolves.toBe(
         false,
