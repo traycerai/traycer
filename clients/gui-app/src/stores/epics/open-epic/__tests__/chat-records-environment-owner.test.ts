@@ -25,6 +25,8 @@ import {
   listChatRecordsResponseV113Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { threadWritten } from "@/components/task-bots/chat-authority";
+import { botGroup } from "@/components/task-bots/task-panel/task-bots-model";
+import { taskChatRows } from "@/components/task-bots/task-panel/use-task-bots";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   answeringWorkspaceContext,
@@ -108,6 +110,21 @@ function record(overrides: Partial<ListedRow>): ListedRow {
 /** The row a team host serves to an admitted member. */
 function envRecord(overrides: Partial<ListedRow>): ListedRow {
   return record({ ownerUserId: ENV, ...overrides });
+}
+
+function workerRecord(
+  ownerUserId: string,
+  originHostId: string,
+  title: string,
+): ChatRecordSummaryV113 {
+  return currentListRecord({
+    chatId: "worker",
+    ownerUserId,
+    originHostId,
+    title,
+    parentChatId: "parent",
+    chatKind: "agent",
+  });
 }
 
 function currentListRecord(
@@ -2061,6 +2078,85 @@ describe("doc-resident chat record snapshots", () => {
       handle.dispose();
     }
   });
+});
+
+describe("equal-ranked same-id worker records in the projected chat slice", () => {
+  const personalWorker = workerRecord(
+    "user-b",
+    "host-personal",
+    "Personal worker",
+  );
+  const environmentWorker = workerRecord(ENV, HOST, "Environment worker");
+
+  it.each([
+    {
+      order: "environment then personal",
+      first: environmentWorker,
+      last: personalWorker,
+    },
+    {
+      order: "personal then environment",
+      first: personalWorker,
+      last: environmentWorker,
+    },
+  ])(
+    "keeps one worker row through viewer change when $order",
+    ({ first, last }) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const store = handle.store;
+        store.getState().applyChatRecords(
+          [
+            first,
+            currentListRecord({
+              chatId: "parent",
+              chatKind: "bot",
+              title: "Parent",
+            }),
+            last,
+          ],
+          null,
+        );
+        expect(store.getState().chats.byId.worker.hostId).toBe("host-personal");
+
+        useAuthStore.getState().setSignedOut();
+        const chats = store.getState().chats;
+        const agents = botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents;
+        expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+        expect.soft(agents).toHaveLength(1);
+        expect
+          .soft(agents)
+          .toEqual([
+            { id: "worker", title: last.title, hostId: last.originHostId },
+          ]);
+        expect(chats.byId.worker.hostId).toBe(last.originHostId);
+
+        store.getState().applyChatRecordDeltas([
+          {
+            kind: "remove",
+            epicId: "epic-test",
+            chatId: "worker",
+            ownerUserId: last.ownerUserId,
+            originHostId: last.originHostId,
+            ownerEpoch: 0,
+            reason: "deleted",
+          },
+        ]);
+        expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+        expect(store.getState().chats.byId.worker).toMatchObject({
+          title: first.title,
+          hostId: first.originHostId,
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 });
 
 describe("an account switch on a table that has only seen deltas", () => {
