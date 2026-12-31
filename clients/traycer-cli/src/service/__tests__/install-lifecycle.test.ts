@@ -23,6 +23,12 @@ import { atServiceSpawnEdge } from "../spawn-edge";
 import { reportServiceInstallKeptDisabled } from "../registration-repair";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../registration-owner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 vi.mock("../home-binding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../home-binding")>();
   const os = await import("node:os");

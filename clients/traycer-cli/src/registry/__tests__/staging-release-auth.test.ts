@@ -1,3 +1,4 @@
+import { useHome } from "@traycer-clients/shared/test-fixtures/private-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -16,7 +17,7 @@ const MANAGED_MESSAGE =
   "Could not get this machine access to Traycer Staging releases. Try again.";
 
 beforeEach(() => {
-  useHome(testDir("traycer-home-"));
+  return useHome(testDir("traycer-home-"));
 });
 
 afterEach(() => {
@@ -47,11 +48,6 @@ function testDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   testDirs.push(dir);
   return dir;
-}
-
-function useHome(home: string): void {
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
 }
 
 async function loadRegistryFetch(environment: "production" | "staging") {

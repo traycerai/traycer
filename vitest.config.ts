@@ -10,7 +10,7 @@ export default defineConfig({
       name: "refuse-repository-root-run",
       config() {
         throw new Error(
-          "Run Vitest from inside a package (for example clients/traycer-cli), or name a config with --config: a run from the repository root would use your real home folder.",
+          "Run Vitest from inside a package such as clients/traycer-cli. A plain run from the repository root could change files in your home folder.",
         );
       },
     },

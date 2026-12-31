@@ -9,8 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bootstrapLogPath,
@@ -37,6 +36,12 @@ import {
   traycerHomeDir,
 } from "../paths";
 import { withDevDesktopSlot } from "@traycer-clients/shared/test-fixtures/dev-desktop-slot";
+
+const testHome = await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
 
 /**
  * Named `import { open }` in `paths.ts` does not see `vi.spyOn(fsPromises,
@@ -88,7 +93,7 @@ function stubPlatformWin32(): () => void {
   };
 }
 
-const TRAYCER_HOME = join(homedir(), ".traycer");
+const TRAYCER_HOME = join(testHome, ".traycer");
 const CLI_HOME = join(TRAYCER_HOME, "cli");
 const HOST_HOME = join(TRAYCER_HOME, "host");
 
@@ -202,8 +207,8 @@ describe("store/paths host helpers", () => {
     expect(prod).not.toBe(dev);
     // Dev paths always nest under prod-root/dev - never a sibling like
     // ~/.traycer-dev/ - so a single ~/.traycer/ rm purges both.
-    expect(dev.startsWith(HOST_HOME + "/")).toBe(true);
-    expect(prod.startsWith(HOST_HOME + "/")).toBe(true);
+    expect(dev.startsWith(HOST_HOME + sep)).toBe(true);
+    expect(prod.startsWith(HOST_HOME + sep)).toBe(true);
   });
 });
 

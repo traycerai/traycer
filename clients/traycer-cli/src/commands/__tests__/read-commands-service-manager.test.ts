@@ -25,6 +25,12 @@ import {
 import { noopLogger } from "../../logger";
 import type { CommandContext, CommandFn } from "../../runner/runner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The read-only contract of the commands that ask about the OS service, on
 // each service manager, with a host installed, its job ABSENT and the default
 // lifecycle mode: the state a converging path would answer by registering. The
