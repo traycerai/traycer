@@ -40,7 +40,10 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  landingAuthoredDigest,
+  landingWriteSettings,
+} from "./landing-authored-digest";
 import {
   closingDraftCopyId,
   landingDraftContentFingerprint,
@@ -2544,7 +2547,7 @@ function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
-    runSettings: draft.settings,
+    runSettings: landingWriteSettings(draft),
     workspace: landingDocumentWorkspace(draft),
     closed,
     supersedes: draft.supersedes,
