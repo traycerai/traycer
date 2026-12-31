@@ -422,7 +422,7 @@ async function canHoldPaint(page: Page): Promise<void> {
  * One card went, about this source, with its page's drawing of the scrolling
  * page's element as the page has it now: all of it, none of the block below,
  * and the ring only where someone had saved the page. `photographs` were taken
- * before it, and dropped.
+ * before it, and dropped: on an HTML page one can look just like the drawing.
  */
 async function expectDrawnAsItIsNow(
   page: Page,
@@ -436,6 +436,9 @@ async function expectDrawnAsItIsNow(
   expect({
     photographs: captures.length,
     boards: cards.map((card) => card.board),
+    isAPhotograph: captures.some(
+      (capture) => pictureHash(capture.base64) === cards[0]?.imageHash,
+    ),
     size,
     wholeElement: ofElement > 0.95 * 583 * 200 * 4,
     neighbourPixels: await pixelsOf(page, base64, NEIGHBOUR_COLOUR),
@@ -443,6 +446,7 @@ async function expectDrawnAsItIsNow(
   }).toEqual({
     ...expected,
     boards: [source],
+    isAPhotograph: false,
     size: DRAWN_SIZE,
     wholeElement: true,
     neighbourPixels: 0,
@@ -700,12 +704,42 @@ const drawingsHeld = (page: Page): Promise<number> =>
       ).length ?? 0,
   );
 
+/** `PING_TIMEOUT_MS` in `bridge-host.ts`: the bridge's own wait for an answer. */
+const BRIDGE_LIMIT_MS = 5_000;
+
+interface BridgeLimitWindow extends Window {
+  __holdsBridgeLimit?: boolean;
+}
+
+/**
+ * Lets a test keep the bridge from giving up on a question, so that only a send's
+ * own limits can end its waits. Before `open`: the app's timers start with it.
+ */
+async function canHoldBridgeLimit(page: Page): Promise<void> {
+  await page.addInitScript((limit) => {
+    if (window !== window.top) return;
+    const app: BridgeLimitWindow = window;
+    const startTimer = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (
+        run: TimerHandler,
+        ms: number | undefined,
+        ...given: unknown[]
+      ): number =>
+        app.__holdsBridgeLimit === true && ms === limit
+          ? 0
+          : startTimer(run, ms, ...given),
+    });
+  }, BRIDGE_LIMIT_MS);
+}
+
 // The app gives up on each question by itself: on where the element is, and on
 // its drawing. Which it asks first goes by what of the element the pane shows.
 for (const shownOf of ["all", "half"] as const)
   test(`an element of which the pane shows ${shownOf}, its page answering nothing more, is sent without a picture`, async ({
     page,
   }) => {
+    await canHoldBridgeLimit(page);
     await canHoldQuestions(page);
     await commentOnScrollingBoard(page, "");
     if (shownOf === "half") {
@@ -719,6 +753,9 @@ for (const shownOf of ["all", "half"] as const)
       await expectBoxUnder(page, (await elementNow(page, "first")).element);
     }
     await holdQuestions(page);
+    await page.evaluate(() => {
+      (window as BridgeLimitWindow).__holdsBridgeLimit = true;
+    });
 
     await send(page);
 

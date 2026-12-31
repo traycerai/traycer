@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   ACROSS_EDGE,
   answersHeld,
+  boardFrame,
   canHoldAnswers,
   commentAndTurnAway,
   commentBox,
@@ -34,8 +35,9 @@ import { boxOf, waitForRepaint, type Box } from "./support/fixtures.ts";
 // the canvas, so Send to keeps the window's photograph, which has them, where
 // the page's drawing of an element could lack one: where its board's canvas page
 // has a sticky note, a Text or a picture, as nobody can tell how far words
-// paint, and where a line or shape paints into the drawing. No pixel that the
-// canvas paints of a line or shape may lie outside what counts for it.
+// paint, where a line or shape paints into the drawing, and beside any mark
+// while a zoom stretches what is drawn. No pixel that the canvas paints of a
+// line or shape may lie outside what counts for it.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
@@ -161,6 +163,19 @@ const ACROSS = [
   { mark: "arrow-head-in", what: "the head alone of an arrow" },
   { mark: "pen-across", what: "a pen circle" },
 ];
+
+// No two painters round a mark's edge the same, so what counts is a pixel of the
+// screen more on each side, which is many of the canvas's when zoomed out.
+test("a line less than a pixel of the screen short of an element's picture leaves the photograph", async ({
+  page,
+}) => {
+  await commentBesideMark(page, "line-a-pixel-short");
+  await zoomTo(page, "50%");
+
+  await send(page);
+
+  await expectPhotographedOnceAsked(page);
+});
 
 for (const { mark, what } of ACROSS)
   test(`${what} in an element's picture, shown at half size, leaves the photograph`, async ({
@@ -323,6 +338,107 @@ test("an arrow that is being stretched until its head is in an element's picture
   await hearAnswers(page);
 
   await expectPhotographedWithMark(page);
+});
+
+interface ZoomHeldWindow extends Window {
+  __holdsZoom?: boolean;
+}
+
+/**
+ * Keeps the canvas in a zoom gesture, its drawn pixels stretched: a Control
+ * wheel that moves nothing, in every frame, starts the gesture's quiet time
+ * anew. Answers with how to let the gesture end.
+ */
+async function holdZoomGesture(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(() => {
+    const held: ZoomHeldWindow = window;
+    const pane = document.querySelector(".react-flow__pane");
+    if (pane === null) throw new Error("no canvas pane");
+    held.__holdsZoom = true;
+    const turn = (): void => {
+      if (held.__holdsZoom !== true) return;
+      pane.dispatchEvent(
+        new WheelEvent("wheel", {
+          ctrlKey: true,
+          deltaY: 0,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      requestAnimationFrame(turn);
+    };
+    turn();
+  });
+  return () =>
+    page.evaluate(() => {
+      (window as ZoomHeldWindow).__holdsZoom = false;
+    });
+}
+
+/**
+ * Zooms the canvas from a quarter to half by Control and wheel, the pointer just
+ * above the first board, and leaves what was drawn at a quarter on screen.
+ */
+async function zoomToHalfByWheel(page: Page): Promise<void> {
+  const board = await boxOf(boardFrame(page, "first"));
+  await page.mouse.move(board.x + board.width / 2, board.y - 10);
+  await page.keyboard.down("Control");
+  // A wheel's distance scales by e to the power of -0.003 for each pixel.
+  await page.mouse.wheel(0, -Math.log(2) / 0.003);
+  await page.keyboard.up("Control");
+  await expect(page.getByRole("button", { name: /, zoom$/ })).toHaveText("50%");
+  await expect(page.locator(".react-flow__pane")).toHaveCSS(
+    "will-change",
+    "transform",
+  );
+}
+
+test("a line just outside an element's picture leaves the photograph while a zoom still stretches the canvas", async ({
+  page,
+}) => {
+  await commentBesideMark(page, "line-short-of-picture");
+  await zoomTo(page, "25%");
+  await holdZoomGesture(page);
+  await zoomToHalfByWheel(page);
+
+  await send(page);
+
+  await expectPhotographedOnceAsked(page);
+});
+
+test("the same line, once that zoom has settled, is not in the way of the drawing", async ({
+  page,
+}) => {
+  await commentBesideMark(page, "line-short-of-picture");
+  await zoomTo(page, "25%");
+  const letGo = await holdZoomGesture(page);
+  await zoomToHalfByWheel(page);
+  await letGo();
+  // Redrawn at half, and the stretched picture gone from the screen.
+  await expect(page.locator(".react-flow__pane")).not.toHaveCSS(
+    "will-change",
+    "transform",
+  );
+  await expect(page.locator("[data-canvas-stretched]")).toHaveCount(0);
+
+  await send(page);
+
+  await expectDrawnOnce(page);
+});
+
+test("a canvas with no mark is drawn while a zoom stretches it", async ({
+  page,
+}) => {
+  await countDrawings(page);
+  await open(page, "");
+  await commentOn(page, PROFILES);
+  await zoomTo(page, "25%");
+  await holdZoomGesture(page);
+  await zoomToHalfByWheel(page);
+
+  await send(page);
+
+  await expectDrawnOnce(page);
 });
 
 for (const ratio of [1, 2])

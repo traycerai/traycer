@@ -75,9 +75,10 @@ export function applyWheelStep(
 export const CANVAS_UNSTRETCH_CLASS = "canvas-unstretch";
 
 /**
- * On a zoom layer from its first stretched frame until the canvas is on the
- * screen without a stretch. The stretch is of the pixels already drawn, so a
- * line's soft edge covers more meanwhile than the line is painted on.
+ * On a zoom layer from its first stretched frame until two frames after it lets
+ * go, about when the canvas is on the screen without a stretch. The stretch is
+ * of the pixels already drawn, so a line's soft edge covers more meanwhile than
+ * the line is painted on.
  */
 export const CANVAS_STRETCHED_ATTRIBUTE = "data-canvas-stretched";
 

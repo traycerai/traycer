@@ -493,6 +493,30 @@ const MARKS: Readonly<Record<string, CanvasNote>> = {
     size: 14,
     color: "#ff8800",
   },
+  // 3px left of the picture: further than the pixel of the screen that the rule
+  // takes beside it at half size, and within one of a drawing made at a quarter.
+  "line-short-of-picture": {
+    type: "line",
+    x: 214,
+    y: 250,
+    x2: 214,
+    y2: 450,
+    w: 12,
+    h: 200,
+    color: "#ff8800",
+  },
+  // One canvas pixel left of the picture: within a pixel of the screen at half
+  // size, which is two of the canvas's there.
+  "line-a-pixel-short": {
+    type: "line",
+    x: 216,
+    y: 250,
+    x2: 216,
+    y2: 450,
+    w: 12,
+    h: 200,
+    color: "#ff8800",
+  },
   // Below the picture, to be dragged onto the element.
   "frame-below": {
     type: "rect",
@@ -933,13 +957,12 @@ function isCountedIn(id: string, area: CanvasBox): boolean {
   const note = canvasStore.getLatestLayout().notes[id];
   const notes = new Map([[id, { note, frame: noteFrame(note) }]]);
   // It starts well before the gallery, as the rule cuts an area at its board's
-  // edges, and words can hang out above or left of their mark.
+  // edges.
   const frame = { x: -2_000, y: -2_000, w: 9_000, h: 9_000 };
   const boards = new Map([["board", { page: "page", frame }]]);
   const registry = new CanvasFrameRegistry();
-  // The rule reads a note's own node, which it looks for from the board's frame:
-  // one in the canvas stands in for it.
-  // It takes its size from the canvas's zoom, as a board's frame does.
+  // The rule takes the canvas's zoom from the size of the board's frame: one in
+  // the canvas stands in for it.
   const inCanvas = document.createElement("iframe");
   inCanvas.style.cssText =
     "position:absolute;width:100px;height:100px;border:0;visibility:hidden";

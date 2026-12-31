@@ -24,6 +24,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
+import { CANVAS_STRETCHED_ATTRIBUTE } from "../canvas-wheel";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
@@ -3245,6 +3246,63 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     vi.advanceTimersByTime(200);
 
     expect(flow.setViewport).not.toHaveBeenCalled();
+  });
+
+  /** Whether each of the zoom layers is marked as stretched. */
+  function stretched(): boolean[] {
+    return [pane(), overlayLayer()].map((layer) =>
+      layer.hasAttribute(CANVAS_STRETCHED_ATTRIBUTE),
+    );
+  }
+  /** The next frame, and what waits for it. */
+  async function presented(): Promise<void> {
+    frame();
+    await act(() => Promise.resolve());
+  }
+  /** Zooms, and lets the layers go: the redraw is 120ms after the wheel. */
+  function zoomAndLetGo(): void {
+    fireEvent.wheel(pane(), ZOOM_IN);
+    frame();
+    wait(103);
+    wait(1);
+    expect(pane().style.transform).toBe("");
+  }
+
+  it("marks its layers as stretched from the first stretched frame until two frames after they let go", async () => {
+    mountEditor();
+    fireEvent.wheel(pane(), ZOOM_IN);
+    frame();
+    expect(stretched()).toEqual([true, true]);
+
+    wait(103);
+    wait(1);
+    // They let go here, and the stretched pixels are still on the screen.
+    expect(pane().style.transform).toBe("");
+    expect(stretched()).toEqual([true, true]);
+    await presented();
+    expect(stretched()).toEqual([true, true]);
+    await presented();
+    expect(stretched()).toEqual([false, false]);
+  });
+
+  it("keeps the mark for a zoom that begins before the last stretch has left the screen", async () => {
+    mountEditor();
+    zoomAndLetGo();
+    await presented();
+
+    fireEvent.wheel(pane(), ZOOM_IN);
+    // Its first stretched frame, in which the wait for the last one ends.
+    await presented();
+
+    expect(stretched()).toEqual([true, true]);
+  });
+
+  it("marks no layer for a pan", () => {
+    mountEditor();
+    fireEvent.wheel(pane(), { deltaX: 40, deltaY: 20 });
+    frame();
+
+    expect(stretched()).toEqual([false, false]);
   });
 });
 
