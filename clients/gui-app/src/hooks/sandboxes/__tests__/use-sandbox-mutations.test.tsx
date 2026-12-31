@@ -1454,6 +1454,46 @@ describe("useSandboxPatch", () => {
     ]);
   });
 
+  it.each([
+    [
+      400,
+      "payer_not_available",
+      "That team can no longer pay for this sandbox.",
+    ],
+    [404, "sandbox_not_found", "This sandbox has already been removed."],
+    [
+      409,
+      "sandbox_transition_conflict",
+      "Wait until this sandbox stops to change who pays.",
+    ],
+  ] as const)(
+    "shows the server's sentence for a payer change refused with %s %s",
+    async (status, code, message) => {
+      state.binding?.auth.patchSandbox.mockResolvedValue({
+        ...refusal(status, code),
+        message,
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxPatch("sbx_1"), {
+        wrapper,
+      });
+      await act(async () => {
+        await expect(
+          result.current.mutateAsync({
+            displayName: null,
+            idleMinutes: null,
+            destroyAfterRestingMinutes: null,
+            accountContext: { type: "TEAM", teamId: "acme" },
+          }),
+        ).rejects.toThrow(message);
+      });
+      expect(state.toastFromAuthError).toHaveBeenCalledWith(
+        expect.objectContaining({ message }),
+        "Couldn't change who pays.",
+      );
+    },
+  );
+
   it("resolves gone on a 404 sandbox_not_found, with no toast", async () => {
     state.binding?.auth.patchSandbox.mockResolvedValue(
       refusal(404, "sandbox_not_found"),

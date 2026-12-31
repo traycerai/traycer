@@ -31,9 +31,9 @@ import {
 } from "@/lib/sandboxes/sandbox-account-fence";
 
 /**
- * How a patch ended: `saved`, or `gone` (`404 sandbox_not_found`: the row was
- * destroyed before the save reached it, which the caller says in its own
- * words).
+ * How a patch ended: `saved`, or `gone` (`404 sandbox_not_found` to a change
+ * of settings: the row was destroyed before the save reached it, which the
+ * caller says in its own words).
  */
 export type SandboxPatchOutcome = "saved" | "gone";
 
@@ -96,8 +96,11 @@ export function useSandboxPatch(
           }
           const result = await binding.auth.patchSandbox(sandboxId, request);
           if (result.kind === "ok") return "saved";
+          // A payer change is also refused this way to whoever is not the
+          // owner, and the server says so.
           if (
             request.hideDiskWarningForStopId === undefined &&
+            request.accountContext === undefined &&
             result.kind === "refused" &&
             result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
           ) {
