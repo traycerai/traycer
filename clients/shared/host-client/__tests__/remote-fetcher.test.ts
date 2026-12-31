@@ -470,6 +470,113 @@ describe("ordered directory delivery", () => {
       return { read, list, login, send };
     }
 
+    it("withholds even an all-pending patch and keeps the original base through timeout", async () => {
+      const { read, send, list } = setup();
+      await list();
+      send
+        .mockResolvedValueOnce(patch(row("15")))
+        .mockResolvedValueOnce(unchanged());
+      const release = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const views: DirectoryView[] = [];
+      const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+      const writer = vi
+        .spyOn(memoryRegistrations, "settle")
+        .mockImplementationOnce(async (...args) => {
+          const progress = args[4];
+          progress?.(new Map());
+          entered.resolve();
+          await release.promise;
+          return settle(...args);
+        });
+      vi.useFakeTimers();
+      try {
+        const pending = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+          ...read,
+          budgetMs: 50,
+          live: {
+            current: () => true,
+            bearer: () => "jwt",
+            changed: (view) => {
+              views.push(view);
+            },
+          },
+        });
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await pending).toEqual({ kind: "failed", cause: "timeout" });
+        expect(views.at(-1)?.kind).toBe("partial");
+        expect(views.at(-1)?.lookup("host-1")).toMatchObject({
+          kind: "withheld",
+          reason: "pending",
+        });
+        release.resolve();
+        expect(decision(await list(), "host-1")).toMatchObject({
+          kind: "present",
+          row: row("7"),
+        });
+        expect(send.mock.calls[2][1]?.method).toBe("POST");
+        expect(views).toHaveLength(1);
+      } finally {
+        release.resolve();
+        writer.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("preserves ready receipts if the remaining strict write fails", async () => {
+      const { read, send, list } = setup();
+      await list();
+      const y = { ...row("11"), hostId: "other" };
+      const failure = new Error("sync failed");
+      send
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            kind: "patch",
+            rev: 1,
+            base: digest(base.hosts),
+            digest: digest([row("15"), y]),
+            order: [row("15"), y],
+          }),
+        )
+        .mockResolvedValueOnce(unchanged());
+      const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+      const writer = vi
+        .spyOn(memoryRegistrations, "settle")
+        .mockImplementationOnce(
+          async (registry, offers, info, committed, progress) => {
+            const ready = await settle(
+              registry,
+              offers.filter((o) => o.hostId === y.hostId),
+              info,
+              committed,
+              undefined,
+            );
+            progress?.(ready);
+            throw failure;
+          },
+        );
+      try {
+        const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", read);
+        expect(result.kind).toBe("partial");
+        expect(decision(result, "host-1")).toMatchObject({
+          kind: "withheld",
+          reason: "save-failed",
+          cause: failure,
+        });
+        expect(decision(result, "other")).toMatchObject({
+          kind: "present",
+          row: y,
+        });
+        expect(decision(await list(), "host-1")).toMatchObject({
+          kind: "present",
+          row: row("7"),
+        });
+      } finally {
+        writer.mockRestore();
+      }
+    });
+
     it("partitions the retained host base by credential scope", async () => {
       const { read, list, send } = setup();
       send
