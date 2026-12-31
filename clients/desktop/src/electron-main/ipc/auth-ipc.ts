@@ -1329,16 +1329,34 @@ export function registerAuthIpc(
     return retainedStepUpCredential.accessToken;
   };
 
+  // An `AbortSignal` cannot cross the context bridge, so the renderer names
+  // each validation and cancels it by that name.
+  const tokenValidations = new Map<string, AbortController>();
   bridge.handleInvoke(
     RunnerHostInvoke.validateAuthTokenIdentity,
-    async (_event, token: unknown) => {
+    async (_event, token: unknown, requestId: unknown) => {
       assertString(token, "validateAuthTokenIdentity");
+      assertString(requestId, "validateAuthTokenIdentity.requestId");
+      const cancellation = new AbortController();
+      tokenValidations.set(requestId, cancellation);
       // Access-only (§3): no refresh-on-401. A stale token comes back `rejected`
       // and the renderer routes the spend through the locked `tokenStore.rotate`.
-      return validateAuthTokenIdentityAccessOnly(
-        bridge.options.authnBaseUrl,
-        token,
-      );
+      try {
+        return await validateAuthTokenIdentityAccessOnly(
+          bridge.options.authnBaseUrl,
+          token,
+          cancellation.signal,
+        );
+      } finally {
+        tokenValidations.delete(requestId);
+      }
+    },
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.cancelAuthTokenValidation,
+    (_event, requestId: unknown) => {
+      assertString(requestId, "cancelAuthTokenValidation.requestId");
+      tokenValidations.get(requestId)?.abort();
     },
   );
 

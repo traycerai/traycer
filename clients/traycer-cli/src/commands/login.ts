@@ -164,6 +164,7 @@ function loginWithToken(rawToken: string): CommandFn {
     const validation = await validateAuthTokenIdentityAccessOnly(
       authnBaseUrl,
       token,
+      null,
     );
     if (validation.kind === "network-error") {
       ctx.runtime.logger.warn("Token login validation hit network error", {

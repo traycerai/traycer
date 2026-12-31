@@ -32,6 +32,7 @@ const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
 const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
 const ARCHIVED_ENTRIES = ["Rename", "Unarchive", "Share with task", "Delete"];
+const WORKER = "task-panel-tabs-worker";
 const LONG_THREAD_TITLE =
   "Review thread with a title long enough to truncate in the delete confirmation";
 
@@ -138,6 +139,26 @@ async function longPress(target: Locator): Promise<void> {
   await target.dispatchEvent("pointerdown", init);
   await expect(target.page().getByRole("menu")).toBeVisible();
   await target.dispatchEvent("pointerup", init);
+}
+
+function workerRow(page: Page): Locator {
+  return page.getByTestId(`task-panel-worker-menu-host-${WORKER}`);
+}
+
+/** The nested task's Bots list with Show workers on. */
+async function openWorkers(page: Page, drawer: boolean): Promise<void> {
+  await openPanel(page, "&view=bots&tree=1", drawer);
+  await page.getByTestId("task-panel-bots-filter").click();
+  await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(workerRow(page)).toBeVisible();
+}
+
+async function menuEntries(page: Page): Promise<ReadonlyArray<string>> {
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  return menu.getByRole("menuitem").allTextContents();
 }
 
 async function expectWorkerDeletion(dialog: Locator): Promise<void> {
@@ -263,6 +284,83 @@ test.describe("desktop, 1280 wide", () => {
     await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
     await expectMenuNames(page, ARCHIVED_ENTRIES);
     await picture(page, testInfo, "show-archived-1280");
+  });
+});
+
+test.describe("a worker's row, 1280 wide", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("the ... is drawn on hover, and opens what a right-click opens", async ({
+    page,
+  }) => {
+    await openWorkers(page, false);
+    const more = moreButton(page, WORKER);
+    expect(await opacityOf(more)).toBe(0);
+
+    await workerRow(page).hover();
+    await expect.poll(() => opacityOf(more)).toBe(1);
+    await more.click();
+    const fromMore = await menuEntries(page);
+    expect(fromMore).toEqual(
+      expect.arrayContaining(["Rename", "Archive", "Delete"]),
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+
+    await workerRow(page).click({ button: "right" });
+    expect(await menuEntries(page)).toEqual(fromMore);
+  });
+
+  test("Rename edits the name in the row", async ({ page }) => {
+    await openWorkers(page, false);
+    await workerRow(page).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+
+    const input = page.getByTestId(`task-panel-worker-rename-input-${WORKER}`);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Run the migration");
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
+    await expect(workerRow(page)).toContainText("Run the migration");
+  });
+});
+
+test.describe("a worker's row in the phone drawer, 390 wide", () => {
+  test.use({
+    viewport: { width: 390, height: 740 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  // The real drawer, on a page whose tile in front never changes: what a bot
+  // already in front looks like to it.
+  test("a long press opens the menu, and Message closes the drawer", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("task-column")}?drawer`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    const drawer = page.getByTestId("mobile-task-panel-drawer");
+    await drawer.getByTestId("task-panel-bots-filter").tap();
+    await page.getByRole("menuitemcheckbox", { name: "Show workers" }).tap();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+
+    const botOpened = (): Promise<boolean | undefined> =>
+      page.evaluate(() =>
+        window.__taskColumnProbe
+          ?.openedTiles()
+          .includes("chat:task-column-bot"),
+      );
+    expect(await botOpened()).toBe(false);
+
+    await longPress(
+      drawer.getByTestId("task-panel-worker-menu-host-task-column-agent"),
+    );
+    await page.getByRole("menuitem", { name: "Message Release helper" }).tap();
+
+    await expect(drawer).toHaveCount(0);
+    await expect.poll(botOpened).toBe(true);
   });
 });
 

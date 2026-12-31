@@ -68,6 +68,10 @@ export function WorkerRowBody(props: {
     needsYou: NeedsYouReason | undefined;
     renderSummary: (state: WorkerState | "archived") => ReactNode;
     key: string;
+    /** The row's "…": the room it takes at the row's end, `null` with none. */
+    menuRoom: string | null;
+    /** The class its time label gives way to the "…" with, if it does. */
+    timeYields: string | undefined;
   } | null;
 }) {
   const { worker, panel, onOpen } = props;
@@ -85,7 +89,12 @@ export function WorkerRowBody(props: {
       jump: null,
     });
   const marks = (
-    <WorkerMarks state={state} chat={worker.chat} moving={moving} />
+    <WorkerMarks
+      state={state}
+      chat={worker.chat}
+      moving={moving}
+      timeYields={panel?.timeYields}
+    />
   );
   const button = (
     <button
@@ -121,7 +130,8 @@ export function WorkerRowBody(props: {
   return (
     <div
       className={cn(
-        "relative flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-ui-xs",
+        "relative flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md px-2 text-ui-xs",
+        panel.menuRoom,
         worker.archived ? "text-muted-foreground" : "text-foreground/75",
         onOpen && "hover:bg-foreground/6",
       )}
@@ -159,16 +169,22 @@ function WorkerMarks({
   state,
   chat,
   moving,
+  timeYields,
 }: {
   state: WorkerState | "archived";
   chat: ListedWorker["chat"];
   moving: string | undefined;
+  timeYields: string | undefined;
 }) {
+  const time = (
+    <ChatRowIdleTime updatedAt={chat.archivedAt ?? chat.updatedAt} />
+  );
   return (
     <>
-      {state === "working" ? null : (
-        <ChatRowIdleTime updatedAt={chat.archivedAt ?? chat.updatedAt} />
-      )}
+      {state === "working" || timeYields !== undefined ? null : time}
+      {state !== "working" && timeYields !== undefined ? (
+        <span className={timeYields}>{time}</span>
+      ) : null}
       {state === "working" ? (
         <>
           <WorkingDots />

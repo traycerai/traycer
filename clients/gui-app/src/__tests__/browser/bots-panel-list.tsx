@@ -674,8 +674,7 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                   age: 30_000 + index,
                   pendingMove:
                     LOCKED_WORKER === "all" ||
-                    (LOCKED_WORKER !== null && index === 50) ||
-                    (VIRTUAL_BOUNDARY && index !== 100),
+                    (LOCKED_WORKER !== null && index === 50),
                 }),
               ),
               ...(MANY_WORKER_COUNT === 101 && PROMOTION
@@ -748,7 +747,16 @@ SESSION.store.setState({
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
-if (SET_ASIDE_WORKER) {
+const SET_ASIDE_CHAT_IDS = [
+  ...(SET_ASIDE_WORKER ? ["wp-reviewer"] : []),
+  // Rows with nothing to focus, between the first worker and the arrow.
+  ...(VIRTUAL_BOUNDARY
+    ? CHATS.map((row) => row.id).filter(
+        (id) => /^wp-many-worker-\d+$/.test(id) && id !== "wp-many-worker-100",
+      )
+    : []),
+];
+if (SET_ASIDE_CHAT_IDS.length > 0) {
   const snapshot = applyChatMigrationChange(EMPTY_CHAT_MIGRATION_SLICE, {
     kind: "snapshot",
     generation: "bots-panel-migration",
@@ -766,8 +774,16 @@ if (SET_ASIDE_WORKER) {
         kindlessAreUpdating: false,
         chatCreateReadiness: "ready",
         uncheckedChatIds: [],
-        setAsideChatIds: [{ ownerUserId: VIEWER_ID, chatId: "wp-reviewer" }],
-        counts: { labelled: 1, unchecked: 0, setAside: 1, waiting: 0 },
+        setAsideChatIds: SET_ASIDE_CHAT_IDS.map((chatId) => ({
+          ownerUserId: VIEWER_ID,
+          chatId,
+        })),
+        counts: {
+          labelled: 1,
+          unchecked: 0,
+          setAside: SET_ASIDE_CHAT_IDS.length,
+          waiting: 0,
+        },
       },
     }),
   });

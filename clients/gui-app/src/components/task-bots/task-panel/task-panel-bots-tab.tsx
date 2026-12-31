@@ -248,6 +248,7 @@ import {
   type DraftTaskBot,
 } from "./use-draft-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
+import { rowMenuRoom, YIELDS_TO_ROW_MENU_CLASS } from "./row-menu-room";
 import {
   RowPressMenuContext,
   useRowPressOpensMenu,
@@ -863,14 +864,15 @@ function TaskBotsList(
     if (workerRows) rememberBotPages(tabId, workerRows.values());
   }, [workerRows, tabId]);
   const canFocusRow = useCallback(
-    (key: string) => {
+    (key: string, menuCounts: boolean) => {
       const row = workerRows?.get(key);
       if (row?.fold) return true;
       if (row?.worker)
         return (
-          workers?.ready === true &&
-          !row.worker.pendingMove &&
-          !isSetAside(row.worker)
+          !isSetAside(row.worker) &&
+          // On touch no "…" is drawn.
+          ((menuCounts && !pressOpensMenu) ||
+            (workers?.ready === true && !row.worker.pendingMove))
         );
       return canFocusBotRow(key, {
         sections: [live, removed],
@@ -878,7 +880,15 @@ function TaskBotsList(
         isSetAside,
       });
     },
-    [isSetAside, live, removed, reportAvailable, workerRows, workers],
+    [
+      isSetAside,
+      live,
+      pressOpensMenu,
+      removed,
+      reportAvailable,
+      workerRows,
+      workers,
+    ],
   );
   return (
     <>
@@ -2781,7 +2791,7 @@ function TaskThreadRow(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
-  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
+  const menuRoom = rowMenuRoom(pressOpensMenu, inDrawer);
   const externalMark = (
     <ThreadProviderMark chat={thread.chat} descriptionId={text.providerId} />
   );
@@ -3144,7 +3154,7 @@ function ArchivedThreadRow(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
-  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
+  const menuRoom = rowMenuRoom(pressOpensMenu, inDrawer);
   const powers = usePanelRowPowers(thread);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
@@ -3362,26 +3372,12 @@ function ThreadRowIdleTime(props: {
       aria-hidden
       className={cn(
         "flex-none font-normal",
-        props.swapsWithMenu &&
-          "group-hover/tree-item:hidden group-focus-within/tree-item:hidden group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+        props.swapsWithMenu && YIELDS_TO_ROW_MENU_CLASS,
       )}
     >
       <ChatRowIdleTime updatedAt={props.updatedAt} />
     </span>
   );
-}
-
-/**
- * Room at a thread row's end for its "…", while the "…" shows: always in the
- * phone's drawer with a mouse, never on touch, which draws none.
- */
-function threadRowMenuRoom(
-  pressOpensMenu: boolean,
-  inDrawer: boolean,
-): string | null {
-  if (pressOpensMenu) return null;
-  if (inDrawer) return "pe-10";
-  return "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8 group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:pe-8";
 }
 
 const subscribeToNothing = () => () => undefined;

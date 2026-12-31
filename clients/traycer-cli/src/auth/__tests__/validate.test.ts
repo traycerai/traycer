@@ -174,6 +174,7 @@ describe("validateStoredCredentials", () => {
     expect(identityMock).toHaveBeenCalledWith(
       config.authnBaseUrl,
       "stored-token",
+      null,
     );
     expect(updateProfileMock).toHaveBeenCalledWith({
       expectedToken: "stored-token",
@@ -252,6 +253,7 @@ describe("validateStoredCredentials", () => {
     expect(identityMock).toHaveBeenCalledWith(
       config.authnBaseUrl,
       "stored-token",
+      null,
     );
   });
 
@@ -263,6 +265,7 @@ describe("validateStoredCredentials", () => {
     expect(identityMock).toHaveBeenCalledWith(
       config.authnBaseUrl,
       "stored-token",
+      null,
     );
   });
 

@@ -19,13 +19,9 @@ import { serviceLabelFor } from "../../label";
  * which would be wrong for the POSIX paths this file pins - see that file's
  * header.
  *
- * Every home-derived path an emitter embeds is forced through a FIXED
- * placeholder home (`/home/golden-user`) rather than the machine's real
- * home, via `node:os`'s `homedir()` - mocked once, whole-module, for this
- * file only (other test files keep their own real or independently-mocked
- * `os`). `PATH` is stubbed the same way: `buildLaunchAgentPlist` bakes the
- * install-time `$PATH` into the plist, which may not vary with whatever
- * machine happens to run this suite.
+ * HOME and the data root are independent formatter inputs. Both use
+ * the same POSIX placeholder. The plist also embeds the install-time
+ * PATH, so it must be stable across machines.
  */
 
 vi.mock("node:os", async (importOriginal) => {
@@ -35,6 +31,12 @@ vi.mock("node:os", async (importOriginal) => {
     homedir: () => PLACEHOLDER_HOME_POSIX,
   };
 });
+
+// The formatter embeds a synthetic data root without consulting disk.
+vi.mock("@traycer/protocol/config/data-root", async (load) => ({
+  ...(await load<typeof import("@traycer/protocol/config/data-root")>()),
+  traycerDataRoot: () => join(PLACEHOLDER_HOME_POSIX, ".traycer"),
+}));
 
 const PLACEHOLDER_HOME_POSIX = "/home/golden-user";
 

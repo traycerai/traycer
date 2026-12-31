@@ -299,7 +299,9 @@ export interface DesktopPreloadBridge {
   readonly sentryRendererDsn: string;
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
+  cancelAuthTokenValidation(requestId: string): Promise<void>;
   listRegisteredHosts(
     bearerToken: string,
     read: ListRead | "arrival" | void,
@@ -1390,10 +1392,22 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getRegisteredUrlSchemes(schemes);
   }
 
-  validateAuthTokenIdentity(
+  async validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
-    return this.bridge.validateAuthTokenIdentity(token);
+    const requestId = crypto.randomUUID();
+    const result = this.bridge.validateAuthTokenIdentity(token, requestId);
+    const cancel = (): void => {
+      void this.bridge.cancelAuthTokenValidation(requestId);
+    };
+    if (signal?.aborted === true) cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await result;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   verifyHostKey(hostId: string, code: string): Promise<boolean> {

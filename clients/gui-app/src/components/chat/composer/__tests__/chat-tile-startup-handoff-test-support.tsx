@@ -25,6 +25,7 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import { restingSurfaceProps } from "./chat-lower-surfaces-resting-props";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -538,116 +539,35 @@ export function surfaceProps(
       }
     | undefined,
 ): SurfaceProps {
-  return {
+  const resting = restingSurfaceProps({
     epicId: EPIC,
     viewTabId: TILE.viewTabId,
     chatId: CHAT,
     hostId: "host-1",
+  });
+  return {
+    ...resting,
     runtime: {
       snapshotLoaded,
       awaitsAccess: options?.awaitsAccess,
     },
     access: {
+      ...resting.access,
       isCopy: options?.isCopy ?? false,
-      isViewer: false,
       canAct: options?.canAct ?? true,
-      readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
-      sandboxesReadOnly: false,
       accessPending: options?.accessPending ?? false,
-      onRetryAccess: undefined,
-    },
-    turn: {
-      activeTurnStatus: null,
-      stopDisabled: true,
-      onStopTurn: () => null,
-      steerCapable: false,
-      steerProtocolSupported: true,
-      autoPermissionModeProtocolSupported: null,
-      ultracodeProtocolSupported: false,
-      getDraftBlobBridgeSupported: () => false,
-      getActiveTurnForSteer: () => null,
-      getStopConfirmationTarget: () => ({
-        turnId: null,
-        revision: 0,
-        connectionEpoch: 0,
-      }),
     },
     interview: {
+      ...resting.interview,
       pending: options?.pendingInterview ?? null,
-      isBusy: false,
-      unanswerable: [],
-      unanswerableBusy: false,
-      onAnswer: () => null,
-      onSkip: () => null,
-      highlightedBlockId: null,
-    },
-    approvals: {
-      pendingFileEditApprovals: [],
-      pendingApprovals: [],
-      onFileEditDecision: () => undefined,
-      onApprovalDecision: () => undefined,
-      highlightedApprovalId: null,
-      ruleDraftWorkspace: { remote: null, branch: null },
-      onOpenSettings: () => undefined,
-    },
-    queue: {
-      editingItem: null,
-      editingItemId: null,
-      editChangesWorkspace: false,
-      editFoldersBlocked: false,
-      value: { status: "idle", items: [] },
-      onEdit: () => undefined,
-      onCancel: () => undefined,
-      onAbortSteer: () => undefined,
-      onCancelEdit: () => undefined,
-      onStopBackgroundItem: () => null,
-      onStopAllBackgroundItems: () => null,
-      onStopBackgroundSession: () => null,
-      onReorder: () => undefined,
-      onLegacyResume: null,
-      onSteerNow: () => undefined,
     },
     composer: {
+      ...resting.composer,
       sessionSettingsSeed: committedSettings,
-      supplyFiles: () => null,
-      fallbackSettingsSeed: null,
-      nodeId: CHAT,
-      isActive: true,
-      mentionRoots: [],
-      runWorkingDirectory: null,
-      fallbackToGlobalMentionRoots: false,
-      currentEpicId: EPIC,
-      onSubmitMessage: () => true,
-      onSideChat: () => false,
-      onSettingsChange: null,
-      workspaceControls: null,
       workspaceAvailability: composerReady,
-      onClone: () => undefined,
-      onContinueOnTeamHosts: () => undefined,
-    },
-    todo: null,
-    codexGoal: null,
-    restoreContext: {
-      accessRole: "owner",
-      activeHostId: "host-1",
-      activeTurnStatus: null,
-      localSnapshotsClearedAt: null,
-      restore: null,
-      restoreActionPending: false,
-      restoreCheckpoint: () => null,
-      accumulatedFileChanges: [],
-      undeliveredChangeCount: 0,
-      accumulatedSetComplete: true,
-      revertFileChanges: () => null,
     },
     providerFallback: noProviderFallback,
-    backgroundItems: undefined,
-    backgroundStopPendingTaskIds: new Set(),
-    backgroundStopAllPending: false,
-    backgroundSessionStopPending: false,
-    onBackgroundItemClick: () => undefined,
-    subagentView: null,
   };
 }
 

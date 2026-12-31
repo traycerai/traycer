@@ -52,6 +52,7 @@ const TEXT_EXTENSIONS = new Set([
   ".md",
   ".html",
   ".svg",
+  ".snap",
 ]);
 
 /** Real binary assets: a NUL here is the file format, not a mistake. */

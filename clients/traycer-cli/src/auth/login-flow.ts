@@ -126,6 +126,7 @@ export async function runDeviceAuthFlow(
   const validation = await validateAuthTokenIdentityAccessOnly(
     authnBaseUrl,
     tokens.token,
+    null,
   );
   if (validation.kind === "network-error") {
     throw cliError({
