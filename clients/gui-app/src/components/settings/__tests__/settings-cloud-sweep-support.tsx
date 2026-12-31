@@ -65,6 +65,10 @@ import {
 } from "@/lib/settings-sections";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -263,6 +267,44 @@ function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
 
 let harness: TeamPageHarness;
 let activeWindowShell: WindowShell = "phone";
+
+const SWEEP_ACCOUNT_ID = "user-me";
+
+/**
+ * Credits checks who is signed in before it reads their balance, and
+ * `mountTeamPageOnPoolBuild` leaves that person out: the store is marked
+ * signed in with no account id, and the auth service holds no session. With
+ * nobody to check, Credits draws its failed read. This names the account and
+ * answers authn's reads about it; no computer serves them.
+ *
+ * Only Credits gets the account. Named for every page, it starts reads on
+ * Providers and Skills that this fixture does not answer.
+ */
+function signInForSection(section: SettingsSectionId): void {
+  if (section !== "credits") return;
+  const personal = userWith(
+    userSubscription({
+      totalPlanCredits: 100,
+      consumedFromPlan: 30,
+      bonusCredits: 0,
+      consumedFromBonus: 0,
+      bundleRemaining: 0,
+    }),
+    [],
+  );
+  const user = {
+    ...personal,
+    user: { ...personal.user, id: SWEEP_ACCOUNT_ID },
+  };
+  useAuthStore.setState({
+    contextMetadata: { userId: SWEEP_ACCOUNT_ID, username: SWEEP_ACCOUNT_ID },
+  });
+  harness.auth.revalidateCurrentContextAfterInvalidation = () =>
+    Promise.resolve({ kind: "valid", user });
+  harness.auth.fetchAuthenticatedUser = () => Promise.resolve(user);
+  harness.auth.listCreditOffers = () =>
+    Promise.resolve({ kind: "ok", offers: [] });
+}
 
 export function sweepHarness(): TeamPageHarness {
   return harness;
@@ -808,6 +850,7 @@ export function describeSweep(
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
           expectNullBoundReads(section.id);
+          signInForSection(section.id);
           const { SettingsPanelForSection } =
             await import("@/components/settings/settings-modal-content");
           const view = render(
@@ -908,6 +951,7 @@ export async function renderSection(
   section: SettingsSectionId,
 ): Promise<RenderResult> {
   expectNullBoundReads(section);
+  signInForSection(section);
   const { SettingsPanelForSection } =
     await import("@/components/settings/settings-modal-content");
   const view = render(
