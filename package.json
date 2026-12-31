@@ -54,7 +54,7 @@
     "globals": "catalog:",
     "node-gyp": "13.2.0",
     "nx": "^24.2.1",
-    "oxfmt": "0.65.0",
+    "oxfmt": "0.85.0",
     "oxlint": "1.100.0",
     "oxlint-tsgolint": "7.1.2000",
     "postject": "^1.0.0-alpha.6",

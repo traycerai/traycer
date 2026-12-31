@@ -386,10 +386,17 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     cloudPageUnavailable: view.completeness?.cloudPage === "unavailable",
     history,
   });
-  // The split destination picker reads once, on open, for all it shows.
+  // A stable opening lets the picker check for stale counts on page changes.
   const [opening] = useState(() => (variant === "picker" ? {} : null));
-  usePickerListRefresh({ opening, showsTasks: onScreen, list: history });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  usePickerListRefresh({
+    opening,
+    showsTasks: onScreen,
+    list: history,
+    filtersOpen,
+  });
   useOnScreenHistoryRefresh({
+    filtersOpen: filtersOpen && !selectionMode,
     onScreen: variant !== "picker" && onScreen,
     ticks: !selectionMode,
     history,
@@ -439,7 +446,12 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     focusOnMount: props.autoFocusSearch,
   };
   const controls: HistoryTaskControlsProps = {
-    filters: { active: hasActiveFilters, onClear: handleClear },
+    filters: {
+      active: hasActiveFilters,
+      onClear: handleClear,
+      visible: onScreen && filtersOpen && !selectionMode,
+      onVisibilityChange: setFiltersOpen,
+    },
     showSelection: selectionEnabled,
     selection: selectionControls,
     sort,

@@ -2161,6 +2161,28 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("accepts an instant key already at the content end under list padding", () => {
+    const node = shim.makeNode({
+      scrollTop: 490,
+      scrollHeight: 1100,
+      clientHeight: 500,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    shim.setGeometry(node, { scrollTop: 500 });
+    result.current.noteReaderKeyAtEnd(undefined);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange.mock.calls).toEqual([[true]]);
+  });
+
   it("does not grant keyboard follow for a collapsed viewport", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
@@ -2174,14 +2196,14 @@ describe("useChatTimelineFollowLatch", () => {
         onFollowIntentChange,
       }),
     );
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     shim.setGeometry(node, {
       scrollTop: 500,
       scrollHeight: 1000,
       clientHeight: 500,
     });
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).toHaveBeenCalledWith(true);
   });
 
