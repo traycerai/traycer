@@ -24,6 +24,7 @@ import "@/index.css";
  */
 
 const ROW_COUNT = 250;
+const PENDING = new URLSearchParams(window.location.search).has("pending");
 /** One more than the panel draws at a step. */
 const NEWER_ROWS = 101;
 /** Messages that come late, all sent just after row 245. */
@@ -46,7 +47,10 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
       responseId: null,
       inReplyTo: null,
       expectReply: false,
-      messageText: `Row ${String(id)}. ${`${PHRASE} `.repeat(id % 4)}`,
+      messageText:
+        PENDING && id === ROW_COUNT
+          ? `${PHRASE} Please check.`
+          : `Row ${String(id)}. ${`${PHRASE} `.repeat(id % 4)}`,
       noticeReason: null,
       originKind: null,
       originChatId: null,
@@ -81,10 +85,16 @@ const messengerFactory = createFixtureMessengerFactory({
 
 export function CommGraphPanelFixture(): ReactNode {
   const [held, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
-  const [hasTexts, setHasTexts] = useState(true);
+  const [hasTexts, setHasTexts] = useState(!PENDING);
   const events = useMemo(
     () =>
-      hasTexts ? held : held.map((row) => ({ ...row, messageText: null })),
+      hasTexts
+        ? held
+        : held.map((row) =>
+            PENDING && row.id === ROW_COUNT
+              ? row
+              : { ...row, messageText: null },
+          ),
     [hasTexts, held],
   );
   const pair = useMemo(

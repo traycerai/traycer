@@ -236,18 +236,20 @@ describe("CommGraphThreadPanel long threads", () => {
       // Use the shared row measurements in content coordinates, with a
       // variable viewport instead of the fixed-height scroll range.
       list.scrollTop = 0;
+      const newest = rowNumbered(50);
+      let width = 400;
       let height = 300;
       Object.defineProperties(list, {
         clientHeight: { get: () => height },
         scrollTop: { value: 700, writable: true },
       });
-      list.getBoundingClientRect = () =>
-        DOMRect.fromRect({ width: 400, height });
+      list.getBoundingClientRect = () => DOMRect.fromRect({ width, height });
       for (const row of messageRows()) {
         const measure = row.getBoundingClientRect.bind(row);
         row.getBoundingClientRect = () => {
           const box = measure();
           box.y -= list.scrollTop;
+          if (row === newest && width === 340) box.height += 16;
           return box;
         };
       }
@@ -255,28 +257,85 @@ describe("CommGraphThreadPanel long threads", () => {
       expect(list.scrollHeight).toBe(1000);
       expect(placeOf(50)).toBe(260);
       return {
-        shrink() {
-          height = 280;
+        resize(nextWidth: number, nextHeight: number) {
+          width = nextWidth;
+          height = nextHeight;
+          if (width === 340) {
+            Object.defineProperty(list, "scrollHeight", {
+              get: () => newest.getBoundingClientRect().bottom + list.scrollTop,
+            });
+          }
+        },
+        deliver() {
           act(() => DeliverableResizeObserver.deliver());
         },
-        fill() {
-          rerender(longPanel([...wrapping(pending), ...rest], true));
+        fill(...later: CommGraphEvent[]) {
+          rerender(longPanel([...wrapping(pending), ...rest, ...later], true));
         },
       };
     }
 
     it("keeps the whole newest message in view as the previews grow", () => {
       const thread = openThread();
-      thread.shrink();
+      thread.resize(400, 280);
+      thread.deliver();
       thread.fill();
       expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+    });
+
+    it("keeps the older row when text arrives before the scroll event", () => {
+      const thread = openThread();
+      eventList().scrollTop = 500;
+      expect(placeOf(27)).toBe(0);
+      thread.fill();
+      expect(placeOf(27)).toBe(0);
+      thread.resize(400, 280);
+      thread.deliver();
+      expect(placeOf(27)).toBe(0);
+    });
+
+    it("keeps the newest row visible when it wraps as the list shrinks", () => {
+      const thread = openThread();
+      thread.resize(340, 280);
+      expect(eventList().scrollHeight).toBe(1016);
+      thread.deliver();
+      thread.fill();
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+    });
+
+    it("keeps the same row when another arrives below it", () => {
+      const thread = openThread();
+      thread.fill(...numberedEvents(51, 51));
+      expect(eventList().scrollHeight).toBe(1080);
+      thread.resize(400, 280);
+      thread.deliver();
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+    });
+
+    it("counts a resize before the observer fires only once", () => {
+      const thread = openThread();
+      thread.resize(400, 280);
+      thread.fill();
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+      thread.deliver();
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+    });
+
+    it("respects a scroll position clamped by the growing list", () => {
+      const thread = openThread();
+      thread.resize(400, 320);
+      eventList().scrollTop = 680;
+      thread.deliver();
+      thread.fill();
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(320);
     });
 
     it("keeps the place of a reader who scrolled up before the resize", () => {
       const thread = openThread();
       scrollList(500);
       expect(placeOf(27)).toBe(0);
-      thread.shrink();
+      thread.resize(400, 280);
+      thread.deliver();
       expect(placeOf(27)).toBe(0);
       thread.fill();
       expect(placeOf(27)).toBe(0);

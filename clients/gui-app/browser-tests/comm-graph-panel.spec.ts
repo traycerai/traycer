@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { centreOf, fixture, wheelsDelivered } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  wheelsDelivered,
+} from "./support/fixtures.ts";
 
 const LIST = "comm-graph-thread-panel-events";
 
@@ -119,6 +124,23 @@ async function expectRowAt(
   expect(Math.abs(top - place.top)).toBeLessThanOrEqual(1);
 }
 
+/** The last message is readable before the other texts arrive. */
+async function openPendingPanel(
+  page: Page,
+  anchoring: string,
+): Promise<Locator> {
+  await page.goto(`${fixture("comm-graph-panel")}?pending`);
+  const list = page.getByTestId(LIST);
+  await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(1);
+  await list.evaluate((element, mode) => {
+    element.style.overflowAnchor = mode;
+  }, anchoring);
+  await nextFrames(page, 2);
+  await expect(list).toHaveCSS("overflow-anchor", anchoring);
+  await expect(rowNumbered(list, 250)).toBeInViewport({ ratio: 1 });
+  return list;
+}
+
 test.describe("communication graph message panel", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -223,6 +245,66 @@ test.describe("communication graph message panel", () => {
     await press(page, "Texts");
     await expectRowAt(list, place);
   });
+
+  for (const mode of ["auto", "none"]) {
+    test(`keeps the newest message visible as it wraps (overflow-anchor: ${mode})`, async ({
+      page,
+    }) => {
+      const list = await openPendingPanel(page, mode);
+      const newest = rowNumbered(list, 250);
+      const preview = newest.getByTestId(/^comm-graph-detail-preview-/);
+      const previewHeight = () => preview.evaluate((text) => text.clientHeight);
+      const before = await previewHeight();
+      await list.evaluate((element) => {
+        const panel = element.parentElement;
+        if (panel === null) throw new Error("no message panel");
+        panel.style.height = `${String(panel.clientHeight - 20)}px`;
+        panel.style.width = "280px";
+      });
+
+      await nextFrames(page, 2);
+      expect(await previewHeight()).toBeGreaterThan(before);
+      await expect(newest).toBeInViewport({ ratio: 1 });
+      await press(page, "Texts");
+      await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+        100,
+      );
+      await nextFrames(page, 2);
+      await expect(newest).toBeInViewport({ ratio: 1 });
+    });
+
+    test(`keeps an older message when text beats the scroll event (overflow-anchor: ${mode})`, async ({
+      page,
+    }) => {
+      const list = await openPendingPanel(page, mode);
+      const place = await page
+        .getByRole("button", { name: "Texts" })
+        .evaluate((button) => {
+          if (!(button instanceof HTMLButtonElement))
+            throw new Error("no Texts button");
+          const testId = "comm-graph-detail-row-host-a-200";
+          const row = document.querySelector(`[data-testid="${testId}"]`);
+          const element = row?.parentElement;
+          const panel = element?.parentElement;
+          if (row === null || !element || !panel)
+            throw new Error("no message panel");
+          const top = () =>
+            row.getBoundingClientRect().top -
+            element.getBoundingClientRect().top;
+          element.scrollTop += top();
+          const before = top();
+          button.click();
+          panel.style.height = `${String(panel.clientHeight - 20)}px`;
+          return { testId, top: before };
+        });
+
+      await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+        100,
+      );
+      await nextFrames(page, 2);
+      await expectRowAt(list, place);
+    });
+  }
 
   test("leaves the reader mid-list when the oldest rows are dropped", async ({
     page,
