@@ -33,6 +33,8 @@ import type {
   HostPageViewSupport,
 } from "@traycer-clients/shared/platform/host-page-view";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   LOOPBACK_NOT_ADMITTED_CODE,
@@ -60,6 +62,35 @@ const LOCALHOST_TARGET: HostPageConnectionTarget = {
   host: "localhost",
   port: 5173,
 };
+function sandboxEntry(label: string): RemoteHostDirectoryEntry {
+  return {
+    hostId: mockLocalHostEntry.hostId,
+    label,
+    kind: "remote",
+    websocketUrl: "wss://sandbox.invalid/attach",
+    version: "1.0.0",
+    transportDialability: "dialable",
+    owner: null,
+    remoteStatus: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: null,
+      lastSeenAt: null,
+    },
+    publicKey: "test-public-key",
+    pqPublicKey: null,
+    relayFuseGrace: false,
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      profile: "agent",
+      ownerTeamName: null,
+      ownerTeamId: null,
+    },
+  };
+}
 type ToastError = (
   message: ReactNode,
   options: ExternalToast | undefined,
@@ -71,9 +102,16 @@ interface EpicRoleBox {
 
 const roleBox = vi.hoisted((): EpicRoleBox => ({ current: "editor" }));
 const toastError = vi.hoisted(() => vi.fn<ToastError>());
+const directoryEntry = vi.hoisted(
+  (): { current: HostDirectoryEntry | null } => ({ current: null }),
+);
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: toastError }),
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => directoryEntry.current,
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -379,11 +417,19 @@ async function clickOpen(
   open: HostPageViewBridge["open"],
   streamClient: FakeTunnelStreamClient,
 ): Promise<QueryClient> {
+  return clickOpenAt(open, streamClient, PAGE);
+}
+
+async function clickOpenAt(
+  open: HostPageViewBridge["open"],
+  streamClient: FakeTunnelStreamClient,
+  url: string,
+): Promise<QueryClient> {
   const support = new Deferred<HostPageViewSupport | null>();
   const queryClient = renderButton({
     bridge: bridgeFor(support, open),
     scope: EPIC_SCOPE,
-    url: PAGE,
+    url,
     streamClient,
   });
   await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
@@ -460,10 +506,15 @@ describe("OpenOnThisPhoneButton", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     roleBox.current = "editor";
     toastError.mockClear();
+    directoryEntry.current = {
+      ...mockLocalHostEntry,
+      label: "Studio",
+    };
   });
 
   afterEach(() => {
     cleanup();
+    directoryEntry.current = null;
   });
 
   it("shows the button only when every gate passes, on a host that serves openForSession and no grant verbs", async () => {
@@ -558,6 +609,12 @@ describe("OpenOnThisPhoneButton", () => {
     expect(toastError.mock.calls).toEqual([[FAILED]]);
   });
 
+  it("keeps the generic wording when a first-load failure has no refusal verdict", async () => {
+    const streamClient = streamWith("supported");
+    await clickOpen(() => Promise.resolve("first-load-failed"), streamClient);
+    expect(toastError.mock.calls).toEqual([[FAILED]]);
+  });
+
   it("toasts when the host does not admit the session", async () => {
     const streamClient = streamWith("supported");
     await clickOpen(
@@ -570,7 +627,91 @@ describe("OpenOnThisPhoneButton", () => {
       streamClient,
     );
 
-    expect(toastError.mock.calls).toEqual([[FAILED]]);
+    expect(toastError.mock.calls).toEqual([
+      ["Studio refused this connection."],
+    ]);
+  });
+
+  it("reports a refused opening port only when every matching first-target attempt refused before data", async () => {
+    const streamClient = streamWith("supported");
+    await clickOpen(
+      hostVerdictOpenAs(
+        async (connect, view, client) => {
+          await connect(LOCALHOST_TARGET, idleHandlers(), view);
+          const session = client.sessions.at(-1);
+          if (session === undefined) throw new Error("tunnel was not opened");
+          session.emitFatalWithCode(LOOPBACK_TARGET_REFUSED_CODE, "refused");
+        },
+        streamClient,
+        { closeResult: true, reason: "first-load-failed" },
+      ),
+      streamClient,
+    );
+
+    expect(toastError.mock.calls).toEqual([
+      ["Can't reach port 5173 on Studio."],
+    ]);
+  });
+
+  it("uses the default HTTP port when matching a refused opening address", async () => {
+    const streamClient = streamWith("supported");
+    const defaultPortTarget: HostPageConnectionTarget = {
+      host: "localhost",
+      port: 80,
+    };
+    await clickOpenAt(
+      hostVerdictOpenAs(
+        async (connect, view, client) => {
+          await connect(defaultPortTarget, idleHandlers(), view);
+          const session = client.sessions.at(-1);
+          if (session === undefined) throw new Error("tunnel was not opened");
+          session.emitFatalWithCode(LOOPBACK_TARGET_REFUSED_CODE, "refused");
+        },
+        streamClient,
+        { closeResult: true, reason: "first-load-failed" },
+      ),
+      streamClient,
+      "http://localhost/",
+    );
+
+    expect(toastError.mock.calls).toEqual([["Can't reach port 80 on Studio."]]);
+  });
+
+  it("uses sandbox and unnamed computer fallbacks for a confirmed session refusal", async () => {
+    directoryEntry.current = sandboxEntry("Preview");
+    const sandboxStream = streamWith("supported");
+    await clickOpen(
+      hostVerdictOpen(async (connect, view, client) => {
+        await connect(LOCALHOST_TARGET, idleHandlers(), view);
+        const session = client.sessions.at(-1);
+        if (session === undefined) throw new Error("tunnel was not opened");
+        session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+      }, sandboxStream),
+      sandboxStream,
+    );
+    expect(toastError.mock.calls).toEqual([
+      ["Preview refused this connection."],
+    ]);
+
+    cleanup();
+    toastError.mockClear();
+    directoryEntry.current = {
+      ...mockLocalHostEntry,
+      label: mockLocalHostEntry.hostId,
+    };
+    const unnamedStream = streamWith("supported");
+    await clickOpen(
+      hostVerdictOpen(async (connect, view, client) => {
+        await connect(LOCALHOST_TARGET, idleHandlers(), view);
+        const session = client.sessions.at(-1);
+        if (session === undefined) throw new Error("tunnel was not opened");
+        session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+      }, unnamedStream),
+      unnamedStream,
+    );
+    expect(toastError.mock.calls).toEqual([
+      ["That computer refused this connection."],
+    ]);
   });
 
   it("does not toast when the host refuses one connection's target", async () => {

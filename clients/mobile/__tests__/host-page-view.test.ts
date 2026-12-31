@@ -177,9 +177,7 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   private dataListener: DataListener | null = null;
   private endListener: RefListener | null = null;
   private connectionClosedListener: ConnectionClosedListener | null = null;
-  private readonly openGates: Array<
-    Deferred<{ readonly viewId: string; readonly reason: string }>
-  > = [];
+  private readonly openGates: Array<Deferred<FakeOpenResult>> = [];
   private readonly openDismissals: Deferred<void>[] = [];
   private readonly openWaiters = new Map<number, Deferred<void>>();
 
@@ -193,16 +191,11 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
     });
   }
 
-  open(options: {
-    readonly url: string;
-  }): Promise<{ readonly viewId: string; readonly reason: string }> {
+  open(options: { readonly url: string }): Promise<FakeOpenResult> {
     this.opens.push(options.url);
     this.openWaiters.get(this.opens.length)?.resolve(undefined);
     this.openWaiters.delete(this.opens.length);
-    const gate = new Deferred<{
-      readonly viewId: string;
-      readonly reason: string;
-    }>();
+    const gate = new Deferred<FakeOpenResult>();
     this.openGates.push(gate);
     this.openDismissals.push(new Deferred<void>());
     return gate.promise;
@@ -361,14 +354,28 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   }
 
   finishOpen(viewId: string, reason: string): void {
+    this.finishOpenResult({ viewId, reason });
+  }
+
+  finishFirstLoadFailure(viewId: string): void {
+    this.finishOpenResult({ viewId, reason: "failed", firstLoadFailed: true });
+  }
+
+  private finishOpenResult(result: FakeOpenResult): void {
     const gate = this.openGates.shift();
     if (gate === undefined) throw new Error("no host page open is waiting");
-    gate.resolve({ viewId, reason });
+    gate.resolve(result);
     const dismissal = this.openDismissals.shift();
     if (dismissal === undefined)
       throw new Error("no host page dismissal is waiting");
     dismissal.resolve(undefined);
   }
+}
+
+interface FakeOpenResult {
+  readonly viewId: string;
+  readonly reason: string;
+  readonly firstLoadFailed?: boolean;
 }
 
 async function untilOpened(
@@ -1018,6 +1025,36 @@ describe("createHostPageViewBridge", () => {
     await expect(failed).resolves.toBe("failed");
   });
 
+  it("preserves the native first main-document load failure as its own close result", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const failed = bridge.open(
+      "http://localhost:5173/",
+      () => new Promise<HostTunnel>(() => undefined),
+    );
+    await untilOpened(plugin, 1);
+    plugin.finishFirstLoadFailure("view-1");
+
+    await expect(failed).resolves.toBe("first-load-failed");
+  });
+
+  it("suppresses a first-load failure when a replacement open has already superseded it", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const first = bridge.open("http://localhost:5173/first", () =>
+      pendingTunnel(),
+    );
+    const replacement = bridge.open("http://localhost:5173/second", () =>
+      pendingTunnel(),
+    );
+    await untilOpened(plugin, 2);
+    plugin.finishFirstLoadFailure("view-1");
+
+    await expect(first).resolves.toBe("ended");
+    plugin.finishOpen("view-2", "ended");
+    await expect(replacement).resolves.toBe("ended");
+  });
+
   it("routes each viewOpened event to the open that is still waiting, in call order", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
@@ -1455,5 +1492,30 @@ describe("createHostPageViewBridge", () => {
     expect(plugin.closes).toEqual([1]);
     plugin.finishOpen("view-1", "closed");
     await expect(opened).resolves.toBe("closed");
+  });
+
+  it("suppresses an accepted refusal when sign-out supersedes the pending native close result", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const { connection, opened: stream } = connectionWithStream();
+    const opened = bridge.open(
+      "http://localhost:5173/",
+      connectRecording(connection, []),
+    );
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const session = await stream.promise;
+    session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    expect(connection.refusedByHost).toBe(true);
+
+    await bridge.close();
+    plugin.finishOpen("view-1", "closed");
+    await expect(opened).resolves.toBe("ended");
   });
 });

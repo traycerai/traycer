@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -136,6 +137,7 @@ public class HostPageActivity extends ComponentActivity {
         String realm = intent.getStringExtra(EXTRA_REALM);
         String user = intent.getStringExtra(EXTRA_USER);
         String password = intent.getStringExtra(EXTRA_PASSWORD);
+        String openingUrl = intent.getStringExtra(EXTRA_URL);
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -144,6 +146,12 @@ public class HostPageActivity extends ComponentActivity {
         webView.setWebViewClient(new WebViewClient() {
             /** The first document load has finished or failed. */
             private boolean firstLoadSettled = false;
+            private int mainFrameStarts = 0;
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                mainFrameStarts++;
+            }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
@@ -166,7 +174,11 @@ public class HostPageActivity extends ComponentActivity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame() || firstLoadSettled) return;
                 firstLoadSettled = true;
-                end("failed");
+                // A replacement can target the same URL. Only name the port
+                // for the first navigation, never for a later one or a redirect.
+                boolean original = mainFrameStarts == 1 && !request.isRedirect()
+                    && request.getUrl().toString().equals(openingUrl);
+                end(original ? "first-load-failed" : "failed");
             }
 
             @Override
@@ -178,7 +190,7 @@ public class HostPageActivity extends ComponentActivity {
         frame.addView(webView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(frame);
-        webView.loadUrl(intent.getStringExtra(EXTRA_URL));
+        webView.loadUrl(openingUrl);
     }
 
     /**

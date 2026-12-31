@@ -295,7 +295,11 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         view.proxy.close { [weak self] in
             guard let self, self.current === view else { return }
             self.current = nil
-            let result: [String: Any] = ["viewId": view.id, "reason": reason]
+            var result: [String: Any] = ["viewId": view.id, "reason": reason]
+            if reason == "first-load-failed" {
+                result["reason"] = "failed"
+                result["firstLoadFailed"] = true
+            }
             self.notifyListeners("viewClosed", data: result)
             view.call.resolve(result)
             self.launchPending()
@@ -335,6 +339,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     private var closed = false
     /// The first document load has finished or failed.
     private var firstLoadSettled = false
+    private var openingNavigation: WKNavigation?
 
     init(url: URL, proxy: HostPageProxy, port: UInt16, onClose: @escaping (String) -> Void) {
         self.url = url
@@ -374,7 +379,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         webView.navigationDelegate = self
         view.addSubview(webView)
         self.webView = webView
-        webView.load(URLRequest(url: url))
+        openingNavigation = webView.load(URLRequest(url: url))
     }
 
     /// A navigation the page starts to an IP-literal loopback or unspecified
@@ -405,22 +410,27 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        navigationFailed(navigation, error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        navigationFailed(navigation, error)
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        openingNavigation = nil
     }
 
     // A failed first load closes the view. Later failures belong to the page.
-    private func navigationFailed(_ error: Error) {
+    private func navigationFailed(_ navigation: WKNavigation?, _ error: Error) {
         // A navigation the page replaced is not a verdict on the first load.
         let failure = error as NSError
         guard !closed, !firstLoadSettled,
               !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled)
         else { return }
         firstLoadSettled = true
-        close(reason: "failed")
+        let original = navigation != nil && navigation === openingNavigation
+        close(reason: original ? "first-load-failed" : "failed")
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -193,6 +193,33 @@ describe("HostPageConnection", () => {
     expect(resets).toHaveLength(1);
     expect(view.closes).toEqual([]);
     expect(connection.refusedByHost).toBe(false);
+    expect(connection.refusedOpeningPort("http://localhost:5173/")).toBe(5173);
+    expect(connection.refusedOpeningPort("http://localhost:4173/")).toBeNull();
+  });
+
+  it("does not identify a port when retries have mixed refusal or response data", async () => {
+    const { connection, client, view } = harness();
+    await dial(connection, view);
+    latestSession(client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    const received = new Deferred<void>();
+    await connection.connect(
+      LOCALHOST,
+      {
+        ...idleHandlers(),
+        onData: () => received.resolve(undefined),
+      },
+      view,
+    );
+    const session = latestSession(client);
+    session.emit({ kind: "accept", hasBinaryPayload: false }, null);
+    session.emit({ kind: "data", hasBinaryPayload: true }, Uint8Array.of(1));
+    await received.promise;
+    session.emitFatalWithCode(LOOPBACK_TARGET_REFUSED_CODE, "late refusal");
+
+    expect(connection.refusedOpeningPort("http://localhost:5173/")).toBeNull();
   });
 
   it("opens a new stream for the next connection after the link drops", async () => {

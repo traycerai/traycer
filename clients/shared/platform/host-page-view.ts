@@ -40,13 +40,14 @@ export type HostPageConnector = (
 /**
  * Why a view closed: the person dismissed it, the app went to the background,
  * the app closed it ({@link HostPageViewBridge.close}, or another page
- * replaced it), its first load could not reach the page or the view could not
+ * replaced it), its first load could not reach the page, the view could not
  * start, or it ended on its own.
  */
 export type HostPageCloseReason =
   | "dismissed"
   | "background"
   | "closed"
+  | "first-load-failed"
   | "failed"
   | "ended";
 

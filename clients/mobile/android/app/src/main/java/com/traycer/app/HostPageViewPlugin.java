@@ -210,13 +210,16 @@ public class HostPageViewPlugin extends Plugin {
     /** Settles a view once, for either its activity result or the close timeout. Main thread. */
     private void finishView(OpenView view, String reason) {
         if (current != view) return;
-        String closeReason = view.closing ? "closed" : reason;
+        // Back or background may have won before the close broadcast arrived.
+        // Keep the old failure reason readable by earlier web bundles.
+        boolean firstLoadFailed = "first-load-failed".equals(reason);
         current = null;
         view.launcher.unregister();
         view.proxy.close();
         JSObject closed = new JSObject();
         closed.put("viewId", view.id);
-        closed.put("reason", closeReason);
+        closed.put("reason", firstLoadFailed ? "failed" : reason);
+        if (firstLoadFailed) closed.put("firstLoadFailed", true);
         notifyListeners("viewClosed", closed);
         view.call.resolve(closed);
         prepareLaunch();
@@ -355,7 +358,7 @@ public class HostPageViewPlugin extends Plugin {
             .setPackage(getContext().getPackageName())
             .putExtra(HostPageActivity.EXTRA_VIEW_ID, view.id);
         getContext().sendBroadcast(finish);
-        main.postDelayed(() -> finishView(view, "closed"), CLOSE_TIMEOUT_MS);
+        main.postDelayed(() -> finishView(view, "failed"), CLOSE_TIMEOUT_MS);
     }
 
     private Integer hostPageProcessId() {

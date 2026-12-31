@@ -6,12 +6,15 @@ import type {
   HostPageCloseReason,
   HostPageViewBridge,
 } from "@traycer-clients/shared/platform/host-page-view";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostPageViewSupportQuery } from "@/hooks/runner/use-host-page-view-support-query";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { HostPageConnection } from "@/lib/browser-view/open-on-phone/host-page-connector";
 import { isOpenableLoopbackPage } from "@/lib/browser-view/open-on-phone/loopback-page";
@@ -22,6 +25,12 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 const LABEL = "Open on this phone";
 const FAILED = "Couldn't open the page on this phone.";
+
+class PageRefusal extends Error {
+  constructor(readonly port: number | null) {
+    super("The page could not be opened");
+  }
+}
 
 /**
  * Opens a browser tab's page in the phone's own web view, at the page's exact
@@ -34,7 +43,13 @@ export function OpenOnThisPhoneButton(props: OpenOnThisPhoneProps) {
   // Ahead of every host hook: a shell with no native view mounts none of them.
   const bridge = useRunnerHostOrNull()?.hostPageView ?? null;
   if (bridge === null) return null;
-  return <OpenOnThisPhoneAction {...props} bridge={bridge} />;
+  return (
+    <OpenOnThisPhoneAction
+      key={JSON.stringify([props.hostId, props.url])}
+      {...props}
+      bridge={bridge}
+    />
+  );
 }
 
 interface OpenOnThisPhoneProps {
@@ -48,6 +63,7 @@ function OpenOnThisPhoneAction(
   props: OpenOnThisPhoneProps & { readonly bridge: HostPageViewBridge },
 ) {
   const bridge = props.bridge;
+  const entry = useHostDirectoryEntry(props.hostId);
   const epicId = props.scope.kind === "epic" ? props.scope.epicId : null;
   const editable = isEditableRole(
     useMaybeEpicStore((state) => state.permissionRole, null),
@@ -77,17 +93,41 @@ function OpenOnThisPhoneAction(
         // The button settles with dismissal; orderly tunnels drain after it.
         void connection.release();
       }
-      // Something the person did not do stopped the view: the device, the
-      // first load, or the host's verdict.
-      if (
-        reason === "failed" ||
-        (reason === "closed" && connection.refusedByHost)
-      ) {
+      if (reason === "closed" && connection.refusedByHost) {
+        throw new PageRefusal(null);
+      }
+      if (reason === "first-load-failed") {
+        const port = connection.refusedOpeningPort(target.url);
+        if (port !== null) throw new PageRefusal(port);
+      }
+      if (reason === "failed" || reason === "first-load-failed") {
         throw new Error("The page could not be opened");
       }
     },
-    onError: () => toast.error(FAILED),
   });
+
+  // A per-tap callback captures the computer name and is detached when
+  // another tile target replaces this action.
+  function showFailure(error: Error) {
+    if (!(error instanceof PageRefusal)) {
+      toast.error(FAILED);
+      return;
+    }
+    const name = hostNameFromLabel(entry?.label.trim() ?? null, props.hostId);
+    const kind =
+      entry !== null && isSandboxHostDirectoryEntry(entry)
+        ? "sandbox"
+        : "computer";
+    if (error.port === null) {
+      toast.error(
+        `${name === UNNAMED_HOST_LABEL ? `That ${kind}` : name} refused this connection.`,
+      );
+    } else {
+      toast.error(
+        `Can't reach port ${error.port} on ${name === UNNAMED_HOST_LABEL ? `that ${kind}` : name}.`,
+      );
+    }
+  }
 
   const streamClient = props.streamClient;
   if (
@@ -115,11 +155,14 @@ function OpenOnThisPhoneAction(
         aria-label={LABEL}
         disabled={open.isPending}
         onClick={() =>
-          open.mutate({
-            bridge,
-            streamClient,
-            url: props.url,
-          })
+          open.mutate(
+            {
+              bridge,
+              streamClient,
+              url: props.url,
+            },
+            { onError: showFailure },
+          )
         }
       >
         <Smartphone />

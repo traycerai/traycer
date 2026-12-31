@@ -43,9 +43,12 @@ export interface HostPageViewPluginSlice {
    * view, then starts this one; an open still waiting when another arrives or
    * `close` is called rejects.
    */
-  open(options: {
-    readonly url: string;
-  }): Promise<{ readonly viewId: string; readonly reason: string }>;
+  open(options: { readonly url: string }): Promise<{
+    readonly viewId: string;
+    readonly reason: string;
+    /** New shells refine "failed" without changing what an older bundle sees. */
+    readonly firstLoadFailed?: boolean;
+  }>;
   /** The host accepted: answer a CONNECT and start reading the page's socket. */
   accept(options: ConnectionRef): Promise<void>;
   /**
@@ -290,6 +293,7 @@ export function createHostPageViewBridge(
   let latestViewId: string | null = null;
   /** Counts `close` calls, so an `open` still registering listeners can see one. */
   let closes = 0;
+  let opens = 0;
   let listening: Promise<unknown> | null = null;
 
   function closeConnection(id: number, orderly: boolean): void {
@@ -368,6 +372,9 @@ export function createHostPageViewBridge(
     },
     open: async (url: string, connect: HostPageConnector) => {
       const asOf = closes;
+      const attempt = ++opens;
+      const superseded = () => closes !== asOf || opens !== attempt;
+      let requestedClose = false;
       await listen();
       if (closes !== asOf) return "closed";
       const pageUrl = canonicalPageUrl(url);
@@ -379,7 +386,7 @@ export function createHostPageViewBridge(
           close: () => {
             // A sign-out since this open began already closed it.
             if (
-              closes !== asOf ||
+              superseded() ||
               entry.viewId === null ||
               entry.viewId !== latestViewId ||
               !views.has(entry.viewId) ||
@@ -387,6 +394,7 @@ export function createHostPageViewBridge(
             ) {
               return false;
             }
+            requestedClose = true;
             void plugin.close();
             return true;
           },
@@ -396,8 +404,21 @@ export function createHostPageViewBridge(
       };
       waiting.push(entry);
       try {
-        const { reason } = await plugin.open({ url: pageUrl });
+        const result = await plugin.open({ url: pageUrl });
+        const { reason } = result;
+        // Sign-out or a replacement can win while native is closing the view.
+        if (
+          superseded() &&
+          (reason === "failed" || (requestedClose && reason === "closed"))
+        )
+          return "ended";
+        if (reason === "failed" && result.firstLoadFailed === true) {
+          return "first-load-failed";
+        }
         return isCloseReason(reason) ? reason : "ended";
+      } catch (error) {
+        if (superseded()) return "ended";
+        throw error;
       } finally {
         if (entry.viewId !== null) views.delete(entry.viewId);
         const index = waiting.indexOf(entry);
