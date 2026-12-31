@@ -115,7 +115,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
     machine.failStatus = () => false;
     fireEvent.click(retry);
-    await findSettingsElement("host-identity-open-local-settings");
+    await findSettingsElement("host-open-own-settings");
     expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
   });
 
@@ -124,14 +124,12 @@ describe("Settings after the window's computer moved out of a team", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
     fireEvent.click(
       await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
     );
     await showsMac("Still local preview");
-    const open = await findSettingsElement("host-identity-open-local-settings");
+    const open = await findSettingsElement("host-open-own-settings");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -163,9 +161,7 @@ describe("Settings after the window's computer moved out of a team", () => {
         .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
         .hasAttribute("aria-current"),
     ).toBe(false);
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -200,9 +196,7 @@ describe("Settings after the window's computer moved out of a team", () => {
       `hosts-list-row-${WINDOW_HOST_ID}`,
     );
     expect(macRow.hasAttribute("aria-current")).toBe(false);
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -258,9 +252,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     );
     fireEvent.click(macRow);
     await showsMac("explicit Still local choice during failed Personal list");
-    expect(
-      await findSettingsElement("host-identity-open-local-settings"),
-    ).not.toBeNull();
+    expect(await findSettingsElement("host-open-own-settings")).not.toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -325,9 +317,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     fireEvent.click(macRow);
     expect(useHostsPageStore.getState().mobileDetailOpen).toBe(true);
     await showsMac("explicit phone Still local choice during failed list");
-    expect(
-      await findSettingsElement("host-identity-open-local-settings"),
-    ).not.toBeNull();
+    expect(await findSettingsElement("host-open-own-settings")).not.toBeNull();
 
     expect(useHostsPageStore.getState().reveal?.hostId).toBe(WINDOW_HOST_ID);
     fireEvent.click(await findSettingsElement("hosts-mobile-back"));
@@ -382,17 +372,13 @@ describe("Settings after the window's computer moved out of a team", () => {
       `hosts-list-row-${WINDOW_HOST_ID}`,
     );
     expect(macRow.hasAttribute("aria-current")).toBe(false);
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
 
     fireEvent.click(macRow);
     await showsMac(
       "explicit Still local choice while saved Personal D vanished",
     );
-    expect(
-      await findSettingsElement("host-identity-open-local-settings"),
-    ).not.toBeNull();
+    expect(await findSettingsElement("host-open-own-settings")).not.toBeNull();
 
     view.unmount();
     render(tree());
@@ -402,9 +388,7 @@ describe("Settings after the window's computer moved out of a team", () => {
       expect(screen.queryByTestId("host-scope-vanished")).toBeNull(),
     );
     await showsMac("Still local fallback after forgetting vanished Personal D");
-    expect(
-      await findSettingsElement("host-identity-open-local-settings"),
-    ).not.toBeNull();
+    expect(await findSettingsElement("host-open-own-settings")).not.toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -464,8 +448,8 @@ describe("Settings after the window's computer moved out of a team", () => {
     expect(
       within(screen.getByTestId("host-identity-name-row")).getByText("Local"),
     ).not.toBeNull();
-    const open = await findSettingsElement("host-identity-open-local-settings");
-    expect(open.textContent).toBe(`Open ${MAC_NAME}'s settings`);
+    const open = await findSettingsElement("host-open-own-settings");
+    expect(open.textContent).toBe("Open this host’s settings");
     expect(
       await findSettingsElement("host-environment-move-personal"),
     ).not.toBeNull();
@@ -483,9 +467,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("hosts-list-pane")).toBeNull(),
     );
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
 
     act(() => {
       useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
@@ -506,12 +488,10 @@ describe("Settings after the window's computer moved out of a team", () => {
         .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
         .hasAttribute("aria-current"),
     ).toBe(false);
-    expect(
-      screen.queryByTestId("host-identity-open-local-settings"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-open-own-settings")).toBeNull();
 
     fireEvent.click(screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`));
-    await findSettingsElement("host-identity-open-local-settings");
+    await findSettingsElement("host-open-own-settings");
     view.unmount();
     render(tree());
     await findSettingsElement("hosts-list-pane");

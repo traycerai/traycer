@@ -108,7 +108,11 @@ export function taskBotMentionEntries(input: {
   const offered = new Set(recorded.map(({ chat }) => chat.id));
   const offerCloudChat = (
     chat: CloudChatSummaryV14,
-    naming: { readonly label: string; readonly description: string },
+    naming: {
+      readonly label: string;
+      readonly description: string;
+      readonly cloudRole: "bot" | "thread";
+    },
   ): EpicChatMentionEntry | null => {
     const { chatId, ownerUserId } = chat.identity;
     if (
@@ -135,7 +139,11 @@ export function taskBotMentionEntries(input: {
   ): void => {
     for (const chat of rows) {
       const label = displayTitle(chat.title ?? "", "thread");
-      const entry = offerCloudChat(chat, { label, description });
+      const entry = offerCloudChat(chat, {
+        label,
+        description,
+        cloudRole: "thread",
+      });
       if (entry !== null) threads.push(entry);
     }
   };
@@ -157,6 +165,7 @@ export function taskBotMentionEntries(input: {
       epicTitle,
       label: title,
       description: kind === "bot" ? epicTitle : (bot?.title ?? ""),
+      cloudRole: null,
     });
     if (kind === "bot") {
       rankedBots.push({
@@ -168,7 +177,11 @@ export function taskBotMentionEntries(input: {
   endBot();
   for (const { chat, threads: ofBot } of cloudOnly.bots) {
     const label = displayTitle(chat.title ?? "", "bot");
-    const entry = offerCloudChat(chat, { label, description: epicTitle });
+    const entry = offerCloudChat(chat, {
+      label,
+      description: epicTitle,
+      cloudRole: "bot",
+    });
     if (entry !== null) {
       rankedBots.push({
         entry,
@@ -198,6 +211,7 @@ export function taskBotMentionEntries(input: {
       epicTitle,
       label: displayTitle(chat.title, kind),
       description: epicTitle,
+      cloudRole: null,
     });
     return [{ kind, entry }];
   });
@@ -238,6 +252,7 @@ export function taskChatMentionEntry(input: {
       epicTitle,
       label: displayTitle(chat.title, "bot"),
       description: epicTitle,
+      cloudRole: null,
     });
   }
   const botId = threadParentId(chat);
@@ -248,6 +263,7 @@ export function taskChatMentionEntry(input: {
       epicTitle,
       label: displayTitle(chat.title, "thread"),
       description: displayTitle(bot.title, "bot"),
+      cloudRole: null,
     });
   }
   return chatMentionEntry(chat, {
@@ -255,6 +271,7 @@ export function taskChatMentionEntry(input: {
     epicTitle,
     label: displayTitle(chat.title, kind),
     description: epicTitle,
+    cloudRole: null,
   });
 }
 
@@ -317,6 +334,7 @@ export function tracyMentionEntry(
     parentId: null,
     updatedAt: 0,
     archived: false,
+    cloudRole: null,
   };
 }
 
@@ -349,6 +367,7 @@ function chatMentionEntry(
     readonly epicTitle: string;
     readonly label: string;
     readonly description: string;
+    readonly cloudRole: EpicChatMentionEntry["cloudRole"];
   },
 ): EpicChatMentionEntry {
   return {
@@ -363,5 +382,6 @@ function chatMentionEntry(
     parentId: chat.parentId,
     updatedAt: chat.updatedAt,
     archived: chat.archivedAt !== null,
+    cloudRole: naming.cloudRole,
   };
 }

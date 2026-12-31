@@ -103,6 +103,8 @@ function resolveSettingsTarget(
 }
 
 export interface SystemTabModalApi {
+  /** Read the live route even before a closing overlay publishes a new controller. */
+  readonly isSettingsVisible?: () => boolean;
   readonly active: SystemModalActive | null;
   readonly openSettings: (opts: OpenSettingsModalOpts) => void;
   readonly openHistory: () => void;
@@ -327,6 +329,7 @@ export function useSystemTabModalState(): SystemTabModalState {
  * should use `useSystemTabModalActions` / `useSystemOverlayActive` instead.
  */
 export function useSystemTabModalController(): SystemTabModalApi {
+  const router = useRouter();
   const { active } = useSystemTabModalState();
   const actions = useSystemTabModalActions();
 
@@ -338,6 +341,13 @@ export function useSystemTabModalController(): SystemTabModalApi {
   return useMemo(
     () => ({
       active,
+      isSettingsVisible: () => {
+        const { search, pathname } = router.state.location;
+        return (
+          parseSystemTabOverlayView(search).settingsOverlay ||
+          isSettingsPath(pathname)
+        );
+      },
       openSettings: actions.openSettings,
       openHistory: actions.openHistory,
       close: actions.close,
@@ -346,6 +356,7 @@ export function useSystemTabModalController(): SystemTabModalApi {
     }),
     [
       active,
+      router,
       actions.openSettings,
       actions.openHistory,
       actions.close,

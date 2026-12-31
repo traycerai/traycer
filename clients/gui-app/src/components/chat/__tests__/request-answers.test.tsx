@@ -461,10 +461,7 @@ describe("a settled card's link down to the answer", () => {
       const link = screen.getByRole("button", {
         name: `answered ${workerTime}`,
       });
-      expect(link.textContent).toContain(workerTime);
-      expect(link.textContent).not.toContain(
-        formatMessageTime(deliveredAt, NOW),
-      );
+      expect(link.textContent).toBe(`answered ${workerTime}`);
       fireEvent.focus(link);
       expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
     },
@@ -489,7 +486,7 @@ describe("a settled card's link down to the answer", () => {
         ),
       );
       const link = screen.getByRole("button", { name: /^answered / });
-      expect(link.textContent).toContain(botText);
+      expect(link.textContent).toBe(`answered ${botText}`);
       expect(botText).not.toBe(workerText);
     },
   );
@@ -540,7 +537,7 @@ describe("a settled card's link down to the answer", () => {
       const link = screen.getByRole("button", {
         name: new RegExp(`^${verb} `),
       });
-      expect(link.textContent).toContain(time);
+      expect(link.textContent).toBe(`${verb} ${time}`);
     },
   );
 });

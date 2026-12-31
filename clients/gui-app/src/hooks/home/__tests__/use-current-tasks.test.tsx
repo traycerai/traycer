@@ -77,17 +77,19 @@ const NO_LOCAL_ROWS: LocalRowsReading = {
   refetchFailed: () => undefined,
 };
 
-const PINNED_LIST_KEY = vi.hoisted(() => ["test-epic-list-pinned"]);
+const PINNED_LIST_KEY = ["host", HOST_ID, "epic.listPinned", {}, USER_ID];
 
 const testState = vi.hoisted(() => {
   const state: {
     firstPage: ListTasksResponse | undefined;
     placeholder: ListTasksResponse | undefined;
+    pageRead: (() => Promise<ListTasksResponse>) | null;
     firstPageNeverSettles: boolean;
     /** What `epic.listPinned` answers; ignored when `pinnedError` is set. */
     pinnedResponse: ListPinnedTasksResponse | undefined;
     pinnedError: Error | undefined;
     pinnedNeverSettles: boolean;
+    pinnedRead: (() => Promise<ListPinnedTasksResponse>) | null;
     /** The saved replica painted until the live `epic.listPinned` answers. */
     pinnedPlaceholder: ListPinnedTasksResponse | undefined;
     /** The peer that answers `epic.listPinned`. */
@@ -101,10 +103,12 @@ const testState = vi.hoisted(() => {
   } = {
     firstPage: undefined,
     placeholder: undefined,
+    pageRead: null,
     firstPageNeverSettles: false,
     pinnedResponse: undefined,
     pinnedError: undefined,
     pinnedNeverSettles: false,
+    pinnedRead: null,
     pinnedPlaceholder: undefined,
     pinnedPeerId: "host-1",
     openEpicIds: [],
@@ -131,6 +135,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
           LIST_CLOUD_TASKS_REQUEST,
         ),
         queryFn: () => {
+          if (testState.pageRead) return testState.pageRead();
           if (testState.firstPageNeverSettles || !testState.firstPage) {
             return new Promise<ListTasksResponse>(() => undefined);
           }
@@ -147,7 +152,9 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       isCloudPagePending: false,
       initialLegRefused: false,
       pageIdentity: "current-tasks-page",
-      refetchOnScreen: () => Promise.resolve(undefined),
+      refetch: query.refetch,
+      refetchOnScreen: () =>
+        query.isFetching ? Promise.resolve(undefined) : query.refetch(),
     };
   },
 }));
@@ -162,8 +169,15 @@ vi.mock("@/hooks/epic/use-epic-list-pinned-query", async (importOriginal) => {
     useEpicListPinned: () =>
       useQuery(
         queryOptions<ListPinnedTasksResponse>({
-          queryKey: PINNED_LIST_KEY,
+          queryKey: [
+            "host",
+            testState.pinnedPeerId,
+            "epic.listPinned",
+            {},
+            USER_ID,
+          ],
           queryFn: () => {
+            if (testState.pinnedRead) return testState.pinnedRead();
             if (testState.pinnedError !== undefined) {
               return Promise.reject(testState.pinnedError);
             }
@@ -361,10 +375,12 @@ beforeEach(() => {
     );
   testState.firstPage = undefined;
   testState.placeholder = undefined;
+  testState.pageRead = null;
   testState.firstPageNeverSettles = false;
   testState.pinnedResponse = pinnedList([]);
   testState.pinnedError = undefined;
   testState.pinnedNeverSettles = false;
+  testState.pinnedRead = null;
   testState.pinnedPlaceholder = undefined;
   testState.pinnedPeerId = HOST_ID;
   testState.openEpicIds = [];
@@ -385,6 +401,85 @@ afterEach(() => {
 
 describe("useCurrentTasks Pinned group from epic.listPinned", () => {
   const POOL_PEER = "pool-peer";
+
+  it("discards the empty read in flight before placement and asks the same peer again", async () => {
+    const old = Promise.withResolvers<ListTasksResponse>();
+    const next = Promise.withResolvers<ListTasksResponse>();
+    const read = vi
+      .fn<() => Promise<ListTasksResponse>>()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValue(next.promise);
+    testState.pageRead = read;
+    const client = newQueryClient();
+    const { result } = renderHook(() => useCurrentTasks(), {
+      wrapper: wrapperFor(client),
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    const refresh = result.current.refreshList();
+    await act(async () => {
+      old.resolve(page([], null, SETTLED));
+      await old.promise;
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    const key = cloudEpicTasksQueryKey(
+      HOST_ID,
+      USER_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    expect(client.getQueryData(key)).toBeUndefined();
+    const answer = page([pinnedTask("later")], null, SETTLED);
+    await act(async () => {
+      next.resolve(answer);
+      expect(await refresh).toBe(true);
+    });
+    expect(client.getQueryData(key)).toEqual(answer);
+  });
+
+  it.each(["late", "silent"])(
+    "replaces %s pinned reads without disturbing a different peer",
+    async (order) => {
+      const old = Promise.withResolvers<ListPinnedTasksResponse>();
+      const fresh = Promise.withResolvers<ListPinnedTasksResponse>();
+      const read = vi
+        .fn<() => Promise<ListPinnedTasksResponse>>()
+        .mockReturnValueOnce(old.promise);
+      if (order === "silent")
+        read.mockReturnValueOnce(new Promise(() => undefined));
+      testState.pinnedRead = read.mockReturnValue(fresh.promise);
+      testState.firstPage = page([], null, SETTLED);
+      const client = newQueryClient();
+      const otherKey = ["host", POOL_PEER, "epic.listPinned", {}, USER_ID];
+      const unrelated = Promise.withResolvers<ListPinnedTasksResponse>();
+      const other = client.fetchQuery({
+        queryKey: otherKey,
+        queryFn: () => unrelated.promise,
+      });
+      const { result } = renderHook(() => useCurrentTasks(), {
+        wrapper: wrapperFor(client),
+      });
+      const placed = result.current.refreshPins();
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      let current = placed;
+      if (order === "silent") {
+        current = result.current.refreshPins();
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+      } else {
+        await act(async () => {
+          old.resolve(pinnedList([]));
+          await old.promise;
+        });
+      }
+      expect(client.getQueryData(PINNED_LIST_KEY)).toBeUndefined();
+      expect(result.current.pinsComplete).toBe(false);
+      await act(async () => {
+        fresh.resolve(pinnedList([pinnedTask("new-pin")]));
+        expect(await current).toBe(true);
+      });
+      await waitFor(() => expect(pinnedIds(result)).toEqual(["new-pin"]));
+      unrelated.resolve(pinnedList([]));
+      await expect(other).resolves.toEqual(pinnedList([]));
+    },
+  );
 
   it("orders Pinned by the read, not by History's page, and claims completeness", async () => {
     testState.firstPage = page(
@@ -604,6 +699,25 @@ describe("useCurrentTasks Pinned group from epic.listPinned", () => {
 describe("useCurrentTasks when epic.listPinned is unsupported", () => {
   beforeEach(() => {
     testState.pinnedError = unsupportedPinnedRead();
+  });
+
+  it("rechecks support at placement before treating History pins as complete", async () => {
+    testState.firstPage = page([], null, SETTLED);
+    const client = newQueryClient();
+    const { result } = renderHook(() => useCurrentTasks(), {
+      wrapper: wrapperFor(client),
+    });
+    await waitFor(() => expect(result.current.pinsComplete).toBe(true));
+    const fresh = Promise.withResolvers<ListPinnedTasksResponse>();
+    const read = vi.fn(() => fresh.promise);
+    testState.pinnedRead = read;
+    const placed = result.current.refreshPins();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fresh.resolve(pinnedList([pinnedTask("fresh")]));
+      expect(await placed).toBe(true);
+    });
+    await waitFor(() => expect(pinnedIds(result)).toEqual(["fresh"]));
   });
 
   it("falls back to History's first-page pins, peered with the list peer", async () => {
@@ -869,9 +983,10 @@ describe("useCurrentTasks when an owner host's local read fails", () => {
     },
   );
 
-  it("retryActivity re-reads the owner reads that failed", async () => {
+  it("releases the moved peer’s pin and still retries a failed read from another owner", async () => {
     const refetchFailed = vi.fn<() => void>();
     testState.firstPage = page([], null, SETTLED);
+    testState.pinnedResponse = pinnedList([pinnedTask("on-a")]);
     testState.openEpicIds = ["open-b"];
     testState.localRows = {
       ...NO_LOCAL_ROWS,
@@ -887,6 +1002,12 @@ describe("useCurrentTasks when an owner host's local read fails", () => {
       expect(result.current.activityCoverage).toBe("partial");
     });
 
+    await act(async () => {
+      expect(await result.current.refreshHydration(HOST_ID)).toBe(true);
+    });
+    await waitFor(() => expect(pinnedIds(result)).toEqual(["on-a"]));
+    expect(result.current.activityCoverage).toBe("partial");
+    expect(refetchFailed).not.toHaveBeenCalled();
     act(() => result.current.retryActivity());
 
     expect(refetchFailed).toHaveBeenCalledOnce();

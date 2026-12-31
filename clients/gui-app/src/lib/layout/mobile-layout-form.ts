@@ -1,7 +1,7 @@
 import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
-  SIDE_STRIP_MIN_WIDTH_PX,
+  PHONE_STRIP_MIN_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 
 /**
@@ -142,7 +142,7 @@ export function mobileSidebarMaxWidth(
 }
 
 function sidebarWidthWithin(width: number, maxWidth: number): number {
-  return Math.min(maxWidth, Math.max(SIDE_STRIP_MIN_WIDTH_PX, width));
+  return Math.min(maxWidth, Math.max(PHONE_STRIP_MIN_WIDTH_PX, width));
 }
 
 /** Level 2 beside one tile: the widest column that leaves the pane its minimum. */

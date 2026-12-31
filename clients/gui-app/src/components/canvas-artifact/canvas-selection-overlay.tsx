@@ -262,7 +262,7 @@ export function CanvasSelectionOverlay(props: {
   }, [frame]);
   useEffect(() => {
     if (bridge === null || marker === undefined || tid === undefined) return;
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const current = useCanvasSelectionStore.getState().selection;
       if (
         !selectionMatches(current, {

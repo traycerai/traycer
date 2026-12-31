@@ -161,7 +161,7 @@ export function resetCallTileTest(): void {
   useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   useVoiceSessionStore.setState({
     availability: "live",
-    driver: { start, end, setMuted },
+    driver: { start, startLanding: () => undefined, end, setMuted },
   });
 }
 

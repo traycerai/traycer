@@ -2116,7 +2116,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,
@@ -2473,7 +2473,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,
@@ -2549,7 +2549,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,

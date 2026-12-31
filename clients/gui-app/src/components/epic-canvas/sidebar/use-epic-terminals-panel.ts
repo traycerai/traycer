@@ -11,8 +11,9 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
  * category - mounts these hooks, so both list the same sessions and mutate
  * them through the same host authority; only the chrome around them differs.
  */
-import { useCallback, useEffect, useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { isHostMoving, useMovingHost } from "@/stores/settings/move-activity";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -97,6 +98,7 @@ export interface EpicTerminalRowAuthority {
 }
 
 export interface EpicTerminalsPanel extends EpicTerminalRowAuthority {
+  readonly moving: boolean;
   /**
    * The task is served from Traycer cloud, which holds no terminals: the list
    * reads nothing and shows only the way to a computer.
@@ -157,6 +159,33 @@ export function resolveTerminalSidebarRenameMode(args: {
   // The host still serves `terminal.rename` for it.
   if (!args.hasProjection) return "legacy";
   return "capable";
+}
+
+// Keep the rows for display only. The live inventory still owns actions and
+// reports actual terminal exits even if another restart follows.
+function useTerminalDisplay(
+  epicId: string,
+  hostId: string,
+  rows: EpicTerminalsPanel["rows"],
+  state: { isLoading: boolean; isError: boolean },
+) {
+  const attempt = useMovingHost(hostId);
+  const [saved, setSaved] = useState<{
+    attempt: string;
+    epicId: string;
+    rows: EpicTerminalsPanel["rows"];
+  } | null>(null);
+  if (!attempt) {
+    if (saved) setSaved(null);
+    return { ...state, rows, moving: false };
+  }
+  const ready = !state.isLoading && !state.isError;
+  const same = saved?.attempt === attempt && saved.epicId === epicId;
+  if (ready && (!same || replaceEqualDeep(saved.rows, rows) !== saved.rows))
+    setSaved({ attempt, epicId, rows });
+  if (!ready && same)
+    return { moving: true, rows: saved.rows, isLoading: false, isError: false };
+  return { ...state, rows, moving: true };
 }
 
 /**
@@ -460,12 +489,11 @@ export function useEpicTerminalsPanel(args: {
     listFailed: list.isError || durableFailed,
     durableUnread: durableAuthority.collection === undefined && !durableFailed,
   });
+  const display = useTerminalDisplay(epicId, activeHostId, rows, listState);
   return {
     computerNeeded,
-    rows,
+    ...display,
     failedCreates,
-    isLoading: listState.isLoading,
-    isError: listState.isError,
     errorMessage:
       list.error?.message ?? durableAuthority.query.error?.message ?? null,
     isRetrying: list.isFetching || durableAuthority.query.isFetching,
@@ -564,11 +592,13 @@ export function useEpicTerminalRowActions(args: {
   let renamePending = false;
   if (renameMode === "capable") renamePending = authority.durableRenamePending;
   if (renameMode === "legacy") renamePending = legacyRename.isPending;
-  const canRename = renameMode !== "disabled" && !renamePending;
+  const moving = useMovingHost(hostId) !== null;
+  const canRename = !moving && renameMode !== "disabled" && !renamePending;
   const label = terminalSessionLabel(session, taskHome);
 
   const submitRename = (next: string): boolean => {
-    if (showHostUpdateNeededForGesture(hostId)) return false;
+    if (isHostMoving(hostId) || showHostUpdateNeededForGesture(hostId))
+      return false;
     // A refusal has to reach the caller. `canRename` is a CONJUNCTION, and
     // BOTH conjuncts can go false while an editor is already open:
     //   - `renameMode` becomes "disabled" when the host stops being mutable
@@ -610,7 +640,7 @@ export function useEpicTerminalRowActions(args: {
   // immediate and mount-independent. `findOpenTileInTab` returns null when
   // no tab is open for this session, so a list-only session just gets killed.
   const requestClose = (): void => {
-    if (showHostUpdateNeededForGesture(hostId)) return;
+    if (isHostMoving(hostId) || showHostUpdateNeededForGesture(hostId)) return;
     if (hasUnsupportedFutureRef) return;
     if (durable) {
       if (
@@ -656,6 +686,7 @@ export function useEpicTerminalRowActions(args: {
     canRename,
     submitRename,
     closeDisabled:
+      moving ||
       hasUnsupportedFutureRef ||
       (durable
         ? authority.closeCapability !== "capable" ||

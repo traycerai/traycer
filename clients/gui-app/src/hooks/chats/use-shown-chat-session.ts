@@ -1,3 +1,4 @@
+import { useChatComputerMove } from "@/hooks/epic/use-task-computer-move";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useKeptAutoGate } from "@/hooks/chats/use-settle-kept-picks";
@@ -56,6 +57,8 @@ interface OpenedChatSession {
 }
 
 interface ShownChatSession extends OpenedChatSession {
+  readonly computerMoving: boolean;
+  readonly returnTimedOut: boolean;
   readonly binding: AcquiredChatSessionBinding | null;
 }
 
@@ -84,15 +87,27 @@ export function useShownChatSession(
   const { epicId, hostId } = chat;
   const state = useNextSessionState(chat, next, input.onSandbox);
   const [shown, setShown] = useState(next.binding);
-  const current = useHoldsShown(input, state, shown) ? shown : next.binding;
+  const returning = useChatComputerMove(hostId, next.binding?.handle ?? null);
+  const computerMoving = returning !== null;
+  const returnTimedOut = returning?.silent === true;
+  const current = useHoldsShown(input, state, shown, computerMoving)
+    ? shown
+    : next.binding;
   if (current !== shown) setShown(current);
   useEffect(() => {
     if (current === null) return;
     return leaseShownSession({ epicId, hostId }, current);
   }, [epicId, hostId, current]);
   if (current === null || current === next.binding)
-    return { binding: current, ...state.opened };
+    return {
+      computerMoving,
+      returnTimedOut,
+      binding: current,
+      ...state.opened,
+    };
   return {
+    computerMoving,
+    returnTimedOut,
     binding: current,
     handle: current.handle,
     snapshotLoaded: true,
@@ -105,6 +120,7 @@ function useHoldsShown(
   input: ShownChatSessionInput,
   state: NextSessionState,
   shown: AcquiredChatSessionBinding | null,
+  moving: boolean,
 ): boolean {
   const { chat, next } = input;
   const stands = useSessionStands(
@@ -125,12 +141,13 @@ function useHoldsShown(
   const towardsHost = returnsFromPool(shown, next);
   const late = useElapsed(may && !towardsHost, NEXT_SESSION_WAIT_MS);
   const awaitingCopy = useAwaitingCopy(input, shown);
+
+  // Keep the already readable lease through the restart, even when the
+  // directory drops it. The ordinary identity and access checks still apply.
+  if (holdsOwner(input, stands, moving, state.refused)) return true;
   const comes = towardsHost
     ? input.hostArrives || state.autoSettles
     : awaitingCopy || !late;
-  // A missing directory row prevents a new acquisition. The shown session
-  // already has a lease of its own and can continue to show the same chat.
-  if (holdsOwner(input, stands)) return true;
   return may && (input.composing || (!state.ready && comes));
 }
 
@@ -152,8 +169,16 @@ function useAwaitingCopy(
   );
 }
 
-function holdsOwner(input: ShownChatSessionInput, stands: boolean) {
-  return input.keepOwner && input.next.binding === null && stands;
+function holdsOwner(
+  input: ShownChatSessionInput,
+  stands: boolean,
+  moving: boolean,
+  refused: boolean,
+) {
+  return (
+    stands &&
+    ((moving && !refused) || (input.keepOwner && input.next.binding === null))
+  );
 }
 
 function returnsFromPool(

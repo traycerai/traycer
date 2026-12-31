@@ -152,6 +152,13 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
         "depictTranscriptDisclosure draws from ReasoningSegment's own classes rather than through it, because the real row reads its open state from a per-chat store a picture must not mount",
     },
   ],
+  messageButtons: [
+    {
+      kind: "own-markup",
+      reason:
+        "The real actions need a live message and hover target. The picture only illustrates their position.",
+    },
+  ],
   timestamps: [
     {
       kind: "own-markup",
@@ -382,7 +389,7 @@ describe("the depictions drawn from their own markup", () => {
    * identity check above, and the only way to make that pass is to declare it
    * here - which moves this list and fails again, in front of a reviewer.
    */
-  it("are the six the module declares, and no more", () => {
+  it("are limited to the declared exceptions", () => {
     const ownMarkup = LAYOUT_REGION_IDS.filter((regionId) =>
       REGION_PARITY[regionId].some(
         (parityCase) => parityCase.kind === "own-markup",
@@ -390,6 +397,7 @@ describe("the depictions drawn from their own markup", () => {
     );
     expect([...ownMarkup].sort()).toEqual([
       "contextUsage",
+      "messageButtons",
       "mic",
       "resourceMonitor",
       "thinking",

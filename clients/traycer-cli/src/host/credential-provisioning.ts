@@ -137,6 +137,8 @@ export interface ClaimedHostHandoff {
   readonly allowCurrentProcess: boolean;
   /** The ownership the claim ended, `null` when the computer cannot name it. */
   readonly endedGeneration: number | null;
+  readonly requestedPersonal?: boolean;
+  readonly alreadyPersonal?: boolean;
 }
 
 export interface ProvisionHostCredentialOptions {
@@ -758,15 +760,21 @@ export async function provisionInstalledHostCredential(
           // A personal binding at another generation than the claim's is an
           // earlier tenure's process, not the one this claim brought back.
           if (
-            binding.explicit ||
             binding.environment.ownerKind !== "user" ||
             binding.environment.ownerId !== claimantUserId ||
-            !generationsAgree(
-              binding.sharingGeneration,
-              afterClaim.endedGeneration === null
-                ? null
-                : afterClaim.endedGeneration + 1,
-            )
+            (binding.explicit
+              ? afterClaim.endedGeneration === null ||
+                (!afterClaim.requestedPersonal &&
+                  !afterClaim.alreadyPersonal) ||
+                binding.sharingGeneration !==
+                  afterClaim.endedGeneration +
+                    (afterClaim.requestedPersonal ? 2 : 1)
+              : !generationsAgree(
+                  binding.sharingGeneration,
+                  afterClaim.endedGeneration === null
+                    ? null
+                    : afterClaim.endedGeneration + 1,
+                ))
           )
             return null;
         } catch {
