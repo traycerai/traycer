@@ -187,6 +187,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
           }
           return null;
         },
+        onChange: () => () => undefined,
         getRequestContextUserId: landingMocks.getRequestContextUserId,
         createRequesterForHostId: (namedHostId: string) =>
           createRequester(() => namedHostId, landingMocks.namedRequests),

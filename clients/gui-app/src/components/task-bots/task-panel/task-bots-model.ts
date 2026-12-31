@@ -528,12 +528,10 @@ export function taskBotAgents(input: {
 }
 
 /**
- * The workers a bot's chat or a thread's lists above its message box: for a
- * bot, the agents started under it or under any of its threads, as
- * {@link taskBotAgents} groups them; for a thread, the agents started under
- * that thread alone. Any depth, each once, an archived agent left out with
- * everything under it. None for an archived chat, or for a chat that is
- * neither a bot nor a thread.
+ * Candidates for the Workers card above the message box. A bot includes all
+ * its threads, a thread only its own workers. A worker can start working again
+ * after its starter is archived, so only its own archive flag excludes it.
+ * The card checks activity and unread failures separately.
  */
 export function chatWorkerRows(input: {
   readonly chatId: string;
@@ -544,9 +542,8 @@ export function chatWorkerRows(input: {
     chatIds: input.chats.map((chat) => chat.id),
     uncheckedChatIds: input.uncheckedChatIds,
   });
-  const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
-  const own = byId.get(input.chatId);
-  if (own === undefined || own.archivedAt !== null) return [];
+  const own = input.chats.find((chat) => chat.id === input.chatId);
+  if (own === undefined) return [];
   const role = roleOf(own, census);
   if (role !== "bot" && role !== "thread") return [];
   const rootIds =
@@ -557,18 +554,20 @@ export function chatWorkerRows(input: {
           ...input.chats
             .filter(
               (chat) =>
-                chat.threadOf === own.id &&
-                chat.archivedAt === null &&
-                roleOf(chat, census) === "thread",
+                hasThreadParent(chat, own) && roleOf(chat, census) === "thread",
             )
             .map((chat) => chat.id),
         ];
-  const children = childrenByParent(
-    input.chats
-      .filter((chat) => roleOf(chat, census) === "agent")
-      .sort((left, right) => left.createdAt - right.createdAt),
+  const workers = input.chats.filter(
+    (chat) => roleOf(chat, census) === "agent",
   );
-  return agentsUnder(rootIds, children, byId).map(({ chat }) => chat);
+  const children = childrenByParent(workers);
+  const workerIds = new Set(
+    rootIds.flatMap((id) => agentSubtree(id, children)),
+  );
+  return workers.filter(
+    (chat) => chat.archivedAt === null && workerIds.delete(chat.id),
+  );
 }
 
 /** The workers started under one bot or thread row, its threads' workers aside. */
@@ -582,7 +581,7 @@ export interface RowWorkers {
 /**
  * Each row of `rowIds` (a bot's chat or a thread's) with the workers started
  * under it alone, at any depth, each once. A worker under an archived one is
- * listed as archived with it, as every list of live workers leaves it out.
+ * listed as archived with it.
  */
 export function workersByRow(input: {
   readonly rowIds: ReadonlyArray<string>;

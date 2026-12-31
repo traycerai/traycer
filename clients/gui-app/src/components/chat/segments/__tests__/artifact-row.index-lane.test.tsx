@@ -1130,6 +1130,19 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(screen.getByText("Showing latest")).toBeTruthy();
     });
 
+    it("keeps loading until the live head lists an entry page", async () => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "style.js": HEAD_SHA }, 1_000), {}),
+      ]);
+      mountRow(stampWith({ "other.html": STAMPED_FILE }), true);
+      expect(await screen.findByText("Loading artifact")).toBeTruthy();
+      expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+      act(() => {
+        rig.lane.upsert([pageEntry(HEAD, {})]);
+      });
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
+    });
+
     it("shows the unavailable notice when no head has answered", async () => {
       rig.lane.upsert([pageEntry(null, {})]);
 

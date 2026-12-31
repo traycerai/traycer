@@ -8,5 +8,6 @@ export const Route = createFileRoute("/draft/new")({
   },
   // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
   codeSplitGroupings: [],
+  pendingMs: Infinity,
   component: DraftNewRoute,
 });

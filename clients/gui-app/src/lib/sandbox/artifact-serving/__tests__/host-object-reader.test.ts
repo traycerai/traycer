@@ -126,7 +126,7 @@ describe("createHostObjectReader", () => {
 
     await expect(
       reader(SHA, 0, 5, new AbortController().signal),
-    ).resolves.toEqual({ unavailable: "missing" });
+    ).resolves.toEqual({ unavailable: "missing", final: true });
     expect(request).toHaveBeenCalledTimes(1);
   });
 

@@ -836,7 +836,13 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        registry.setCrashed(path, status === "crashed");
+        // A board without its page can't carry a failed comment's pin.
+        if (
+          status === "ready" ||
+          status === "unavailable" ||
+          status === "crashed"
+        )
+          registry.setCrashed(path, status !== "ready");
         const bridge = registry.get(path).bridge;
         registry.update(path, {
           readyDocument:
