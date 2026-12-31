@@ -22,7 +22,6 @@ interface FakeRouter {
   readonly router: AuthInvalidationRouter;
   readonly invalidate: Mock<() => Promise<void>>;
   readonly setStatus: (status: "pending" | "idle") => void;
-  /** Emits `onResolved` the way the Transitioner does: status still pending. */
   readonly resolve: () => void;
   readonly listenerCount: () => number;
 }
@@ -48,8 +47,8 @@ function makeFakeRouter(status: "pending" | "idle"): FakeRouter {
       state.status = next;
     },
     resolve: () => {
-      for (const listener of [...listeners]) listener();
       state.status = "idle";
+      for (const listener of [...listeners]) listener();
     },
     listenerCount: () => listeners.size,
   };
@@ -118,8 +117,7 @@ describe("bindAuthInvalidation", () => {
     expect(listenerCount()).toBe(1);
 
     resolve();
-    // Not inside the `onResolved` listener, where the router is still
-    // pending: after it.
+    // Give other onResolved listeners a chance to start a navigation.
     expect(invalidate).not.toHaveBeenCalled();
     await flushMicrotasks();
 

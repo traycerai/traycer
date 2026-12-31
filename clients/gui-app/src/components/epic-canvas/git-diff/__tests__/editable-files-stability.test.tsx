@@ -26,6 +26,7 @@ import type {
   GitChangedFile,
   GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
+import type { FileEditWriter } from "@/lib/workspace/file-edit-runtime";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import {
   DRIFT_RETRY_BASE_DELAY_MS,
@@ -36,6 +37,7 @@ import {
 
 const state = vi.hoisted(() => ({
   refetchContents: vi.fn() as Mock,
+  writeFile: vi.fn<FileEditWriter>(),
   worktreeContent: "const value = 1;\n",
 }));
 
@@ -57,14 +59,7 @@ vi.mock("@/hooks/git/use-git-get-file-contents-query", () => ({
 
 vi.mock("@/hooks/workspace/use-workspace-write-file-mutation", () => ({
   useWorkspaceWriteFile: () => ({
-    mutateAsync: vi.fn(() =>
-      Promise.resolve({
-        workspacePath: "/work/repo",
-        filePath: "src/app.ts",
-        status: "saved" as const,
-        revision: "rev-1",
-      }),
-    ),
+    mutateAsync: state.writeFile,
   }),
 }));
 
@@ -212,6 +207,12 @@ describe("useGitDiffEditing editableFiles stability", () => {
       defaultOptions: { queries: { retry: false } },
     });
     state.worktreeContent = "const value = 1;\n";
+    state.writeFile.mockReset().mockResolvedValue({
+      workspacePath: "/work/repo",
+      filePath: FILE.path,
+      status: "saved",
+      revision: "rev-1",
+    });
     state.refetchContents.mockReset();
     state.refetchContents.mockImplementation(() =>
       Promise.resolve(contentsSuccess()),
@@ -226,19 +227,19 @@ describe("useGitDiffEditing editableFiles stability", () => {
     queryClient.clear();
   });
 
-  it("keeps editableFiles.oldFile/newFile identity stable across draft keystrokes", async () => {
+  function mountEditor(surfaceId: string) {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
 
-    const { result, rerender } = renderHook(
+    return renderHook(
       () =>
         useGitDiffEditing({
           client: null,
           hostId: "host-A",
           runningDir: "/work/repo",
           file: FILE,
-          surfaceId: SURFACE_ID,
+          surfaceId,
           isActive: true,
           interactionEnabled: true,
           currentDiff: CURRENT_DIFF,
@@ -247,7 +248,52 @@ describe("useGitDiffEditing editableFiles stability", () => {
         }),
       { wrapper },
     );
+  }
 
+  it("opens the latest disk text when the other owner closes during a read after Use disk", async () => {
+    const { result } = mountEditor(SURFACE_ID);
+    await activateEditing(result);
+    const runtime = fileEditRuntimeRegistry.get(EDIT_IDENTITY);
+    if (!runtime) throw new Error("Expected an attached file runtime");
+    state.worktreeContent = "first rewrite";
+    state.writeFile.mockResolvedValueOnce({
+      workspacePath: "/work/repo",
+      filePath: FILE.path,
+      status: "conflict",
+      currentRevision: "external",
+      error: "File changed on disk",
+    });
+    await act(async () => {
+      runtime.setDraft(SURFACE_ID, "discarded draft");
+      await runtime.flush();
+    });
+    expect(result.current.state?.status).toBe("conflict");
+    act(() => result.current.useDisk());
+    await waitFor(() => expect(result.current.active).toBe(false));
+
+    const peer = mountEditor("peer");
+    await activateEditing(peer.result);
+    expect(result.current.state?.ownerSurfaceId).toBe("peer");
+    state.worktreeContent = "second rewrite";
+    const pending = createDeferred<GitContentsRefetchSuccess>();
+    state.refetchContents.mockReturnValueOnce(pending.promise);
+    act(() => result.current.editAdapter.activateEmptyOrigin());
+    expect(state.refetchContents).toHaveLastReturnedWith(pending.promise);
+    peer.unmount();
+    expect(runtime.store.getState().ownerSurfaceId).toBeNull();
+    await act(async () => {
+      pending.resolve(contentsSuccess());
+      await pending.promise;
+    });
+    await waitFor(() => expect(result.current.active).toBe(true));
+    expect(result.current.editSession?.newFile.contents).toBe(
+      state.worktreeContent,
+    );
+    expect(result.current.state?.draftContent).toBe(state.worktreeContent);
+  });
+
+  it("keeps editableFiles.oldFile/newFile identity stable across draft keystrokes", async () => {
+    const { result, rerender } = mountEditor(SURFACE_ID);
     expect(result.current.canOfferEdit).toBe(true);
     expect(result.current.editableFiles).toBeNull();
     await activateEditing(result);
@@ -264,14 +310,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
       contents: "const value = 12;\n",
     };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(
-        draftOnce,
-        undefined,
-        {
-          changes: [],
-          file: draftOnce,
-        },
-      );
+      result.current.editAdapter.editorOptions.onChange?.({ file: draftOnce });
       await Promise.resolve();
     });
     expect(result.current.editableFiles).toBe(initial);
@@ -283,14 +322,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
       contents: "const value = 123;\n",
     };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(
-        draftTwice,
-        undefined,
-        {
-          changes: [],
-          file: draftTwice,
-        },
-      );
+      result.current.editAdapter.editorOptions.onChange?.({ file: draftTwice });
       await Promise.resolve();
     });
     expect(result.current.editableFiles).toBe(initial);
@@ -612,10 +644,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
 
     const draft = { name: "src/app.ts", contents: "const value = 12;\n" };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(draft, undefined, {
-        changes: [],
-        file: draft,
-      });
+      result.current.editAdapter.editorOptions.onChange?.({ file: draft });
       await Promise.resolve();
     });
 

@@ -2,6 +2,7 @@ import {
   MAC_NAME,
   expectNoDeadEnd,
   findSettingsElement,
+  finishRestart,
   machine,
   members,
   mountShell,
@@ -541,6 +542,17 @@ describe("Settings after the window's computer moved out of a team", () => {
       screen.getByTestId("host-identity-short-id").textContent,
     ).toHaveLength(4);
     expect(screen.getByText("2 hosts share this name")).toBeTruthy();
+  });
+
+  it("does not call Personal empty while this computer’s first status is pending", async () => {
+    machine.place = { kind: "personal" };
+    renderSavedPersonal(null, [], true);
+
+    const subtitle = await screen.findByText(/^in Personal/);
+    expect(subtitle.textContent).not.toContain("no hosts yet");
+
+    await finishRestart();
+    await showsMac("after this computer answers");
   });
 
   it("keeps the other Personal computers selectable while the saved Mac is unread", async () => {

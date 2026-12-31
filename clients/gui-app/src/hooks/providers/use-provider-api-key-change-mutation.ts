@@ -177,7 +177,8 @@ export function useProviderApiKeyChangeMutation<Variables>(
               }),
               (outcome.result === "unavailable"
                 ? UNAVAILABLE_CHANGE_MESSAGES
-                : PARTIAL_CHANGE_MESSAGES)[change.action],
+                : PARTIAL_CHANGE_MESSAGES
+              )[change.action],
             );
           }
           return {

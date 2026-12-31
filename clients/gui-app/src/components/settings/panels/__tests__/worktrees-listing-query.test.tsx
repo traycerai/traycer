@@ -362,6 +362,44 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
     });
   });
 
+  it("retries a failed refresh even when the cached list has no next page", async () => {
+    let live = fleet(1, "old");
+    let offline = false;
+    const cursors: (string | null)[] = [];
+    const fixture = createFixture(
+      () => live,
+      (cursor) => {
+        cursors.push(cursor);
+      },
+      () =>
+        offline ? Promise.reject(new Error("offline")) : Promise.resolve(),
+    );
+    const { result } = renderHook(
+      () => useWorktreeListing(fixture.client, true),
+      {
+        wrapper: fixture.Wrapper,
+      },
+    );
+    await waitFor(() => expect(result.current.isSettled).toBe(true));
+    offline = true;
+    await fixture.queryClient.invalidateQueries({
+      queryKey: listingQueryKeyFor(HOST_ID),
+    });
+    await waitFor(() => expect(result.current.isPartial).toBe(true));
+
+    offline = false;
+    live = fleet(1, "new");
+    cursors.length = 0;
+    await act(async () => {
+      await result.current.retryPartial();
+    });
+    expect(cursors).toEqual([null]);
+    await waitFor(() =>
+      expect(result.current.worktrees[0]?.worktreePath).toBe("/wt/new-0"),
+    );
+    expect(result.current.isPartial).toBe(false);
+  });
+
   it("persists only COMPLETE listings, debounced - a partial walk never snapshots", async () => {
     vi.useFakeTimers();
     const live = fleet(PAGE_LIMIT + 4, "live");

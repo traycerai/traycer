@@ -1,3 +1,4 @@
+import type { SubscribeWriteObserver } from "@traycer/protocol/host-transport/remote/stream-codec";
 import {
   ChatRecordTransfer,
   type RecordStreamFrame,
@@ -534,6 +535,7 @@ export interface ChatStreamOpenExpectation {
  * not at all.
  */
 export type ChatStreamClientOptions = {
+  readonly onSubscribeWritten?: SubscribeWriteObserver | undefined;
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
   readonly chatId: string;
@@ -646,6 +648,8 @@ export class ChatStreamClient {
         expected: expectation.expected,
       };
     };
+    if (options.onSubscribeWritten)
+      paramsProvider.onSubscribeWritten = options.onSubscribeWritten;
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,

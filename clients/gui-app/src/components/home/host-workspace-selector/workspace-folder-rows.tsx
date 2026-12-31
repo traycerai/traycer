@@ -43,8 +43,9 @@ export function WorkspaceFolderRows(props: {
 
   // Per-worktree uncommitted counts for the Location submenu annotation. Shares
   // the warm host-wide `worktree.listAllForHost` query key (same source as
-  // Settings ▸ Worktrees). Keyed to the surface's host via the first item.
-  const hostClient = items[0]?.hostClient ?? null;
+  // Settings ▸ Worktrees). Missing folders have no client.
+  const hostClient =
+    items.find((item) => item.hostClient !== null)?.hostClient ?? null;
   const hasAnyWorktrees = items.some(
     (item) =>
       (item.summary?.worktrees.filter((w) => !w.isMain).length ?? 0) > 0,

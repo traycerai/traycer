@@ -154,7 +154,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   // down.
   const handleActivate = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
-    if (swipe.consumedTap()) return;
+    if (event.detail !== 0 && swipe.consumedTap()) return;
     if (selectionMode) {
       handleToggleSelection(event);
       return;

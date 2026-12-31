@@ -258,7 +258,8 @@ function activityValueLabel(
   metric: UsageMetric,
 ): string {
   const value = metricValueOf(cell, metric);
-  if (value > 0) return formatMetricValue(value, metric);
+  if (value > 0 || (metric === "cost" && cell.hasPricedCost))
+    return formatMetricValue(value, metric);
   if (cell.factCount === 0) return "No usage";
   const turnWord = cell.factCount === 1 ? "turn" : "turns";
   return `${String(cell.factCount)} ${turnWord} · not counted`;

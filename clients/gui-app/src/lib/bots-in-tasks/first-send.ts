@@ -2,7 +2,6 @@ import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { rememberSentPictures } from "@/lib/attachments/sent-chat-pictures";
 import {
   confirmDraftDestination,
-  releaseDraftStop,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { bindDraftFollowUps, returnDraftFollowUps } from "./draft-follow-ups";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -27,6 +26,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
+  knownUnsentDraft,
+  noteDraftRefusal,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -479,6 +480,7 @@ async function dispatchDraft(
   if (!pending.submission) return null;
   const imageGeneration = imageBlobCache.generation;
   keepStartMessage(pending, pending.chatId);
+  let refusedAttempt = false;
   let releaseClaim = false;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
@@ -487,8 +489,9 @@ async function dispatchDraft(
     if (!signedIn()) return null;
     const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
-    if (signedIn()) recordDraftReceipt(pending, result, outcome);
+    refusedAttempt = result.refusal !== undefined;
     if (outcome.destination !== null && signedIn()) {
+      confirmDraftDestination(pending, outcome.destination);
       rememberDraftPictures(pending, outcome.destination, imageGeneration);
       if (outcome.destination !== pending.chatId)
         await bindDraftFollowUps(pending, outcome.destination);
@@ -501,14 +504,13 @@ async function dispatchDraft(
     // message was issued. A retry must keep its frozen request and IDs.
     releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
     outcome = failure(error);
-    if (firstAttempt && draftWasRefused(error, outcome))
-      releaseDraftStop(pending);
+    refusedAttempt = draftWasRefused(error, outcome);
   }
   const returned =
     (releaseClaim || outcome.issue?.retryable === false) && signedIn()
       ? await returnDraftFollowUps(pending)
       : null;
-  return { outcome, mismatch, returned, releaseClaim };
+  return { outcome, mismatch, returned, releaseClaim, refusedAttempt };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -519,6 +521,7 @@ export async function sendChatDraft(
   const signedIn = () =>
     useAuthStore.getState().profile?.userId === draft.userId;
   if (!signedIn()) return;
+  const previouslyUnsent = knownUnsentDraft(draft);
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
   const result = await dispatchDraft(
@@ -528,6 +531,7 @@ export async function sendChatDraft(
     signedIn,
   );
   if (!result) return;
+  if (previouslyUnsent && result.refusedAttempt) noteDraftRefusal(pending);
   const { outcome, mismatch, returned } = result;
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
   const { readLaterText } = input;
@@ -751,16 +755,6 @@ export async function recoverChatDraft(
     restore?.end();
     kept?.end();
   }
-}
-
-function recordDraftReceipt(
-  draft: ChatDraft,
-  answer: CreateChatResponseV18,
-  outcome: Outcome,
-): void {
-  if (answer.refusal) releaseDraftStop(draft);
-  else if (outcome.destination !== null)
-    confirmDraftDestination(draft, outcome.destination);
 }
 
 function rememberDraftPictures(

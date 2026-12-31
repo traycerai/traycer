@@ -8,7 +8,10 @@ import {
 } from "@/components/canvas-artifact/canvas-frame-registry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { appLogger } from "@/lib/logger";
-import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
+import {
+  CONFIRM_COMMENT_FAILED,
+  SAVE_COMMENT_FAILED,
+} from "@/lib/comments/pending-comment-text";
 import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
@@ -1209,6 +1212,12 @@ describe("a comment whose send failed", () => {
       arrange: () => moveTheTaskToAComputer(closedOverTheAccess),
       asked: [[UNANSWERED_SAVE_QUESTION]],
     },
+    {
+      failed: "the cloud said it never began to write it",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_WRITE_NOT_STARTED", null)),
+      asked: [],
+    },
   ])(
     "asks $asked.length times at a press on the page with the box emptied, after $failed",
     async ({ arrange, asked }) => {
@@ -1232,6 +1241,11 @@ describe("a comment whose send failed", () => {
     {
       failed: "a computer did not answer in time",
       arrange: () => moveTheTaskToAComputer(timesOut),
+      says: CONFIRM_COMMENT_FAILED,
+    },
+    {
+      failed: "it never left",
+      arrange: () => boxClient.getRequestContext()?.credentials.release(),
       says: SAVE_COMMENT_FAILED,
     },
     {
@@ -1239,6 +1253,18 @@ describe("a comment whose send failed", () => {
       arrange: () =>
         cloudMeetsASaveWith(refusedAs("E_COMMENT_ARTIFACT_FULL", null)),
       says: "This artifact has no room for more comments.",
+    },
+    {
+      // It can have passed the write on before it answered with this.
+      failed: "a computer answered with a plain error of its own",
+      arrange: () => moveTheTaskToAComputer(refusedAs("RPC_ERROR", null)),
+      says: CONFIRM_COMMENT_FAILED,
+    },
+    {
+      failed: "the cloud said it never began to write it",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_WRITE_NOT_STARTED", null)),
+      says: SAVE_COMMENT_FAILED,
     },
   ])(
     "keeps the words and says what a reader can act on, after $failed",
@@ -1310,12 +1336,24 @@ describe("a comment whose send failed", () => {
       again: "turned away with the sign-in unchecked",
       arrange: () => cloudMeetsASaveWith(signInUnchecked),
     },
+    {
+      again: "held back with nothing connected to send it to",
+      arrange: resetNegotiatedManifests,
+    },
+    {
+      again: "held back as its session ended in the turn of the press",
+      arrange: () =>
+        queueMicrotask(() => useAuthStore.setState({ contextMetadata: null })),
+    },
   ])(
     "asks with the box emptied, after a send with no answer was tried again and $again",
     async ({ arrange }) => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       onTestFinished(() => confirm.mockRestore());
       await loseASendAndTryAgain(arrange);
+      expect(screen.getByRole("alert").textContent).toBe(
+        CONFIRM_COMMENT_FAILED,
+      );
       expect(
         useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submissions,
       ).toHaveLength(1);

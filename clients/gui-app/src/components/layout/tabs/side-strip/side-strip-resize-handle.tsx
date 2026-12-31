@@ -76,6 +76,27 @@ export function SideStripResizeHandle(props: {
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
 
+  const preview = (deltaPx: number): void => {
+    const drag = dragRef.current;
+    if (drag === null) return;
+    const nextWidth = previewWidthOf(drag.startWidth + deltaPx * sign);
+    drag.latestWidth = nextWidth;
+    const nextCollapsed = collapsesAt(nextWidth);
+    if (nextCollapsed !== drag.drawnCollapsed) {
+      drag.drawnCollapsed = nextCollapsed;
+      const state = useSideTabStripStore.getState();
+      // Synchronous, so the width written below lands after React's own
+      // write of the strip's width for the new layout, in the same frame.
+      flushSync(() => {
+        state.setDragCollapsed(
+          nextCollapsed === state.collapsed ? null : nextCollapsed,
+        );
+        easeWidth();
+      });
+    }
+    drag.strip.style.width = `${nextWidth}px`;
+  };
+
   const sliderProps = usePointerDragCommit({
     axis: "horizontal",
     onDragStart: () => {
@@ -91,27 +112,9 @@ export function SideStripResizeHandle(props: {
       };
       return true;
     },
-    onDragFrame: (deltaPx) => {
-      const drag = dragRef.current;
-      if (drag === null) return;
-      const nextWidth = previewWidthOf(drag.startWidth + deltaPx * sign);
-      drag.latestWidth = nextWidth;
-      const nextCollapsed = collapsesAt(nextWidth);
-      if (nextCollapsed !== drag.drawnCollapsed) {
-        drag.drawnCollapsed = nextCollapsed;
-        const state = useSideTabStripStore.getState();
-        // Synchronous, so the width written below lands after React's own
-        // write of the strip's width for the new layout, in the same frame.
-        flushSync(() => {
-          state.setDragCollapsed(
-            nextCollapsed === state.collapsed ? null : nextCollapsed,
-          );
-          easeWidth();
-        });
-      }
-      drag.strip.style.width = `${nextWidth}px`;
-    },
-    onDragCommit: () => {
+    onDragFrame: preview,
+    onDragCommit: (deltaPx) => {
+      preview(deltaPx);
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;

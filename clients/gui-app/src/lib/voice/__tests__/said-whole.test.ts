@@ -81,6 +81,7 @@ describe("what counts as a text said whole", () => {
     ["Set gain to -.5", "Set gain to minus point five"],
     // An amount goes before its currency.
     ["Pay $500", "Pay five hundred dollars"],
+    ["Pay $2.1", "Pay two point one dollars"],
     ["Pay $1", "Pay one dollar"],
     ["Pay €1,000", "Pay one thousand euros"],
     ["Pay £2.50", "Pay two point five zero pounds"],

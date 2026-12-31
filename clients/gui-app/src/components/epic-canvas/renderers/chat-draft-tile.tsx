@@ -284,6 +284,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   awaitsHandOver,
+  knownUnsentDraft,
   changeChatDraft,
   choosesPlace,
   editChatDraft,
@@ -3103,7 +3104,7 @@ async function restoreUnsentDraft(pressed: ChatDraft): Promise<void> {
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {
   const draft = useChatDrafts.getState().get(draftId);
-  if (draft && !draft.submission) releaseDraftStop(draft);
+  if (draft && knownUnsentDraft(draft)) releaseDraftStop(draft);
   const content = restoreSentText(draftId);
   closeSentDraft(draftId);
   return content;

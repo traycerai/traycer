@@ -76,6 +76,7 @@ export function PersonalArtifactShareControls(props: {
       </p>
       {share.publicLinkAvailable ? (
         <PublicLinkControls
+          key={share.publicUrl}
           url={share.publicUrl}
           locked={locked}
           pending={pending?.publicLink !== undefined}
@@ -177,7 +178,6 @@ function PublicLinkControls(props: {
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <CopyShareLinkButton
-            key={url}
             url={url}
             label="Copy public link"
             disabled={locked}

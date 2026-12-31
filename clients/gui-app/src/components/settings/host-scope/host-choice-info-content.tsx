@@ -3,7 +3,6 @@ import { Box, Laptop, Monitor, Moon } from "lucide-react";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_UPDATING_WORD,
-  hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxHourlyPrice } from "@traycer/protocol/host/sandbox-control";
 import { hostNameFromLabel } from "@/lib/host/host-name";
@@ -21,7 +20,10 @@ import {
   hostChoiceWakeCost,
 } from "./host-choice-consequence";
 import type { HostChoice } from "./host-choice-model";
-import { sandboxWordYieldsToHealth } from "./host-option-model";
+import {
+  sandboxStateWord,
+  sandboxWordYieldsToHealth,
+} from "./host-option-model";
 import {
   formatArchitecture,
   formatHostVersion,
@@ -122,7 +124,7 @@ function sandboxFacts(
   const { summary } = sandbox;
   const status = summary?.updating
     ? HOST_SANDBOX_UPDATING_WORD
-    : hostSandboxStateWord(sandbox.state);
+    : sandboxStateWord(sandbox);
   const facts: Fact[] = [
     ["Status", sandbox.frozen ? `${status} · ${HOST_FROZEN_WORD}` : status],
     ["Connection", sandboxWordYieldsToHealth(host) ? host.health.label : null],

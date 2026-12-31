@@ -108,6 +108,8 @@ function createRouterUnderTest(input: {
     routeTree: rootRoute.addChildren([epicRoute]),
     history: createMemoryHistory({ initialEntries: ["/epics/current"] }),
     defaultPendingMs: 1,
+    // The guard controls the pending interval, including across auth reloads.
+    defaultPendingMinMs: 0,
     defaultPendingComponent: () => null,
   });
   return router;
