@@ -80,9 +80,10 @@ function contentBesideImages(node: JsonContent): string {
       if (child.type !== "text") return contentBesideImages(child);
       const before = marks;
       marks = JSON.stringify(child.marks ?? []);
-      return `${marks === before ? "" : marks}${JSON.stringify(child.text ?? "").slice(1, -1)}`;
+      // JSON escapes a zero byte, so no text can read as marks or blocks.
+      return `${marks === before ? "" : `\0${marks}\0`}${JSON.stringify(child.text ?? "").slice(1, -1)}`;
     })
     .join("");
   if (node.type === "attachmentGroup") return children;
-  return `<${JSON.stringify([node.type, node.attrs ?? {}])}>${children}</>`;
+  return `\0<${JSON.stringify([node.type, node.attrs ?? {}])}>${children}\0</>`;
 }

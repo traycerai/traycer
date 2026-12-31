@@ -920,18 +920,19 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
-    setNewConversationAnnotations(EPIC_ID, USER_ID, [
+    realSignIn = await createRealSignInBinding();
+    setNewConversationAnnotations(EPIC_ID, "user-a", [
       annotationRecord(),
       { ...annotationRecord(), annotationId: "second-note" },
     ]);
-    renderModal(TEXT);
+    renderOpenedModalWithBinding(TEXT, realSignIn.binding);
     fireEvent.click(await screen.findByTestId("comment-group-card"));
     const list = await screen.findByRole("group", { name: "Attachments" });
 
     fireEvent.keyDown(list, { key: "Escape" });
 
     expect(screen.queryByRole("group", { name: "Attachments" })).toBeNull();
-    expect(screen.getByRole("dialog")).toBeDefined();
+    expect(useNewConversationModalOpenStore.getState().request).not.toBeNull();
     expect(screen.getByTestId("comment-group-card")).toBeDefined();
   });
 
