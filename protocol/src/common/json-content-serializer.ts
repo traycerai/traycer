@@ -8,6 +8,10 @@ import {
 import type { JsonContent } from "./registry";
 import { fileAttachmentAttrsSchema } from "./file-attachment";
 import { isDefaultGithubMentionHost } from "./github-mention-host";
+import {
+  COURIER_REPLY_TO_ATTR,
+  quotedMessageOf,
+} from "../host/courier/reply-quote";
 
 export enum ContextType {
   File = "file",
@@ -1677,6 +1681,25 @@ function serializeParagraph(node: JsonContent, ctx: SerializerContext): string {
   return `${indent}${content}`;
 }
 
+// Courier writes the author in a dedicated paragraph on a targeted reply.
+// Without a reply target even a whole bold paragraph can be the user's text.
+function replyAuthorText(node: JsonContent): string | null {
+  if (
+    node.type !== "blockquote" ||
+    quotedMessageOf(node.attrs?.[COURIER_REPLY_TO_ATTR]) === null
+  )
+    return null;
+  const heading = node.content?.[0];
+  if (heading?.type !== "paragraph" || heading.content?.length !== 1)
+    return null;
+  const [author] = heading.content;
+  return author.type === "text" &&
+    author.marks?.length === 1 &&
+    author.marks[0].type === "bold"
+    ? (author.text ?? null)
+    : null;
+}
+
 // Prompt quotes wrap serialized children in XML so the model still sees
 // mentions, list markers, hard breaks and nested quotes. The body is escaped
 // as a whole because this form is prompt text, not a document the parser
@@ -1693,10 +1716,25 @@ function serializePromptQuoteBody(
     listColumn: 0,
     inListItem: false,
   };
+  const author = replyAuthorText(node);
   const quoted = (node.content ?? [])
-    .map((child) => serializeNode(child, quoteCtx))
+    .map((child, index) => {
+      if (index === 0 && author !== null)
+        return ctx.inTableCell ? escapeTableCellText(author) : author;
+      if (!ctx.inTableCell) return serializeNode(child, quoteCtx);
+      if (FENCED_BLOCK_TYPES.has(child.type ?? ""))
+        return escapeTableCellCode(serializeNode(child, quoteCtx));
+      return serializeChildren([child], quoteCtx);
+    })
     .join("\n");
-  return escapeXmlContent(quoted);
+  // The closing tag protects the final space from line trimming. Earlier
+  // markers still need their placeholder until the document is trimmed.
+  const marker = ctx.keptMarkerSpace;
+  const body =
+    marker !== "" && quoted.endsWith(marker)
+      ? quoted.slice(0, -marker.length) + " "
+      : quoted;
+  return escapeXmlContent(body);
 }
 
 function serializeBlockquote(
@@ -1737,13 +1775,19 @@ function serializeSourcedQuote(
   node: JsonContent,
   ctx: SerializerContext,
 ): string {
-  const sourceType = readStringAttr(node.attrs, "sourceType");
-  const sourceId = readStringAttr(node.attrs, "sourceId");
-  const sourceEpicId = readStringAttr(node.attrs, "sourceEpicId");
-  const escapedArtifactType = escapeXmlAttr(sourceType);
-  const escapedArtifactId = escapeXmlAttr(sourceId);
-  const escapedEpicId = escapeXmlAttr(sourceEpicId);
-  const escapedContent = serializePromptQuoteBody(node, ctx);
+  const attribute = (name: string): string => {
+    const value = escapeXmlAttr(readStringAttr(node.attrs, name));
+    return ctx.inTableCell && !ctx.escapeText
+      ? escapeTableCellText(value)
+      : value;
+  };
+  const escapedArtifactType = attribute("sourceType");
+  const escapedArtifactId = attribute("sourceId");
+  const escapedEpicId = attribute("sourceEpicId");
+  // Saved artifacts use the plain text of each source block.
+  const escapedContent = ctx.escapeText
+    ? escapeXmlContent((node.content ?? []).map(extractTextFromNode).join("\n"))
+    : serializePromptQuoteBody(node, ctx);
 
   return `<quoted_artifact artifact_type="${escapedArtifactType}" artifact_id="${escapedArtifactId}" epic_id="${escapedEpicId}">${escapedContent}</quoted_artifact>`;
 }
@@ -1924,14 +1968,12 @@ function* keptMarkerSpaceCandidates(): Generator<number> {
   }
 }
 
-// The marker may sit behind containers on its own line: an artifact quote
-// writes its lines behind `> ` (`serializeArtifactBlockquote`), and a quote or
-// list that is a list item's first block starts on the item's marker line
-// (`- > - [ ]`). The placeholder is absent from everything else the rendering
-// wrote, so a line ending in it is always one of these.
+// A prompt quote can put an opening tag (possibly escaped by an outer
+// quote) before the first marker. Match only the marker at the line end:
+// the placeholder was chosen to be absent from all user text.
 function keptMarkerSpaceLine(keptMarkerSpace: string): RegExp {
   return new RegExp(
-    `^((?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?: \\[[ xX]\\])? ))*[ \\t]*(?:[-*+] \\[[ xX]\\]|\\d{1,9}[.)]))${keptMarkerSpace}$`,
+    `([-*+] \\[[ xX]\\]|\\d{1,9}[.)])${keptMarkerSpace}$`,
     "gmu",
   );
 }
@@ -1952,7 +1994,7 @@ function readsAsTextUnderText(firstLine: string): boolean {
   return ordered !== null && Number(ordered[1]) !== 1;
 }
 
-const SELF_INDENTING_BLOCK_TYPES: ReadonlySet<string> = new Set([
+const FENCED_BLOCK_TYPES: ReadonlySet<string> = new Set([
   "codeBlock",
   "mermaidBlock",
   "uiPreviewBlock",
@@ -2001,7 +2043,7 @@ function serializeListItemWithMarker(
       // A fenced block indents itself by list depth; under an item it takes
       // the continuation indent below instead, or every round trip would
       // push it one level deeper.
-      const fenced = SELF_INDENTING_BLOCK_TYPES.has(child.type ?? "");
+      const fenced = FENCED_BLOCK_TYPES.has(child.type ?? "");
       const isList = LIST_BLOCK_TYPES.has(child.type ?? "");
       const rule = child.type === "horizontalRule";
       const childCtx = fenced
@@ -2222,13 +2264,16 @@ function serializeChildren(
       textRun.push(ctx.escapeText ? asAutolink(child, ctx.inTableCell) : child);
     } else {
       flushTextRun();
+      const promptQuote =
+        !ctx.escapeText &&
+        (child.type === "blockquote" || child.type === "sourcedQuote");
       const rendered = serializeNode(child, ctx);
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
         child.type === "image";
       parts.push(
-        ctx.inTableCell && !escapesItsOwnText
+        ctx.inTableCell && !escapesItsOwnText && !promptQuote
           ? escapeTableCellText(rendered)
           : rendered,
       );

@@ -886,6 +886,36 @@ describe("artifact empty list markers inside a block quote", () => {
   });
 });
 
+describe("artifact quote output compatibility", () => {
+  it("keeps the previous output for blockquote and sourcedQuote nodes together", () => {
+    expect(
+      artifact(
+        doc([
+          {
+            type: "blockquote",
+            content: [
+              paragraph([plain("ordinary "), text("bold", [{ type: "bold" }])]),
+            ],
+          },
+          {
+            type: "sourcedQuote",
+            attrs: {
+              sourceType: "spec",
+              sourceId: "spec-1",
+              sourceEpicId: "epic-1",
+            },
+            content: [
+              paragraph([plain("source "), text("bold", [{ type: "bold" }])]),
+            ],
+          },
+        ]),
+      ),
+    ).toBe(
+      '> ordinary **bold**\n\n<quoted_artifact artifact_type="spec" artifact_id="spec-1" epic_id="epic-1">source bold</quoted_artifact>',
+    );
+  });
+});
+
 describe("artifact heading hard breaks", () => {
   const heading = (level: number, content: JsonContent[]): JsonContent => ({
     type: "heading",

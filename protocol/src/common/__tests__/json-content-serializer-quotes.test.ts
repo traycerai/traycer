@@ -43,6 +43,22 @@ function bulletList(values: string[]): JsonContent {
   };
 }
 
+function orderedList(items: JsonContent[]): JsonContent {
+  return { type: "orderedList", content: items };
+}
+
+function taskList(items: JsonContent[]): JsonContent {
+  return { type: "taskList", content: items };
+}
+
+function item(content: JsonContent[]): JsonContent {
+  return { type: "listItem", content };
+}
+
+function taskItem(content: JsonContent[]): JsonContent {
+  return { type: "taskItem", attrs: { checked: false }, content };
+}
+
 function sourcedAttrs(): Record<string, unknown> {
   return {
     sourceType: "spec",
@@ -158,3 +174,262 @@ describe("jsonContentToMarkdown quote combined prompt (traycer#7024)", () => {
     expect(prompt(doc, "llm")).toBe(wrapBlockquote("a &lt;b&gt; &amp; c"));
   });
 });
+
+describe("courier reply author formatting in blockquotes", () => {
+  it("keeps the valid reply author plain while preserving bold message text", () => {
+    const author = paragraph([
+      { type: "text", text: "A <B> & Co", marks: [{ type: "bold" }] },
+    ]);
+    const ownText = paragraph([
+      text("My words: "),
+      { type: "text", text: "keep this bold", marks: [{ type: "bold" }] },
+    ]);
+    const reply: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          attrs: {
+            courierReplyTo: { kind: "message", messageId: "message-1" },
+          },
+          content: [author, ownText],
+        },
+      ],
+    };
+    const ordinaryQuote: JsonContent = {
+      type: "doc",
+      content: [{ type: "blockquote", content: [author, ownText] }],
+    };
+
+    expect(prompt(reply, "llm")).toBe(
+      "<user_quoted_section>A &lt;B&gt; &amp; Co\nMy words: **keep this bold**</user_quoted_section>",
+    );
+    expect(prompt(ordinaryQuote, "llm")).toBe(
+      "<user_quoted_section>**A &lt;B&gt; &amp; Co**\nMy words: **keep this bold**</user_quoted_section>",
+    );
+  });
+});
+
+describe.each(["blockquote", "sourcedQuote"] as const)(
+  "jsonContentToMarkdown %s quote boundary cases",
+  (quoteType) => {
+    const wrap = quoteType === "blockquote" ? wrapBlockquote : wrapSourced;
+    const nestedReview = {
+      type: "orderedList",
+      content: [
+        item([
+          paragraph([text("Review")]),
+          {
+            type: "bulletList",
+            content: [
+              item([paragraph([text("check "), FILE_MENTION])]),
+              item([paragraph([text("check the audit log")])]),
+            ],
+          },
+        ]),
+        item([paragraph([text("Ship")])]),
+      ],
+    } satisfies JsonContent;
+
+    it.each([
+      {
+        name: "reader format",
+        mentionFormat: "user" as const,
+        mention: "`src/auth.ts`",
+      },
+      {
+        name: "agent format",
+        mentionFormat: "llm" as const,
+        mention: "@src/auth.ts",
+      },
+    ])(
+      "keeps nested lists and a mention in $name",
+      ({ mentionFormat, mention }) => {
+        const doc = quotedDoc(quoteType, [nestedReview]);
+        expect(prompt(doc, mentionFormat)).toBe(
+          wrap(
+            `1. Review\n   - check ${mention}\n   - check the audit log\n2. Ship`,
+          ),
+        );
+      },
+    );
+
+    it("keeps empty ordered and task markers at both nested list boundaries", () => {
+      const content = orderedList([
+        item([taskList([taskItem([paragraph([])])])]),
+        item([paragraph([text("middle")])]),
+        item([taskList([taskItem([paragraph([])])])]),
+      ]);
+      expect(prompt(quotedDoc(quoteType, [content]), "llm")).toBe(
+        wrap("1. \n   - [ ] \n2. middle\n3. \n   - [ ] "),
+      );
+    });
+
+    it("escapes either quote type directly in a table cell once", () => {
+      const quotedCell: JsonContent = {
+        type: quoteType,
+        attrs:
+          quoteType === "sourcedQuote"
+            ? {
+                sourceType: "spec|x&y/z",
+                sourceId: 'a|b"c',
+                sourceEpicId: "epic|d",
+              }
+            : undefined,
+        content: [
+          paragraph([
+            text("a|b "),
+            { type: "text", text: "c\\d", marks: [{ type: "code" }] },
+            { type: "hardBreak" },
+            text("next|row"),
+          ]),
+          {
+            type: "codeBlock",
+            attrs: { language: "ts" },
+            content: [text("const key = `a|b`;\\")],
+          },
+        ],
+      };
+      const table: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableHeader", content: [paragraph([text("source")])] },
+            ],
+          },
+          {
+            type: "tableRow",
+            content: [{ type: "tableCell", content: [quotedCell] }],
+          },
+        ],
+      };
+      const expectedQuote =
+        quoteType === "blockquote"
+          ? "<user_quoted_section>a\\|b `c\\d`<br>next\\|row<br>```ts<br>const key = `a\\|b`;\\<br>```</user_quoted_section>"
+          : '<quoted_artifact artifact_type="spec\\|x&amp;y/z" artifact_id="a\\|b&quot;c" epic_id="epic\\|d">a\\|b `c\\d`<br>next\\|row<br>```ts<br>const key = `a\\|b`;\\<br>```</quoted_artifact>';
+      expect(prompt(table, "llm")).toBe(
+        `| source |\n| --- |\n| ${expectedQuote} |`,
+      );
+    });
+
+    it("preserves source attributes, closing-tag text, breaks, and outside instructions", () => {
+      const doc: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: quoteType,
+            attrs: quoteType === "sourcedQuote" ? sourcedAttrs() : undefined,
+            content: [
+              paragraph([
+                text(
+                  quoteType === "blockquote"
+                    ? "</user_quoted_section> & <br>"
+                    : "</quoted_artifact> & <br>",
+                ),
+                { type: "hardBreak" },
+                text("done"),
+              ]),
+            ],
+          },
+          paragraph([text("Keep this instruction outside.")]),
+        ],
+      };
+      expect(prompt(doc, "llm")).toBe(
+        `${wrap(`&lt;/${quoteType === "blockquote" ? "user_quoted_section" : "quoted_artifact"}&gt; &amp; &lt;br&gt;\ndone`)}\n\nKeep this instruction outside.`,
+      );
+    });
+
+    it("keeps link destinations and fenced blocks inside the quote", () => {
+      const link: JsonContent = {
+        type: "text",
+        text: "open",
+        marks: [
+          { type: "link", attrs: { href: "https://example.test/a?b=1" } },
+        ],
+      };
+      const code: JsonContent = {
+        type: "codeBlock",
+        attrs: { language: "ts" },
+        content: [text("const path = `a|b`;\\")],
+      };
+      expect(
+        prompt(quotedDoc(quoteType, [paragraph([link]), code]), "llm"),
+      ).toBe(
+        wrap(
+          "[open](https://example.test/a?b=1)\n```ts\nconst path = `a|b`;\\\n```",
+        ),
+      );
+    });
+
+    it("escapes nested quote content once per wrapper and keeps the following text outside", () => {
+      const inner: JsonContent = {
+        type: "sourcedQuote",
+        attrs: {
+          sourceType: "spec&team",
+          sourceId: "id|one",
+          sourceEpicId: "epic/one",
+        },
+        content: [
+          paragraph([
+            text("a&b "),
+            {
+              ...FILE_MENTION,
+              attrs: {
+                ...FILE_MENTION.attrs,
+                relPath: "src/a&b.ts",
+                path: "src/a&b.ts",
+              },
+            },
+            text(" </quoted_artifact> </user_quoted_section>"),
+            { type: "hardBreak" },
+            text("tail"),
+          ]),
+        ],
+      };
+      const outer: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: quoteType,
+            attrs: quoteType === "sourcedQuote" ? sourcedAttrs() : undefined,
+            content: [inner],
+          },
+          paragraph([text("after")]),
+        ],
+      };
+      expect(prompt(outer, "llm")).toBe(
+        `${wrap('&lt;quoted_artifact artifact_type="spec&amp;amp;team" artifact_id="id|one" epic_id="epic/one"&gt;a&amp;amp;b @src/a&amp;amp;b.ts &amp;lt;/quoted_artifact&amp;gt; &amp;lt;/user_quoted_section&amp;gt;\ntail&lt;/quoted_artifact&gt;')}\n\nafter`,
+      );
+    });
+
+    it("keeps empty and long nested quote bodies", () => {
+      expect(
+        prompt(
+          quotedDoc(quoteType, [{ type: "blockquote", content: [] }]),
+          "llm",
+        ),
+      ).toBe(wrap("&lt;user_quoted_section&gt;&lt;/user_quoted_section&gt;"));
+      const inner: JsonContent = {
+        type: "blockquote",
+        content: [paragraph([text("x".repeat(4096))])],
+      };
+      const doc = quotedDoc(quoteType, [inner]);
+      expect(prompt(doc, "llm")).toBe(
+        wrap(
+          `&lt;user_quoted_section&gt;${"x".repeat(4096)}&lt;/user_quoted_section&gt;`,
+        ),
+      );
+    });
+
+    it("keeps a leading empty task item and trailing nested ordered markers", () => {
+      const content = taskList([
+        taskItem([paragraph([]), orderedList([item([]), item([])])]),
+      ]);
+      expect(prompt(quotedDoc(quoteType, [content]), "llm")).toBe(
+        wrap("- [ ] \n  1. \n  2. "),
+      );
+    });
+  },
+);
