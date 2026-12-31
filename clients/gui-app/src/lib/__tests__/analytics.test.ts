@@ -331,7 +331,7 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
-  it("sends an event past the SDK's batch queue, or dated back, when asked to", async () => {
+  it("sends an event past the SDK's batch queue when asked to send it now", async () => {
     vi.resetModules();
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
@@ -353,18 +353,6 @@ describe("analytics", () => {
         "call_ended",
         { reason: "ended", duration_seconds: 12 },
         { send_instantly: true },
-      );
-
-      const at = new Date(1_000);
-      Analytics.getInstance().trackAt(
-        AnalyticsEvent.CallEnded,
-        { reason: "app-closed", duration_seconds: 12 },
-        at,
-      );
-      expect(capture).toHaveBeenLastCalledWith(
-        "call_ended",
-        { reason: "app-closed", duration_seconds: 12 },
-        { timestamp: at },
       );
     } finally {
       vi.unstubAllEnvs();
@@ -409,38 +397,48 @@ describe("analytics", () => {
     ).toBe("timeout");
   });
 
-  it("keeps the date of an event the real SDK dates back", async () => {
-    const { POSTHOG_CONFIG, sanitizePostHogCaptureResult } =
-      await import("@/lib/analytics");
-    const captured: (CaptureResult | null)[] = [];
-    const sdk = new PostHog();
-    sdk.init("phc_test_project_key", {
-      ...POSTHOG_CONFIG,
-      before_send: (result) => {
-        captured.push(sanitizePostHogCaptureResult(result));
-        return null;
-      },
-      persistence: "memory",
-      request_batching: false,
-    });
-    sdk.register({
-      app: "gui-app",
-      app_surface: "desktop",
-      app_version: "1.2.3",
-      platform: "macos",
-      release_channel: "production",
-    });
-    const at = new Date(Date.now() - 3_600_000);
-
-    sdk.capture(
-      "call_ended",
-      { reason: "app-closed", duration_seconds: 12 },
-      { timestamp: at },
+  it("dates an event back in the real SDK without splitting the session", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}"))),
     );
+    try {
+      const posthog = (await import("posthog-js")).default;
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+      const analytics = Analytics.getInstance();
+      const captured: CaptureResult[] = [];
+      posthog.on("eventCaptured", (event: CaptureResult) => {
+        captured.push(event);
+      });
+      const at = new Date(Date.now() - 3_600_000);
 
-    expect(captured).toEqual([
-      expect.objectContaining({ event: "call_ended", timestamp: at }),
-    ]);
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+      analytics.trackAt(
+        AnalyticsEvent.CallEnded,
+        { reason: "app-closed", duration_seconds: 12 },
+        at,
+      );
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+
+      expect(captured.map(({ event }) => event)).toEqual([
+        "call_started",
+        "call_ended",
+        "call_started",
+      ]);
+      const [before, dated, after] = captured;
+      expect(dated.timestamp).toEqual(at);
+      expect(dated.properties).not.toHaveProperty("$session_id");
+      expect(before.properties.$session_id).toEqual(expect.any(String));
+      expect(after.properties.$session_id).toBe(before.properties.$session_id);
+      expect(after.timestamp).not.toEqual(at);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("filters real SDK custom and identify CaptureResults after enrichment", async () => {

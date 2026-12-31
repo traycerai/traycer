@@ -740,8 +740,9 @@ export const PERSIST_STORES = [
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).
   { camelName: "lastRoute", leaf: "last-route", kind: "static" },
-  // The length of the call in progress, for the next start to report when the
-  // app goes away during it (lib/voice/saved-call-length.ts).
+  // `saved-call-length:<callId>`: the length of a call in progress, for the
+  // next start to report when the app goes away during it
+  // (lib/voice/saved-call-length.ts).
   {
     camelName: "savedCallLength",
     leaf: "saved-call-length",

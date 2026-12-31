@@ -47,7 +47,7 @@ import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
   createCallAnalytics,
-  reportClosedCall,
+  reportClosedCalls,
 } from "@/lib/voice/call-analytics";
 import {
   CALL_AWAY_LIMIT_MS,
@@ -281,7 +281,7 @@ export function CallController(): ReactNode {
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
   const [analytics] = useState(createCallAnalytics);
-  useEffect(reportClosedCall, []);
+  useEffect(reportClosedCalls, []);
   const landingChatRef = useRef<LandingCallChat | null>(null);
   const landingReadyTimerRef = useRef<number | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);

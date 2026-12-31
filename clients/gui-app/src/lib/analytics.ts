@@ -3135,6 +3135,9 @@ function stagedPersonProperties(
     : undefined;
 }
 
+/** The date of the event `trackAt` is capturing: the SDK captures at once. */
+let happenedAt: Date | null = null;
+
 export function sanitizePostHogCaptureResult(
   result: CaptureResult | null,
 ): CaptureResult | null {
@@ -3180,7 +3183,9 @@ export function sanitizePostHogCaptureResult(
   if (!isAnalyticsEvent(result.event)) return null;
   const identity = safeIngestionProperties(rawProperties, false);
   const globals = safeAppGlobals(rawProperties);
-  const session = safeSessionProperties(rawProperties);
+  // An event from before now belongs to no current session.
+  const session =
+    happenedAt === null ? safeSessionProperties(rawProperties) : {};
   const eventProperties = sanitizeAnalyticsProperties(
     result.event,
     rawProperties,
@@ -3191,7 +3196,7 @@ export function sanitizePostHogCaptureResult(
   return captureResult(
     result.event,
     { ...identity, ...globals, ...session, ...eventProperties },
-    result.timestamp,
+    happenedAt ?? result.timestamp,
   );
 }
 
@@ -3578,7 +3583,15 @@ export class Analytics {
     return true;
   }
 
-  /** {@link track}, for something that happened at `at`, before now. */
+  /** Whom reports go to now, by the SDK's own id; `null` when none go out. */
+  reporter(): string | null {
+    return this.guarded(() => posthog.get_distinct_id());
+  }
+
+  /**
+   * {@link track}, for something that happened at `at`, before now. The SDK is
+   * not given that date: it would end the current session and start another.
+   */
   trackAt<Event extends AnalyticsEvent>(
     event: Event,
     properties: AnalyticsEventProperties[Event],
@@ -3586,9 +3599,9 @@ export class Analytics {
   ): boolean {
     const safeProperties = sanitizeAnalyticsProperties(event, properties);
     if (safeProperties === null) return false;
-    this.guarded(() =>
-      posthog.capture(event, safeProperties, { timestamp: at }),
-    );
+    happenedAt = at;
+    this.guarded(() => posthog.capture(event, safeProperties));
+    happenedAt = null;
     return true;
   }
 }

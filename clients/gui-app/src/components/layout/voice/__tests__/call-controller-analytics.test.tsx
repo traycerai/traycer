@@ -18,7 +18,7 @@ import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
-import { reportClosedCall } from "@/lib/voice/call-analytics";
+import { reportClosedCalls } from "@/lib/voice/call-analytics";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 type Report = readonly [event: string, properties: object | null];
@@ -30,6 +30,8 @@ let sentAtOnce: Report[] = [];
 /** The ones dated back, with their date. */
 let sentLater: (readonly [...report: Report, at: Date])[] = [];
 let locks: FakeWebLocks;
+/** Whom reports go to: the person signed in. */
+let reporter: string;
 
 function reports(): ReadonlyArray<Report> {
   return [...queued, ...sentAtOnce];
@@ -37,7 +39,7 @@ function reports(): ReadonlyArray<Report> {
 
 /** The app starts again, or another window of it opens. */
 async function startApp(): Promise<void> {
-  reportClosedCall();
+  reportClosedCalls();
   await settle();
 }
 
@@ -48,6 +50,7 @@ beforeEach(async () => {
   queued = [];
   sentAtOnce = [];
   sentLater = [];
+  reporter = "person-a";
   const analytics = Analytics.getInstance();
   vi.spyOn(analytics, "track").mockImplementation((event, properties) => {
     queued.push([event, sanitizeAnalyticsProperties(event, properties)]);
@@ -57,6 +60,7 @@ beforeEach(async () => {
     sentAtOnce.push([event, sanitizeAnalyticsProperties(event, properties)]);
     return true;
   });
+  vi.spyOn(analytics, "reporter").mockImplementation(() => reporter);
   vi.spyOn(analytics, "trackAt").mockImplementation((event, properties, at) => {
     sentLater.push([event, sanitizeAnalyticsProperties(event, properties), at]);
     return true;
@@ -115,6 +119,54 @@ it("reports the length at the next start when the app quits during a call", asyn
     ["call_ended", { reason: "app-closed", duration_seconds: 12 }, quitAt],
   ]);
   expect(sentAtOnce).toEqual([]);
+});
+
+it("reports nobody's call as another person's", async () => {
+  await dialLive(CALL);
+  await advance(12_000);
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  await settle();
+
+  reporter = "person-b";
+  await startApp();
+  reporter = "person-a";
+  await startApp();
+  expect(sentLater).toEqual([]);
+});
+
+it("leaves a call to the next start when a window opened during it", async () => {
+  await dialLive(CALL);
+  await startApp();
+  await advance(12_000);
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  await settle();
+  expect(sentLater).toEqual([]);
+
+  await startApp();
+  expect(sentLater).toHaveLength(1);
+});
+
+it("reports a call once when the storage is full as the page goes away", async () => {
+  await dialLive(CALL);
+  await advance(12_000);
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  full.mockRestore();
+  await settle();
+  await startApp();
+
+  expect(sentAtOnce).toEqual([
+    ["call_ended", { reason: "ended", duration_seconds: 12 }],
+  ]);
+  expect(sentLater).toEqual([]);
 });
 
 it("reports the last saved length at the next start after a crash", async () => {

@@ -6,9 +6,8 @@ import {
 } from "@/lib/analytics";
 import {
   keepCallLength,
-  reportSavedCall,
+  reportSavedCalls,
   type CallLengthKeeper,
-  type SavedCallLength,
 } from "@/lib/voice/saved-call-length";
 import type { VoiceEndReason } from "@/stores/voice/voice-session-store";
 
@@ -34,20 +33,25 @@ export interface CallAnalytics {
 interface LiveCall {
   /** A `performance.now()`: the clock can be set during a call. */
   readonly connectedAt: number;
-  readonly length: CallLengthKeeper;
+  /** `null` when no report goes out, so there is no length to keep. */
+  readonly length: CallLengthKeeper | null;
 }
 
-function trackClosedCall({ seconds, at }: SavedCallLength): void {
-  Analytics.getInstance().trackAt(
-    AnalyticsEvent.CallEnded,
-    { reason: "app-closed", duration_seconds: seconds },
-    new Date(at),
-  );
-}
-
-/** Reports the call that was live when the app last went away, if any. */
-export function reportClosedCall(): void {
-  reportSavedCall(trackClosedCall);
+/**
+ * Reports the calls that were live when the app last went away. One of a
+ * person who has signed out since is dropped: it would be reported as the
+ * next person's.
+ */
+export function reportClosedCalls(): void {
+  const analytics = Analytics.getInstance();
+  reportSavedCalls(({ seconds, at, reporter }) => {
+    if (reporter !== analytics.reporter()) return;
+    analytics.trackAt(
+      AnalyticsEvent.CallEnded,
+      { reason: "app-closed", duration_seconds: seconds },
+      new Date(at),
+    );
+  });
 }
 
 export function createCallAnalytics(): CallAnalytics {
@@ -67,12 +71,13 @@ export function createCallAnalytics(): CallAnalytics {
     live: () => {
       if (call === null || call.live !== null) return;
       const connectedAt = performance.now();
+      const reporter = Analytics.getInstance().reporter();
       call.live = {
         connectedAt,
-        length: keepCallLength(
-          () => secondsSince(connectedAt),
-          trackClosedCall,
-        ),
+        length:
+          reporter === null
+            ? null
+            : keepCallLength(reporter, () => secondsSince(connectedAt)),
       };
       Analytics.getInstance().track(AnalyticsEvent.CallConnected, null);
     },
@@ -84,14 +89,14 @@ export function createCallAnalytics(): CallAnalytics {
         return;
       }
       call = null;
-      live.length.discard();
+      live.length?.discard();
       Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
         reason,
         duration_seconds: secondsSince(live.connectedAt),
       });
     },
     leaving: () => {
-      if (call?.live?.length.leave() === true) call = null;
+      if (call?.live?.length?.leave() === true) call = null;
     },
   };
 }
