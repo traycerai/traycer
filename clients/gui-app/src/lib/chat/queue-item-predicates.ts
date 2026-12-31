@@ -18,3 +18,13 @@ export function queueItemCanPauseForUser(item: OpenChatQueuedItem): boolean {
   }
   return true;
 }
+
+/** A steer the host has staged that ends the running turn. It takes no other
+ * steer until then. */
+export function queueItemRestartsTurn(item: OpenChatQueuedItem): boolean {
+  return (
+    item.kind === "prompt" &&
+    item.status === "steer_requested" &&
+    item.steerRequest?.mode === "interrupt_restart"
+  );
+}

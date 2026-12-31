@@ -500,6 +500,7 @@ import {
   queueItemsInFlight,
   queuedRowWorktreeIntentAfterEdit,
 } from "@/stores/chats/queue-edit-custody";
+import { queueItemRestartsTurn } from "@/lib/chat/queue-item-predicates";
 import {
   composerStopAction,
   QueuedMessageStagesContext,
@@ -9971,8 +9972,10 @@ function useChatTileSessionViewModel(
     CHAT_LOAD_DEADLINE_MS,
   );
   const offerRetry = stalledRead || accessDenial === "unconfirmed";
+  const steerRestartPending = state.queue.items.some(queueItemRestartsTurn);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
+      steerRestartPending,
       inFlight: queueItemsInFlight(state.pendingActions),
       stop: stopAction,
       unconfirmedSendActionIds: unconfirmedIds,
@@ -9998,6 +10001,7 @@ function useChatTileSessionViewModel(
       connectionStatus: state.connectionStatus,
     }),
     [
+      steerRestartPending,
       isCopy,
       chatActions.checkSendDelivery,
       connectionAccessVerdict.kind,
