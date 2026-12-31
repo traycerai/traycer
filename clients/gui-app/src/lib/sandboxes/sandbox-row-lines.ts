@@ -1464,6 +1464,14 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
     };
   }
   const next = rowNextLine(input);
+  if (sandboxPayerChangeDue(summary, input.payerLost)) {
+    return {
+      dot: "warning",
+      state: plain(restingWord(input)),
+      next,
+      role: null,
+    };
+  }
   if (sandboxPublicState(summary) === "frozen") {
     return {
       dot: "warning",
@@ -1487,14 +1495,17 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
   if (summary.state === "awake") return awakeStatus(input, next);
   return {
     dot: "resting",
-    state: plain(
-      summary.state === "stopped"
-        ? stoppedLead(summary, input.viewerUserId)
-        : hostSandboxStateWord(summary.state),
-    ),
+    state: plain(restingWord(input)),
     next,
     role: null,
   };
+}
+
+function restingWord(input: SandboxRowStatusInput): string {
+  const { summary } = input;
+  return summary.state === "stopped"
+    ? stoppedLead(summary, input.viewerUserId)
+    : hostSandboxStateWord(summary.state);
 }
 
 function movingStatus(
@@ -1590,6 +1601,24 @@ export function sandboxPayerChangeDue(
   payerLost: boolean,
 ): boolean {
   return payerLost && sandboxPayerChangeable(summary.state);
+}
+
+/**
+ * The word beside the state of a frozen sandbox, `null` for one that is not: it
+ * is out of credits, unless its team stopped paying, which is said instead.
+ */
+export function sandboxFrozenWord(
+  sandbox: {
+    readonly state: HostSandboxState | null;
+    readonly frozen: boolean;
+  },
+  payerLost: boolean,
+): string | null {
+  if (!sandbox.frozen) return null;
+  return payerLost &&
+    (sandbox.state === null || sandboxPayerChangeable(sandbox.state))
+    ? TEAM_NO_LONGER_PAYS_CLAUSE
+    : HOST_FROZEN_WORD;
 }
 
 /** Who pays changes only while the sandbox is asleep, so no run is split. */

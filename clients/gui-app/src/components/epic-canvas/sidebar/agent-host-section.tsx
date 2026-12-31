@@ -1,9 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import {
-  HOST_FROZEN_WORD,
-  hostSandboxStateWord,
-} from "@traycer/protocol/host/host-status";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
+import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
 import type {
   SandboxMember,
   SandboxSummary,
@@ -65,6 +63,7 @@ import {
   sandboxRestingPolicyLine,
   sandboxSessionKinds,
   sandboxShapeLine,
+  sandboxFrozenWord,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   creditsOfAccount,
@@ -265,6 +264,7 @@ function HostHeading(props: {
   readonly awake: boolean;
 }): ReactNode {
   const { sandbox } = props;
+  const frozenWord = sandboxFrozenWord(sandbox, useSandboxPayerLost()(sandbox));
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <span
@@ -277,7 +277,7 @@ function HostHeading(props: {
       <span className="font-medium break-words">{sandbox.displayName}</span>
       <span className="text-muted-foreground">
         {hostSandboxStateWord(sandbox.state)}
-        {sandbox.frozen ? ` · ${HOST_FROZEN_WORD}` : ""}
+        {frozenWord === null ? "" : ` · ${frozenWord}`}
         {props.awake && sandbox.priceMcPerHour !== null
           ? ` · ${shortPriceLabel(sandbox.priceMcPerHour.awakeMc)}`
           : ""}

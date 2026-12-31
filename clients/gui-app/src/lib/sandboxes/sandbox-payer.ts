@@ -16,6 +16,14 @@ export function sandboxPayerAccount(
     : { type: "TEAM", teamId: payerTeamId };
 }
 
+/** The person's teams; `null` while they are not known. */
+export function signedInTeams(state: {
+  readonly status: AuthStatus;
+  readonly shareableTeams: readonly EpicShareableTeam[];
+}): readonly EpicShareableTeam[] | null {
+  return state.status === "signed-in" ? state.shareableTeams : null;
+}
+
 /**
  * Whether the team a sandbox names as its payer is no longer one of the
  * person's, so it no longer pays: the sandbox stays asleep until its owner

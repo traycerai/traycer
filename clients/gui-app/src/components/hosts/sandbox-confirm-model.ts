@@ -1,6 +1,5 @@
 import { toast } from "sonner";
 import {
-  HOST_FROZEN_WORD,
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -20,6 +19,7 @@ import {
   sandboxStateAwake,
   type SandboxRowStatus,
   type SandboxSessionReport,
+  sandboxFrozenWord,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { alreadyDestroyedLine } from "@/lib/sandboxes/sandbox-strings";
 
@@ -196,10 +196,11 @@ export interface SandboxBatchTargetLine {
  */
 export function sandboxBatchTargetLine(
   current: SandboxSummary | null,
+  payerLost: boolean,
   guard: SandboxDestroyBatchGuard,
   report: SandboxSessionReport,
 ): SandboxBatchTargetLine {
-  const line = targetLineNow(current, report);
+  const line = targetLineNow(current, payerLost, report);
   // It is left as it is unless it still rests.
   return guard === "idle" ? { ...line, ends: 0 } : line;
 }
@@ -240,6 +241,7 @@ function resting(text: string): SandboxBatchTargetLine {
 
 function targetLineNow(
   current: SandboxSummary | null,
+  payerLost: boolean,
   report: SandboxSessionReport,
 ): SandboxBatchTargetLine {
   if (current === null) return LINE_OF_STATE.destroyed;
@@ -251,8 +253,9 @@ function targetLineNow(
       ends: report.count,
     };
   }
-  if (current.state === "suspended" && current.frozen)
-    return { dot: "warning", text: HOST_FROZEN_WORD, ends: 0 };
+  const frozenWord = sandboxFrozenWord(current, payerLost);
+  if (current.state === "suspended" && frozenWord !== null)
+    return { dot: "warning", text: frozenWord, ends: 0 };
   return LINE_OF_STATE[current.state];
 }
 

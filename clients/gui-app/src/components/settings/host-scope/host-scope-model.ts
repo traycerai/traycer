@@ -149,6 +149,8 @@ export interface HostScopeSandbox {
    * names one the app knows.
    */
   readonly payerTeamName?: string;
+  /** The row names a paying team the person is no longer in. */
+  readonly payerLost?: true;
 }
 
 export interface BuildHostScopeOptionsInput {
@@ -205,9 +207,9 @@ export interface BuildHostScopeOptionsInput {
   readonly sandboxListFailed: boolean;
   /**
    * The person's teams, which name the one that pays for a sandbox of theirs;
-   * absent names none.
+   * absent or `null` while they are not known.
    */
-  readonly teams?: readonly EpicShareableTeam[];
+  readonly teams?: readonly EpicShareableTeam[] | null;
   readonly nowMs: number;
 }
 
@@ -354,20 +356,22 @@ function unenrolledSandboxOption(
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
       ...(input.sandboxListFailed ? { cachedListOnly: true as const } : {}),
-      ...payingTeamName(summary, input.teams ?? []),
+      ...payingTeam(summary, input.teams ?? null),
       ...sandboxOwnership(undefined, null, summary),
     },
   };
 }
 
-function payingTeamName(
+function payingTeam(
   summary: SandboxSummary | null,
-  teams: readonly EpicShareableTeam[],
-): Pick<HostScopeSandbox, "payerTeamName"> {
+  teams: readonly EpicShareableTeam[] | null,
+): Pick<HostScopeSandbox, "payerTeamName" | "payerLost"> {
   const teamId = summary?.payerTeamId ?? null;
-  if (teamId === null) return {};
+  if (teamId === null || teams === null) return {};
   const team = teams.find((entry) => entry.teamId === teamId);
-  return team === undefined ? {} : { payerTeamName: team.slug };
+  return team === undefined
+    ? { payerLost: true }
+    : { payerTeamName: team.slug };
 }
 
 /**
@@ -391,7 +395,10 @@ function scopeSandboxRow(
   known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
   summary: SandboxSummary | null,
   listFailed: boolean,
-  payer: Pick<HostScopeSandbox, "ownerKind" | "teamOwned" | "payerTeamName">,
+  payer: Pick<
+    HostScopeSandbox,
+    "ownerKind" | "teamOwned" | "payerTeamName" | "payerLost"
+  >,
 ): HostScopeSandbox {
   const record = listFailed ? null : summary;
   const state = record === null ? (known?.state ?? null) : record.state;
@@ -424,7 +431,7 @@ function sandboxFactsOf(
   return {
     kind,
     sandbox: scopeSandboxRow(known, summary, input.sandboxListFailed, {
-      ...payingTeamName(summary, input.teams ?? []),
+      ...payingTeam(summary, input.teams ?? null),
       ...sandboxOwnership(
         item?.owner?.kind ?? entry?.owner?.kind,
         entryFacts,

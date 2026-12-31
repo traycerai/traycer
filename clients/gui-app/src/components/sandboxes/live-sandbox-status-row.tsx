@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxesCostToday } from "@/hooks/sandboxes/use-sandboxes-cost-today";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
@@ -124,6 +125,7 @@ export function LiveSandboxStatusRow(
 ): ReactNode {
   const { summary } = props;
   const controls = useLiveSandboxControls(summary, props.readOnly);
+  const payerLost = useSandboxPayerLost();
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -132,7 +134,7 @@ export function LiveSandboxStatusRow(
   return (
     <SandboxStatusRow
       name={summary.displayName}
-      pills={sandboxStatusPills(summary)}
+      pills={sandboxStatusPills(summary, payerLost(summary))}
       timer={sandboxStatusTimer(summary, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       onSelect={controls.onSelect}
@@ -159,10 +161,11 @@ export function LiveSandboxTile(props: {
   const { summary } = props;
   const cost = useSandboxesCostToday([summary.id]);
   const controls = useLiveSandboxControls(summary, props.readOnly);
+  const payerLost = useSandboxPayerLost();
   return (
     <SandboxTile
       name={summary.displayName}
-      pills={sandboxStatusPills(summary)}
+      pills={sandboxStatusPills(summary, payerLost(summary))}
       timer={sandboxStatusTimer(summary, props.creatingSince)}
       worker={props.worker}
       shape={props.shape}

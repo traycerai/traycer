@@ -19,6 +19,7 @@ import {
   useSandboxPresences,
   type SandboxPresence,
 } from "@/hooks/sandboxes/use-sandbox-presence";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxesCostToday } from "@/hooks/sandboxes/use-sandboxes-cost-today";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
@@ -27,10 +28,10 @@ import {
 } from "@/lib/sandboxes/chat-agent-sandboxes";
 import {
   SANDBOX_DESTROYED_PILL,
-  SANDBOX_FROZEN_PILL,
   SANDBOX_STATUS_UNAVAILABLE_PILL,
   sandboxDestroyedPills,
   sandboxShapeTags,
+  sandboxFrozenPill,
   type SandboxStatusPill,
 } from "@/lib/sandboxes/sandbox-status-row";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
@@ -148,6 +149,16 @@ function Separator(): ReactNode {
   );
 }
 
+/** Each word once, with how many sandboxes it is said of. */
+function countPills(
+  pills: ReadonlyArray<SandboxStatusPill>,
+): ReadonlyArray<ChatAgentSandboxStateCount> {
+  return [...Map.groupBy(pills, ({ word }) => word).values()].map((same) => ({
+    pill: same[0],
+    count: same.length,
+  }));
+}
+
 /**
  * How many sandboxes are in each state, and how many are out of credits. A
  * state they all share needs no count, and a sandbox whose state is not known
@@ -158,6 +169,7 @@ function SandboxGroupStates(props: {
   readonly listed: ReadonlyArray<SandboxSummary>;
 }): ReactNode {
   const { presences, listed } = props;
+  const payerLost = useSandboxPayerLost();
   // The list keeps a destroyed sandbox's row until it is next read.
   const standing = listed.filter((summary) => summary.state !== "destroyed");
   const ended = presences.filter(({ kind }) => kind === "ended").length;
@@ -167,10 +179,11 @@ function SandboxGroupStates(props: {
       pill: SANDBOX_DESTROYED_PILL,
       count: ended + listed.length - standing.length,
     },
-    {
-      pill: SANDBOX_FROZEN_PILL,
-      count: standing.filter((summary) => summary.frozen).length,
-    },
+    ...countPills(
+      standing.flatMap(
+        (summary) => sandboxFrozenPill(summary, payerLost(summary)) ?? [],
+      ),
+    ),
     {
       pill: SANDBOX_STATUS_UNAVAILABLE_PILL,
       count: presences.filter(({ kind }) => kind === "stale").length,

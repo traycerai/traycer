@@ -29,6 +29,7 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import {
@@ -45,8 +46,14 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxKeptFilesMc } from "@/lib/sandboxes/sandbox-balance";
-import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxKeptFilesLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  sandboxFrozenClock,
+  sandboxPayerChangeDue,
+} from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxKeptFilesLine,
+  TEAM_NO_LONGER_PAYS,
+} from "@/lib/sandboxes/sandbox-strings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { TeamHostDisclosure } from "@/components/hosts/team-host-disclosure";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -232,7 +239,12 @@ function SandboxTileOverlayLayer(props: {
 }): ReactNode {
   const { overlay, summary } = props;
   const waiting = summary !== null && sandboxCapacityWait(summary) !== null;
-  const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
+  const payer = useSandboxHostPayer(props.hostId);
+  const payerLost = useSandboxPayerLost();
+  const frozenCause =
+    summary !== null && sandboxPayerChangeDue(summary, payerLost(summary))
+      ? TEAM_NO_LONGER_PAYS
+      : frozenCauseFor(payer);
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
   // Every overlay reads the cost list, not only a frozen one: a tile overlaid

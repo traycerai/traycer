@@ -1,7 +1,4 @@
-import {
-  HOST_FROZEN_WORD,
-  HOST_SANDBOX_STATE_WORDS,
-} from "@traycer/protocol/host/host-status";
+import { HOST_SANDBOX_STATE_WORDS } from "@traycer/protocol/host/host-status";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   hostChoiceOwner,
@@ -11,6 +8,7 @@ import {
 } from "./host-choice-consequence";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
+  hostFrozenWord,
   hostOptionStatusWord,
   isSleepingSandboxPick,
   type HostRowSurfaceState,
@@ -168,7 +166,8 @@ function compactStatus(
   const surface = flags.surfaceState;
   if (surface?.kind === "inert") return null;
   if (surface?.kind === "refused") return surface.word;
-  if (host.sandbox?.frozen) return HOST_FROZEN_WORD;
+  const frozenWord = hostFrozenWord(host);
+  if (frozenWord !== null) return frozenWord;
   if (
     flags.mode === "stage" &&
     !flags.disabled &&
@@ -215,7 +214,7 @@ export function hostChoice(
     showOffline ? qualifiers.platform : null,
     status,
     showOffline ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt) : null,
-    host.sandbox?.frozen && !inert ? HOST_FROZEN_WORD : null,
+    inert ? null : hostFrozenWord(host),
   ]);
   const wakeLabel =
     immediate && !disabled && consequence !== null

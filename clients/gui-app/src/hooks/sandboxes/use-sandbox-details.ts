@@ -1,3 +1,4 @@
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   type SandboxSummary,
@@ -60,6 +61,7 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
   const configuration = sandboxConfigurationOf(summary, configurations);
   const credits = sandboxCreditsOf(summary, configurations);
   const buysTeamCredits = useOffersAddCredits(credits);
+  const payerLost = useSandboxPayerLost();
   const now = useSampledNow();
   const entry = sandboxDetailsEntry({
     summary,
@@ -69,6 +71,7 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
     // Personal only once every team answered: a team row from a server
     // that names no creator is never the viewer's.
     personal: configurations.complete && configuration?.kind === "personal",
+    payerLost: payerLost(summary),
     now,
   });
   const failed = operation?.kind === "failed" ? operation : null;
