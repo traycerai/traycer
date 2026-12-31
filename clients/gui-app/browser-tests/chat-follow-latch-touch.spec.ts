@@ -234,11 +234,38 @@ test.describe("touch", () => {
   });
 });
 
+/** Frames a step of the finger gets to show on screen before the next one. */
+const STEP_FRAMES = 30;
+
+/**
+ * Whether the content followed a step of the finger. Judged by the row the
+ * reader sees, not raw `scrollTop`: the list moves that on its own when it
+ * re-measures rows above the view.
+ */
+async function stepShown(
+  page: Page,
+  before: ReadingRow,
+  dy: number,
+): Promise<boolean> {
+  for (let frame = 0; frame < STEP_FRAMES; frame += 1) {
+    await nextFrames(page, 1);
+    const row = await page.evaluate(
+      (id) => window.__readingRow?.(id) ?? null,
+      before.id,
+    );
+    if (row === null) return true;
+    const moved = row.top - before.top;
+    if (dy < 0 ? moved <= -1 : moved >= 1) return true;
+  }
+  return false;
+}
+
 /**
  * One contact held across `body`: `touchStart` at `from`, then whatever the
  * test does (stream content, move the finger), then `touchEnd`. `move` shifts
- * the finger by `dy` in steps, waiting for each scroll before moving again.
- * A negative `dy` is toward the end.
+ * the finger by `dy` in steps, giving each one time to show before the next.
+ * One step may go unseen without stalling the drag; more fail it. A negative
+ * `dy` is toward the end.
  */
 async function holdContact(
   page: Page,
@@ -254,22 +281,20 @@ async function holdContact(
   await nextFrames(page, 2);
   const move = async (dy: number): Promise<void> => {
     const steps = Math.max(1, Math.round(Math.abs(dy) / 20));
+    let shown = 0;
     for (let i = 0; i < steps; i += 1) {
-      const before = (await geometry(page)).scrollTop;
+      const before = await readingRow(page, null);
       y += dy / steps;
       await cdp.send("Input.dispatchTouchEvent", {
         type: "touchMove",
         touchPoints: [{ x: from.x, y }],
       });
-      await page.waitForFunction(
-        ({ before, dy }) => {
-          const top = window.__geometry?.()?.scrollTop;
-          if (top === undefined) return false;
-          return dy < 0 ? top > before : top < before;
-        },
-        { before, dy },
-      );
+      if (await stepShown(page, before, dy)) shown += 1;
     }
+    expect(
+      shown,
+      `the content followed the finger: ${JSON.stringify(await geometry(page))}`,
+    ).toBeGreaterThanOrEqual(Math.max(1, steps - 1));
   };
   try {
     await body(move);
