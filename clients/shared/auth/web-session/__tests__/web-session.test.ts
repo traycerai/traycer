@@ -2,13 +2,16 @@
 // token store. Only the network (`fetch`), Web Locks and the browser globals are
 // doubled. One "tab" is one fresh module graph over the same storage.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
 import type { WebSessionRecord } from "../record";
 import {
   installWebLocks,
+  installTabs,
   installWebPage,
   local,
   reload,
   storageEvent,
+  Tab,
 } from "./web-page";
 
 const KEY = "traycer-web-session";
@@ -249,6 +252,149 @@ describe("deletes", () => {
       kind: "kept",
     });
     expect(stored()).toEqual(record("token-1", "user-1"));
+  });
+});
+
+describe("a sign-out the person confirmed", () => {
+  const family = (familyId: string, iat: number): string =>
+    unsignedJwt({ familyId, iat });
+  const HELD = family("family-a", 1);
+  const RENEWED = family("family-a", 2);
+  const NEXT = family("family-b", 1);
+  const EXPECTED_HELD = { userId: "user-1", token: HELD };
+  const signedOut = { v: 1, session: null };
+
+  async function newTab() {
+    const tab = new Tab();
+    const { store } = await tab.run(openTab);
+    return {
+      tab,
+      signOut: () => tab.run(() => store.deleteIfAccount("user-1", HELD)),
+      renew: () => tab.run(() => store.rotate(EXPECTED_HELD)),
+      signIn: (userId: string) =>
+        tab.run(() =>
+          store.signIn(
+            { token: NEXT, refreshToken: "refresh-b" },
+            { ...USER, id: userId },
+          ),
+        ),
+    };
+  }
+
+  /** A renewal that holds the lock until `answer` is called. */
+  async function renewalUnderWay() {
+    const reached = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Response>();
+    serve(() => {
+      reached.resolve();
+      return held.promise;
+    });
+    const renewal = (await newTab()).renew();
+    await reached.promise;
+    return {
+      renewal,
+      answer: () =>
+        held.resolve(json(200, { token: RENEWED, refreshToken: "refresh-2" })),
+    };
+  }
+
+  /** `tab` sees nothing from just before the new sign-in is stored. */
+  function missesTheNewSignIn(tab: Tab): void {
+    const write = local.setItem.bind(local);
+    const written = vi.spyOn(local, "setItem");
+    written.mockImplementation((key, value) => {
+      if (value.includes(NEXT)) {
+        tab.fallBehind();
+        written.mockRestore();
+      }
+      write(key, value);
+    });
+  }
+
+  beforeEach(() => {
+    seed(record(HELD, "user-1"));
+    installTabs();
+  });
+
+  it("ends the pair that a renewal under way stores before it", async () => {
+    const one = await newTab();
+    const { renewal, answer } = await renewalUnderWay();
+
+    const signOut = one.signOut();
+    answer();
+
+    expect((await renewal).outcome).toBe("applied");
+    expect(await signOut).toEqual({
+      kind: "deleted",
+      accountId: "user-1",
+      token: RENEWED,
+      refreshToken: "refresh-2",
+    });
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it("leaves a renewal that comes after it nothing to send", async () => {
+    serve(rotatedPair);
+    const one = await newTab();
+    const other = await newTab();
+
+    const [signOut, renewal] = await Promise.all([
+      one.signOut(),
+      other.renew(),
+    ]);
+
+    expect(signOut.kind).toBe("deleted");
+    expect(renewal.outcome).toBe("deleted");
+    expect(sent).toEqual([]);
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it.each([
+    ["another person's", "user-2"],
+    ["the same person's", "user-1"],
+  ])("keeps %s sign-in that was stored before it", async (_whose, userId) => {
+    const one = await newTab();
+    const other = await newTab();
+
+    const [, signOut] = await Promise.all([
+      other.signIn(userId),
+      one.signOut(),
+    ]);
+
+    expect(signOut).toMatchObject({
+      kind: "kept",
+      credentials: { token: NEXT, user: { id: userId } },
+    });
+    expect(stored().session.token).toBe(NEXT);
+  });
+
+  // `localStorage` is not ordered with the lock, so a tab can act on a pair that
+  // is no longer stored. These two say what that costs today.
+  it("known: loses the new sign-in when it waited through a renewal and that sign-in, and sees only the renewal", async () => {
+    const one = await newTab();
+    const other = await newTab();
+    const { renewal, answer } = await renewalUnderWay();
+    missesTheNewSignIn(one.tab);
+
+    const signIn = other.signIn("user-2");
+    const signOut = one.signOut();
+    answer();
+    await Promise.all([renewal, signIn]);
+
+    expect((await signOut).kind).toBe("deleted");
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it("known: loses the new sign-in when it comes right after it with the token from before a renewal", async () => {
+    serve(() => json(200, { token: RENEWED, refreshToken: "refresh-2" }));
+    const one = await newTab();
+    const other = await newTab();
+    await other.renew();
+    missesTheNewSignIn(one.tab);
+    await other.signIn("user-2");
+
+    expect((await one.signOut()).kind).toBe("deleted");
+    expect(stored()).toEqual(signedOut);
   });
 });
 

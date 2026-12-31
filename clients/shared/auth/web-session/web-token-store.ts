@@ -10,6 +10,7 @@ import type {
   TokenStoreChange,
 } from "../../platform/runner-host";
 import type { Disposable } from "../../platform/uri-callback";
+import { sameSignInSession } from "../jwt-exp";
 import { newSignInVersion } from "./browser-key";
 import { SlotTooNewError, type WebSession } from "./record";
 import { rotateWebSessionOnce } from "./rotate";
@@ -156,6 +157,10 @@ export class WebTokenStore implements ITokenStore {
     });
   }
 
+  /**
+   * Compares the sign-in, not the token, so a renewal in between cannot keep a
+   * signed-out person signed in.
+   */
   deleteIfAccount(
     accountId: string,
     expectedToken: string | null | undefined,
@@ -164,7 +169,7 @@ export class WebTokenStore implements ITokenStore {
       async ({ session }, publish): Promise<AccountCredentialDeletion> => {
         const matches =
           expectedToken === undefined ||
-          (session?.token ?? null) === expectedToken;
+          sameSignInSession(expectedToken, session?.token ?? null);
         if (session === null) {
           return matches
             ? { kind: "absent" }

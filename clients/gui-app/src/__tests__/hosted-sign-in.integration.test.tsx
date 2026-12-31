@@ -47,6 +47,7 @@ import {
 import { blockSiteStorage } from "@traycer-clients/shared/test-fixtures/blocked-site-storage";
 import { fakeSession } from "@traycer-clients/shared/test-fixtures/fake-remote-session";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { WebTokenStore } from "@traycer-clients/shared/auth/web-session/web-token-store";
@@ -61,7 +62,10 @@ import {
 } from "@/lib/host";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { setWebApp } from "@/lib/mobile-app";
-import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
 import {
   epicCanvasWindowKey,
   landingDraftKey,
@@ -211,6 +215,7 @@ function writtenByAnotherTab(token: string | null): void {
 }
 
 let authn = unreachable;
+let locks: FakeWebLocks;
 /** The app's own persistence bridges, for a test that needs them mounted. */
 let bridges: ReactNode = null;
 /** A profile an earlier run of the app saved, there before this one starts. */
@@ -305,7 +310,7 @@ beforeEach(() => {
   setWebApp(true);
   setHostedSignIn(true);
   vi.stubGlobal("fetch", (input: unknown) => authn(String(input)));
-  const locks = installFakeWebLocks();
+  locks = installFakeWebLocks();
   teardowns.push(locks.restore);
 });
 
@@ -1075,11 +1080,114 @@ function answering(status: number, body: object): Authn {
   return () => Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
-/** An access token that ends this many seconds from now. */
+/** An access token of one sign-in that ends this many seconds from now. */
 function tokenEndingIn(seconds: number): string {
   const exp = Math.floor(Date.now() / 1000) + seconds;
-  return `e30.${btoa(JSON.stringify({ exp }))}.x`;
+  return unsignedJwt({ exp, familyId: "family-a" });
 }
+
+describe("a confirmed sign-out", () => {
+  beforeEach(() => {
+    bridges = <AuthProbe />;
+  });
+
+  afterEach(() => {
+    bridges = null;
+  });
+
+  /** Opens the app; a refresh waits for `answer`, a sign-out is counted. */
+  async function openWithHeldRefresh(token: string) {
+    const reached = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Response>();
+    const revoked: string[] = [];
+    authn = (url) => {
+      if (url.includes("/auth/sign-out")) {
+        revoked.push(url);
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (!url.includes("/auth/refresh")) return reachable(url);
+      reached.resolve();
+      return held.promise;
+    };
+    fillSlot(token, 1);
+    open(new WebTokenStore(AUTHN));
+    await screen.findByTestId("opened", undefined, SLOW);
+    await vi.waitFor(
+      () =>
+        expect(localStorage.getItem(APP_DATA_PERSON_KEY)).toBe(USER.user.id),
+      SLOW,
+    );
+    return {
+      reached: reached.promise,
+      revoked,
+      answer: () =>
+        held.resolve(
+          Response.json({
+            token: tokenEndingIn(9_001),
+            refreshToken: "refresh-2",
+          }),
+        ),
+    };
+  }
+
+  it("ends the sign-in that another tab is renewing, and tells the server once", async () => {
+    const token = tokenEndingIn(9_000);
+    const { reached, revoked, answer } = await openWithHeldRefresh(token);
+    const renewal = new WebTokenStore(AUTHN).rotate({
+      userId: USER.user.id,
+      token,
+    });
+    await reached;
+
+    const signOut = mountedAuth().prepareSignOut()();
+    answer();
+
+    expect(await signOut).toBe(true);
+    expect((await renewal).outcome).toBe("applied");
+    expect(await new WebTokenStore(AUTHN).get()).toBeNull();
+    expect(revoked).toHaveLength(1);
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+  }, 40_000);
+
+  it("ends the tab that was renewing when another tab signs out", async () => {
+    const token = tokenEndingIn(20);
+    const { reached, answer } = await openWithHeldRefresh(token);
+    const service = mountedAuth();
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await reached;
+
+    // The other tab waits for the lock, and a browser grants it only once this
+    // page has taken what its own renewal returned.
+    const grant = locks.holdGrants();
+    const signOut = new WebTokenStore(AUTHN).deleteIfAccount(
+      USER.user.id,
+      token,
+    );
+    answer();
+    await vi.waitFor(
+      () => expect(service.getCurrentSessionSnapshot().token).not.toBe(token),
+      SLOW,
+    );
+    grant();
+
+    expect((await signOut).kind).toBe("deleted");
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+    // What every new connection to a computer is opened with.
+    expect(service.getRequestContextProvider().current()).toBeNull();
+    expect(await new WebTokenStore(AUTHN).get()).toBeNull();
+  }, 40_000);
+
+  it("ends the sign-in offline", async () => {
+    await openWithHeldRefresh(tokenEndingIn(9_000));
+    authn = unreachable;
+
+    expect(await mountedAuth().prepareSignOut()()).toBe(true);
+
+    expect(await new WebTokenStore(AUTHN).get()).toBeNull();
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+  }, 40_000);
+});
 
 describe.each(["proactive", "reactive"])("a %s renewal", (road) => {
   beforeEach(() => {
