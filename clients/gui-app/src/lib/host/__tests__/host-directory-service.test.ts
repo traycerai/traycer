@@ -27,6 +27,11 @@ import {
   HostDirectoryService,
   type HostDirectoryServiceOptions,
 } from "@/lib/host/host-directory-service";
+import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { lastLocalHostIdKey } from "@/lib/persist";
 import {
   setSettingsHostSelection,
@@ -1629,23 +1634,13 @@ describe("HostDirectoryService", () => {
     expect(observed[1]).toHaveLength(2);
   });
 
-  // R-1's key-rotation sweep (`host-key-rotation-sweep.ts`) can only ever see
-  // a rotation if THIS emit happens at all: `hostDirectoryEntriesEqual`'s
-  // `remotePublicKeyOf(a) === remotePublicKeyOf(b)` comparison is the single
-  // line that makes a key-only change observable rather than swallowed as a
-  // field-identical poll tick. Nothing states that outside the source
-  // comment, and every suite pinning the sweep itself supplies its own
-  // directory double - none of them would notice this comparison deleted.
-  // The REAL projection (`hostListItemToDirectoryEntry`), not a hand-built
-  // `RemoteHostDirectoryEntry`, so a change to what the projector reads as
-  // "the key" is caught here too.
-  it("fans out onChange when a poll's ONLY change is a remote entry's public key", async () => {
+  function rotatingHost() {
     const item = {
       hostId: "rotating-registry-host",
       displayName: "Rotating Registry Host",
       platform: "Ubuntu",
       kind: "personal",
-      publicKey: "pk-generation-1",
+      publicKey: staticKeyHex("rotating-registry-host"),
       createdAt: "2026-07-01T12:00:00.000Z",
       status: {
         connectivity: "connectable",
@@ -1658,6 +1653,58 @@ describe("HostDirectoryService", () => {
       updatePolicy: "manual",
     } as const;
     const relayUrl = "wss://relay.example.test/attach";
+    return { item, relayUrl };
+  }
+
+  it("emits and sweeps once for each newer registration with unchanged keys, even across absence", async () => {
+    const { item, relayUrl } = rotatingHost();
+    const pqPublicKey = pqKeyWire(item.hostId);
+    function row(registrationRevision: string) {
+      return hostListItemToDirectoryEntry(
+        { ...item, pqPublicKey, registrationRevision },
+        relayUrl,
+      );
+    }
+    const laterPolls = [row("7"), row("12"), null, row("19"), row("12")];
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [row("7")] },
+      { kind: "hosts", entries: [row("12")] },
+      ...laterPolls.map((entry) => ({
+        kind: "hosts" as const,
+        entries: entry === null ? [] : [entry],
+      })),
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(null),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    const swept: string[] = [];
+    const sweep = buildHostKeyRotationSweep({
+      sweepHostScope: (id) => swept.push(id),
+    });
+    sweep(directory.snapshot());
+    const revisions: Array<string | undefined> = [];
+    directory.onChange((entries) => {
+      sweep(entries);
+      revisions.push(
+        entries.find(isRemoteHostDirectoryEntry)?.registrationRevision,
+      );
+    });
+    await directory.refresh();
+    expect(revisions).toEqual(["12"]);
+    expect(swept).toEqual([item.hostId]);
+    for (let i = 0; i < laterPolls.length; i++) await directory.refresh();
+    expect(revisions).toEqual(["12", undefined, "19"]);
+    expect(swept).toEqual([item.hostId, item.hostId]);
+    expect(directory.snapshot()).toEqual([row("19")]);
+  });
+
+  it("fans out onChange when a poll's ONLY change is a remote entry's public key", async () => {
+    const { item, relayUrl } = rotatingHost();
     const beforeRotation = hostListItemToDirectoryEntry(item, relayUrl);
     // Same row in every other respect - `connectable`, so the derived
     // unavailability verdict and the relay-fuse-grace flag (always `false`

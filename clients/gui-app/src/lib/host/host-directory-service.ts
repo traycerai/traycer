@@ -12,6 +12,7 @@ import {
   type PoolHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { trackDirectoryRegistrations } from "./host-key-rotation-sweep";
 import {
   applyHostKeyPinsGuarded,
   observeHostPqKeySignals,
@@ -217,6 +218,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  private readonly observeRegistration = trackDirectoryRegistrations();
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
@@ -335,6 +337,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private refreshInFlight: {
     readonly era: AuthEra;
+    readonly startedAt: number;
     readonly request: Promise<readonly HostDirectoryEntry[]>;
   } | null = null;
   /**
@@ -812,7 +815,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.emitRefreshState();
       this.wakeReadEventWaiters();
     });
-    this.refreshInFlight = { era, request };
+    this.refreshInFlight = { era, startedAt, request };
     // After the assignment, so `isRefreshing()` already answers true for a
     // listener that reads it synchronously from this notification.
     this.emitRefreshState();
@@ -1149,6 +1152,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     const next = this.remoteEntries.flatMap((entry) => {
       if (
         !isRemoteHostDirectoryEntry(entry) ||
+        // A legacy key signal has no revision and cannot complete or retire a numbered row.
+        entry.registrationRevision !== undefined ||
         entry.hostId !== signal.hostId ||
         !sameHostStaticKey(entry.hostId, entry.publicKey, signal.publicKey)
       )
@@ -1410,7 +1415,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
     const outcome = await this.fetchRemoteOutcome(era, read);
-    if (this.discardsOutcome(era, outcome)) {
+    if (this.discardsOutcome(era, outcome, startedAt)) {
       listActivity.count(read, "discard", 1);
       return this.snapshot();
     }
@@ -1421,6 +1426,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.scheduleFailedReadRetry();
       return this.retainOrDropAfterFailedRefresh(era);
     }
+    const listed =
+      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+    const entries = listed ? this.currentListing(outcome.entries, era) : [];
     this.cancelFailedReadRetry();
     this.failedReads = 0;
     this.rowsAreRemembered = false;
@@ -1430,10 +1438,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     const previousRemoteIds = new Set(
       this.remoteEntries.map((entry) => entry.hostId),
     );
-    const listed =
-      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
     this.remoteEntries = this.keepAnsweredSandboxNotes(
-      listed ? [...outcome.entries] : [],
+      entries,
       era.identity,
       startedAt,
     );
@@ -1511,6 +1517,23 @@ export class HostDirectoryService implements IHostDirectoryService {
     return this.snapshot();
   }
 
+  private currentListing(
+    entries: readonly HostDirectoryEntry[],
+    era: AuthEra,
+  ): HostDirectoryEntry[] {
+    const sameScope =
+      this.lastCommitIdentity === era.identity &&
+      this.lastCommitCredentialGeneration === era.credentialGeneration;
+    return entries.flatMap((entry) => {
+      if (!isRemoteHostDirectoryEntry(entry)) return [entry];
+      if (this.observeRegistration(entry) !== "stale") return [entry];
+      // A stale row says nothing about ownership or removal. Keep the
+      // whole row authorized in this scope until a fresh listing omits it.
+      const current = sameScope ? this.findById(entry.hostId) : null;
+      return current && isRemoteHostDirectoryEntry(current) ? [current] : [];
+    });
+  }
+
   /**
    * Whether `performRefresh` must drop this outcome without committing it:
    * nothing was asked, or the answer belongs to a superseded identity,
@@ -1520,7 +1543,17 @@ export class HostDirectoryService implements IHostDirectoryService {
   private discardsOutcome(
     era: AuthEra,
     outcome: RemoteHostFetchOutcome,
+    startedAt: number,
   ): boolean {
+    // Legacy reads can still refresh metadata across a bearer rotation.
+    // Only the current read may publish or withdraw numbered registrations.
+    if (
+      (outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet") &&
+      (this.refreshInFlight?.startedAt !== startedAt ||
+        !this.isCurrentEra(era)) &&
+      (outcome.entries.some(numbered) || this.remoteEntries.some(numbered))
+    )
+      return true;
     // Nothing was asked, so nothing is known about this account: no
     // conclusion and no failure moves. Concluding here is what put "Couldn't
     // load your hosts" over a sign-in whose real reads were still in flight.
@@ -1549,7 +1582,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // poll 401s, comes back `signed-out`, and the user id still matches — so
     // an expired token empties a directory the new token had just filled.
     //
-    // Constructive commits stay fenced by user (a rotation mid-flight still
+    // Legacy constructive commits stay fenced by user (a rotation mid-flight still
     // describes the right account's hosts); destructive ones additionally
     // require the credential that OBSERVED the failure to still be current.
     // Constructive commits are additionally ORDERED by the generation
@@ -1648,7 +1681,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.staleFleet.identity === this.authContextId();
     return failedBefore ||
       fleetStale ||
-      listingMovesMembership(previousRemoteIds, outcome.entries)
+      listingMovesMembership(previousRemoteIds, this.remoteEntries)
       ? "request"
       : "none";
   }
@@ -2200,6 +2233,13 @@ function persistLocalHostId(hostId: string): void {
       error: describeLogError(error),
     });
   }
+}
+
+function numbered(entry: HostDirectoryEntry): boolean {
+  return (
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.registrationRevision !== undefined
+  );
 }
 
 function hostDirectorySnapshotsEqual(

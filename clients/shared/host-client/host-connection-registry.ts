@@ -559,18 +559,24 @@ function sameRemoteKeyIdentity(
   if (
     isRemoteHostDirectoryEntry(a) &&
     isRemoteHostDirectoryEntry(b) &&
+    a.registrationRevision === b.registrationRevision &&
     a.publicKey === b.publicKey &&
     a.pqPublicKey === b.pqPublicKey
   ) {
     return true;
   }
-  return remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b);
+  return remoteRegistrationIdentity(a) === remoteRegistrationIdentity(b);
 }
 
-function remoteKeyIdentityOf(entry: HostDirectoryEntry): string | null {
-  return isRemoteHostDirectoryEntry(entry)
-    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
-    : null;
+/** A later registration can return to exactly the same keys between polls. */
+export function remoteRegistrationIdentity(
+  entry: HostDirectoryEntry,
+): string | null {
+  if (!isRemoteHostDirectoryEntry(entry)) return null;
+  return JSON.stringify([
+    entry.registrationRevision,
+    admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
+  ]);
 }
 
 function sandboxStateKeyOf(entry: HostDirectoryEntry): string | null {
