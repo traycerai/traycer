@@ -188,6 +188,32 @@ describe("an unsent new-chat box after signing out on the website", () => {
     expect(await app.storedDraft(id)).toBeUndefined();
   });
 
+  it("comes back once after a load with no saved layout, and closing it then deletes it", async () => {
+    const app = await boot();
+    const m = await loaded(true);
+    await layoutSaved();
+    const id = await unsentBox(app, m, "unsent words");
+    m.canvas.useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: Object.fromEntries(
+        Object.keys(state.canvasByTabId).map((tabId) => [tabId, undefined]),
+      ),
+    }));
+    expect(app.draftTabs()).toEqual([]);
+
+    expect(m.canvas.reconcileLocalChatDrafts(OWNER_ID, () => true)).toBe(true);
+    answeredEmptyTask(app);
+    openTask(app, m);
+    const [box] = await app.draftTabsOpen(1);
+    expect(box.ref.id).toBe(id);
+
+    m.canvas.useEpicCanvasStore
+      .getState()
+      .closeCanvasTabs(app.tabId, [box.ref.instanceId]);
+    await vi.waitFor(async () =>
+      expect(await app.storedDraft(id)).toBeUndefined(),
+    );
+  });
+
   it("waits for the task to open its own first tabs", async () => {
     const app = await boot();
     const m = await loaded(true);

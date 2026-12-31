@@ -642,9 +642,12 @@ describe("<EpicCanvasPersistLifecycleBridge /> on the website", () => {
     // Takes the steps of a clean-up the load began, so that one is done first.
     await sweepClosedChatDrafts(ALICE_ID, new Set([draft.id]));
 
-    expect(await readChatDraft(ALICE_ID, closed.id)).toBeUndefined();
+    expect(await readReleasedChatDrafts(ALICE_ID, "epic-a")).toMatchObject([
+      { id: closed.id, content: closed.content },
+    ]);
     expect(await readChatDraft(ALICE_ID, draft.id)).toMatchObject({
       content: draft.content,
+      windowId: "w1",
     });
   });
 
@@ -789,14 +792,75 @@ describe("<EpicCanvasPersistLifecycleBridge /> on the website", () => {
       expect((await readChatDraft(ALICE_ID, draft.id))?.windowId).toBe("w1");
 
       await openBrowserTab(next, ALICE_EMAIL);
-      // Takes the steps of the clean-up the load began, so that one is done.
-      await sweepClosedChatDrafts(ALICE_ID, new Set());
 
       expect(await readReleasedChatDrafts(ALICE_ID, "epic-a")).toMatchObject([
         { id: draft.id, content: draft.content },
       ]);
     },
   );
+
+  it.each([
+    { how: "deleted by another tab as this one reads it", late: true },
+    { how: "never saved", late: false },
+  ])(
+    "keeps an unsent chat for its task to open when the tab's layout was $how",
+    async ({ late }) => {
+      resetAuth("signed-in", ALICE_EMAIL);
+      const draft = await unsentChat();
+      if (late)
+        await set(
+          epicCanvasWindowKey(ALICE_ID, "w1"),
+          savedCanvasShowing(draft.id),
+          rows(),
+        );
+      await set(["windows", ALICE_ID], new Map([["w1", 1]]), rows());
+      const put = vi.spyOn(IDBObjectStore.prototype, "put");
+      if (late)
+        put.mockImplementationOnce(function (this: IDBObjectStore, value, key) {
+          const filed = this.put(value, key);
+          // Queued behind this tab's write, and so ahead of its next read.
+          void clear(rows());
+          return filed;
+        });
+
+      await openBrowserTab("w1", ALICE_EMAIL);
+
+      expect(await readReleasedChatDrafts(ALICE_ID, "epic-a")).toMatchObject([
+        { id: draft.id, content: draft.content },
+      ]);
+    },
+  );
+
+  it("keeps an unsent chat for its task to open when only an older layout was saved", async () => {
+    const view = await openBrowserTab("w1", ALICE_EMAIL);
+    openTask("a");
+    await drainCanvasBrowserStorage();
+    const draft = await unsentChat();
+    const refused = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(() => {
+        throw new DOMException("quota", "QuotaExceededError");
+      });
+    const saved = JSON.parse(savedCanvasShowing(draft.id)) as {
+      readonly state: PersistedEpicCanvasState;
+    };
+    act(() => {
+      useEpicCanvasStore.setState(saved.state);
+    });
+    await drainCanvasBrowserStorage();
+    expect(refused).toHaveBeenCalled();
+    refused.mockRestore();
+    expect(await get(epicCanvasWindowKey(ALICE_ID, "w1"), rows())).toContain(
+      '"a"',
+    );
+    view.unmount();
+
+    await openBrowserTab("w1", ALICE_EMAIL);
+
+    expect(await readReleasedChatDrafts(ALICE_ID, "epic-a")).toMatchObject([
+      { id: draft.id, content: draft.content },
+    ]);
+  });
 
   it("saves the screen again on focus after its rows were deleted elsewhere", async () => {
     await openBrowserTab("w1", ALICE_EMAIL);

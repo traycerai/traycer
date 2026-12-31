@@ -31,8 +31,8 @@ import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { isWebApp } from "@/lib/mobile-app";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import {
-  epicsOpenInOtherWindowRows,
   readOpenWindowRows,
+  readOtherWindowRows,
   tileInWindowRows,
   tileOpenInOtherWindowRows,
 } from "@/stores/epics/canvas/canvas-browser-storage";
@@ -686,15 +686,10 @@ const RELEASED = "";
  * every record of what its windows had open, and a browser tab keeps its id
  * through the sign-in page: without this, its next sweep would take each of
  * its drafts for one that was closed. The task opens it again
- * (`reopenReleasedDrafts`). A sent draft that owes nothing goes. `windowId`
- * names the one window whose drafts these are, `null` every window.
+ * (`reopenReleasedDrafts`). A sent draft that owes nothing goes.
  */
-export function releaseChatDrafts(
-  userId: string,
-  windowId: string | null,
-): Promise<void> {
+export function releaseChatDrafts(userId: string): Promise<void> {
   return visitDrafts(userId, (draft, entry) => {
-    if (windowId !== null && draft.windowId !== windowId) return true;
     if (draft.destination === null || keepClosedDraft(draft))
       entry.update({ ...draft, windowId: RELEASED });
     else entry.delete();
@@ -702,11 +697,12 @@ export function releaseChatDrafts(
   });
 }
 
-/** The released drafts of one task. */
+/** The released drafts of one task, with those a running sweep releases. */
 export async function readReleasedChatDrafts(
   userId: string,
   epicId: string,
 ): Promise<ReadonlyArray<ChatDraft>> {
+  await sweeping;
   const released: ChatDraft[] = [];
   await visitDrafts(userId, (draft) => {
     if (draft.windowId === RELEASED && draft.epicId === epicId)
@@ -732,6 +728,16 @@ export async function adoptReleasedChatDraft(draft: ChatDraft): Promise<void> {
   }));
 }
 
+/** Whether the draft holds text or attachments that no chat has. */
+function holdsUnsentInput(draft: ChatDraft): boolean {
+  return (
+    draft.destination === null &&
+    (draftHasInput(draft) || (draft.later ?? null) !== null)
+  );
+}
+
+let sweeping: Promise<unknown> = Promise.resolve();
+
 /**
  * Removes the account's drafts whose tabs this window no longer has, and
  * returns the kept ones whose later text their chats are still owed. A task
@@ -739,11 +745,26 @@ export async function adoptReleasedChatDraft(draft: ChatDraft): Promise<void> {
  * closed tab can be reopened: neither is gone. `openIds` answers `null` once
  * the layout read is no longer the account's, keeping every draft not judged
  * yet. Removes nothing when other windows or closed tabs cannot be told.
+ *
+ * On the website a saved layout, or none, is no proof that a person closed a
+ * draft: layouts are saved apart from drafts, and a sign-out deletes them. So a
+ * draft with unsent input is never removed here. One that no window shows is
+ * released, and closing it once its task has opened it again deletes it.
  */
-export async function sweepClosedChatDrafts(
+export function sweepClosedChatDrafts(
   userId: string,
   openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
+  const sweep = sweepDrafts(userId, openIds);
+  sweeping = sweep.catch(() => undefined);
+  return sweep;
+}
+
+async function sweepDrafts(
+  userId: string,
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
+): Promise<ReadonlyArray<ChatDraft>> {
+  const web = isWebApp();
   const windowId = getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId();
   const readOpenIds = (): ReadonlySet<string> | null =>
     typeof openIds === "function" ? openIds() : openIds;
@@ -754,15 +775,21 @@ export async function sweepClosedChatDrafts(
     const open = readOpenIds();
     if (open === null) return false;
     if (!open.has(draft.id)) {
-      if (draft.windowId === windowId) closed.add(draft.id);
+      // Another window's is judged below, once the windows there are are read.
+      if (
+        draft.windowId === windowId ||
+        (web && draft.windowId !== RELEASED && holdsUnsentInput(draft))
+      )
+        closed.add(draft.id);
     } else if (draft.windowId !== windowId) {
       entry.update({ ...draft, windowId });
     }
     return true;
   });
   if (closed.size === 0) return [];
-  const elsewhere = isWebApp()
-    ? await epicsOpenInOtherWindowRows(userId, windowId)
+  const others = web ? await readOtherWindowRows(userId, windowId) : null;
+  const elsewhere = web
+    ? (others?.epicIds ?? null)
     : await epicsOpenInOtherWindows();
   // Read in one step with this window's closed tabs: a tab that comes back or
   // goes later is in one of the two.
@@ -778,13 +805,21 @@ export async function sweepClosedChatDrafts(
     if (open === null) return false;
     if (
       !closed.has(draft.id) ||
-      draft.windowId !== windowId ||
       open.has(draft.id) ||
       openThen.has(draft.id) ||
-      reopenable.has(draft.id) ||
-      elsewhere.has(draft.epicId)
+      reopenable.has(draft.id)
     )
       return true;
+    if (others !== null && holdsUnsentInput(draft)) {
+      if (
+        draft.windowId !== RELEASED &&
+        !others.windowIds.has(draft.windowId) &&
+        !others.showTile(draft.id)
+      )
+        entry.update({ ...draft, windowId: RELEASED });
+      return true;
+    }
+    if (draft.windowId !== windowId || elsewhere.has(draft.epicId)) return true;
     if (!keepClosedDraft(draft)) {
       entry.delete();
       removed.push(draft);

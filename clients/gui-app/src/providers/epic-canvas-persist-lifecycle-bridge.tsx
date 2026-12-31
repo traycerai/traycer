@@ -271,10 +271,7 @@ async function restoreWindow(
   userId: string | null,
   generation: number,
 ): Promise<boolean> {
-  if (userId !== null)
-    await prepareWindowRows(userId, browserTabId(), (windowId) =>
-      releaseChatDrafts(userId, windowId),
-    );
+  if (userId !== null) await prepareWindowRows(userId, browserTabId());
   if (generation !== browserHydrationGeneration) return false;
   // Starts immediately: Zustand cancels an earlier account's hydration even
   // if its database read completes later. The readiness signal is awaited.
@@ -364,7 +361,7 @@ function deleteRetiredAccountRows(): void {
   const { namedRetirementAccountId } = useAuthStore.getState();
   if (namedRetirementAccountId === null) return;
   void Promise.all([
-    releaseChatDrafts(namedRetirementAccountId, null),
+    releaseChatDrafts(namedRetirementAccountId),
     deleteAccountRows(namedRetirementAccountId),
   ]).catch((error: unknown) => {
     appLogger.warn("[epic-canvas] saved tabs were not deleted at sign-out", {

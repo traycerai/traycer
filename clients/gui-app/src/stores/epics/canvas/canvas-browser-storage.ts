@@ -417,34 +417,13 @@ async function readWindowIndex(
  * copy of the account's window used last. Then files it as the one used last,
  * and drops windows nobody used for 30 days. There is no other limit: a tab
  * can be frozen, or waiting to be reopened.
- *
- * A window whose own rows are gone does not show that its drafts were closed: a
- * sign-out can delete the rows and end before the drafts are released. So
- * `releaseDrafts` saves that first, for the window or, with no window left,
- * for all (`null`). Once the window is filed, its drafts can be swept.
  */
 export async function prepareWindowRows(
   userId: string,
   windowId: string,
-  releaseDrafts: (windowId: string | null) => Promise<void>,
 ): Promise<void> {
   const opened = openWindow;
-  const lost = await fileWindowRows(userId, windowId, {
-    opened,
-    released: false,
-  });
-  if (lost === null) return;
-  await releaseDrafts(lost.everyWindow ? null : windowId);
-  await fileWindowRows(userId, windowId, { opened, released: true });
-}
-
-/** Files nothing, and says so, while rows are gone whose drafts are not `released`. */
-async function fileWindowRows(
-  userId: string,
-  windowId: string,
-  { opened, released }: { opened: WindowRows | null; released: boolean },
-): Promise<{ readonly everyWindow: boolean } | null> {
-  const { lost, dropped } = await enqueue(() =>
+  const dropped = await enqueue(() =>
     inWindowTransaction("readwrite", async (store) => {
       const index = await readWindowIndex(store, userId);
       const own = await Promise.all(
@@ -454,8 +433,6 @@ async function fileWindowRows(
       );
       const last = [...index].sort((left, right) => right[1] - left[1]).at(0);
       const known = index.has(windowId) || own.some((key) => key !== undefined);
-      if (!known && !released)
-        return { lost: { everyWindow: last === undefined }, dropped: [] };
       const copied =
         known || last === undefined
           ? []
@@ -467,7 +444,7 @@ async function fileWindowRows(
                 ),
               })),
             );
-      if (openWindow !== opened) return { lost: null, dropped: [] };
+      if (openWindow !== opened) return [];
       for (const { name, value } of copied) {
         if (value !== undefined) store.put(value, name);
       }
@@ -481,12 +458,11 @@ async function fileWindowRows(
         for (const rowKey of WINDOW_ROW_KEYS) store.delete(rowKey(userId, id));
       }
       store.put(index, windowIndexKey(userId));
-      return { lost: null, dropped: unused };
+      return unused;
     }),
   );
   for (const id of dropped)
     void deleteTabRecoveryHistories(userId, id).catch(() => undefined);
-  return lost;
 }
 
 /**
@@ -508,19 +484,30 @@ export function markWindowRowsUsed(): Promise<boolean> {
   );
 }
 
-/** The tasks open in the account's other windows, or `null` when unknown. */
-export async function epicsOpenInOtherWindowRows(
+interface OtherWindows {
+  /** Those the account has saved, also with nothing open yet. */
+  readonly windowIds: ReadonlySet<string>;
+  readonly epicIds: ReadonlySet<string>;
+  readonly showTile: (id: string) => boolean;
+}
+
+/** What the account's other windows have open, or `null` when unknown. */
+export async function readOtherWindowRows(
   userId: string,
   windowId: string,
-): Promise<ReadonlySet<string> | null> {
-  const canvases = await readWindowCanvases(userId, (id) => id !== windowId);
-  return canvases === null
-    ? null
-    : new Set(
-        canvases.flatMap(({ openTabOrder, tabsById }) =>
-          openTabOrder.flatMap((id) => tabsById[id]?.epicId ?? []),
-        ),
-      );
+): Promise<OtherWindows | null> {
+  const windows = await readWindowCanvases(userId, (id) => id !== windowId);
+  if (windows === null) return null;
+  const canvases = shownCanvases(windows);
+  return {
+    windowIds: new Set(windows.keys()),
+    epicIds: new Set(
+      canvases.flatMap(({ openTabOrder, tabsById }) =>
+        openTabOrder.flatMap((id) => tabsById[id]?.epicId ?? []),
+      ),
+    ),
+    showTile: (id) => canvases.some((canvas) => showsTile(canvas, id)),
+  };
 }
 
 /** Whether another window of the account shows tile `id`; `null` when unknown. */
@@ -529,13 +516,8 @@ export async function tileOpenInOtherWindowRows(
   windowId: string,
   id: string,
 ): Promise<boolean | null> {
-  const canvases = await readWindowCanvases(
-    userId,
-    (window) => window !== windowId,
-  );
-  return canvases === null
-    ? null
-    : canvases.some((canvas) => showsTile(canvas, id));
+  const others = await readOtherWindowRows(userId, windowId);
+  return others === null ? null : others.showTile(id);
 }
 
 /**
@@ -547,11 +529,14 @@ export async function tileInWindowRows(
   windowId: string,
   id: string,
 ): Promise<boolean> {
-  const canvases = await readWindowCanvases(
+  const windows = await readWindowCanvases(
     userId,
     (window) => window === windowId,
   );
-  return canvases?.some((canvas) => showsTile(canvas, id)) === true;
+  return (
+    windows !== null &&
+    shownCanvases(windows).some((canvas) => showsTile(canvas, id))
+  );
 }
 
 function showsTile(
@@ -565,14 +550,20 @@ function showsTile(
   );
 }
 
+type WindowCanvases = ReadonlyMap<string, PersistedCanvasStatePatch | null>;
+
+function shownCanvases(windows: WindowCanvases): PersistedCanvasStatePatch[] {
+  return [...windows.values()].filter((canvas) => canvas !== null);
+}
+
 /**
  * The canvases of the account's windows that `reads` picks, as they last saved
- * them, or `null` when one of them cannot be read.
+ * them (`null`: not yet), or `null` when one of them cannot be read.
  */
 async function readWindowCanvases(
   userId: string,
   reads: (windowId: string) => boolean,
-): Promise<ReadonlyArray<PersistedCanvasStatePatch> | null> {
+): Promise<WindowCanvases | null> {
   try {
     const canvases = await enqueue(() =>
       inWindowTransaction("readonly", async (store) => {
@@ -580,21 +571,27 @@ async function readWindowCanvases(
         return Promise.all(
           [...index.keys()]
             .filter(reads)
-            .map((id) =>
-              promisifyRequest<unknown>(
-                store.get(epicCanvasWindowKey(userId, id)),
-              ),
+            .map(
+              async (id) =>
+                [
+                  id,
+                  await promisifyRequest<unknown>(
+                    store.get(epicCanvasWindowKey(userId, id)),
+                  ),
+                ] as const,
             ),
         );
       }),
     );
-    return canvases.flatMap((canvas) => {
-      if (canvas === undefined) return [];
-      if (typeof canvas !== "string")
-        throw new Error("Saved tab storage contains an unreadable layout.");
-      const saved = savedCanvasSchema.parse(JSON.parse(canvas));
-      return [sanitizePersistedCanvasState(saved.state)];
-    });
+    return new Map(
+      canvases.map(([id, canvas]) => {
+        if (canvas === undefined) return [id, null];
+        if (typeof canvas !== "string")
+          throw new Error("Saved tab storage contains an unreadable layout.");
+        const saved = savedCanvasSchema.parse(JSON.parse(canvas));
+        return [id, sanitizePersistedCanvasState(saved.state)];
+      }),
+    );
   } catch (error) {
     if (!retired)
       appLogger.warn("[epic-canvas] saved windows could not be read", {

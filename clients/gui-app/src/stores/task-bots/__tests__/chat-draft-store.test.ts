@@ -739,6 +739,89 @@ describe("sweeping the drafts of closed tabs", () => {
     },
   );
 
+  it("on the website releases unsent text no tab shows, whoever had it, and removes only empty boxes", async () => {
+    const store = await loadStore();
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(true);
+    const typed = async () => {
+      const draft = await store.createChatDraft(TARGET, null);
+      await store.editChatDraft(draft, {
+        content: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "words" }] },
+          ],
+        },
+      });
+      return draft;
+    };
+    const [mine, gone, theirs, shownThere] = [
+      await typed(),
+      await typed(),
+      await typed(),
+      await typed(),
+    ];
+    const attached = await inState(store, USER, "refused");
+    const empty = await inState(store, USER, "unsent");
+    for (const [draft, windowId] of [
+      [gone, "window-with-no-rows"],
+      [theirs, "other-tab"],
+    ] as const)
+      await store.changeChatDraft(draft, (current) => ({
+        ...current,
+        windowId,
+      }));
+    const rows = createStore(CANVAS_BROWSER_DB_NAME, "canvases");
+    await set(
+      epicCanvasWindowKey(USER, "other-tab"),
+      JSON.stringify({
+        state: {
+          tabsById: { t: { tabId: "t", epicId: "task-2", name: "A task" } },
+          openTabOrder: ["t"],
+          canvasByTabId: {
+            t: {
+              root: {
+                kind: "pane",
+                id: "p",
+                tabInstanceIds: ["i"],
+                activeTabId: "i",
+                previewTabId: null,
+                activationHistory: ["i"],
+              },
+              activePaneId: "p",
+              tilesByInstanceId: {
+                i: {
+                  type: "chat-draft",
+                  id: shownThere.id,
+                  instanceId: "i",
+                  hostId: "host-1",
+                  name: "New bot",
+                },
+              },
+              sizesByGroupId: {},
+            },
+          },
+        },
+      }),
+      rows,
+    );
+    await set(["windows", USER], new Map([["other-tab", Date.now()]]), rows);
+
+    void store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(
+      new Set(
+        (await store.readReleasedChatDrafts(USER, TARGET.epicId)).map(
+          ({ id }) => id,
+        ),
+      ),
+    ).toEqual(new Set([mine.id, gone.id, attached.id]));
+    expect(await store.readChatDraft(USER, theirs.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, shownThere.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, empty.id)).toBeUndefined();
+    setWebApp(false);
+  });
+
   it("keeps drafts whose tab is open", async () => {
     const store = await loadStore();
     const open = await inState(store, USER, "unsent");
@@ -1169,7 +1252,7 @@ describe("a box two website tabs show", () => {
     const { browserTabId } = await import("@/lib/browser-tab-identity");
     const { epicCanvasWindowKey: rowKey } = await import("@/lib/persist/keys");
     const storage = rows.openWindowRows(USER, browserTabId());
-    await rows.prepareWindowRows(USER, browserTabId(), () => Promise.resolve());
+    await rows.prepareWindowRows(USER, browserTabId());
     rows.startSavingWindowRows();
     const layout = JSON.stringify({
       state: {
@@ -1360,7 +1443,7 @@ describe("a website sign-out", () => {
       later: { type: "doc", content: [{ type: "paragraph" }] },
     }));
 
-    await releaseChatDrafts(USER, null);
+    await releaseChatDrafts(USER);
 
     expect(await readChatDraft(USER, done.id)).toBeUndefined();
     expect(await readChatDraft(USER, owes.id)).toBeDefined();

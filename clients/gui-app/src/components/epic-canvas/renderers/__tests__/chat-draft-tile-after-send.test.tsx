@@ -797,7 +797,7 @@ describe("ChatDraftTile after Send", () => {
       expect(await b.box(draft.chatId)).toEqual(doc("Second part"));
       expect(await readChatDraft(USER, draft.id)).toBeUndefined();
       // Signing out and in brings nothing of it back.
-      await draftStore.releaseChatDrafts(USER, null);
+      await draftStore.releaseChatDrafts(USER);
       await b.start.reopenReleasedDrafts(USER, EPIC);
       expect(await b.box(draft.chatId)).toEqual(doc("Second part"));
       expect(await readChatDraft(USER, draft.id)).toBeUndefined();
@@ -821,7 +821,7 @@ describe("ChatDraftTile after Send", () => {
   it("hands over the saved text once at the next sign-in when no tab was left", async () => {
     const { draft, b } = await typingAfterSend();
     locks?.release([`traycer-chat-draft-hand-over:${draft.id}`]);
-    await draftStore.releaseChatDrafts(USER, null);
+    await draftStore.releaseChatDrafts(USER);
 
     await act(async () => {
       await b.start.reopenReleasedDrafts(USER, EPIC);

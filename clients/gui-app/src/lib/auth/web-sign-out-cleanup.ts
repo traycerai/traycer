@@ -152,7 +152,7 @@ function removeStoredValuesOf(userId: string): void {
 async function removeAppDataOf(userId: string): Promise<void> {
   removeStoredValuesOf(userId);
   await Promise.all([
-    releaseChatDrafts(userId, null),
+    releaseChatDrafts(userId),
     deleteAccountRows(userId),
     // Theirs alone: the next person's start may be filling its own.
     viewReplicaStore.evict({ kind: "account-refused", accountId: userId }),
