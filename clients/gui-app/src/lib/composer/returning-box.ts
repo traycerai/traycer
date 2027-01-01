@@ -3,8 +3,8 @@ import {
   chatRunSettingsSchema,
   type ChatRunSettings,
 } from "@traycer/protocol/persistence/epic/foundation";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
-import { isWebApp } from "@/lib/mobile-app";
 
 /** What the message boxes of the last chats ran on. Removed at sign-out. */
 export const RETURNING_BOX_KEY = "traycer-web-message-boxes";
@@ -26,36 +26,48 @@ interface KeptBox extends ReturningChat {
 /**
  * What a chat's message box ran on when this browser last showed it, so that
  * the next page can draw the box before the chat arrives. `null` when the box
- * took no message then, and outside the website: only there does every visit
- * start from nothing.
+ * took no message then, and outside the website's own address: only there does
+ * every visit start from nothing, and only its sign-out removes what is kept.
  */
 export function readReturningBox(chat: ReturningChat): ChatRunSettings | null {
-  if (!isWebApp()) return null;
+  if (!hostedSignIn()) return null;
   const kept = readBoxes().find((box) => sameChat(box, chat));
   const settings = chatRunSettingsSchema.safeParse(kept?.settings);
   return settings.success ? settings.data : null;
 }
 
-/** `settings` is `null` once the chat takes no message from this person. */
+/**
+ * `settings` is `null` once the chat takes no message from this person. The
+ * provider account they run on is left out: the box does not show it.
+ */
 export function keepReturningBox(
   chat: ReturningChat,
   settings: ChatRunSettings | null,
 ): void {
-  if (!isWebApp()) return;
+  if (!hostedSignIn()) return;
   const others = readBoxes().filter((box) => !sameChat(box, chat));
   const { userId, hostId, epicId, chatId } = chat;
   const boxes =
     settings === null
       ? others
-      : [{ userId, hostId, epicId, chatId, settings }, ...others];
+      : [
+          {
+            userId,
+            hostId,
+            epicId,
+            chatId,
+            settings: { ...settings, profileBinding: undefined },
+          },
+          ...others,
+        ];
   try {
+    // A full store keeps what it held, which may no longer be true.
+    localStorage.removeItem(RETURNING_BOX_KEY);
     localStorage.setItem(
       RETURNING_BOX_KEY,
       JSON.stringify(boxes.slice(0, KEPT_CHATS)),
     );
   } catch (error) {
-    // A full store: what it holds may no longer be true of this chat.
-    localStorage.removeItem(RETURNING_BOX_KEY);
     appLogger.warn("[composer] could not keep a message box", {
       error: describeLogErrorSummary(error),
     });
@@ -72,10 +84,10 @@ function sameChat(box: ReturningChat, chat: ReturningChat): boolean {
 }
 
 function readBoxes(): readonly KeptBox[] {
-  const raw = localStorage.getItem(RETURNING_BOX_KEY);
-  if (raw === null) return [];
   try {
-    const boxes: unknown = JSON.parse(raw);
+    const boxes: unknown = JSON.parse(
+      localStorage.getItem(RETURNING_BOX_KEY) ?? "[]",
+    );
     return Array.isArray(boxes) ? boxes.filter(isKeptBox) : [];
   } catch {
     return [];

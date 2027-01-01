@@ -10,6 +10,7 @@ import {
   epicScope,
   sessionInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 import {
   epicTabRightActionsKey,
   useMobileHeaderStore,
@@ -346,6 +347,12 @@ describe("<EpicSurface />", () => {
     ]);
     expect(screen.getByTestId("epic-canvas-body-tab-a")).not.toBeNull();
     expect(screen.getByTestId("epic-canvas-body-tab-b")).not.toBeNull();
+  });
+
+  it("retires the imported-unseen dot of the task it opens", () => {
+    useImportedUnseenStore.getState().markImported("epic-a", "claude");
+    renderEpicSurface("tab-a", "epic-a");
+    expect(useImportedUnseenStore.getState().unseen).toEqual({});
   });
 
   it("forwards repeated focus requests only to the matching task and tab", () => {

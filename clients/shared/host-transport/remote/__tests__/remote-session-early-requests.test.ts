@@ -230,6 +230,27 @@ describe("requests behind the first open", () => {
     expect(relay.subscribeStreamIds).toHaveLength(2);
   });
 
+  it("may have run when the host ends a session it had let in", async () => {
+    const relay = undecidedHost();
+    relay.skipUnaryAutoRespond = true;
+    relay.decideOpen = () => ({
+      kind: "fatal",
+      ranRequests: true,
+      details: {
+        code: "TEAM_HOST_RECONNECTING",
+        reason: "not now",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+    });
+    const { session } = startSession(relay, new Kept(helloOf(relay)));
+    const ended = askStatus(session).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(relay.unaryRequests).toHaveLength(1), WAIT);
+    await relay.releaseStalledOpens();
+    expect(mayHaveReachedHost(await ended)).toBe(true);
+  });
+
   it("carry the reason when the host refuses the session for good", async () => {
     const relay = undecidedHost();
     relay.skipUnaryAutoRespond = true;

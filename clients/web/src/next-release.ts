@@ -16,11 +16,11 @@ interface Page {
  * nothing of the page they are on: that one stays as it is.
  */
 export function keepNextReleaseReady(): void {
-  let ready = readPage(document);
-  if (ready === null) return;
+  const running = readPage(document);
+  if (running === null) return;
   const fetched = new Set<string>();
   const check = async (): Promise<void> => {
-    if (ready === null || savesData()) return;
+    if (savesData()) return;
     // The server answers with a few bytes while the page is the same.
     const answer = await fetch("/", { cache: "no-cache", priority: "low" });
     if (!answer.ok) return;
@@ -28,19 +28,20 @@ export function keepNextReleaseReady(): void {
       new DOMParser().parseFromString(await answer.text(), "text/html"),
     );
     if (next === null) return;
-    const used = new Set([
-      ...fetched,
-      ...performance
+    const used = new Set(
+      performance
         .getEntriesByType("resource")
         .map((entry) => new URL(entry.name).pathname),
-    ]);
-    for (const file of changedFiles(ready, next, used)) {
+    );
+    for (const file of changedFiles(running, next, used)) {
+      if (fetched.has(file)) continue;
       const body = await fetch(file, { priority: "low" });
+      // The next check asks for it again.
+      if (!body.ok) return;
       // The browser keeps a file once all of it has arrived.
       await body.blob();
       fetched.add(file);
     }
-    ready = next;
   };
   setInterval(() => {
     // No connection, or half a release: the next check asks again.
@@ -49,17 +50,17 @@ export function keepNextReleaseReady(): void {
 }
 
 function changedFiles(
-  now: Page,
+  running: Page,
   next: Page,
   used: ReadonlySet<string>,
 ): ReadonlyArray<string> {
-  const files = Object.entries(now.files).flatMap(([name, file]) => {
+  const files = Object.entries(running.files).flatMap(([name, file]) => {
     const newer = next.files[name];
     return newer === undefined || newer === file || !used.has(file)
       ? []
       : [newer];
   });
-  return next.start === null || next.start === now.start
+  return next.start === null || next.start === running.start
     ? files
     : [next.start, ...files];
 }

@@ -7,6 +7,7 @@ import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sideba
 import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useRetireImportedUnseen } from "@/hooks/session-import/use-retire-imported-unseen";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { EpicSurfaceRoute } from "@/components/epic-tabs/epic-surface-route";
@@ -39,6 +40,8 @@ interface EpicSurfaceProps {
  * are small and ask for themselves (`EpicSurfaceRoute`, `usePaneVisible`).
  */
 export function EpicSurface(props: EpicSurfaceProps) {
+  // Every open path - list click, palette, deep link - mounts this surface.
+  useRetireImportedUnseen(props.epicId);
   const isMobile = useIsMobileViewport();
   const inTopLevelSplit = useEpicTabInTopLevelSplit(props.tabId);
   const inSideBySide = !isMobile && inTopLevelSplit;

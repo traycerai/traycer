@@ -193,7 +193,12 @@ export type OpeningComposerPreLive = Pick<
   | "activeTurnStatus"
   | "stopDisabled"
 > &
-  Partial<Pick<ChatComposerProps, "onStopTurn" | "queueWhileStopping">>;
+  Partial<
+    Pick<
+      ChatComposerProps,
+      "awaitsAccess" | "onStopTurn" | "queueWhileStopping"
+    >
+  >;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the

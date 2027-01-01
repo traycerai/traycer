@@ -1,12 +1,12 @@
 import { beforeEach, expect, it, onTestFinished } from "vitest";
 import { writeLastComputer } from "@traycer-clients/shared/host-client/last-computer";
 import { keptHostHello } from "@/lib/host/kept-host-hello";
-import { setWebApp } from "@/lib/mobile-app";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 
 beforeEach(() => {
   localStorage.clear();
-  setWebApp(true);
-  onTestFinished(() => setWebApp(false));
+  setHostedSignIn(true);
+  onTestFinished(() => setHostedSignIn(false));
 });
 
 const readBack = (userId: string, hostId: string): string | null | undefined =>
@@ -29,7 +29,7 @@ it("keeps the computer the next page starts with, whichever answers later", () =
   expect(readBack("me", "my-pc")).toBe("pc");
 });
 
-it("keeps nothing in the desktop and phone apps", () => {
-  setWebApp(false);
+it("keeps nothing away from the address whose sign-out removes it", () => {
+  setHostedSignIn(false);
   expect(keptHostHello("me", "my-mac")).toBeNull();
 });

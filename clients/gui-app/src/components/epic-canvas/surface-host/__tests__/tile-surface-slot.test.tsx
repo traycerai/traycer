@@ -1,5 +1,5 @@
 import { keepReturningBox } from "@/lib/composer/returning-box";
-import { setWebApp } from "@/lib/mobile-app";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import {
   afterEach,
   beforeEach,
@@ -609,8 +609,8 @@ describe("TileSurfaceSlot for a new task's first chat before its session handle"
   });
 
   it("publishes geometry alone for a chat whose message box this browser showed before", () => {
-    setWebApp(true);
-    onTestFinished(() => setWebApp(false));
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
     keepReturningBox(
       {
         userId: USER_ID,

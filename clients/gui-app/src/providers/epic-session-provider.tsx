@@ -19,7 +19,6 @@ import {
 // membership. Imported here as well as by the tab host so that wherever a
 // provider can mount, the tab it mounts for is already a member.
 import "@/lib/epics/epic-parking-open-tabs";
-import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 import {
   ArtifactIndexAcquiringContext,
   ArtifactIndexDisplaySessionContext,
@@ -43,12 +42,6 @@ export function EpicSessionProvider(
 ): ReactNode {
   const { epicId, tabId, children } = props;
   const controller = getEpicSessionController();
-
-  // Opening the task is what retires its imported-unseen dot, and every open
-  // path - list click, palette, deep link - mounts this provider.
-  useEffect(() => {
-    useImportedUnseenStore.getState().markSeen(epicId);
-  }, [epicId]);
 
   const navigate = useNavigate();
 

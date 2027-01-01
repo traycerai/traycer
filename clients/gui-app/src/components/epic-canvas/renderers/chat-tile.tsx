@@ -6035,8 +6035,14 @@ function useKeepReturningBox(
   const { userId, servingHostId } = view.handle;
   const writable =
     access.messageInput && access.canAct && !access.isCopy && !access.isViewer;
-  const settled = view.snapshotLoaded && !access.accessPending;
-  const settings = writable ? composer.sessionSettingsSeed : null;
+  const refused = useStore(
+    view.handle.store,
+    (state) =>
+      state.fatalClose !== null ||
+      accessRefusesSend(connectionChatAccessVerdict(state)),
+  );
+  const settled = refused || (view.snapshotLoaded && !access.accessPending);
+  const settings = writable && !refused ? composer.sessionSettingsSeed : null;
   const { epicId, chatId } = tile;
   useEffect(() => {
     if (!settled || userId === null || servingHostId === undefined) return;

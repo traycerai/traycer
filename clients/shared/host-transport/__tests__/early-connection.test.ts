@@ -165,3 +165,23 @@ it("closes a leg that the app never takes", async () => {
   vi.advanceTimersByTime(20_000);
   expect(early.readyState).toBe(FakeSocket.CLOSED);
 });
+
+it("opens one leg when the app asks while the grant is on its way", async () => {
+  begin("host-1");
+  await expect(
+    mintRelayPassWithHostTokenViaHttp(AUTHN, "host-1", "sign-in"),
+  ).resolves.toMatchObject({ grant: { grant: "early-grant" } });
+  createWhatwgStreamWebSocketFactory().create(LEG, "interactive");
+  expect(FakeSocket.made).toHaveLength(1);
+});
+
+it("closes its leg when the app comes too late for the grant", async () => {
+  begin("host-1");
+  await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1));
+  const [early] = FakeSocket.made;
+  vi.advanceTimersByTime(5_000);
+  await expect(
+    mintRelayPassWithHostTokenViaHttp(AUTHN, "host-1", "sign-in"),
+  ).resolves.toMatchObject({ grant: { grant: "later" } });
+  expect(early.readyState).toBe(FakeSocket.CLOSED);
+});

@@ -21,10 +21,11 @@ const NEXT = page("/app-assets/main-2.js", {
   "/app-assets/settings.js": "/app-assets/settings-2.js",
 });
 
-const used = ["/app-assets/chat-1.js", "/app-assets/shared-1.js"];
+let used: readonly string[] = [];
 let live = NOW;
 let asked: string[] = [];
 let refuse: string | null = null;
+let missing: string | null = null;
 
 /** Lets `count` half hours pass, and what each starts run to its end. */
 async function wait(count: number): Promise<readonly string[]> {
@@ -37,8 +38,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   live = NOW;
   refuse = null;
+  missing = null;
+  used = ["/app-assets/chat-1.js", "/app-assets/shared-1.js"];
   document.body.innerHTML = NOW;
-  vi.spyOn(performance, "getEntriesByType").mockReturnValue(
+  vi.spyOn(performance, "getEntriesByType").mockImplementation(() =>
     used.map((name) => ({
       name: `${ORIGIN}${name}`,
       entryType: "resource",
@@ -50,7 +53,11 @@ beforeEach(() => {
   vi.stubGlobal("fetch", (address: string) => {
     asked.push(address);
     if (address === refuse) return Promise.reject(new TypeError("offline"));
-    return Promise.resolve(new Response(address === "/" ? live : "code"));
+    return Promise.resolve(
+      address === missing
+        ? new Response(null, { status: 404 })
+        : new Response(address === "/" ? live : "code"),
+    );
   });
 });
 
@@ -97,6 +104,25 @@ describe("the files of the next release", () => {
     refuse = null;
 
     expect(await wait(1)).toContain("/app-assets/chat-2.js");
+  });
+
+  it("are asked for again when the server did not have them yet", async () => {
+    keepNextReleaseReady();
+    live = NEXT;
+    missing = "/app-assets/chat-2.js";
+    await wait(1);
+    missing = null;
+
+    expect(await wait(1)).toEqual(["/", "/app-assets/chat-2.js"]);
+  });
+
+  it("include those of a part the page opens later", async () => {
+    keepNextReleaseReady();
+    live = NEXT;
+    await wait(1);
+    used = [...used, "/app-assets/settings-1.js"];
+
+    expect(await wait(1)).toEqual(["/", "/app-assets/settings-2.js"]);
   });
 
   it("are not fetched in a browser that saves data", async () => {

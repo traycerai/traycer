@@ -11,6 +11,7 @@ import { PressedTasks } from "@/components/layout/pressed-tasks";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 
 vi.mock("@tanstack/react-router", async (load) => ({
   ...(await load<typeof import("@tanstack/react-router")>()),
@@ -44,15 +45,18 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useImportedUnseenStore.getState().markSeen(TASK);
   __resetEpicParkingForTests();
   __getOpenEpicRegistryForTests().disposeAll();
   vi.useRealTimers();
 });
 
 describe("a pressed link to a task", () => {
-  it("starts the task, and lets it go again when no tab opened", () => {
+  it("starts the task without marking it seen, and lets it go again when no tab opened", () => {
+    useImportedUnseenStore.getState().markImported(TASK, "claude");
     fireEvent.pointerDown(row(HREF), { pointerType: "mouse" });
     expect(isStarted()).toBe(true);
+    expect(useImportedUnseenStore.getState().unseen).toHaveProperty(TASK);
 
     act(() => {
       vi.advanceTimersByTime(10_000);

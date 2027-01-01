@@ -1,5 +1,6 @@
 import { useFirstChatCover } from "../../first-chat-pending";
 import { StrictMode, use, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
   afterEach,
   beforeAll,
@@ -36,6 +37,7 @@ import {
   holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
+  retractTileSurfacePresentation,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { holdTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import {
@@ -717,7 +719,7 @@ describe("StableTileSurfaceHost presentation-loss blur (design-review finding 5)
     });
   }
 
-  it("blurs a focused descendant of a record that goes top-level-hidden", () => {
+  it("blurs a focused descendant of a record that goes top-level-hidden", async () => {
     seedOneChat();
     render(
       <StableTileSurfaceHost
@@ -741,7 +743,8 @@ describe("StableTileSurfaceHost presentation-loss blur (design-review finding 5)
     });
     expect(document.activeElement).toBe(target);
 
-    act(() => {
+    await act(async () => {
+      await Promise.resolve();
       publishTileSurfaceEnvironment(
         buildSyntheticTileSurfaceEnvironment("chat-1", {
           presentation: { topLevelVisible: false, topLevelFocused: false },
@@ -749,6 +752,42 @@ describe("StableTileSurfaceHost presentation-loss blur (design-review finding 5)
       );
     });
     expect(document.activeElement).not.toBe(target);
+  });
+
+  it("keeps the focus of a record that one pane hands to another", async () => {
+    seedOneChat();
+    render(
+      <StableTileSurfaceHost
+        renderRecordBody={() => (
+          <button type="button" data-testid="hosted-focus-target">
+            focus me
+          </button>
+        )}
+      />,
+    );
+    const shown = buildSyntheticTileSurfaceEnvironment("chat-1", {
+      presentation: { topLevelVisible: true, topLevelFocused: true },
+    });
+    act(() => publishTileSurfaceEnvironment(shown));
+    const target = screen.getByTestId("hosted-focus-target");
+    act(() => target.focus());
+    const lost = vi.fn();
+    target.addEventListener("blur", lost);
+
+    await act(async () => {
+      // The leaving slot takes its own back before the next one has an anchor.
+      flushSync(() =>
+        retractTileSurfacePresentation(
+          "chat-1",
+          shown.services.geometryAnchorElement,
+        ),
+      );
+      publishTileSurfaceEnvironment(shown);
+      await Promise.resolve();
+    });
+
+    expect(lost).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(target);
   });
 
   it("leaves focus alone when the newly-hidden record has no focused descendant", () => {

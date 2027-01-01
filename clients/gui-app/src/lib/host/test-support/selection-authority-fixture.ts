@@ -187,7 +187,9 @@ export function mountTestSelectionAuthority(
       sessionId: `selection-session-${++sequence}`,
       transportKind:
         hostId === POOL_HOST_ID ? "pool-direct" : computerTransport,
-      ...(options.authenticatedSessions && hostId !== POOL_HOST_ID
+      // A relay session names no process only until its host has answered.
+      ...(hostId !== POOL_HOST_ID &&
+      (options.authenticatedSessions || computerTransport === "remote-relay")
         ? { hostInstanceId: null }
         : {}),
     };

@@ -159,16 +159,16 @@ export async function pendingTask(
 export async function returningChat() {
   const fixture = await import("@/stores/home/__tests__/sending-draft-fixture");
   const { keepReturningBox } = await import("@/lib/composer/returning-box");
-  const { setWebApp } = await import("@/lib/mobile-app");
+  const { setHostedSignIn } = await import("@/lib/auth/hosted-flag");
   const { useAuthStore } = await import("@/stores/auth/auth-store");
   const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
   const { useTabsStore } = await import("@/stores/tabs/store");
   const auth = useAuthStore.getState();
   const canvas = useEpicCanvasStore.getState();
   const tabs = useTabsStore.getState();
-  setWebApp(true);
+  setHostedSignIn(true);
   onTestFinished(() => {
-    setWebApp(false);
+    setHostedSignIn(false);
     useAuthStore.setState(auth, true);
     useEpicCanvasStore.setState(canvas, true);
     useTabsStore.setState(tabs, true);

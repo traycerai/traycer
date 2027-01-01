@@ -142,4 +142,35 @@ describe("the message box of a chat the person returns to", () => {
     await userEvent.keyboard(" more");
     expect(editor.textContent).toContain("half a thought more");
   });
+
+  it("joins what it took with text from another browser that came meanwhile", async () => {
+    const chat = await returningChat();
+    const environment = await establishingSlot(chat.ids, chat.hostId);
+    const view = await showTask({ ...chat, environment });
+    const editor = await screen.findByRole("textbox");
+    act(() => {
+      editor.focus();
+    });
+    await userEvent.keyboard("from here");
+
+    const { useComposerDraftStore } =
+      await import("@/stores/composer/composer-draft-store");
+    const { textDocument } =
+      await import("@/stores/home/__tests__/sending-draft-fixture");
+    const drafts = useComposerDraftStore.getState();
+    act(() => {
+      drafts.replaceDraft(chat.ids, textDocument("from elsewhere"), null);
+    });
+    expect(editor.textContent).toBe("from here");
+
+    view.takeover(
+      vi.fn(() => null),
+      "ready",
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toBe(
+        "from elsewherefrom here",
+      ),
+    );
+  });
 });

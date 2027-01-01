@@ -391,6 +391,12 @@ export interface StreamClosePayload {
 
 export interface FatalPayload {
   readonly details: FatalErrorDetails;
+  /**
+   * This session served what it was sent. A peer that sent ahead of the
+   * `openAck` may not know: this verdict drops what was queued, the `openAck`
+   * too.
+   */
+  readonly ranRequests?: true | undefined;
 }
 
 export interface CreditPayload {
@@ -517,6 +523,7 @@ export const streamClosePayloadSchema: z.ZodType<StreamClosePayload> =
 export const fatalPayloadSchema: z.ZodType<FatalPayload> = lazySchema(() =>
   z.object({
     details: fatalErrorDetailsSchema,
+    ranRequests: z.literal(true).optional(),
   }),
 );
 

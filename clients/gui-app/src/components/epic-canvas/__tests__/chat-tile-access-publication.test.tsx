@@ -8,8 +8,11 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { readReturningBox } from "@/lib/composer/returning-box";
-import { setWebApp } from "@/lib/mobile-app";
+import {
+  keepReturningBox,
+  readReturningBox,
+} from "@/lib/composer/returning-box";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
@@ -278,8 +281,8 @@ describe("ChatTile T5 access & publication verdicts", () => {
   });
 
   it("remembers the message box for the next page only while the person may write", async () => {
-    setWebApp(true);
-    onTestFinished(() => setWebApp(false));
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
     const kept = () =>
       readReturningBox({
         userId: OWNER_ID,
@@ -303,6 +306,45 @@ describe("ChatTile T5 access & publication verdicts", () => {
     });
 
     expect(kept()).toBeNull();
+  });
+
+  it("forgets the message box of a chat whose computer no longer opens it", async () => {
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
+    const chat = {
+      userId: OWNER_ID,
+      hostId: CHAT_ARTIFACT.hostId,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+    };
+    keepReturningBox(chat, hostState.sessionSettings);
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitFor(() => expect(stream.openedCount()).toBe(1));
+    expect(readReturningBox(chat)).not.toBeNull();
+
+    act(() =>
+      stream.latestCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "FORBIDDEN",
+            reason: "not yours",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      ),
+    );
+
+    await waitFor(() => expect(readReturningBox(chat)).toBeNull());
   });
 
   it("keeps Send usable without a Checking access bar and waits for the new grant", async () => {

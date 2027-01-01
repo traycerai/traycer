@@ -1303,6 +1303,8 @@ interface ActiveConnection {
    * or `null`. Meanwhile the phase is `ready` and {@link admitted} is not.
    */
   presumedHello: SessionOpenAckPayload | null;
+  /** The host says it served what went out on {@link presumedHello}. */
+  ranRequests: boolean;
   hostUpdateIdleActivationSupported: boolean;
   credentialUpdateSupported: boolean;
   /**
@@ -4269,6 +4271,7 @@ export class RemoteSession<
       activeClaimDial: null,
       openingBudgetSpent: false,
       presumedHello: null,
+      ranRequests: false,
       masked: false,
       maskDeadlineAt: 0,
       detachedAt: null,
@@ -5057,6 +5060,7 @@ export class RemoteSession<
       case MuxFrameType.FATAL: {
         const parsed = fatalPayloadSchema.safeParse(message.json);
         if (parsed.success) {
+          if (parsed.data.ranRequests === true) connection.ranRequests = true;
           this.handleSessionFatal(generation, connection, parsed.data.details);
         } else {
           this.handleConnectionLost(
@@ -7863,7 +7867,7 @@ export class RemoteSession<
     const updateRefusedWaiters = refusedByUpdate
       ? new Set(this.readyWaiters)
       : null;
-    if (presumed && this.isCurrent(generation))
+    if (presumed && !connection.ranRequests && this.isCurrent(generation))
       this.unsealRequestsNeverRun(refusedByUpdate);
     // Report a deliberate restart from any client before teardown so the
     // authority can distinguish it from a dead host. Report the actual
@@ -9686,7 +9690,8 @@ export class RemoteSession<
 
   /**
    * The host refused this session instead of admitting it, and it runs nothing
-   * before it admits: what was sent early ends as a call never sent.
+   * before it admits: what was sent early ends as a call never sent. A host
+   * that admits and then ends the session says so (`ranRequests`).
    */
   private unsealRequestsNeverRun(refusedByUpdate: boolean): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {

@@ -6,7 +6,7 @@ import {
   RETURNING_BOX_KEY,
   type ReturningChat,
 } from "@/lib/composer/returning-box";
-import { setWebApp } from "@/lib/mobile-app";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 
 const CHAT: ReturningChat = {
   userId: "me",
@@ -27,12 +27,15 @@ const SETTINGS: ChatRunSettings = {
 
 beforeEach(() => {
   localStorage.clear();
-  setWebApp(true);
-  onTestFinished(() => setWebApp(false));
+  setHostedSignIn(true);
+  onTestFinished(() => setHostedSignIn(false));
 });
 
 it("tells the next page what this person's message box ran on", () => {
-  keepReturningBox(CHAT, SETTINGS);
+  keepReturningBox(CHAT, {
+    ...SETTINGS,
+    profileBinding: { kind: "source-unidentified" },
+  });
   expect(readReturningBox(CHAT)).toEqual(SETTINGS);
   for (const other of [
     { userId: "someone-else" },
@@ -83,8 +86,8 @@ it("draws no early box from settings this version cannot read", () => {
   expect(readReturningBox(CHAT)).toBeNull();
 });
 
-it("keeps nothing in the desktop and phone apps", () => {
-  setWebApp(false);
+it("keeps nothing away from the address whose sign-out removes it", () => {
+  setHostedSignIn(false);
   keepReturningBox(CHAT, SETTINGS);
   expect(localStorage.getItem(RETURNING_BOX_KEY)).toBeNull();
 });

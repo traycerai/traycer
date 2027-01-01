@@ -371,17 +371,28 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   // boundary's own presentation-loss blur (scoped to ITS container) never
   // reaches a focused descendant here. Reuse the same protocol directly
   // rather than reimplementing it.
+  //
+  // A record that moves from one pane's slot to another's has none for one
+  // commit. It is shown again within the same task, and a person who types in
+  // it keeps typing.
   useEffect(() => {
     if (visible) return;
-    const element = elementRef.current;
-    const active = document.activeElement;
-    if (
-      element !== null &&
-      active instanceof HTMLElement &&
-      element.contains(active)
-    ) {
-      runPresentationLossBlur(() => active.blur());
-    }
+    let hidden = true;
+    queueMicrotask(() => {
+      if (!hidden) return;
+      const element = elementRef.current;
+      const active = document.activeElement;
+      if (
+        element !== null &&
+        active instanceof HTMLElement &&
+        element.contains(active)
+      ) {
+        runPresentationLossBlur(() => active.blur());
+      }
+    });
+    return () => {
+      hidden = false;
+    };
   }, [visible]);
 
   const guarded = heldReadOnly(environment, opening === null, composing);

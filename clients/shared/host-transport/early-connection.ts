@@ -70,26 +70,35 @@ export function startEarlyConnection(input: {
   );
   if (hostId === null) return;
   const address = hostRouteUrl(authnBaseUrl, hostId, "attach-grant");
-  const grant = ask(
+  const granted = input.send(address, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: ATTACH_GRANT_BODY,
+    signal,
+    redirect: "manual",
+  });
+  // Handed over only with its leg: a grant alone would be used for a second.
+  ask(
     address,
-    input.send(address, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: ATTACH_GRANT_BODY,
-      signal,
-      redirect: "manual",
+    granted.then(async (response) => {
+      await openLeg(response, input.relayAttachUrl);
+      return response;
     }),
   );
-  void grant.response.then(async (response) => {
-    if (response === null || !response.ok) return;
-    const body: unknown = await response
-      .clone()
-      .json()
-      .catch(() => null);
-    if (!isRecord(body) || typeof body.grant !== "string") return;
-    const dialed = relayAttachAddress(input.relayAttachUrl, body.grant);
-    leg = { address: dialed, socket: new EarlySocket(dialed) };
-  });
+}
+
+async function openLeg(
+  response: Response,
+  relayAttachUrl: string,
+): Promise<void> {
+  if (!response.ok) return;
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  if (!isRecord(body) || typeof body.grant !== "string") return;
+  const address = relayAttachAddress(relayAttachUrl, body.grant);
+  leg = { address, socket: new EarlySocket(address) };
 }
 
 /**
@@ -111,14 +120,23 @@ export function takeEarlyGrant(
   url: string,
   bearer: string,
 ): Promise<Response | null> | null {
+  const asked = answers.get(url);
   const answer = answerFor(url, bearer);
   answers.delete(url);
-  return answer === null
-    ? null
-    : answer.response.then((response) =>
-        // Spent with the leg it opened, if that one is gone again.
-        leg?.socket.isOver() === true ? null : response,
-      );
+  if (answer === null) {
+    // The app opens a leg of its own: this one would stand beside it.
+    void asked?.response.then(dropLeg);
+    return null;
+  }
+  return answer.response.then((response) =>
+    // Spent with the leg it opened, if that one is gone again.
+    leg?.socket.isOver() === true ? null : response,
+  );
+}
+
+function dropLeg(): void {
+  leg?.socket.drop();
+  leg = null;
 }
 
 function answerFor(url: string, bearer: string): EarlyAnswer | null {
@@ -152,9 +170,12 @@ class EarlySocket {
     this.socket.binaryType = "arraybuffer";
     for (const type of ["open", "message", "error", "close"])
       this.socket.addEventListener(type, this.listener);
-    this.timer = setTimeout(() => {
-      this.socket.close(1000, "not-taken");
-    }, LEG_KEPT_MS);
+    this.timer = setTimeout(() => this.drop(), LEG_KEPT_MS);
+  }
+
+  drop(): void {
+    clearTimeout(this.timer);
+    this.socket.close(1000, "not-taken");
   }
 
   isOver(): boolean {

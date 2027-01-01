@@ -25,6 +25,7 @@ import {
   useSettingsPresence,
   type SettingsPresence,
 } from "@/hooks/settings/use-settings-presence";
+import { useRetireImportedUnseen } from "@/hooks/session-import/use-retire-imported-unseen";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { HeldTaskSession } from "./held-task-session";
@@ -64,6 +65,7 @@ export function BotOverSettings(): ReactNode {
 
 function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
   const { taskId, holderId, opening } = bot;
+  useRetireImportedUnseen(taskId);
   const settings = useSettingsPresence();
   const navigate = useNavigate();
   // The app behind Settings can be on any page, and a phone is on Settings' own.
