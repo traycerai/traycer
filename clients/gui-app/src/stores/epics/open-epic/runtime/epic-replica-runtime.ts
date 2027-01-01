@@ -2759,8 +2759,26 @@ export function createEpicReplicaRuntime(
       void laneSelection.unaries.retryChatMigration().then(settle, settle);
     },
 
-    enqueueWriteCommand: (intent) =>
-      commandQueue.enqueue({ intent, expectedEntityVersion: null }),
+    enqueueWriteCommand: (intent) => {
+      if (disposed || poolReplacementWriteEvidence !== null) return null;
+      if (
+        intent.kind === "delete-artifact" &&
+        !isGuardedArtifactDelete(intent)
+      ) {
+        // A row and a selection may both ask to delete the same artifact.
+        // Share the pending outcome so a later send cannot delete a restore.
+        const pending = commandQueue
+          .pending()
+          .find(
+            ({ intent: queued }) =>
+              queued.kind === "delete-artifact" &&
+              !isGuardedArtifactDelete(queued) &&
+              queued.artifactId === intent.artifactId,
+          );
+        if (pending !== undefined) return pending;
+      }
+      return commandQueue.enqueue({ intent, expectedEntityVersion: null });
+    },
     adoptReplacementWrites,
     retryWriteCommand: (commandId) => {
       const command = commandQueue

@@ -2499,13 +2499,8 @@ describe("artifact write echo holds through the real records lane and queue", ()
     },
   );
 
-  it("expires an unknown row delete while a selection delete of the same artifact is queued", async () => {
-    let sentDeletes = 0;
-    const wire = poolWireWriteHarness(() =>
-      sentDeletes++ === 0
-        ? "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
-        : "E_WRITE_NOT_STARTED",
-    );
+  it("settles a row and a selection delete of the same artifact from one unknown outcome", async () => {
+    const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
     const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
     const wrapper = createMutationWrapper(rig.handle);
     try {
@@ -2517,19 +2512,123 @@ describe("artifact write echo holds through the real records lane and queue", ()
         }),
         { wrapper },
       );
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const input = { epicId: EPIC_ID, artifactId: ARTIFACT_ID };
+      const settled = Promise.allSettled([
+        result.current.row.mutateAsync(input),
+        result.current.selection.mutateAsync(input),
+      ]);
+      const { commandId } = await rig.nextDispatch();
+      const unknown = waitForRecord(
+        rig.handle,
+        commandId,
+        (record) => record.delivery === "unknown-outcome",
+      );
+      wire.releaseAnswer();
+      await unknown;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(recordFor(rig.handle, commandId).state).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wire.messenger.calls).toHaveLength(1);
+      expectPoolArtifactDeleteCall(wire.messenger, 0, ARTIFACT_ID, commandId);
+      for (const outcome of await settled) {
+        if (outcome.status !== "rejected")
+          throw new Error("the joined delete expected an unconfirmed outcome");
+        const reason: unknown = outcome.reason;
+        expect(reason).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+      }
+      expect(recordFor(rig.handle, commandId).resolution).toMatchObject({
+        kind: "superseded",
+        via: UNCONFIRMED_WRITE_EXPIRY,
+      });
+    } finally {
+      vi.useRealTimers();
+      wire.dispose();
+      rig.handle.dispose();
+    }
+  });
+
+  it.each(["unknown", "committed"] as const)(
+    "does not send an overlapping selection delete after a %s row delete and restore",
+    async (answer) => {
+      const rig = makeRig(COMPUTER_HOST, undefined);
+      try {
+        await seedArtifactScenario(rig, DELETE_HOLD);
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const row = await enqueueArtifactWrite(rig.handle, DELETE_HOLD.intent);
+        const sent = await rig.nextDispatch();
+        const selection = await enqueueArtifactWrite(rig.handle, {
+          ...DELETE_HOLD.intent,
+          fromSelection: true,
+          kind: "delete-artifact",
+          artifactId: ARTIFACT_ID,
+        });
+        sent.resolve(
+          answer === "unknown"
+            ? { kind: "unknown-outcome", reason: "reply was lost" }
+            : { hostId: COMPUTER_HOST },
+        );
+        await waitForRecord(rig.handle, row, (record) =>
+          answer === "unknown"
+            ? record.delivery === "unknown-outcome"
+            : record.state === "committed",
+        );
+
+        const removal = emitScenarioTarget(rig, DELETE_HOLD, 3);
+        await vi.advanceTimersByTimeAsync(0);
+        await removal;
+        const restore = rig.emitArtifactReplacement(DELETE_HOLD.changedUpserts);
+        await vi.advanceTimersByTimeAsync(1);
+        await restore;
+        DELETE_HOLD.expectChanged(rig);
+        await vi.advanceTimersByTimeAsync(29_999);
+
+        expect(rig.dispatches.map(({ commandId }) => commandId)).toEqual([row]);
+        expect(recordFor(rig.handle, selection).delivery).toBe("settled");
+        expect(selection).toBe(row);
+        DELETE_HOLD.expectChanged(rig);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it("presents a no-echo pool artifact delete as unconfirmed after the real queue TTL", async () => {
+    const secondArtifactId = "artifact-write-hold-second-target";
+    const wire = poolWireWriteHarness((method, artifactId) =>
+      method === "epic.deleteArtifact" && artifactId === ARTIFACT_ID
+        ? "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+        : "E_WRITE_NOT_STARTED",
+    );
+    const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
+    const wrapper = createMutationWrapper(rig.handle);
+    try {
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      await rig.emitArtifactChanges(
+        [
+          ...DELETE_HOLD.seed,
+          specRecord(secondArtifactId, "Second artifact", null, 1),
+        ],
+        [],
+        3,
+      );
+      const { result } = renderHook(() => useEpicDeleteArtifactInBatch(), {
+        wrapper,
+      });
       let settledPromise!: Promise<
         PromiseSettledResult<{ readonly deleted: boolean }>[]
       >;
       act(() => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         settledPromise = Promise.allSettled([
-          result.current.row.mutateAsync({
+          result.current.mutateAsync({
             epicId: EPIC_ID,
             artifactId: ARTIFACT_ID,
           }),
-          result.current.selection.mutateAsync({
+          result.current.mutateAsync({
             epicId: EPIC_ID,
-            artifactId: ARTIFACT_ID,
+            artifactId: secondArtifactId,
           }),
         ]);
       });
@@ -2555,22 +2654,14 @@ describe("artifact write echo holds through the real records lane and queue", ()
         attempts: 1,
       });
 
-      expect(rig.handle.store.getState().writeCommands).toMatchObject([
-        { commandId: unknownDispatch.commandId, delivery: "unknown-outcome" },
-        {
-          delivery: "queued",
-          intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
-        },
-      ]);
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(wire.messenger.calls).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
+      const refusedDispatchPromise = rig.nextDispatch();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const refusedDispatch = await refusedDispatchPromise;
       expect(wire.messenger.calls).toHaveLength(2);
-      const refusedDispatch = await rig.nextDispatch();
       expectPoolArtifactDeleteCall(
         wire.messenger,
         1,
-        ARTIFACT_ID,
+        secondArtifactId,
         refusedDispatch.commandId,
       );
       await refusedDispatch.completion;
