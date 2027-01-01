@@ -44,6 +44,8 @@ import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   createServer,
+  opsOf,
+  type Server,
   NOT_CONNECTED_SLACK,
   signIn,
   signOut,
@@ -71,7 +73,12 @@ import {
   type AuthContextMetadata,
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  newEmptyEpicSession,
+  newEmptyEpicSessionForUser,
+} from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -224,6 +231,8 @@ function botFamily(overrides: {
 }
 
 interface Scenario {
+  readonly serve?: (store: Mounted["store"]) => void;
+  readonly refuseRename?: (attempt: number) => boolean;
   readonly mascotWriteLands: boolean;
   /** Whether the host applies a description write. */
   readonly descriptionWriteLands: boolean;
@@ -252,6 +261,7 @@ interface Scenario {
 }
 
 interface Mounted {
+  readonly connectors: Server;
   readonly setFocused: (focused: boolean) => void;
   /** The connector server's requests, where the scenario answers `inUseRead`. */
   readonly connectorRequests: BotConnectorSettingsRequest[];
@@ -354,6 +364,8 @@ function mountScenario(scenario: Scenario): Mounted {
       if (method === "epic.renameChat") {
         const title = (request as { readonly title?: unknown }).title;
         if (typeof title === "string") renames.push(title);
+        if (scenario.refuseRename?.(renames.length))
+          throw new Error("No rename answer.");
       }
       return answer;
     };
@@ -426,8 +438,11 @@ function mountScenario(scenario: Scenario): Mounted {
       ? { ...withoutDescription, "epic.setChatDescription": describe }
       : withoutDescription,
   );
-  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
-  seedTask(epic.store, chats, scenario.notInTree);
+  const epic = scenario.serve
+    ? newEmptyEpicSessionForUser(TASK_ID, hostId, OWNER_ID).handle
+    : newEmptyEpicSession(TASK_ID, hostId).handle;
+  if (scenario.serve) scenario.serve(epic.store);
+  else seedTask(epic.store, chats, scenario.notInTree);
   if (scenario.usageChatList !== null) {
     epic.store.setState({
       snapshotLoaded: scenario.usageChatList.snapshotLoaded,
@@ -495,6 +510,7 @@ function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    connectors,
     setFocused: (focused) => rerender(pane(focused)),
     connectorRequests,
     requested,
@@ -1045,6 +1061,193 @@ describe("a bot's Description field", () => {
 
     fireEvent.change(field(), { target: { value: "a".repeat(400) } });
     expect(screen.getByText("400/500")).toBeTruthy();
+  });
+});
+
+describe("saving a new bot's name", () => {
+  const name = "Moss Friend";
+  const warning = "Couldn't rename it. Save again to retry.";
+  const bot = {
+    ...listedChatRecord({
+      chatId: BOT_ID,
+      ownerUserId: "env_01HZX3K7M8N9P0Q1R2S3T4V5W6",
+      originHostId: HOST_ID,
+      title: "",
+      parentChatId: null,
+      docResident: false,
+    }),
+    chatKind: "bot" as const,
+    ownerEpoch: 0,
+    publicId: null,
+  };
+  function push(
+    store: Mounted["store"],
+    revision: number,
+    title: string,
+    isTitleEditedByUser: boolean,
+  ) {
+    const { docResident: _home, evicted: _evicted, ...row } = bot;
+    const delta = {
+      kind: "upsert" as const,
+      epicId: TASK_ID,
+      record: { ...row, revision, title, isTitleEditedByUser },
+    };
+    store.getState().applyChatRecordDeltas([delta]);
+    store.getState().applyChatRecordRefDeltas([delta], OWNER_ID);
+  }
+  function listBot(store: Mounted["store"], row: typeof bot) {
+    store.getState().applyChatRecordRefs([row], null, true, OWNER_ID);
+    store.getState().applyChatRecords([row], null);
+  }
+  async function editName() {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "Profile" }));
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: name },
+    });
+  }
+  function save() {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  }
+
+  it.each([
+    { phone: false, first: "creation" },
+    { phone: true, first: "stream" },
+    { phone: true, first: "creation" },
+    { phone: false, first: "stream" },
+  ])(
+    "sends once before the list when $first arrives first (phone $phone)",
+    async ({ phone, first }) => {
+      setPhoneLayoutOnly(phone);
+      onTestFinished(() => setPhoneLayoutOnly(false));
+      signIn(OWNER_ID);
+      const mounted = mountScenario(
+        scenarioOf([], {
+          serve(store) {
+            store.getState().applyChatRecords([], null);
+            const create = () =>
+              store.getState().beginPendingChatCreation({
+                chatId: BOT_ID,
+                hostId: HOST_ID,
+                ownerUserId: OWNER_ID,
+                parentChatId: null,
+                title: "",
+                confirmedHere: true,
+              });
+            if (first === "creation") create();
+            push(store, 1, "", false);
+            if (first === "stream") create();
+          },
+        }),
+      );
+      await editName();
+      expect(screen.getByRole("dialog").hasAttribute("data-bot-editor")).toBe(
+        !phone,
+      );
+      save();
+      await mounted.writesSettled();
+      expect(mounted.renames).toEqual([name]);
+      act(() => push(mounted.store, 2, "Best Closed Terrarium Mosses", false));
+      expect(mounted.store.getState().chats.byId[BOT_ID].title).toBe(name);
+      act(() => push(mounted.store, 3, name, true));
+      expect(screen.queryByText(warning)).toBeNull();
+      await expectLanded(mounted);
+    },
+  );
+
+  async function refusedName() {
+    signIn(OWNER_ID);
+    const mounted = mountScenario(
+      scenarioOf([], {
+        serve: (store) => listBot(store, bot),
+        refuseRename: (attempt) => attempt === 1,
+      }),
+    );
+    await editName();
+    save();
+    await screen.findByText(warning);
+    await mounted.writesSettled();
+    expect(mounted.renames).toEqual([name]);
+    return mounted;
+  }
+
+  it("clears the failed name as soon as the retry succeeds, even while mention names refresh", async () => {
+    const mounted = await refusedName();
+    const { connectors } = mounted;
+    const reads = () => opsOf(connectors, "mentions.list").length;
+    const before = reads();
+    const gate = Promise.withResolvers<void>();
+    connectors.state.mentionsGate = gate.promise;
+    try {
+      save();
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      expect(mounted.renames).toEqual([name, name]);
+      expect(screen.queryByText(warning)).toBeNull();
+    } finally {
+      gate.resolve();
+      await mounted.writesSettled();
+    }
+  });
+
+  it("keeps a newer edit dirty when the host confirms the earlier name", async () => {
+    const mounted = await refusedName();
+    const field = screen.getByLabelText("Name");
+    fireEvent.change(field, { target: { value: "Fern Friend" } });
+    act(() => push(mounted.store, 2, name, true));
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(field).toHaveProperty("value", "Fern Friend");
+    save();
+    await expectLanded(mounted);
+    expect(mounted.renames).toEqual([name, "Fern Friend"]);
+  });
+
+  it("keeps only the failed description if the manual title arrives before the rename rejects", async () => {
+    signIn(OWNER_ID);
+    const mounted = mountScenario(
+      scenarioOf([], {
+        serve: (store) => listBot(store, bot),
+        descriptionWriteLands: false,
+        refuseRename: () => {
+          push(mounted.store, 2, name, true);
+          return true;
+        },
+      }),
+    );
+    await editName();
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Moss tips" },
+    });
+    save();
+    await screen.findByText("Couldn't save Description. Save again to retry.");
+    expect(screen.queryByText(warning)).toBeNull();
+    save();
+    await mounted.writesSettled();
+    expect(mounted.descriptions).toEqual(["Moss tips", "Moss tips"]);
+    expect(mounted.renames).toEqual([name]);
+  });
+
+  it("ignores a manual title from another copy", async () => {
+    const mounted = await refusedName();
+    act(() =>
+      listBot(mounted.store, {
+        ...bot,
+        title: name,
+        isTitleEditedByUser: true,
+        ownerEpoch: 1,
+      }),
+    );
+    expect(screen.queryByText(warning)).not.toBeNull();
+  });
+
+  it("recognizes a saved name after a lost answer only when the host confirms the manual title", async () => {
+    const mounted = await refusedName();
+    act(() => push(mounted.store, 2, name, false));
+    expect(screen.queryByText(warning)).not.toBeNull();
+    act(() => push(mounted.store, 3, name, true));
+    expect(screen.queryByText(warning)).toBeNull();
+    await expectLanded(mounted);
+    expect(mounted.renames).toEqual([name]);
   });
 });
 
