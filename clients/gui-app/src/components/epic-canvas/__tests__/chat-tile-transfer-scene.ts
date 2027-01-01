@@ -30,7 +30,8 @@ import {
 const useCatchingUp = create(() => false);
 vi.mock("@/lib/chats/chat-serving-witness", async (original) => ({
   ...(await original<typeof import("@/lib/chats/chat-serving-witness")>()),
-  useChatLiveTransferCatchingUp: () => useCatchingUp(),
+  useChatLiveTransferTargetHostId: () =>
+    useCatchingUp() ? CHAT_ARTIFACT.hostId : null,
 }));
 export function transfer(active: boolean): void {
   act(() => useCatchingUp.setState(active, true));

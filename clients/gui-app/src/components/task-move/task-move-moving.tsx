@@ -1243,7 +1243,7 @@ function rereadMovedTask(
     userId.length === 0 ? null : userId,
     epicId,
   );
-  invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
+  void invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
 function usePersistedMoveHostLineage(

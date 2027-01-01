@@ -258,7 +258,23 @@ interface CreateChatDispatchInput extends PendingChatMutationInput {
   readonly expectedOwnerUserId: string | null | undefined;
 }
 
+interface CreationSession {
+  readonly current: () => boolean;
+}
+
+function creationSession(epicId: string): CreationSession {
+  const store = getOpenEpicRegistry().peek(epicId)?.store;
+  const generation = currentViewerGeneration();
+  return {
+    current: () =>
+      store !== undefined &&
+      generation === currentViewerGeneration() &&
+      getOpenEpicRegistry().peek(epicId)?.store === store,
+  };
+}
+
 interface CreateChatMutationContext {
+  readonly session?: CreationSession;
   readonly hostId: string | null;
   /**
    * The signed-in user the create was AUTHORIZED as, captured at mutate time.
@@ -609,6 +625,7 @@ function useCreateChatForClient<TVariables>(
         const hostId = client?.getActiveHostId() ?? null;
         markSentToSandbox(hostId);
         return {
+          session: creationSession(dispatchInput(variables).request.epicId),
           hostId,
           ownerUserId:
             dispatchInput(variables).expectedOwnerUserId ??
@@ -643,7 +660,15 @@ function useCreateChatForClient<TVariables>(
         }
         if ((params.thread ?? null) === null)
           void refreshConnectorUsage(queryClient);
-        retainCreatedChatUntilProjected(data, params, ctx.ownerUserId);
+        retainCreatedChatUntilProjected(
+          data,
+          params,
+          ctx.ownerUserId,
+          ctx.hostId === params.hostId &&
+            ctx.session?.current() === true &&
+            data.chatId === params.chatId &&
+            (data.resolution === undefined || data.resolution === "created"),
+        );
         invalidateBindingsForEpic(queryClient, ctx.hostId);
         // This surface's own backstop, armed at its own create's response and
         // scoped to its own pair. A no-op for the three surfaces that register
@@ -777,10 +802,12 @@ function refuseStaleIssue(
  */
 function retainCreatedChatUntilProjected(
   response: CreateChatResponse,
-  request: CreateChatMutationInput,
+  request: SendChatDraftRequest,
   ownerUserId: string | null,
+  confirmedHere: boolean,
 ): void {
   beginPendingChatCreation(request.epicId, {
+    ...(confirmedHere ? { confirmedHere: true } : {}),
     chatId: response.chatId,
     hostId: request.hostId,
     parentChatId: request.parentId,
@@ -790,7 +817,8 @@ function retainCreatedChatUntilProjected(
     fromFork: request.forkSource !== undefined && request.forkSource !== null,
     // The opening's settings supersede the create's on the host.
     harnessId:
-      request.initialMessage?.settings.harnessId ?? request.settings?.harnessId,
+      request.initialMessage?.settings?.harnessId ??
+      request.settings?.harnessId,
   });
 }
 

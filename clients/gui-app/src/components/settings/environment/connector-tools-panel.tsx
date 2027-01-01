@@ -110,9 +110,11 @@ export function ConnectorToolsPanel(
       actions={null}
       onClose={props.onClose}
     >
-      <ConnectorLine tone="plain">
-        {disabled ? ENABLE_TOOLS : COPY.notConnected}
-      </ConnectorLine>
+      {disabled ? (
+        <ConnectorLine tone="plain">{ENABLE_TOOLS}</ConnectorLine>
+      ) : (
+        <NoTools />
+      )}
     </ToolsPanelFrame>
   );
   if (disabled) return unlisted;
@@ -244,8 +246,7 @@ function EmptyTools(props: {
     const answers = props.lists.flatMap((list) =>
       list.data ? [list.data] : [],
     );
-    if (answers.length === 0)
-      return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+    if (answers.length === 0) return <NoTools />;
     const reason = answers.every((list) => list.missingNativeList)
       ? "Not checked yet"
       : COPY.notConnected;
