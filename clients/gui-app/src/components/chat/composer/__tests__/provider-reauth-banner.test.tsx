@@ -2844,7 +2844,14 @@ describe("<ProviderReauthBanner />", () => {
     );
 
     await clickAuthenticate();
-    fireEvent.focus(screen.getByLabelText("Paste the code"));
+    mocks.touchLoginMutate.mockClear();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.advanceTimersByTime(50_000);
+      fireEvent.focus(screen.getByLabelText("Paste the code"));
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(mocks.touchLoginMutate).toHaveBeenCalledWith({
       providerId: "claude-code",
@@ -2872,7 +2879,7 @@ describe("<ProviderReauthBanner />", () => {
       await clickAuthenticate();
       await act(() => vi.advanceTimersByTimeAsync(181_000));
 
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
       expect(mocks.touchLoginMutate).toHaveBeenLastCalledWith({
         providerId: "claude-code",
         profileId: null,
@@ -2887,7 +2894,7 @@ describe("<ProviderReauthBanner />", () => {
         });
       });
       await act(() => vi.advanceTimersByTimeAsync(120_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -2913,11 +2920,11 @@ describe("<ProviderReauthBanner />", () => {
 
       await clickAuthenticate();
       await act(() => vi.advanceTimersByTimeAsync(61_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(2);
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await act(() => vi.advanceTimersByTimeAsync(120_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(2);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -4185,8 +4192,9 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
       expect(
         screen.getByRole("button", { name: /Open browser/ }),
       ).toBeDefined();
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
       await act(() => vi.advanceTimersByTimeAsync(181_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
       expect(mocks.touchLoginMutate).toHaveBeenLastCalledWith({
         providerId: "devin",
         profileId: null,

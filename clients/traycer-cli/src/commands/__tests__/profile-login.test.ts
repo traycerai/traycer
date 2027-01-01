@@ -2396,8 +2396,6 @@ describe("code paste", () => {
       await vi.waitFor(() => {
         expect(callsTo("providers.awaitLogin")).toHaveLength(1);
       });
-      expect(touchCalls()).toHaveLength(0);
-      vi.advanceTimersByTime(60_000);
 
       const [, touchParams, touchDispatch] = onlyCallTo("providers.touchLogin");
       expect(touchParams).toEqual({
@@ -2897,6 +2895,7 @@ describe("profile login with --switch-account", () => {
     expect(dispatchMock.mock.calls.map((call) => call[0])).toEqual([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
     expect(result.human).toBe("Signed in as Personal");
@@ -2949,6 +2948,7 @@ describe("profile login with --switch-account", () => {
     expect(dispatchMock.mock.calls.map((call) => call[0])).toEqual([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
     expect(result.human).toBe("Already signed in as Personal");
@@ -2985,6 +2985,7 @@ describe("profile login with --switch-account", () => {
     expect(dispatchMock.mock.calls.map((call) => call[0])).toEqual([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
     expect(result.human).toBe("Already signed in as Work");
@@ -3367,6 +3368,7 @@ describe("login on an account that has other names", () => {
         "providers.awaitLogin",
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
       ]);
       return result;
     };
@@ -3496,6 +3498,7 @@ describe("profile login outcomes", () => {
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
         "providers.awaitLogin",
         "providers.list",
       ]);
@@ -3557,6 +3560,7 @@ describe("profile login outcomes", () => {
         expectOutcomeCalls([
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
           "providers.list",
         ]);
@@ -3601,6 +3605,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
       "providers.list",
     ]);
@@ -3618,6 +3623,7 @@ describe("profile login outcomes", () => {
         methods: [
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
         ],
       },
@@ -3630,6 +3636,7 @@ describe("profile login outcomes", () => {
         methods: [
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
           "providers.list",
         ],
@@ -3699,6 +3706,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -3750,6 +3758,7 @@ describe("profile login outcomes", () => {
         methods: [
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
         ],
       },
@@ -3762,6 +3771,7 @@ describe("profile login outcomes", () => {
         methods: [
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
           "providers.list",
         ],
@@ -3836,6 +3846,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -3888,6 +3899,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -3929,6 +3941,7 @@ describe("profile login outcomes", () => {
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
         "providers.awaitLogin",
       ]);
     }
@@ -3968,6 +3981,7 @@ describe("profile login outcomes", () => {
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
         "providers.awaitLogin",
       ]);
     }
@@ -4029,6 +4043,7 @@ describe("profile login outcomes", () => {
         expectOutcomeCalls([
           "providers.list",
           "providers.startLogin",
+          "providers.touchLogin",
           "providers.awaitLogin",
         ]);
       }
@@ -4072,6 +4087,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
       "providers.list",
     ]);
@@ -4120,6 +4136,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
       "providers.list",
       "providers.setEnabled",
@@ -4154,6 +4171,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
 
@@ -4192,6 +4210,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -4259,6 +4278,7 @@ describe("profile login outcomes", () => {
           expectOutcomeCalls([
             "providers.list",
             "providers.startLogin",
+            "providers.touchLogin",
             "providers.awaitLogin",
           ]);
         }
@@ -4296,6 +4316,7 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
+      "providers.touchLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -4344,6 +4365,7 @@ describe("profile login outcomes", () => {
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
         "providers.awaitLogin",
       ]);
     }
@@ -4394,6 +4416,7 @@ describe("profile login outcomes", () => {
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
+        "providers.touchLogin",
         "providers.awaitLogin",
       ]);
     }
@@ -5061,14 +5084,14 @@ describe("profile login devin (ambient)", () => {
           url ??
             "Finish the sign-in in the browser window the provider opened.",
         );
-        vi.advanceTimersByTime(60_000);
-
         const [, touchParams] = onlyCallTo("providers.touchLogin");
         expect(touchParams).toEqual({ providerId: "devin", profileId: null });
+        vi.advanceTimersByTime(60_000);
+        expect(touchCalls()).toHaveLength(2);
         settled.resolve(devinAnswer("authenticated"));
         await run;
         vi.advanceTimersByTime(120_000);
-        expect(touchCalls()).toHaveLength(1);
+        expect(touchCalls()).toHaveLength(2);
       } finally {
         vi.useRealTimers();
       }

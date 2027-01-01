@@ -175,7 +175,7 @@ describe("a sign-in on a computer, while its dialog waits", () => {
   });
 
   it.each(["devin", "devin-with-link", "codex"] as const)(
-    "renews %s every minute until the dialog goes away",
+    "renews %s immediately and every minute until the dialog goes away",
     async (attempt) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const { harness, dialog, view } = await openSignInDialog(attempt);
@@ -187,10 +187,10 @@ describe("a sign-in on a computer, while its dialog waits", () => {
       if (attempt === "codex")
         expect(within(dialog).getByText("ABCD-EFGH")).toBeDefined();
       const providerId = attempt === "codex" ? "codex" : "devin";
-      for (let minute = 1; minute <= 5; minute += 1) {
-        await vi.advanceTimersByTimeAsync(60_000);
+      for (let minute = 0; minute <= 5; minute += 1) {
+        if (minute > 0) await vi.advanceTimersByTimeAsync(60_000);
         expect(harness.paramsOf("providers.touchLogin")).toEqual(
-          Array.from({ length: minute }, () => ({
+          Array.from({ length: minute + 1 }, () => ({
             providerId,
             profileId: null,
           })),
@@ -198,7 +198,7 @@ describe("a sign-in on a computer, while its dialog waits", () => {
       }
       view.unmount();
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(harness.paramsOf("providers.touchLogin")).toHaveLength(5);
+      expect(harness.paramsOf("providers.touchLogin")).toHaveLength(6);
     },
   );
 });
