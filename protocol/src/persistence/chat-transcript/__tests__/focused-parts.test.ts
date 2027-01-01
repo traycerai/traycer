@@ -533,7 +533,7 @@ describe("settledFocusedRows", () => {
   });
 
   it.each(["tool", "exchange"])(
-    "keeps a running first %s slice pending without its start",
+    "keeps the class of a running first %s slice without a connector card",
     (kind) => {
       const closed = assistantTurn(
         steered(
@@ -556,7 +556,9 @@ describe("settledFocusedRows", () => {
         settledMessageIds: new Set([closed.messageId]),
         steeredUsers: STEERED_USERS,
       });
-      expect(classes.get("assistant:t-1:part:0")?.focusedClass).toBe("pending");
+      expect(classes.get("assistant:t-1:part:0")?.focusedClass).toBe(
+        kind === "tool" ? "none" : "exchange",
+      );
     },
   );
 
