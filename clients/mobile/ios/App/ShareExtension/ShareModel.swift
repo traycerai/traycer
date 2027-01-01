@@ -66,7 +66,7 @@ final class ShareModel: ObservableObject {
     @Published var note = ""
     @Published var picked: PickedDestination?
 
-    private let engine: ShareEngine
+    private let engine: ShareCalls
     private let suggestedConversation: String?
     private var userId = ""
     /// Counts each time the sheet is left or returned to.
@@ -74,7 +74,7 @@ final class ShareModel: ObservableObject {
     /// This sheet's own share, once Send was pressed.
     private var sentMessageId: String?
 
-    init(engine: ShareEngine, suggestedConversation: String?) {
+    init(engine: ShareCalls, suggestedConversation: String?) {
         self.engine = engine
         self.suggestedConversation = suggestedConversation
     }
@@ -201,7 +201,7 @@ final class ShareModel: ObservableObject {
         failure = nil
         do {
             try store.save(share)
-            let _: ShareEngine.Empty = try await engine.call("send", share.wire)
+            let _: ShareDone = try await engine.call("send", share.wire)
             store.remove()
             unconfirmed = nil
             guard phase == .sending else { return }

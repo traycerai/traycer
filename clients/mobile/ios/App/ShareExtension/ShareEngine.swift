@@ -1,33 +1,16 @@
 import UIKit
 import WebKit
 
-/// Why a share did not go out (`src/share/share-failure.ts`).
-struct ShareFailure: Error, Decodable {
-    enum Code: String, Decodable {
-        case signIn = "sign-in"
-        case tracyOff = "tracy-off"
-        case noAccess = "no-access"
-        case offline
-        case refused
-        case unconfirmed
-    }
-
-    let code: Code
-    let message: String
-}
-
 /// The app's own connection and message code, run in a web view nobody sees
 /// (`src/share/share-page.ts`). It reaches the keychain and the network
 /// through this class only, and loads nothing from anywhere.
 @MainActor
-final class ShareEngine: NSObject {
+final class ShareEngine: NSObject, ShareCalls {
     private struct Answer<Value: Decodable>: Decodable {
         let value: Value?
         let code: ShareFailure.Code?
         let message: String?
     }
-
-    struct Empty: Decodable {}
 
     let webView: WKWebView
     private let http = ShareHTTP()

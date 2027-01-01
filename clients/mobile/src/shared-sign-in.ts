@@ -48,6 +48,7 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   private choices: ShareChoices | null = null;
   private choicesShared = false;
   private lastWrite: Promise<void> = Promise.resolve();
+  private lastSuggestion: Promise<void> = Promise.resolve();
 
   /** The code the extension spends a refresh token with too. */
   readonly rotationCodes: RotationCodeStorage;
@@ -132,18 +133,23 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     this.choices = choices;
     this.choicesShared = false;
     await this.shareChoices();
-    // Not once she is on again: it would take back a later message's suggestion.
-    if (this.choices === choices && !choices.tracyEnabled) {
-      await this.attempt("withdrawing the suggestion", () =>
-        this.plugin.withdrawTracy(),
-      );
-    }
+    if (choices.tracyEnabled) return;
+    await this.suggest(async () => {
+      // Not once she is on again: it would take back a later message's.
+      if (this.choices === choices) await this.plugin.withdrawTracy();
+    });
   }
 
-  async messagedTracy(userId: string): Promise<void> {
-    await this.attempt("donating the conversation", () =>
-      this.plugin.donateTracy({ userId }),
-    );
+  messagedTracy(userId: string): Promise<void> {
+    return this.suggest(() => this.plugin.donateTracy({ userId }));
+  }
+
+  /** In order among themselves, and never holding back a saved choice. */
+  private suggest(change: () => Promise<void>): Promise<void> {
+    this.lastSuggestion = this.lastSuggestion.then(async () => {
+      await this.attempt("changing the suggestion", change);
+    });
+    return this.lastSuggestion;
   }
 
   private async attempt<T>(

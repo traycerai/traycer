@@ -575,12 +575,14 @@ describe("the choices a share follows", () => {
     await withdrawing;
 
     await app.shareExtension?.setChoices(CHOICES);
-    release();
-    await off;
-
+    const messaged = app.shareExtension?.messagedTracy(ME);
     await expect(sheet.choices()).resolves.toMatchObject({
       tracyEnabled: true,
     });
+    release();
+    await Promise.all([off, messaged]);
+
+    expect(extension.suggestion).toBe(ME);
   });
 
   it("keep the suggestion of a message sent after Tracy was turned on again", async () => {
@@ -596,10 +598,10 @@ describe("the choices a share follows", () => {
       tracyEnabled: false,
     });
     const on = app.shareExtension?.setChoices(CHOICES);
-    await app.shareExtension?.messagedTracy(ME);
+    const messaged = app.shareExtension?.messagedTracy(ME);
 
     release();
-    await Promise.all([off, on]);
+    await Promise.all([off, on, messaged]);
 
     expect(extension.suggestion).toBe(ME);
   });
