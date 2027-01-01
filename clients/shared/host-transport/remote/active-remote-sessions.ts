@@ -345,6 +345,22 @@ function retirableEntries(): Array<[string, CacheEntry]> {
   ];
 }
 
+// Directory populations can lose membership independently even when their
+// abort signal is shared. A session keeps its creator's original admission.
+const populations = new WeakMap<
+  NonNullable<RemoteContext["authority"]>,
+  number
+>();
+let lastPopulation = 0;
+function populationOf({ authority }: RemoteContext): number | undefined {
+  if (!authority) return undefined;
+  const known = populations.get(authority);
+  if (known !== undefined) return known;
+  const id = ++lastPopulation;
+  populations.set(authority, id);
+  return id;
+}
+
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
  * back reads `CacheEntry.identity` instead of parsing this string, so fields
@@ -375,6 +391,7 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
             identity.context.registrationRevision,
             identity.context.owner?.kind,
             identity.context.owner?.id,
+            populationOf(identity.context),
           ]),
         ]
       : []),
@@ -423,7 +440,7 @@ function sameRegistrationScope(
     first === second ||
     (first !== null &&
       second !== null &&
-      first.authority === second.authority &&
+      first.registrationRevision === second.registrationRevision &&
       first.store === second.store &&
       first.registry === second.registry &&
       first.owner?.kind === second.owner?.kind &&
@@ -453,7 +470,11 @@ function mayDeliverReply(
   signal: AbortSignal | null | undefined,
 ): boolean {
   return (
-    !signal?.aborted &&
+    // The connect budget can expire after handoff. The protocol has already
+    // applied the response timeout by the time a successful reply gets here.
+    (!signal?.aborted ||
+      (signal.reason instanceof DOMException &&
+        signal.reason.name === "TimeoutError")) &&
     entry.retirement !== "refusal" &&
     (entry.identity.context?.access() ?? true)
   );

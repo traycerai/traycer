@@ -54,13 +54,17 @@ export interface HostMintOwner {
  * written only while that is still the one observed, read in the same step as
  * the write.
  */
-export type HostTokenAsk =
+export type HostTokenAsk = {
+  /** Rechecked separately for each session sharing the request. */
+  readonly sessionCurrent?: (() => boolean) | undefined;
+} & (
   | { readonly signal: AbortSignal | null; readonly owner: null }
   | {
       readonly signal: AbortSignal | null;
       readonly owner: HostMintOwner;
       readonly observedNow: () => string | null;
-    };
+    }
+);
 
 /** How a pair's `obtain` can end without a token. */
 export type HostTokenMintFailure = Exclude<
@@ -302,6 +306,13 @@ function mayWriteFor(asker: MintAsker): () => boolean {
   return () => asker.observedNow() === asker.observed;
 }
 
+const SUPERSEDED_MINT: IdentifiedMintOutcome = {
+  outcome: { kind: "superseded" },
+  signIn: null,
+  order: null,
+  purchase: null,
+};
+
 // An ask's answer, and the order of the request behind it (`null`: none was
 // sent), which the source compares with the pair's kept writes.
 interface MintAnswer {
@@ -321,6 +332,7 @@ interface MintSent {
 interface MintAsk {
   readonly signal: AbortSignal | null;
   readonly asker: MintAsker;
+  readonly sessionCurrent: HostTokenAsk["sessionCurrent"];
   readonly owner: HostMintOwner | null;
   readonly replaces: string | null;
 }
@@ -878,7 +890,7 @@ export function createHostTokenSource(deps: {
       next.set(partition, forUser);
       return next;
     };
-    if (aborted()) return { kind: "not-wanted" };
+    if (!mayPublish()) return { kind: "not-wanted" };
     let before: ReadonlyMap<string, HostToken>;
     if (writeSession === undefined) {
       const reloaded =
@@ -1010,18 +1022,13 @@ export function createHostTokenSource(deps: {
     userId: string,
     hostId: string,
     era: number,
-    { signal, asker, owner, replaces }: MintAsk,
+    { signal, asker, owner, replaces, sessionCurrent }: MintAsk,
   ): MintSent => {
-    if (eraOf(userId) !== era)
+    if (eraOf(userId) !== era || sessionCurrent?.() === false)
       return {
         sentWith: null,
         outcome: Promise.resolve({
-          identified: {
-            outcome: { kind: "superseded" },
-            signIn: null,
-            order: null,
-            purchase: null,
-          },
+          identified: SUPERSEDED_MINT,
           order: null,
         }),
       };
@@ -1090,13 +1097,21 @@ export function createHostTokenSource(deps: {
           },
           order,
         };
+      const processCurrent = mayWriteFor(asker);
+      const mayWrite = sessionCurrent
+        ? Object.assign(() => sessionCurrent() && processCurrent(), {
+            mayPublish: sessionCurrent,
+          })
+        : processCurrent;
       const written = await store(userId, hostId, outcome.token, {
         era,
-        mayWrite: mayWriteFor(asker),
+        mayWrite,
         replaces,
         keepLive: true,
         ...(signal !== null ? { signal } : {}),
       });
+      if (sessionCurrent?.() === false)
+        return { identified: SUPERSEDED_MINT, order };
       if (
         written.kind === "kept" &&
         held(userId, hostId)?.token === outcome.token.token
@@ -1121,7 +1136,7 @@ export function createHostTokenSource(deps: {
         written.kind === "kept" &&
         written.written &&
         held(userId, hostId)?.token === outcome.token.token &&
-        mayWriteFor(asker)()
+        mayWrite()
           ? { owner, signIn: mark, order }
           : null;
       if (
@@ -1197,32 +1212,21 @@ export function createHostTokenSource(deps: {
     fresh: boolean,
     ask: HostTokenAsk,
   ): Promise<IdentifiedMintOutcome> => {
-    const { signal, owner } = ask;
+    const { signal, owner, sessionCurrent } = ask;
     const era = eraOf(userId);
+    const current = () => eraOf(userId) === era && sessionCurrent?.() !== false;
     // The process the ask is for, as observed when it was asked.
     const asker = askerOf(ask);
     // Its place in the order, before the load wait: two asks in one load
     // window never tie.
     const started = records.start();
     await loaded;
-    if (eraOf(userId) !== era)
-      return {
-        outcome: { kind: "superseded" },
-        signIn: null,
-        order: null,
-        purchase: null,
-      };
+    if (!current()) return SUPERSEDED_MINT;
     const family = familyOf(userId);
     if (family !== null && !fresh && held(userId, hostId) === null) {
       const partition = partitionOf(userId, family);
       const latest = await deps.persistence.load().catch(() => null);
-      if (eraOf(userId) !== era)
-        return {
-          outcome: { kind: "superseded" },
-          signIn: null,
-          order: null,
-          purchase: null,
-        };
+      if (!current()) return SUPERSEDED_MINT;
       const cached = latest?.get(partition);
       if (cached !== undefined && held(userId, hostId) === null) {
         const before = heldFor(userId);
@@ -1235,14 +1239,8 @@ export function createHostTokenSource(deps: {
           ]),
         );
         table = next;
-        announceHeldSince(userId, before, () => eraOf(userId) === era);
-        if (eraOf(userId) !== era)
-          return {
-            outcome: { kind: "superseded" },
-            signIn: null,
-            order: null,
-            purchase: null,
-          };
+        announceHeldSince(userId, before, current);
+        if (!current()) return SUPERSEDED_MINT;
       }
     }
     const token = held(userId, hostId);
@@ -1260,7 +1258,7 @@ export function createHostTokenSource(deps: {
       if (
         owner === null ||
         sentWith === null ||
-        eraOf(userId) !== era ||
+        !current() ||
         signInKeyOf(userId) !== sentWith
       )
         return;
@@ -1302,6 +1300,7 @@ export function createHostTokenSource(deps: {
     // for it replaces it whatever their order.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
+      sessionCurrent,
       asker,
       owner,
       replaces: token?.token ?? null,
@@ -1321,13 +1320,7 @@ export function createHostTokenSource(deps: {
     // without waiting: recording it only ends a refusal.
     if (owner !== null && identified.outcome.kind !== "ok")
       await signInUpToDate();
-    if (eraOf(userId) !== era)
-      return {
-        outcome: { kind: "superseded" },
-        signIn: null,
-        order: null,
-        purchase: null,
-      };
+    if (!current()) return SUPERSEDED_MINT;
     record(identified.outcome.kind, sentWith, order);
     return identified;
   };
@@ -1439,6 +1432,7 @@ export function createHostTokenSource(deps: {
         mintOnce(userId, hostId, era, {
           signal: null,
           asker: NO_ASKER,
+          sessionCurrent: undefined,
           owner: null,
           replaces: null,
         }).outcome;

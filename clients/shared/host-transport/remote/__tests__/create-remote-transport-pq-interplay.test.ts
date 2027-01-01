@@ -80,6 +80,7 @@ import {
   type RemoteHostTransport,
 } from "../create-remote-transport";
 import { RemoteSession } from "../remote-session";
+import * as tokenLease from "../../../auth/host-token-lease";
 import * as hostKeyPins from "../../../host-client/host-key-pin";
 import { advanceFeedingHost } from "./reauth-test-support";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
@@ -295,48 +296,72 @@ describe("createRemoteHostTransport old and new handshakes", () => {
       native.fireClose(1006, "test-cleanup");
   });
 
-  describe("registration at the point of use", () => {
-    function registrationFixture() {
-      const relay = new FakeRelayHost();
-      const hostId = "host-registration";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const control = new AbortController();
-      const authority = {
-        userId: owner.id,
-        signal: control.signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
-      const input = transportInput(relay, hostId, relay.hostPqPublicKeyWire);
-      return {
-        relay,
-        hostId,
+  function registrationFixture() {
+    const relay = new FakeRelayHost();
+    const hostId = "host-registration";
+    const registry = hostRegistryUrl("https://authn.invalid");
+    const owner = {
+      kind: "user",
+      id: BEARER_SOURCE.identity.userId,
+    } as const;
+    const control = new AbortController();
+    const authority = {
+      userId: owner.id,
+      signal: control.signal,
+      canAccess: () => true,
+    };
+    const info = vi.fn();
+    const observe = (registrationRevision: string) =>
+      observeDirectory(
         registry,
-        owner,
-        control,
-        authority,
-        observe,
-        input,
-      };
-    }
-    async function ready(input: TransportInput) {
-      const held = openTransport(input);
-      const attached = Promise.withResolvers<void>();
-      const stop = held.session.subscribeHostAttached(attached.resolve);
-      held.session.start();
-      await attached.promise;
-      stop();
-      return held;
-    }
+        [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+        { authority, current: () => true, info },
+      );
+    const input = transportInput(relay, hostId, relay.hostPqPublicKeyWire);
+    return {
+      relay,
+      hostId,
+      registry,
+      owner,
+      control,
+      authority,
+      observe,
+      info,
+      input,
+    };
+  }
+  async function ready(input: TransportInput) {
+    const held = openTransport(input);
+    const attached = Promise.withResolvers<void>();
+    const stop = held.session.subscribeHostAttached(attached.resolve);
+    held.session.start();
+    await attached.promise;
+    stop();
+    return held;
+  }
+
+  describe("registration at the point of use", () => {
+    const statusContract = defineRpcContract({
+      method: "host.status",
+      schemaVersion: { major: 1, minor: 0 } as const,
+      requestSchema: z.object({}),
+      responseSchema: z.object({ ready: z.boolean() }),
+    });
+    const statusRegistry: VersionedRpcRegistry =
+      defineFloorAwareVersionedRpcRegistry(["host.status"] as const, {
+        "host.status": {
+          1: {
+            latestMinor: 0,
+            versions: {
+              0: {
+                contract: statusContract,
+                upgradeFromPreviousVersion: null,
+              },
+            },
+            downgradePathsFromLatest: {},
+          },
+        },
+      });
     it("a different registry's baseline cannot close this legacy host", async () => {
       const { hostId, relay, authority, owner } = registrationFixture();
       const legacy = await ready(
@@ -424,27 +449,6 @@ describe("createRemoteHostTransport old and new handshakes", () => {
           authority,
         } = registrationFixture();
         const registration = (await observe("7")).take(hostId);
-        const statusContract = defineRpcContract({
-          method: "host.status",
-          schemaVersion: { major: 1, minor: 0 } as const,
-          requestSchema: z.object({}),
-          responseSchema: z.object({ ready: z.boolean() }),
-        });
-        const statusRegistry: VersionedRpcRegistry =
-          defineFloorAwareVersionedRpcRegistry(["host.status"] as const, {
-            "host.status": {
-              1: {
-                latestMinor: 0,
-                versions: {
-                  0: {
-                    contract: statusContract,
-                    upgradeFromPreviousVersion: null,
-                  },
-                },
-                downgradePathsFromLatest: {},
-              },
-            },
-          });
         relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
         const held = await ready({
           ...input,
@@ -562,36 +566,205 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         expect(writes).toEqual([before, before]);
       },
     );
-    it("requester B is never handed A's reentrant session", async () => {
-      const { input, observe, authority, registry, relay, hostId, owner } =
-        registrationFixture();
-      const original = {
-        ...input,
-        registration: (await observe("7")).take(hostId),
-      };
-      const first = await ready(original);
-      const secondScope = new AbortController();
-      const secondRead = await observeDirectory(
-        registry,
-        [{ ...keyedRow(relay, hostId), owner, registrationRevision: "7" }],
-        {
-          authority: { ...authority, signal: secondScope.signal },
-          current: () => true,
-          info: vi.fn(),
-        },
-      );
-      const other = { ...input, registration: secondRead.take(hostId) };
-      let reacquired = false;
-      first.session.onClosed(() => {
-        openTransport(original);
-        reacquired = true;
-      });
-      const second = openTransport(other);
-      expect(reacquired).toBe(true);
-      expect(second.session.isClosed()).toBe(false);
-      secondScope.abort();
-      expect(second.session.isClosed()).toBe(true);
-    });
+    it.each(["mint", "sign-in refresh", "save"] as const)(
+      "ends a refused session's recovery during %s",
+      async (pause) => {
+        const { hostId, input, relay, observe, owner } = registrationFixture();
+        const started = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const finished = Promise.withResolvers<void>();
+        const createAuth = tokenLease.hostTokenSessionAuth;
+        vi.spyOn(tokenLease, "hostTokenSessionAuth").mockImplementation(
+          (...args) => {
+            const { auth, door } = createAuth(...args);
+            return {
+              door,
+              auth: {
+                ...auth,
+                revalidateRefused: (...params) =>
+                  auth.revalidateRefused(...params).finally(finished.resolve),
+              },
+            };
+          },
+        );
+        const wait = () => {
+          started.resolve();
+          return resume.promise;
+        };
+        let calls = 0;
+        let signIn = "before";
+        const memory = createMemoryHostTokenPersistence();
+        const hostTokens = createHostTokenSource({
+          persistence: {
+            ...memory,
+            update: async (change) => {
+              const persisted = await memory.update(change);
+              if (pause === "save" && calls > 0) await wait();
+              return persisted;
+            },
+          },
+          signIn: () => signIn,
+          now: Date.now,
+          mint: async () => {
+            calls++;
+            if (pause === "mint") await wait();
+            if (pause === "sign-in refresh" && calls === 1)
+              return { kind: "sign-in-rejected" };
+            return {
+              kind: "ok",
+              token: {
+                token: "replacement",
+                expiresAtMs: Date.now() + 600_000,
+              },
+            };
+          },
+        });
+        const view = await ready({
+          ...input,
+          hostTokens,
+          registration:
+            pause === "sign-in refresh"
+              ? undefined
+              : (await observe("7")).take(hostId),
+          auth: {
+            revalidateForReconnect: async () => {
+              await wait();
+              signIn = "after";
+              return "rotated";
+            },
+          },
+        });
+        const changed = vi.fn();
+        const stop = hostTokens.subscribe(changed);
+        await relay.sendSessionFatal({
+          ...RELEASED_REFUSAL,
+          doorReason: "token_expired",
+        });
+        await started.promise;
+        await observe("12");
+        expect(view.session.isClosed()).toBe(true);
+        resume.resolve();
+        await finished.promise;
+        stop();
+        expect(calls).toBe(1);
+        expect(hostTokens.current(owner.id, hostId)?.token).toBe(
+          "host-token-pq-interplay",
+        );
+        expect(changed).not.toHaveBeenCalled();
+      },
+    );
+    it.each(["deadline", "cancel"] as const)(
+      "settles a served request after a dispatch %s",
+      async (reason) => {
+        const { input, relay } = registrationFixture();
+        relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+        const stop = new AbortController();
+        relay.unaryResponseFor = () => {
+          stop.abort(
+            reason === "deadline"
+              ? new DOMException("deadline", "TimeoutError")
+              : undefined,
+          );
+          return { result: { ready: true }, error: null };
+        };
+        const view = await ready({ ...input, rpcRegistry: statusRegistry });
+        const signal = AbortSignal.any([input.mintSignal, stop.signal]);
+        const result = view.session.sendUnary(
+          "host.status",
+          {},
+          null,
+          signal,
+          null,
+          30000,
+          false,
+          null,
+        );
+        if (reason === "deadline")
+          await expect(result).resolves.toEqual({ ready: true });
+        else await expect(result).rejects.toThrow("Remote session is closed");
+        expect(relay.unaryResponses).toHaveLength(1);
+      },
+    );
+    it.each(["independent", "shared"] as const)(
+      "keeps live readers with %s signals separate through reply and withdrawal",
+      async (lifetime) => {
+        const {
+          input,
+          observe,
+          authority,
+          registry,
+          relay,
+          hostId,
+          owner,
+          control,
+        } = registrationFixture();
+        relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+        const original = (await observe("7")).take(hostId);
+        const first = await ready({
+          ...input,
+          registration: original,
+          rpcRegistry: statusRegistry,
+        });
+        const secondScope =
+          lifetime === "shared" ? control : new AbortController();
+        const read = await observeDirectory(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision: "7" }],
+          {
+            authority: { ...authority, signal: secondScope.signal },
+            current: () => true,
+            info: vi.fn(),
+          },
+        );
+        const other = {
+          ...input,
+          registration: read.take(hostId),
+          rpcRegistry: statusRegistry,
+        };
+        const send = RemoteSession.prototype.sendUnary;
+        vi.spyOn(RemoteSession.prototype, "sendUnary").mockImplementation(
+          async function (
+            this: RemoteSession<
+              VersionedRpcRegistry,
+              VersionedStreamRpcRegistry
+            >,
+            ...args
+          ) {
+            const result = await send.apply(this, args);
+            openTransport(other);
+            return result;
+          },
+        );
+        await expect(
+          first.session.sendUnary(
+            "host.status",
+            {},
+            null,
+            null,
+            null,
+            30000,
+            false,
+            null,
+          ),
+        ).resolves.toEqual({ ready: true });
+        expect(first.session.isReady()).toBe(true);
+        const second = openTransport(other);
+        expect(second.session.isReady()).toBe(false);
+        let reentered = false;
+        first.session.onClosed(() => {
+          if (lifetime === "independent")
+            reentered = !openTransport(other).session.isClosed();
+        });
+        control.abort();
+        expect(first.session.isClosed()).toBe(true);
+        if (lifetime === "independent") {
+          expect(reentered).toBe(true);
+          expect(second.session.isClosed()).toBe(false);
+          secondScope.abort();
+        }
+        expect(second.session.isClosed()).toBe(true);
+      },
+    );
     it.each(["captured", "legacy"] as const)(
       "does not publish a token saved across registration replacement (%s view)",
       async (kind) => {
@@ -636,7 +809,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it(
     "retires displaced and borrowed sessions even when a newer registration repeats both keys",
     async () => {
-      const hostId = "host-restored";
+      const { hostId, relay, observe, info } = registrationFixture();
       const previous = new FakeRelayHost();
       const legacy = openTransport(
         transportInput(previous, hostId, previous.hostPqPublicKeyWire),
@@ -644,24 +817,6 @@ describe("createRemoteHostTransport old and new handshakes", () => {
       legacy.session.start();
       await vi.waitFor(() => expect(legacy.session.isReady()).toBe(true), WAIT);
 
-      const relay = new FakeRelayHost();
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const info = vi.fn();
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info },
-        );
       const input = (registration: RemoteRegistration): TransportInput => ({
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
         registration,
@@ -709,25 +864,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it.each(["before-grant", "grant-mint"] as const)(
     "does not resume a $pause attempt after its captured registration is replaced",
     async (pause) => {
-      const relay = new FakeRelayHost();
-      const hostId = `host-registration-${pause}`;
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const info = vi.fn();
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info },
-        );
+      const { hostId, relay, observe } = registrationFixture();
       const registration = (await observe("7")).take(hostId);
 
       const paused = Promise.withResolvers<void>();
@@ -787,29 +924,11 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it.each(["terminal", "revalidate"] as const)(
     "retires a ready $policy session and publishes the readiness loss at a higher revision with unchanged keys",
     async (policy) => {
-      const relay = new FakeRelayHost();
+      const { hostId, relay, observe, info } = registrationFixture();
       relay.streamManifest = buildStreamManifest(
         cursorStreamRegistry,
         SERVES_EVERY_INSTALLED_MAJOR,
       );
-      const hostId = `host-registration-ready-${policy}`;
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const info = vi.fn();
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info },
-        );
       const registration = (await observe("7")).take(hostId);
       const input: TransportInput = {
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
@@ -881,24 +1000,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   ] as const)(
     "retires a $phase $policy session at a higher registration revision",
     async ({ policy, phase }) => {
-      const relay = new FakeRelayHost();
-      const hostId = `host-registration-${phase}-${policy}`;
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
+      const { hostId, relay, observe } = registrationFixture();
       const registration = (await observe("7")).take(hostId);
       const input: TransportInput = {
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
@@ -956,31 +1058,10 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   ] as const)(
     "retires a held session for an authorized $change registration",
     async ({ kind }) => {
-      const relay = new FakeRelayHost();
+      const { hostId, relay, observe, owner, registry, authority } =
+        registrationFixture();
       const nextRelay = new FakeRelayHost();
-      const hostId = `host-registration-change-${kind}`;
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const initial = {
-        ...keyedRow(relay, hostId),
-        owner,
-        registrationRevision: "7",
-      };
-      const registration = (
-        await observeDirectory(registry, [initial], {
-          authority,
-          current: () => true,
-          info: vi.fn(),
-        })
-      ).take(hostId);
+      const registration = (await observe("7")).take(hostId);
       const input: TransportInput = {
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
         registration,
@@ -1016,13 +1097,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it(
     "withholds a paused grant when its registration authority is withdrawn without a key change",
     async () => {
-      const relay = new FakeRelayHost();
-      const hostId = "host-registration-withdrawn";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
+      const { hostId, relay, owner, registry } = registrationFixture();
       let allowed = true;
       const authority = {
         userId: owner.id,
@@ -1071,15 +1146,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   );
 
   it("keeps a healthy first-K attachment and requires hybrid on the next dial", async () => {
-    const relay = new FakeRelayHost();
-    const hostId = "host-registration-first-k";
-    const registry = hostRegistryUrl("https://authn.invalid");
-    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
-    const authority = {
-      userId: owner.id,
-      signal: new AbortController().signal,
-      canAccess: () => true,
-    };
+    const { hostId, relay, owner, registry, authority } = registrationFixture();
     const observe = (pqPublicKey: string | null) =>
       observeDirectory(
         registry,
@@ -1120,15 +1187,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   });
 
   it("keeps an equivalent S encoding at the same revision with its ready session", async () => {
-    const relay = new FakeRelayHost();
-    const hostId = "host-registration-equivalent-s-control";
-    const registry = hostRegistryUrl("https://authn.invalid");
-    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
-    const authority = {
-      userId: owner.id,
-      signal: new AbortController().signal,
-      canAccess: () => true,
-    };
+    const { hostId, relay, owner, registry, authority } = registrationFixture();
     const row = {
       ...keyedRow(relay, hostId),
       owner,
@@ -1163,24 +1222,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it(
     "does not send the sign-in retry after registration replacement during refresh",
     async () => {
-      const relay = new FakeRelayHost();
-      const hostId = "host-registration-sign-in-retry";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
+      const { hostId, relay, observe } = registrationFixture();
       const registration = (await observe("7")).take(hostId);
       const refreshing = Promise.withResolvers<void>();
       const releaseRefresh = Promise.withResolvers<"rotated">();
@@ -1221,24 +1263,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it(
     "does not resume a shorter-grant retry after registration replacement",
     async () => {
-      const relay = new FakeRelayHost();
-      const hostId = "host-registration-shorter-grant";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
+      const { hostId, relay, observe, owner } = registrationFixture();
       const registration = (await observe("7")).take(hostId);
       const sockets: string[] = [];
       const input: TransportInput = {
@@ -1309,24 +1334,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   it(
     "does not send OPEN when registration changes while OPEN encryption is paused",
     async () => {
-      const relay = new FakeRelayHost();
-      const hostId = "host-registration-open";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
+      const { hostId, relay, observe } = registrationFixture();
       const registration = (await observe("7")).take(hostId);
 
       const reached = Promise.withResolvers<void>();
@@ -1370,25 +1378,8 @@ describe("createRemoteHostTransport old and new handshakes", () => {
       vi.useFakeTimers();
       // So each fake step waits for the handshake it drives, on any machine.
       countWebCrypto();
-      const relay = new FakeRelayHost();
+      const { hostId, relay, observe, owner } = registrationFixture();
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
-      const hostId = "host-registration-credential-renewal";
-      const registry = hostRegistryUrl("https://authn.invalid");
-      const owner = {
-        kind: "user",
-        id: BEARER_SOURCE.identity.userId,
-      } as const;
-      const authority = {
-        userId: owner.id,
-        signal: new AbortController().signal,
-        canAccess: () => true,
-      };
-      const observe = (registrationRevision: string) =>
-        observeDirectory(
-          registry,
-          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-          { authority, current: () => true, info: vi.fn() },
-        );
       const registration = (await observe("7")).take(hostId);
       const input: TransportInput = {
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
@@ -1468,21 +1459,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeNativeWebSocket);
     const holders = await holdEveryGateSlot();
-    const relay = new FakeRelayHost();
-    const hostId = "host-registration-queued";
-    const registry = hostRegistryUrl("https://authn.invalid");
-    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
-    const authority = {
-      userId: owner.id,
-      signal: new AbortController().signal,
-      canAccess: () => true,
-    };
-    const observe = (registrationRevision: string) =>
-      observeDirectory(
-        registry,
-        [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
-        { authority, current: () => true, info: vi.fn() },
-      );
+    const { hostId, relay, observe } = registrationFixture();
     const registration = (await observe("7")).take(hostId);
     const built: string[] = [];
     const input: TransportInput = {
@@ -1505,16 +1482,8 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   });
 
   it("keeps the pending K floor through a delayed null and completes only at its revision", async () => {
-    const relay = new FakeRelayHost();
+    const { hostId, relay, owner, registry, authority } = registrationFixture();
     const nextRelay = new FakeRelayHost();
-    const hostId = "host-registration-pending-completion";
-    const registry = hostRegistryUrl("https://authn.invalid");
-    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
-    const authority = {
-      userId: owner.id,
-      signal: new AbortController().signal,
-      canAccess: () => true,
-    };
     const observe = (
       rowRelay: FakeRelayHost,
       registrationRevision: string,
