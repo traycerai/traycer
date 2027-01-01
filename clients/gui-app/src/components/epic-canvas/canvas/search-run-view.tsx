@@ -315,7 +315,15 @@ function SearchRun({
     if (data.outcome === "invalid_regex") {
       return <StatusRow>Invalid regular expression.</StatusRow>;
     }
-    if (data.results.length === 0) return <StatusRow>No matches.</StatusRow>;
+    if (data.results.length === 0) {
+      return (
+        <StatusRow>
+          {data.truncated
+            ? "Search didn't finish. Try searching fewer files."
+            : "No matches."}
+        </StatusRow>
+      );
+    }
     return (
       <>
         <CommandGroup heading={sourceLabel}>
