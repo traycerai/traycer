@@ -30,6 +30,7 @@ export function surroundingsOf(
     agentTitles: new Map([["chat-1", "Find the p99 regression"]]),
     agentAppearances: new Map(),
     agentHosts: new Map([["chat-1", "host-laptop"]]),
+    offlineHostIds: new Set(),
     busyChatIds: new Set(),
     hostLabels: new Map([["host-box", "build-box-01"]]),
     names: new Map(),
