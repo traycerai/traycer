@@ -16,7 +16,10 @@ import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-har
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { findSelectedModel } from "@/components/home/data/landing-options";
 import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
-import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  namedTraycerAccount,
+  settingsOnChatAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import {
   selectComposerDraft,
   useComposerDraftStore,
@@ -3038,8 +3041,45 @@ function useComposerWorkspaceControls(
   );
 }
 
+/**
+ * What a queued message open in the editor runs on once saved: its own
+ * settings as the person leaves them, on the account its chat pays from.
+ */
+function useQueueEditSettings(model: ComposerSurfaceModel): {
+  readonly editSettings: ChatRunSettings | null;
+  readonly onEditSettingsChange: ChatLowerComposerState["onSettingsChange"];
+} {
+  const { editingItem } = model.queue;
+  const { sessionSettingsSeed: chat, onSettingsChange } = model.composer;
+  const queueItemId = editingItem?.queueItemId ?? null;
+  const [picked, setPicked] = useState<{
+    readonly queueItemId: string;
+    readonly settings: ChatRunSettings;
+  } | null>(null);
+  if (picked !== null && picked.queueItemId !== queueItemId) setPicked(null);
+  const own = picked?.settings ?? editingItem?.settings ?? null;
+  const editSettings = useMemo(
+    () => (own === null ? null : settingsOnChatAccount(own, chat)),
+    [chat, own],
+  );
+  const onEditSettingsChange = useMemo<
+    ChatLowerComposerState["onSettingsChange"]
+  >(
+    () =>
+      queueItemId === null || onSettingsChange === null
+        ? onSettingsChange
+        : (settings, accountChosen, fallbackSettings) => {
+            setPicked({ queueItemId, settings });
+            onSettingsChange(settings, accountChosen, fallbackSettings);
+          },
+    [onSettingsChange, queueItemId],
+  );
+  return { editSettings, onEditSettingsChange };
+}
+
 function chatComposerSeed(
   model: ComposerSurfaceModel,
+  editSettings: ChatRunSettings | null,
   liveMoveBanner: ChatLiveMoveComposerBanner | null,
 ) {
   // Only the locked box borrows the source picker. Even a blank destination
@@ -3047,7 +3087,7 @@ function chatComposerSeed(
   const waitingForSettings =
     !model.runtime.snapshotLoaded && model.runtime.opening !== true;
   const settingsSeed =
-    model.queue.editingItem?.settings ??
+    editSettings ??
     model.composer.sessionSettingsSeed ??
     (waitingForSettings && liveMoveBanner?.kind === "moving"
       ? liveMoveBanner.carriedSettings
@@ -3185,8 +3225,10 @@ function LiveChatComposer(props: {
       tabHostId,
     ],
   );
+  const { editSettings, onEditSettingsChange } = useQueueEditSettings(model);
   const { settingsSeed, waitingForSettings } = chatComposerSeed(
     model,
+    editSettings,
     liveMoveBanner,
   );
   const composer = (
@@ -3214,9 +3256,7 @@ function LiveChatComposer(props: {
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
       supplyFiles={model.composer.supplyFiles}
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
-      onSettingsChange={
-        sendState.locked ? null : model.composer.onSettingsChange
-      }
+      onSettingsChange={sendState.locked ? null : onEditSettingsChange}
       keptPicks={
         sendState.locked || editingQueuedMessage
           ? undefined

@@ -1,3 +1,4 @@
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
   keepUnsentMessage,
   useUnsentMessageStore,
@@ -563,6 +564,168 @@ describe("<ChatTile />", () => {
       expect(messages()).toEqual([]);
       expect(toastTexts().slice(before)).toEqual([reason]);
     }
+
+    it.each(["words", "model", "refusal", "Claude", "switching rows"])(
+      "saves the settings shown in the paused editor (%s)",
+      async (scenario) => {
+        dockChat.forced = true;
+        const chat = {
+          ...traycerSettings("ready"),
+          profileId: "traycer:team:team-b",
+        };
+        const claude = scenario === "Claude";
+        const own: ChatRunSettings = {
+          ...chat,
+          harnessId: claude ? "claude" : "traycer",
+          model: claude ? "claude-live" : "row-model",
+          profileId: claude ? "work" : "traycer:team:team-a",
+        };
+        composerProvidersTestState.providers = [
+          signedOutTerminalProvider("claude-code", ["work"]),
+        ];
+        harnessCatalogTestState.harnesses =
+          harnessCatalogTestState.harnesses.map((row) =>
+            row.id === "traycer"
+              ? {
+                  ...row,
+                  models: [
+                    ...row.models,
+                    modelCatalogRow("traycer", "row-model"),
+                    modelCatalogRow("traycer", "chosen-model"),
+                  ],
+                }
+              : row,
+          );
+        const row = {
+          ...queuedBeforeFirstTurn,
+          status: "paused" as const,
+          settings: own,
+          accountContext: atlas,
+        };
+        const switching = scenario === "switching rows";
+        const first = {
+          ...row,
+          queueItemId: "other-row",
+          messageId: "other-message",
+          settings: chat,
+          accountContext: birch,
+        };
+        const queueItems = switching ? [first, row] : [row];
+        const rowIndex = queueItems.indexOf(row);
+        await openHydratedChat({
+          settings: chat,
+          queueItems,
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        const edits = () =>
+          chatHarness.sent.filter((frame) => frame.kind.startsWith("queue"));
+        const rows = () => screen.getAllByTestId("queued-message-row");
+        const label = () => within(rows()[rowIndex]).getByText("Paid by Atlas");
+        const editRow = (index: number) =>
+          fireEvent.click(
+            within(rows()[index]).getByRole("button", {
+              name: "Edit queued message",
+            }),
+          );
+        if (!claude) expect(label()).toBeTruthy();
+        async function pickModel() {
+          const focused = getFocusedComposerControls();
+          if (!focused) throw new Error("no composer");
+          act(() => focused.controls.selectModel("traycer", "chosen-model"));
+          await inspect("chosen-model", "Birch", false);
+        }
+        if (switching) {
+          editRow(0);
+          await pickModel();
+          fireEvent.click(
+            screen.getByRole("button", {
+              name: "Cancel queued message editing",
+            }),
+          );
+        }
+        editRow(rowIndex);
+        async function inspect(model: string, payer: string, choose: boolean) {
+          fireEvent.click(
+            screen.getByRole("button", { name: new RegExp("^" + model) }),
+          );
+          const button = await screen.findByRole("button", {
+            name: claude ? /profile: work/i : "Paid by: " + payer,
+          });
+          if (choose) fireEvent.keyDown(button, { key: "Enter" });
+          else fireEvent.keyDown(button, { key: "Escape" });
+        }
+        await inspect(own.model, "Birch", scenario === "refusal");
+        expect(edits()).toEqual([]);
+        if (scenario === "model") {
+          await pickModel();
+          act(() =>
+            emitChatSnapshotWithMessages({
+              callbacks: chatHarness.callbacks(),
+              access: "owner",
+              queueItems: [row],
+              messages: [hostUserMessage()],
+              settings: { ...chat, profileId: "traycer:personal" },
+              activeTurn: null,
+            }),
+          );
+          await inspect("chosen-model", "Personal", false);
+        }
+        if (scenario === "refusal") {
+          const answer = Promise.withResolvers<{ updated: boolean }>();
+          const requested = Promise.withResolvers<void>();
+          workspaceRpcTestState.answerProfileWrite = () => {
+            requested.resolve();
+            return answer.promise;
+          };
+          onTestFinished(() => {
+            workspaceRpcTestState.answerProfileWrite = null;
+          });
+
+          fireEvent.click(
+            await screen.findByRole("menuitem", { name: "Personal" }),
+          );
+          await requested.promise;
+          await act(async () => {
+            answer.resolve({ updated: false });
+            await answer.promise;
+          });
+          expect(toastTexts()).toContain("Couldn't change the account.");
+          expect(
+            screen.getByRole("button", { name: /^row-model.*Birch/ }),
+          ).toBeTruthy();
+          fireEvent.keyDown(
+            screen.getByRole("button", { name: "Paid by: Birch" }),
+            { key: "Escape" },
+          );
+        }
+        pasteComputerDraft(" revised");
+        if (!claude) expect(label()).toBeTruthy();
+        expect(edits()).toEqual([]);
+        fireEvent.click(screen.getByRole("button", { name: /^(Send|Save)$/ }));
+        const changed = scenario === "model";
+        const payer = changed ? "traycer:personal" : chat.profileId;
+        expect(edits()).toMatchObject([
+          { kind: "queueEdit", queueItemId: row.queueItemId },
+          {
+            kind: "queueSettingsUpdate",
+            queueItemId: row.queueItemId,
+            settings: {
+              model: changed ? "chosen-model" : own.model,
+              profileId: claude ? own.profileId : payer,
+            },
+            ...(!claude
+              ? { accountContext: changed ? { type: "PERSONAL" } : birch }
+              : {}),
+          },
+        ]);
+        const [edit] = edits();
+        if (edit.kind !== "queueEdit") throw new Error("missing edit");
+        expect(extractPlainTextFromComposerJSONContent(edit.content)).toContain(
+          "revised",
+        );
+      },
+    );
 
     it("holds Send again while an account pick is on its way to the computer", async () => {
       const settings = {
