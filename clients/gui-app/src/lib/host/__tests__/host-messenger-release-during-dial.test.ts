@@ -214,6 +214,7 @@ describe("runtime host messenger release during dial", () => {
       credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === localEntry.hostId ? localEntry : null,
       auth: null,
@@ -335,6 +336,7 @@ describe("runtime host messenger release during dial", () => {
       credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === teamEntry.hostId ? teamEntry : null,
       auth: null,
@@ -456,6 +458,7 @@ describe("runtime host messenger release during dial", () => {
       credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === localEntry.hostId ? localEntry : null,
       auth: null,

@@ -323,6 +323,7 @@ describe("<PoolSessionMount />", () => {
 
     const runtimeMessenger = buildRuntimeHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === poolEntry.hostId ? poolEntry : null,
       confirmRowBeforeSignIn: () => Promise.resolve(),

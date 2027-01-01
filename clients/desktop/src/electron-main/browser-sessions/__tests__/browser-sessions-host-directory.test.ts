@@ -3,6 +3,7 @@ import { listVolume } from "@traycer/protocol/common/list-volume";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { browserTransportCurrent } from "../browser-host-binding";
 import {
   confirmRowWithin,
   ROW_CONFIRM_CEILING_MS,
@@ -389,6 +390,30 @@ describe("main resolves the browser.sessions host itself", () => {
       sandbox: null,
     });
     expect(publications).toBe(2);
+  });
+
+  it("ends the use of an earlier row once a listing names another person", async () => {
+    const hostId = "host-2";
+    const listing = (id: string) =>
+      hostListResultForOwner(hostId, { kind: "user", id });
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: verifiedDirectory("user-1", () => "bearer"),
+      listRegisteredHosts: vi
+        .fn()
+        .mockResolvedValueOnce(listing("user-1"))
+        .mockResolvedValueOnce(listing("user-2")),
+      now: () => now,
+    });
+    const opened = await directory.resolve(hostId);
+    if (opened === null) throw new Error("expected the first row");
+    directory.invalidate(hostId);
+    expect(browserTransportCurrent(opened, null, true)).toBe(true);
+    await directory.resolve(hostId);
+    expect(directory.peek(hostId)).toBeNull();
+    expect(browserTransportCurrent(opened, null, true)).toBe(false);
   });
 
   it("answers null for a host the account does not have, without dialing anything", async () => {

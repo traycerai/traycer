@@ -21,6 +21,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
+import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
 import { getWindowLineageId } from "../window-lineage";
 import { buildRuntimeHostMessenger } from "../host-messenger";
 
@@ -219,9 +220,14 @@ function harness() {
     poolEntry,
   ];
   const hostTokens = inertHostTokenSource();
+  let listed = true;
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
     credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
+    registrationOf: (hostId) =>
+      listed && hostId === sandbox.hostId
+        ? admittedRegistration(sandbox)
+        : null,
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>
       entries().find((entry) => entry.hostId === hostId) ?? null,
@@ -256,6 +262,9 @@ function harness() {
   return {
     sessions,
     request,
+    withdraw: () => {
+      listed = false;
+    },
     revise: (revision: string) =>
       (sandbox = { ...sandbox, registrationRevision: revision }),
     rotateSandboxKey: () => {
@@ -415,6 +424,20 @@ describe("RuntimeHostMessenger binding map", () => {
     await h.request(h.sandbox());
     expect(built).toHaveLength(2);
     expect(built[1].closeCalls).toBe(0);
+    h.dispose();
+  });
+
+  it("opens a numbered computer under its live admission, and not once that is withdrawn", async () => {
+    const h = harness();
+    await h.request(h.revise("7"));
+    expect(h.opened[0]?.registration?.admission.row).toMatchObject({
+      hostId: h.sandbox().hostId,
+      registrationRevision: "7",
+    });
+    h.withdraw();
+    await h.request(h.revise("12"));
+    expect(h.opened).toHaveLength(1);
+    expect(h.sessions.map((x) => x.closeCalls)).toEqual([1]);
     h.dispose();
   });
 

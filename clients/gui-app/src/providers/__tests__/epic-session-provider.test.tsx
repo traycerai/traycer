@@ -202,6 +202,29 @@ const openerRequestContext = vi.hoisted(() => ({
     undefined,
 }));
 
+/** The listing behind a numbered row, for the tests that publish one. */
+const listing = vi.hoisted(() => ({
+  admits: null as RemoteHostDirectoryEntry | null,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...original,
+    getHostBindingSnapshot: () => {
+      const { admits } = listing;
+      return admits === null
+        ? original.getHostBindingSnapshot()
+        : {
+            directory: {
+              findById: () => admits,
+              registrationOf: () => admittedRegistration(admits),
+            },
+          };
+    },
+  };
+});
+
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => hostBindingRef.value,
   useAuthService: () => authServiceStub,
@@ -279,6 +302,7 @@ import {
   SESSION_REBUILD_MAX_BACKOFF_MS,
   type SessionRebuildBackoff,
 } from "@/lib/host/session-rebuild-backoff";
+import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
 import * as sessionRebuildBackoffModule from "@/lib/host/session-rebuild-backoff";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -2374,6 +2398,7 @@ describe("<TestEpicSessionTab />", () => {
       hostState.id = OWNER_IDENTITY_HOST_ID;
       const emitRowChanged = installOwnerIdentityRowSource();
       const publishRow = (next: RemoteHostDirectoryEntry): void => {
+        listing.admits = next;
         sessionHostRows.byHostId.set(OWNER_IDENTITY_HOST_ID, next);
         emitRowChanged();
       };
@@ -2399,6 +2424,7 @@ describe("<TestEpicSessionTab />", () => {
 
     afterEach(() => {
       minimumHostVersion.value = "0.0.0";
+      listing.admits = null;
     });
 
     it.each([

@@ -70,6 +70,10 @@ vi.mock(
   },
 );
 
+const admission = vi.hoisted(() => ({
+  current: null as RemoteRegistration | null,
+}));
+
 vi.mock("@/lib/host/runtime", () => {
   const spine = () => {
     if (globalClientRef.value === null) {
@@ -90,6 +94,9 @@ vi.mock("@/lib/host/runtime", () => {
       return globalClientRef.requester ?? spine();
     },
     useHostBinding: () => ({ hostClient: spine(), hostId: null }),
+    getHostBindingSnapshot: () => ({
+      directory: { registrationOf: () => admission.current },
+    }),
   };
 });
 
@@ -112,6 +119,8 @@ import {
   useHostStreamClientBindingFor,
   useHostStreamClientFor,
 } from "@/hooks/host/use-host-stream-client-for";
+import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -812,6 +821,7 @@ describe("a live stream on a transient host client", () => {
     globalClientRef.value = null;
     resetHostStreamClientCacheForTest();
     mocks.createRemoteHostTransport.mockReset();
+    admission.current = null;
     useAuthStore.getState().setSignedOut();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -929,11 +939,26 @@ describe("a live stream on a transient host client", () => {
   ])("reopens on a new client when the host's $field changes", ({ next }) => {
     const surface = renderSubscriber(TEAM_HOST, false);
 
+    admission.current = admittedRegistration(next);
     surface.rerender({ target: next });
     expect(ledger()).toEqual([RELEASED, LIVE]);
 
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("opens a numbered computer under its live admission, and not without one", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    const refused = renderSubscriber(numbered, false);
+    expect(refused.result.current).toBeNull();
+    expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
+    refused.unmount();
+
+    admission.current = admittedRegistration(numbered);
+    renderSubscriber(numbered, false);
+    expect(mocks.createRemoteHostTransport).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ registration: admission.current }),
+    );
   });
 
   it("replaces an active keyless binding with a hybrid transport when the directory learns K", () => {

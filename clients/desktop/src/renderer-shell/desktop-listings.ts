@@ -3,6 +3,7 @@ import { isHostKeyRowAdmitted } from "@traycer-clients/shared/host-client/host-k
 import {
   memoryRegistrations,
   registrationStatus,
+  type RegistryAuthority,
 } from "@traycer-clients/shared/host-client/host-registration";
 import type {
   DirectoryGrant,
@@ -37,6 +38,8 @@ export class DesktopListings implements NativeHostListings {
   private login = new AbortController();
   private token: string | null = null;
   private user: string | null = null;
+  /** One for the whole login, so every connection of it shares a session. */
+  private authority: RegistryAuthority | null = null;
 
   constructor(private readonly service: string) {}
 
@@ -76,9 +79,27 @@ export class DesktopListings implements NativeHostListings {
     this.latest = null;
     this.token = null;
     this.user = null;
+    this.authority = null;
   }
   directoryFor(response: HostListResponse) {
     return this.views.get(response);
+  }
+  registrationOf(view: DirectoryResult, hostId: string) {
+    const admission = "lookup" in view ? view.lookup(hostId) : null;
+    if (admission?.kind !== "present" || this.user === null) return null;
+    this.authority ??= {
+      userId: this.user,
+      signal: this.login.signal,
+      canAccess: (id, owner) => {
+        const grant = this.owners.get(id);
+        return grant?.kind === owner.kind && grant.id === owner.id;
+      },
+    };
+    return {
+      registry: hostRegistryUrl(this.service),
+      authority: this.authority,
+      admission,
+    };
   }
   current(identity: string, bearer: string) {
     if (

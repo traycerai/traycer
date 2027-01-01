@@ -374,6 +374,7 @@ function harness(): {
     credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
+    registrationOf: () => null,
     resolveTarget: (hostId) =>
       hostId === REMOTE_HOST_ID ? currentRemoteEntry : currentLocalEntry,
     auth: null,
@@ -1238,6 +1239,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
         credentialRenewal: null,
         confirmRowBeforeSignIn: () => Promise.resolve(true),
         registry: hostRpcRegistry,
+        registrationOf: () => null,
         resolveTarget: () => remoteEntry,
         auth: null,
         authnBaseUrl: "https://authn.invalid",
@@ -1384,6 +1386,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
       credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === REMOTE_HOST_ID ? currentRemoteEntry : localEntry,
       auth: null,
@@ -1447,6 +1450,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
       credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
+      registrationOf: () => null,
       resolveTarget: (hostId) =>
         hostId === REMOTE_HOST_ID ? currentRemoteEntry : localEntry,
       auth: null,
@@ -1602,6 +1606,7 @@ function sandboxVerdictRig(
     credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
+    registrationOf: () => null,
     resolveTarget: (requestedHostId) => {
       if (requestedHostId === hostId) return current;
       if (requestedHostId === "host-other") return other;

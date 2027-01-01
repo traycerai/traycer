@@ -494,23 +494,33 @@ export class RemoteNetworks {
       return { kind: "unavailable" };
     }
     const built = network !== existing;
-    await network.proxyReady;
-    if (isStale() && !this.disposed && this.deps.userId() === userId) {
-      link.end();
-      if (built) await this.retireStaleNetwork(network);
-      return retry();
-    }
-    const liveTarget = asRemoteEntry(this.deps.directory.peek(hostId));
-    if (
-      this.disposed ||
-      this.deps.userId() !== userId ||
-      this.networks.get(partition) !== network ||
-      !liveTarget ||
-      !stillOwned(target, liveTarget) ||
-      !link.hasSession() ||
-      egressModeFor(liveTarget, support) !== network.mode ||
-      link.isEnded()
-    ) {
+    // What ends this run at each of its two checks, or null to go on.
+    const refused = async (): Promise<RemoteNetworkAnswer | null> => {
+      if (isStale() && !this.disposed && this.deps.userId() === userId) {
+        link.end();
+        if (built) await this.retireStaleNetwork(network);
+        else if (this.networks.get(partition) === network)
+          this.tearDown(network, "stale");
+        return retry();
+      }
+      const live = asRemoteEntry(this.deps.directory.peek(hostId));
+      const owned =
+        !this.disposed &&
+        this.deps.userId() === userId &&
+        this.networks.get(partition) === network &&
+        live !== null &&
+        stillOwned(target, live);
+      if (owned && !browserTransportCurrent(target, live, false)) {
+        link.end();
+        this.tearDown(network, "changed");
+        return reprobe(live);
+      }
+      if (
+        owned &&
+        link.hasSession() &&
+        egressModeFor(live, support) === network.mode
+      )
+        return null;
       link.end();
       if (this.networks.get(partition) === network) {
         this.tearDown(network, "stale");
@@ -519,28 +529,33 @@ export class RemoteNetworks {
         }
       }
       return { kind: "unavailable" };
-    }
-    if (!browserTransportCurrent(target, liveTarget, false)) {
-      link.end();
-      return reprobe(liveTarget);
-    }
+    };
+    const early = await refused();
+    if (early !== null) return early;
     if (network.link !== link) {
       const prior = network.link;
       network.link = link;
       prior.end();
     }
     network.target = target;
+    // Before the wait: a guest born while the proxy is being set is held for
+    // it, and one that finds no credential is turned away.
     network.credential = mintProxyCredential();
+    await network.proxyReady;
+    if (!isStale() && network.credential === null)
+      return { kind: "unavailable" };
+    const late = await refused();
+    if (late !== null) return late;
     if (!isolated) {
       this.attachObserverIfPersonalPersisted(
         userId,
-        liveTarget,
+        target,
         partition,
         ensureBrowserViewSessionForPartition(partition),
       );
     }
     log.info("[remote-network] partition network ready", {
-      computer: liveTarget.label,
+      computer: target.label,
       partition,
     });
     return { kind: "ready", partition, mode: network.mode };

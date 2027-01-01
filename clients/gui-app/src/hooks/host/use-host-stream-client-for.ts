@@ -379,6 +379,13 @@ function buildSharedSessionTransport(
     ) {
       return null;
     }
+    const registration =
+      params.target.registrationRevision === undefined
+        ? undefined
+        : (getHostBindingSnapshot()?.directory.registrationOf(
+            params.target.hostId,
+          ) ?? null);
+    if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
       HostRpcRegistry,
@@ -391,7 +398,7 @@ function buildSharedSessionTransport(
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
-      registration: undefined,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(

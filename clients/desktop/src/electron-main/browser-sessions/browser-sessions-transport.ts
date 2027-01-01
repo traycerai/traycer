@@ -189,6 +189,12 @@ export interface BrowserSessionsHostDirectoryDeps {
  */
 const MISS_REFRESH_COOLDOWN_MS = 30_000;
 
+/** One read, with the rows its own admissions projected. */
+interface DirectoryAnswer {
+  readonly view: DesktopView;
+  readonly rows: ReadonlyMap<string, RemoteHostDirectoryEntry>;
+}
+
 /**
  * Resolves a host id against this machine's own published host first, then the
  * account's registry.
@@ -197,12 +203,6 @@ const MISS_REFRESH_COOLDOWN_MS = 30_000;
  * a caller invalidates a row: a stream opens rarely, and the renderer's own
  * directory poll remains the app's cadence. No timer of its own, deliberately.
  */
-/** One read, with the rows its own admissions projected. */
-interface DirectoryAnswer {
-  readonly view: DesktopView;
-  readonly rows: ReadonlyMap<string, RemoteHostDirectoryEntry>;
-}
-
 export function createBrowserSessionsHostDirectory(
   deps: BrowserSessionsHostDirectoryDeps,
 ): BrowserSessionsHostDirectory {
@@ -224,6 +224,12 @@ export function createBrowserSessionsHostDirectory(
 
   let view: DesktopView | null = null;
   let cachedLogin: DirectoryLogin | null = null;
+  // A listing that only omits a computer leaves a healthy connection alone.
+  // One that lists it under another person ends what an earlier row allowed.
+  const listedInvalid = (hostId: string): boolean => {
+    const now = view?.lookup(hostId);
+    return now?.kind === "withheld" && now.reason === "invalid";
+  };
   const refresh = async (
     waiting: () => boolean,
     caller: object,
@@ -265,7 +271,11 @@ export function createBrowserSessionsHostDirectory(
       browserRegistrations.set(entry, {
         registry,
         authority: login.authority,
-        admission,
+        admission: {
+          ...admission,
+          access: () => !listedInvalid(id) && admission.access(),
+          status: () => (listedInvalid(id) ? "stale" : admission.status()),
+        },
       });
       next.set(id, entry);
     }

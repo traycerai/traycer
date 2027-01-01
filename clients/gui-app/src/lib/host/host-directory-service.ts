@@ -24,6 +24,7 @@ import {
   sameHostStaticKey,
   type HostPqKeySignal,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
@@ -1119,6 +1120,19 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.listeners.delete(listener);
       },
     };
+  }
+
+  /**
+   * The admission a connection to a numbered computer is opened under. `null`
+   * once the listing that named it no longer admits it.
+   */
+  registrationOf(hostId: string): RemoteRegistration | null {
+    if (!this.view || this.lastCommitIdentity !== this.authContextId())
+      return null;
+    return (
+      this.runnerHost.nativeHostListings?.registrationOf?.(this.view, hostId) ??
+      null
+    );
   }
 
   private applyPqSignalToCachedRows(signal: HostPqKeySignal): void {

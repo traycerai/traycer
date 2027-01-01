@@ -108,6 +108,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     buildRawHostMessengerForTarget({
       target: row,
       resolveTarget: (hostId) => options.directory.findById(hostId),
+      registrationOf: (hostId) => options.directory.registrationOf(hostId),
       confirmRowBeforeSignIn,
       registry: options.registry,
       bearer: () =>

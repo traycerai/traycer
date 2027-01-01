@@ -520,6 +520,12 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         };
       },
       directoryFor: (response) => views.get(response),
+      registrationOf: (view, hostId) => {
+        const admission = "lookup" in view ? view.lookup(hostId) : null;
+        return admission?.kind === "present"
+          ? { registry: hostRegistryUrl(AUTHN_BASE_URL), authority, admission }
+          : null;
+      },
     };
     const runner = Object.assign(makeRunner(mode === "local"), {
       nativeHostListings: listings,
@@ -743,6 +749,22 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     ring(response);
     expect(tick.mock.calls).toEqual([["ring"]]);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it("connects under the listing it shows, never a direct answer's or a withdrawn one", async () => {
+    const { directory, answer, wait, publish, lifetime } =
+      await orderedWindow("remote");
+    const resolve = wait();
+    const direct = directory.refresh();
+    const original = await answer("Direct");
+    publish(await answer("Fleet"));
+    resolve(original);
+    await direct;
+    const registration = directory.registrationOf(registeredHost.hostId);
+    expect(registration?.admission.row.displayName).toBe("Fleet");
+    lifetime.abort();
+    expect(registration?.admission.access()).toBe(false);
+    expect(directory.registrationOf(registeredHost.hostId)).toBeNull();
   });
 
   it("returns the direct answer while a newer partial push stays in the directory", async () => {

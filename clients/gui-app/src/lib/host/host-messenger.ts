@@ -12,6 +12,7 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import {
   heldHostTokenBearerFor,
   hostTokenBearerFor,
@@ -131,6 +132,11 @@ export interface BuildRawHostMessengerForTargetParams<
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
   /**
+   * The live admission behind a numbered row. Without one it is not dialed: a
+   * row's fields alone can outlive the access they were listed under.
+   */
+  readonly registrationOf: (hostId: string) => RemoteRegistration | null;
+  /**
    * Waited on before a remote attach whose open would carry the sign-in
    * (`confirmRowWhenHidden`): `resolveTarget`'s row is current only while the
    * window applies registry changes.
@@ -216,6 +222,11 @@ export function buildRawHostMessengerForTarget<
       // WsRpcClient path below - that would skip the Noise transport entirely.
       return null;
     }
+    const registration =
+      params.target.registrationRevision === undefined
+        ? undefined
+        : params.registrationOf(params.target.hostId);
+    if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
       Registry,
@@ -227,7 +238,7 @@ export function buildRawHostMessengerForTarget<
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
-      registration: undefined,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -325,6 +336,8 @@ export interface BuildRuntimeHostMessengerParams<
    * Look them up for relay selection and the Noise-NK handshake.
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
+  /** See `BuildRawHostMessengerForTargetParams.registrationOf`. */
+  readonly registrationOf: (hostId: string) => RemoteRegistration | null;
   /** See `BuildRawHostMessengerForTargetParams.confirmRowBeforeSignIn`. */
   readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
@@ -436,6 +449,9 @@ class RuntimeHostMessenger<
 > implements IHostMessenger<Registry> {
   private readonly registry: Registry;
   private readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
+  private readonly registrationOf: (
+    hostId: string,
+  ) => RemoteRegistration | null;
   private readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
   ) => Promise<unknown>;
@@ -499,6 +515,7 @@ class RuntimeHostMessenger<
   constructor(params: BuildRuntimeHostMessengerParams<Registry>) {
     this.registry = params.registry;
     this.resolveTarget = params.resolveTarget;
+    this.registrationOf = params.registrationOf;
     this.confirmRowBeforeSignIn = params.confirmRowBeforeSignIn;
     this.auth = params.auth;
     this.authnBaseUrl = params.authnBaseUrl;
@@ -837,6 +854,7 @@ class RuntimeHostMessenger<
     const built = buildRawHostMessengerForTarget({
       target,
       resolveTarget: this.resolveTarget,
+      registrationOf: this.registrationOf,
       confirmRowBeforeSignIn: this.confirmRowBeforeSignIn,
       userId,
       registry: this.registry,

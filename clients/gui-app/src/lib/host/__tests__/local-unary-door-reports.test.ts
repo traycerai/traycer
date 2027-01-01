@@ -199,6 +199,7 @@ function startCall(
   const binding = buildRuntimeHostMessenger({
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry,
+    registrationOf: () => null,
     resolveTarget: (hostId) => (hostId === entry.hostId ? entry : null),
     auth: recovery,
     authnBaseUrl: "https://authn.test",
@@ -338,6 +339,7 @@ async function openPersistentStatusSession(
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
+    registrationOf: () => null,
     resolveTarget: (requestedHostId) =>
       requestedHostId === hostId ? entry : null,
     auth: null,

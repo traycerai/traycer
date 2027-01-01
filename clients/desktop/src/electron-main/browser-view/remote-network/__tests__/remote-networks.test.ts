@@ -1309,6 +1309,26 @@ describe("RemoteNetworks", () => {
       },
     );
 
+    it("probes again when the computer registers again while the proxy is set", async () => {
+      const prior = new FakeTunnelSessionPort(true, "supported");
+      prior.egress = "supported";
+      const { networks, open, winner, change } = setup(prior);
+      const session = getOrCreateSession(remotePartitionFor("user-a", "home"));
+      const proxySet = Promise.withResolvers<void>();
+      session.setProxy = async (config) => {
+        session.proxyConfigs.push(config);
+        await proxySet.promise;
+      };
+      const pending = networks.ensure("home");
+      await vi.waitFor(() => expect(session.proxyConfigs).toHaveLength(1));
+      change({ ...base, registrationRevision: "12" });
+      proxySet.resolve();
+      expect(await pending).toMatchObject({ kind: "ready", mode: "via-home" });
+      expect(prior.closeCalls).toBe(1);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(winner.closeCalls).toBe(0);
+    });
+
     it("drops loopback and page traffic once on a revision-only change", async () => {
       const prior = new FakeTunnelSessionPort(true, "supported");
       prior.egress = "supported";
