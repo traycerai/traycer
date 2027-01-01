@@ -598,6 +598,7 @@ function settleUncommittedLiveCreateResponse(input: {
         response.refusal.kind,
         response.refusal.message,
       );
+      dropModelStandIn(chatId);
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
