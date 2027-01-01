@@ -262,7 +262,7 @@ function describeDesktopRemedy(
         ],
       };
     case "ready":
-      return describeDesktopReady(snapshot, version);
+      return describeDesktopReady(snapshot, version, input.needsNewerApp);
     case "up-to-date":
       return {
         sentence:
@@ -296,13 +296,19 @@ function describeDesktopRemedy(
 function describeDesktopReady(
   snapshot: DesktopAppUpdateSnapshot,
   version: string | null,
+  needsNewerApp: boolean,
 ): CliFloorRemedy {
+  // A newer app may still be too old for this host: the exact epoch it needs
+  // is not in the release list, so only the next check can tell.
+  const nextStep = needsNewerApp
+    ? "check this host update again"
+    : "this host update can install";
   // Same precedence as the header: a blocked location wins over manual
   // install guidance, and main's in-flight snapshot disarms every surface.
   const showGuidance =
     snapshot.installBlockedReason === null && snapshot.installGuidance !== null;
   return {
-    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then this host update can install.`,
+    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then ${nextStep}.`,
     actions: [
       {
         kind: "desktop-install",

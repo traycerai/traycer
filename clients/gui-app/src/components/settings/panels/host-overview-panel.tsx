@@ -1818,8 +1818,10 @@ export function HostOverviewPanel(props: {
   //    what decides the button RENDERS: at a zero count it does not, which is
   //    the observed hardware case and must still substitute.
   //
-  // Only the CLI's floor: a stage that waits for work resumes without asking
-  // the release list, so an old app does not hold it back.
+  // Only the CLI's floor: an attempt that waits for work continues without
+  // asking the release list, so an old app does not hold it back. A stage
+  // without an attempt is refused at the next update. The Updates tab names
+  // the app then, this card does not.
   const cliFloorBlocked =
     operationView !== null &&
     remedyRowRendered &&

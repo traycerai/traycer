@@ -1122,6 +1122,10 @@ describe("a host that needs a newer app", () => {
         latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
       }),
     });
+    // That app may still be too old for the host, so this promises nothing.
+    expect(result.sentence).toBe(
+      "Traycer Desktop 1.3.0 is ready. Restart Traycer to finish, then check this host update again.",
+    );
     expect(result.actions.map((action) => action.kind)).toEqual([
       "desktop-install",
     ]);
