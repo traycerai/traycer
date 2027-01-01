@@ -9,7 +9,10 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
-import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
+import {
+  desktopCanvasAnnotationImageHashes,
+  persistedCanvasAnnotationImageHashes,
+} from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 
@@ -184,6 +187,27 @@ describe("canvas annotations in the shared composer drafts", () => {
     expect(persistedCanvasAnnotationImageHashes()).toContain(
       "crop-of-window-a",
     );
+  });
+
+  it("keep their crop rooted while main holds them for a window to take", () => {
+    const returned = JSON.stringify({
+      key: chatDraftKey(ADDRESS),
+      comments: [
+        {
+          ...CANVAS,
+          imageFileName: "canvas-selection.png",
+          imageHash: "crop-of-returned-comment",
+        },
+      ],
+    });
+
+    expect(
+      desktopCanvasAnnotationImageHashes({
+        state: {
+          returnedCanvasByWindow: { "window-a": { "return-1": returned } },
+        },
+      }),
+    ).toEqual(["crop-of-returned-comment"]);
   });
 
   it("are dropped when they arrive through the shared drafts, which belong to no window", async () => {

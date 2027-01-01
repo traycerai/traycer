@@ -20,6 +20,7 @@ import {
   attach,
   attachRecord,
   box,
+  closeWindow,
   dispatchBox,
   draw,
   harness,
@@ -91,7 +92,7 @@ it("returns the text and the comment of a message that never arrived", async () 
   const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
   const again = await restartApp(main, ledger);
-  const reader = await openBeforeSnapshot(again.main, again.ledger);
+  const reader = await openBeforeSnapshot(again.main, again.ledger, "w1");
 
   await neverArrives(again.main, again.ledger, reader, messageId);
 
@@ -248,7 +249,11 @@ it("returns both comments when the app restarts before a message that never arri
   attach(renderer, "two");
   await main.flush();
   const restarted = await restartApp(main, ledger);
-  const reader = await openBeforeSnapshot(restarted.main, restarted.ledger);
+  const reader = await openBeforeSnapshot(
+    restarted.main,
+    restarted.ledger,
+    "w1",
+  );
 
   await neverArrives(restarted.main, restarted.ledger, reader, messageId);
 
@@ -416,9 +421,8 @@ it("still has the refused message's copy after the app restarts", async () => {
 it("keeps a pending comment out of a reloaded box, and returns it if the message never arrives", async () => {
   const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
-  renderer.session.handle.dispose();
-  ledger.closeWindow("w1");
-  const reader = await openBeforeSnapshot(main, ledger);
+  await closeWindow(main, ledger, renderer, "w1");
+  const reader = await openBeforeSnapshot(main, ledger, "w1");
   expect(box(reader)).toEqual(EMPTY_BOX);
 
   await neverArrives(main, ledger, reader, messageId);

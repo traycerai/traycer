@@ -135,32 +135,40 @@ function draftPayloadFingerprint(
     returnedDraftDeliveries: _returnedDraftDeliveries,
     chatTitle: _chatTitle,
     epicTitle: _epicTitle,
-    canvasWindowId: _canvasWindowId,
     ...userPayload
   } = row;
-  // Only the row of a sent message has canvas comments.
-  const { comments } = commentsOf(row);
-  return landingDraftContentFingerprint(
-    comments === undefined
-      ? userPayload
-      : { ...userPayload, browserAnnotations: comments },
-  );
+  return landingDraftContentFingerprint(userPayload);
 }
 
-/** A row's comments, those of a window's canvases apart from the others. */
-function commentsOf(row: Readonly<Record<string, unknown>>): {
-  readonly comments: readonly unknown[] | undefined;
-  readonly canvas: readonly unknown[];
-} {
-  if (!Array.isArray(row.browserAnnotations))
-    return { comments: undefined, canvas: [] };
+/**
+ * A sent message's row as the box keeps it, apart from the canvas comments
+ * only the window that sent it has.
+ */
+export function parseSubmittedDraft(serialized: string): {
+  readonly row: Readonly<Record<string, unknown>>;
+  readonly canvas: {
+    readonly windowId: string;
+    readonly comments: readonly unknown[];
+  } | null;
+} | null {
+  const submitted = parseMirroredDraftRow(serialized);
+  if (submitted === null) return null;
+  const { canvasWindowId: windowId, ...row } = submitted;
+  const { browserAnnotations } = row;
+  if (typeof windowId !== "string" || !Array.isArray(browserAnnotations))
+    return { row, canvas: null };
   const isCanvas = (comment: unknown): boolean =>
     isFieldRecord(comment) &&
     isFieldRecord(comment.source) &&
     comment.source.kind === "canvas";
   return {
-    comments: row.browserAnnotations.filter((comment) => !isCanvas(comment)),
-    canvas: row.browserAnnotations.filter(isCanvas),
+    row: {
+      ...row,
+      browserAnnotations: browserAnnotations.filter(
+        (comment) => !isCanvas(comment),
+      ),
+    },
+    canvas: { windowId, comments: browserAnnotations.filter(isCanvas) },
   };
 }
 
@@ -235,16 +243,17 @@ export function prepareDraftTake(
   clearGeneration: number,
 ): DraftTake | null {
   const submitted = parseMirroredDraftRow(source.row);
-  if (submitted === null) return null;
+  const sent = parseSubmittedDraft(source.row)?.row;
+  if (submitted === null || sent === undefined) return null;
   const { composerMode: _legacyMode, ...payload } = submitted;
   if (current !== null && current.draftId !== source.draftId) return null;
   const freshId = randomUUID();
   const editId = current?.editId ?? null;
-  const unseen = unseenDraftRow(source, submitted, current);
+  const unseen = unseenDraftRow(source, sent, current);
   const kept =
     unseen === null
       ? null
-      : subtractSubmittedDraftRow(unseen, submitted, source.address.kind);
+      : subtractSubmittedDraftRow(unseen, sent, source.address.kind);
   return {
     address: source.address,
     draftId: source.draftId,
@@ -320,14 +329,6 @@ function joinOverSlot(
   return {
     ...row,
     ...joined,
-    // This edit was made before its window saw the message come back.
-    ...(held?.canvasWindowId !== undefined && {
-      browserAnnotations: [
-        ...(commentsOf(row).comments ?? []),
-        ...commentsOf(held).canvas,
-      ],
-      canvasWindowId: held.canvasWindowId,
-    }),
     ownerHostId: held?.ownerHostId ?? null,
     origin: held?.origin ?? null,
     numberedBy: held?.numberedBy,

@@ -98,6 +98,9 @@ export function type(renderer: Renderer, text: string): void {
   typeInto(renderer, address, text);
 }
 
+/** What takes a window's tile down and stops main publishing to it. */
+const shut = new WeakMap<Renderer, () => void>();
+
 /** Runs `work` and draws what it changed, in the window's own module graph. */
 const inWindow = new WeakMap<
   Renderer,
@@ -114,7 +117,10 @@ export async function draw(
 }
 
 /** What a chat tile runs to put a returned message back into its box. */
-async function mountTile(renderer: Renderer): Promise<Renderer> {
+async function mountTile(
+  renderer: Renderer,
+  disconnect: () => void,
+): Promise<Renderer> {
   // Loaded now, while this window's module graph is the live one.
   const { act, renderHook } = await import("@testing-library/react");
   const { useChatRestoreDraftTarget } =
@@ -172,17 +178,62 @@ async function mountTile(renderer: Renderer): Promise<Renderer> {
       });
     });
     harness.cleanup.push(tile.unmount);
+    shut.set(renderer, () => {
+      tile.unmount();
+      disconnect();
+    });
   });
   inWindow.set(renderer, run);
   return renderer;
 }
 
-export async function openWindow(
+/** Opens a window with `open`, keeping hold of its line to main. */
+async function connected(
+  main: DesktopStateTestMain,
+  open: () => Promise<Renderer>,
+): Promise<Renderer> {
+  // Put back exactly afterwards: a held window's spy sits on the same method.
+  const previous = Object.getOwnPropertyDescriptor(main, "openWindow");
+  const connect = main.openWindow.bind(main);
+  const lines: Array<{ close: () => void }> = [];
+  main.openWindow = (windowId) => {
+    const line = connect(windowId);
+    lines.push(line);
+    return line;
+  };
+  try {
+    const renderer = await open();
+    return await mountTile(renderer, () => {
+      for (const line of lines) line.close();
+    });
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(main, "openWindow");
+    else Object.defineProperty(main, "openWindow", previous);
+  }
+}
+
+export function openWindow(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
   windowId: string,
 ): Promise<Renderer> {
-  return mountTile(await harness.openRenderer(main, ledger, windowId));
+  return connected(main, () => harness.openRenderer(main, ledger, windowId));
+}
+
+/** Closes the window for good: nothing main does afterwards reaches it. */
+export async function closeWindow(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  renderer: Renderer,
+  windowId: string,
+): Promise<void> {
+  await main.flush();
+  const close = shut.get(renderer);
+  if (close === undefined) throw new Error("the window is not open");
+  close();
+  renderer.session.handle.dispose();
+  main.closeWindow(windowId);
+  ledger.closeWindow(windowId);
 }
 
 export async function start() {
@@ -284,9 +335,7 @@ export async function reload(
   renderer: Renderer,
   windowId: string,
 ): Promise<Renderer> {
-  await main.flush();
-  renderer.session.handle.dispose();
-  ledger.closeWindow(windowId);
+  await closeWindow(main, ledger, renderer, windowId);
   return openWindow(main, ledger, windowId);
 }
 
@@ -313,12 +362,13 @@ export async function restartApp(
 }
 
 /** A window opened before the host has said anything about the chat. */
-export async function openBeforeSnapshot(
+export function openBeforeSnapshot(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
+  windowId: string,
 ): Promise<Renderer> {
-  return mountTile(
-    await harness.openRendererBeforeSnapshot(main, ledger, "w1", null),
+  return connected(main, () =>
+    harness.openRendererBeforeSnapshot(main, ledger, windowId, null),
   );
 }
 
@@ -327,7 +377,7 @@ export async function neverArrives(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
   reader: Renderer,
-  messageId: string,
+  ...messageIds: string[]
 ): Promise<void> {
   const deadline = ledger.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -345,7 +395,7 @@ export async function neverArrives(
     );
     expect(
       reader.session.handle.store.getState().pendingUserMessages,
-    ).toMatchObject([{ messageId }]);
+    ).toMatchObject(messageIds.map((messageId) => ({ messageId })));
     await vi.advanceTimersByTimeAsync(1);
     callbacks.onSkeletonChunk({
       ...base,

@@ -148,6 +148,7 @@ import {
   readWindowCanvasRecords,
   prepareCanvasPromotion,
   persistedCanvasAnnotationImageHashes,
+  returnedCanvasAnnotationsOf,
   windowCanvasAnnotationsOf,
   windowCanvasAnnotationsProjection,
 } from "./composer-canvas-persistence";
@@ -786,47 +787,56 @@ function mergeWindowAnnotationsIntoDrafts(
     const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
     drafts[key] = {
       ...draft,
-      browserAnnotations: mergeBrowserAnnotationRecords(
-        draft.browserAnnotations,
-        annotations,
-      ),
+      browserAnnotations: [...draft.browserAnnotations, ...annotations],
     };
   }
 }
 
 /**
- * Comments that came back in a message's row go into this window's own copy at
- * once: the next edit of the row, in any window, leaves them out of it.
+ * Puts the canvas comments of this window's messages that didn't arrive back
+ * into their boxes. They go into this window's own entry and out of the main
+ * process's keeping in one edit.
  */
-function saveReturnedCanvasComments(
+function takeReturnedCanvasComments(
   drafts: Partial<Record<string, DraftState>>,
-  read: Partial<Record<string, DraftState>>,
-  saved: CanvasAnnotationsByDraft,
+  persistedState: unknown,
   owner: string,
 ): void {
-  if (draftHome.kind !== "desktop" || draftHome.windowId === null) return;
+  if (
+    draftHome.kind !== "desktop" ||
+    draftHome.windowId === null ||
+    !isRecord(persistedState)
+  )
+    return;
   const { windowId } = draftHome;
-  const returned: Partial<Record<string, DraftState>> = {};
-  for (const key of Object.keys(read)) {
-    const draft = drafts[key];
-    const kept = new Set(saved[key]?.map(({ annotationId }) => annotationId));
-    if (
-      draft?.browserAnnotations.some(
-        ({ annotationId, source }) =>
-          source.kind !== "browser" && !kept.has(annotationId),
-      )
-    )
-      returned[key] = draft;
+  const returns = returnedCanvasAnnotationsOf(
+    persistedState.returnedCanvasByWindow,
+    windowId,
+    owner,
+  );
+  const filled: Partial<Record<string, DraftState>> = {};
+  for (const { key, records } of returns) {
+    const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+    filled[key] = drafts[key] = {
+      ...draft,
+      browserAnnotations: mergeBrowserAnnotationRecords(
+        records,
+        draft.browserAnnotations,
+      ),
+    };
   }
-  const entries = windowCanvasAnnotationsProjection(returned, windowId, owner);
-  sendDraftFieldEdits(
-    COMPOSER_DRAFTS_KEY,
-    Object.entries(entries[windowId]).map(([stamped, value]) => ({
-      kind: "set",
+  const entries = windowCanvasAnnotationsProjection(filled, windowId, owner);
+  sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+    ...Object.entries(entries[windowId]).map(([stamped, value]) => ({
+      kind: "set" as const,
       path: ["canvasByWindow", windowId, stamped],
       value,
     })),
-  );
+    ...returns.map(({ returnId }) => ({
+      kind: "delete" as const,
+      path: ["returnedCanvasByWindow", windowId, returnId],
+    })),
+  ]);
 }
 
 function submittedReceipts(
@@ -1482,7 +1492,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
-        saveReturnedCanvasComments(drafts, decoded, windowAnnotations, owner);
+        takeReturnedCanvasComments(drafts, persistedState, owner);
         keepDesktopPendingImagesAcrossDeletedSlots(drafts, currentState.drafts);
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
@@ -1638,8 +1648,8 @@ function holdsCanvasComments(draft: DraftState): boolean {
 
 /**
  * The row main holds while its message is on its way. This window's canvas
- * comments are in it: they come back with the text if the message fails, and
- * go with it once the message arrived.
+ * comments are in it: main gives them back to this window if the message
+ * fails, and drops them with the row once it arrived.
  */
 function submittedDraftRow(draft: DraftState) {
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
@@ -1779,12 +1789,7 @@ export function recordComposerTransaction(
       ...joined,
       generation: draft.generation,
       syncedGeneration: draft.syncedGeneration,
-      browserAnnotations: mergeBrowserAnnotationRecords(
-        draft.browserAnnotations,
-        joined.browserAnnotations.filter(
-          ({ source }) => source.kind !== "browser",
-        ),
-      ),
+      browserAnnotations: draft.browserAnnotations,
       resetEpoch: draft.resetEpoch + Number(!sameDocument),
       revision: draft.revision + 1,
     }),
@@ -2134,10 +2139,7 @@ function draftFromSlot(
   );
   return {
     ...withPendingImages,
-    browserAnnotations: mergeBrowserAnnotationRecords(
-      withPendingImages.browserAnnotations,
-      canvas,
-    ),
+    browserAnnotations: [...withPendingImages.browserAnnotations, ...canvas],
   };
 }
 
@@ -2733,15 +2735,9 @@ function parsePersistedComposerDrafts(
         }),
       content: value.content,
       selection: value.selection,
-      // The row of a returned message also has its window's canvas comments.
       browserAnnotations: parseBrowserAnnotationRecords(
         value.browserAnnotations,
-      ).filter(
-        (record) =>
-          record.source.kind === "browser" ||
-          (draftHome.kind === "desktop" &&
-            draftHome.windowId === value.canvasWindowId),
-      ),
+      ).filter((record) => record.source.kind === "browser"),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
       draftId,
