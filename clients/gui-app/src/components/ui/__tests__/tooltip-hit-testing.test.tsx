@@ -20,10 +20,19 @@ import "../../../../__tests__/test-browser-apis";
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  TooltipsOnVisibleFocusContext,
+  TooltipWrapper,
+} from "@/components/ui/tooltip-wrapper";
 
 const INDEX_CSS = readFileSync(
   path.resolve(__dirname, "../../../index.css"),
@@ -84,3 +93,69 @@ describe("tooltip hit-testing", () => {
     expect(wrapper?.matches(selector)).toBe(true);
   });
 });
+
+describe.each([
+  { holder: "the label itself", visibleFocusOnly: false },
+  // As in the phone's task list, where the wrapper holds the open state.
+  { holder: "its wrapper", visibleFocusOnly: true },
+])(
+  "a press on a button whose label is held by $holder",
+  ({ visibleFocusOnly }) => {
+    function renderLabelledPair(): { first: HTMLElement; second: HTMLElement } {
+      render(
+        <TooltipProvider>
+          <TooltipsOnVisibleFocusContext value={visibleFocusOnly}>
+            {["First", "Second"].map((name) => (
+              <TooltipWrapper
+                key={name}
+                label={`${name} label`}
+                side="top"
+                sideOffset={undefined}
+                align={undefined}
+              >
+                <button type="button">{name}</button>
+              </TooltipWrapper>
+            ))}
+          </TooltipsOnVisibleFocusContext>
+        </TooltipProvider>,
+      );
+      return {
+        first: screen.getByRole("button", { name: "First" }),
+        second: screen.getByRole("button", { name: "Second" }),
+      };
+    }
+
+    it("keeps the label shut when it comes before the label has rendered", () => {
+      const { first, second } = renderLabelledPair();
+      // While one label is up, the next one opens with no delay.
+      fireEvent.focus(first);
+      fireEvent.pointerMove(second);
+      expect(second.dataset.state).toBe("instant-open");
+      fireEvent.pointerLeave(second);
+      fireEvent.focus(first);
+
+      // One act, so the press runs before React renders what the move opened.
+      act(() => {
+        fireEvent.pointerMove(second);
+        fireEvent.pointerDown(second);
+      });
+
+      expect(second.dataset.state).toBe("closed");
+    });
+
+    it("calls off a label that is still waiting out its delay", () => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { first } = renderLabelledPair();
+      fireEvent.pointerMove(first);
+      fireEvent.pointerDown(first);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(first.dataset.state).toBe("closed");
+    });
+  },
+);
