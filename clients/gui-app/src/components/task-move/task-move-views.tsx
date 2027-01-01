@@ -61,6 +61,7 @@ export type TaskMoveReviewMode =
     }
   | {
       readonly kind: "accept";
+      readonly selfRequest: boolean;
       readonly fromTeamName: string | null | undefined;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
@@ -126,7 +127,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
         <ReviewActions
           mode={mode}
           overview={overview}
-          busy={busy}
+          busy={busy || props.rechecking}
           starting={props.starting}
           actions={actions}
         />
@@ -162,6 +163,35 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   );
 }
 
+export function DeclineMove({
+  mode,
+  busy,
+  hasNextAction,
+}: {
+  readonly hasNextAction: boolean;
+  readonly mode: Extract<TaskMoveReviewMode, { kind: "accept" }>;
+  readonly busy: boolean;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant={mode.selfRequest && !hasNextAction ? "secondary" : "ghost"}
+      disabled={busy}
+      onClick={mode.onDecline}
+      data-testid="task-move-decline"
+    >
+      {mode.declining ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {mode.selfRequest ? "Cancel" : "Decline"}
+    </Button>
+  );
+}
+
 function ReviewActions(
   props: Pick<
     TaskMoveOverviewProps,
@@ -172,22 +202,7 @@ function ReviewActions(
   return (
     <>
       {mode.kind === "accept" ? (
-        <Button
-          type="button"
-          variant="destructive"
-          disabled={busy}
-          onClick={mode.onDecline}
-          data-testid="task-move-decline"
-        >
-          {mode.declining ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Decline
-        </Button>
+        <DeclineMove mode={mode} busy={busy} hasNextAction />
       ) : (
         <Button
           type="button"
@@ -228,6 +243,13 @@ function ReviewActions(
   );
 }
 
+export function TaskMoveReviewRoute({
+  mode,
+}: {
+  readonly mode: TaskMoveReviewMode;
+}): ReactNode {
+  return <MoveRoute {...reviewRoute(mode)} />;
+}
 function reviewRoute(mode: TaskMoveReviewMode): TaskMoveRoute {
   const personal = { kind: "personal", name: "Personal" } as const;
   if (mode.kind === "accept") {
@@ -332,6 +354,7 @@ function ComputerSelectRow(props: {
   readonly onPickTarget: (hostId: string) => void;
 }): ReactNode {
   const { overview } = props;
+  const errorId = useId();
   const selectedOption =
     overview.target === null
       ? null
@@ -348,6 +371,10 @@ function ComputerSelectRow(props: {
         <SelectTrigger
           className="w-full"
           aria-label="Computer"
+          aria-invalid={overview.computerError !== null}
+          aria-describedby={
+            overview.computerError !== null ? errorId : undefined
+          }
           data-testid="task-move-computer-select"
         >
           {selectedOption === null ? (
@@ -378,9 +405,14 @@ function ComputerSelectRow(props: {
           ))}
         </SelectContent>
       </Select>
-      {overview.computerSub === null ? null : (
+      {overview.computerError !== null ? (
+        <p id={errorId} role="alert" className="mt-1 text-destructive">
+          {overview.computerError}
+        </p>
+      ) : null}
+      {overview.computerError === null && overview.computerSub !== null ? (
         <Sub className="mt-1">{overview.computerSub}</Sub>
-      )}
+      ) : null}
     </OverviewRow>
   );
 }
@@ -561,85 +593,81 @@ function OverviewBody(props: {
       overview.setup.alreadyConfiguredSummary !== null);
 
   return (
-    <>
-      {overview.blockers.map((blocker, index) => (
-        <p
-          key={`${String(index)}:${blocker}`}
-          className="text-foreground"
-          data-testid="task-move-blocker"
-        >
-          {blocker}
-        </p>
-      ))}
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] rounded-md border">
-        <ComputerSelectRow
-          overview={overview}
-          onPickTarget={actions.onPickTarget}
+    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] rounded-md border">
+      <ComputerSelectRow
+        overview={overview}
+        onPickTarget={actions.onPickTarget}
+      />
+
+      <OverviewRow label="Access" action={null}>
+        {overview.access.lossLine !== null ? (
+          <>
+            <p>{overview.access.lossLine}</p>
+            <Sub>
+              {overview.access.readersLine} {overview.access.governanceLine}
+            </Sub>
+          </>
+        ) : (
+          <>
+            <p>{overview.access.readersLine}</p>
+            <Sub>{overview.access.governanceLine}</Sub>
+          </>
+        )}
+      </OverviewRow>
+
+      {overview.localGit === null ? null : (
+        <LocalGitRow
+          localGit={overview.localGit}
+          rechecking={props.rechecking}
+          onCheckAgain={actions.onCheckAgain}
         />
+      )}
 
-        <OverviewRow label="Access" action={null}>
-          {overview.access.lossLine !== null ? (
-            <>
-              <p>{overview.access.lossLine}</p>
-              <Sub>
-                {overview.access.readersLine} {overview.access.governanceLine}
-              </Sub>
-            </>
-          ) : (
-            <>
-              <p>{overview.access.readersLine}</p>
-              <Sub>{overview.access.governanceLine}</Sub>
-            </>
+      <OverviewRow label="Bots" action={null}>
+        <div className="flex flex-col gap-1.5" data-testid="task-move-bots">
+          <p>{overview.bots.countLine}</p>
+          {overview.sizeError ? (
+            <p role="alert" className="text-destructive">
+              {overview.sizeError}
+            </p>
+          ) : null}
+          {overview.bots.offlineChoices.map((choice) => (
+            <OfflineChoiceBlock
+              key={choice.chatId}
+              choice={choice}
+              onAnswer={(answer) =>
+                answer === "leave" && choice.isPrivate
+                  ? actions.onTogglePrivate(choice.chatId)
+                  : actions.onOfflineAnswer(choice.chatId, answer)
+              }
+            />
+          ))}
+          {overview.bots.offlineNotes.map((note, index) => (
+            <Sub key={`${String(index)}:${note}`}>{note}</Sub>
+          ))}
+          {overview.bots.freezeStopNote === null ? null : (
+            <Sub>{overview.bots.freezeStopNote}</Sub>
           )}
-        </OverviewRow>
+          {overview.bots.extraNotes.map((note, index) => (
+            <Sub key={`${String(index)}:${note}`}>{note}</Sub>
+          ))}
+        </div>
+      </OverviewRow>
 
-        {overview.localGit === null ? null : (
-          <LocalGitRow
-            localGit={overview.localGit}
-            rechecking={props.rechecking}
-            onCheckAgain={actions.onCheckAgain}
-          />
-        )}
+      {overview.privateSection === null ? null : (
+        <PrivateSectionRows
+          section={overview.privateSection}
+          onTogglePrivate={actions.onTogglePrivate}
+        />
+      )}
 
-        <OverviewRow label="Bots" action={null}>
-          <div className="flex flex-col gap-1.5" data-testid="task-move-bots">
-            <p>{overview.bots.countLine}</p>
-            {overview.bots.offlineChoices.map((choice) => (
-              <OfflineChoiceBlock
-                key={choice.chatId}
-                choice={choice}
-                onAnswer={(answer) =>
-                  actions.onOfflineAnswer(choice.chatId, answer)
-                }
-              />
-            ))}
-            {overview.bots.offlineNotes.map((note, index) => (
-              <Sub key={`${String(index)}:${note}`}>{note}</Sub>
-            ))}
-            {overview.bots.freezeStopNote === null ? null : (
-              <Sub>{overview.bots.freezeStopNote}</Sub>
-            )}
-            {overview.bots.extraNotes.map((note, index) => (
-              <Sub key={`${String(index)}:${note}`}>{note}</Sub>
-            ))}
-          </div>
-        </OverviewRow>
-
-        {overview.privateSection === null ? null : (
-          <PrivateSectionRows
-            section={overview.privateSection}
-            onTogglePrivate={actions.onTogglePrivate}
-          />
-        )}
-
-        {showSetupRow ? (
-          <SetupSummaryRow
-            setup={overview.setup}
-            onOpenDetails={actions.onOpenDetails}
-          />
-        ) : null}
-      </div>
-    </>
+      {showSetupRow ? (
+        <SetupSummaryRow
+          setup={overview.setup}
+          onOpenDetails={actions.onOpenDetails}
+        />
+      ) : null}
+    </div>
   );
 }
 

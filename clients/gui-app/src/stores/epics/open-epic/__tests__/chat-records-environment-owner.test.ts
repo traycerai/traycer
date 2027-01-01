@@ -3075,6 +3075,114 @@ describe("a stand-in for a chat created on a team host", () => {
     );
   }
 
+  const receipt = {
+    chatId: "just-created",
+    hostId: HOST,
+    parentChatId: null,
+    title: "",
+    ownerUserId: "user-b",
+    confirmedHere: true,
+  };
+  function pushCreated(
+    handle: OpenedStoreForTest,
+    overrides: Partial<ListedRow>,
+  ) {
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({ chatId: receipt.chatId, ...overrides }),
+      },
+    ]);
+  }
+
+  it("keeps the creation home after cloud publication retires the stand-in", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    const { store } = handle;
+    store.getState().beginPendingChatCreation(receipt);
+    store.getState().expirePendingChatCreationForCloudRow({
+      chatId: receipt.chatId,
+      ownerHostId: HOST,
+    });
+    expect(store.getState().chats.allIds).toEqual([]);
+    pushCreated(handle, {});
+    expect(store.getState().chats.byId[receipt.chatId].docResident).toBe(false);
+    expect(store.getState().recordStandIns.pendingChatIds).toEqual([]);
+    handle.dispose();
+  });
+
+  it("uses the creation until a list states the document home, even on a lower revision", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    const { store } = handle;
+    store.getState().applyChatRecords([], null);
+    store.getState().beginPendingChatCreation(receipt);
+    pushCreated(handle, { revision: 2 });
+    const home = () => store.getState().chats.byId[receipt.chatId].docResident;
+    expect(home()).toBe(false);
+    expect(store.getState().recordStandIns.pendingChatIds).toEqual([]);
+    store
+      .getState()
+      .applyChatRecords(
+        [envRecord({ chatId: receipt.chatId, docResident: true, revision: 0 })],
+        LATER_THAN_ANY_DELTA,
+      );
+    expect(home()).toBe(true);
+    pushCreated(handle, { revision: 3 });
+    expect(home()).toBe(true);
+    handle.dispose();
+  });
+
+  it.each([
+    { originHostId: "another-host" },
+    { ownerEpoch: 1 },
+    { pendingMove: true },
+    { origin: "foreign" as const, ownerUserId: "user-b" },
+  ])("does not supply a home for %o", (overrides) => {
+    signedInAs("user-b");
+    const handle = newSession();
+    handle.store.getState().beginPendingChatCreation(receipt);
+    pushCreated(handle, overrides);
+    expect(
+      handle.store.getState().chats.byId[receipt.chatId].docResident,
+    ).toBeNull();
+    handle.dispose();
+  });
+
+  it("cannot bring back a deleted chat with a delayed receipt", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    const { store } = handle;
+    pushCreated(handle, {});
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: receipt.chatId,
+        ownerUserId: ENV,
+        originHostId: HOST,
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
+    store.getState().beginPendingChatCreation(receipt);
+    pushCreated(handle, { revision: 2 });
+    expect(store.getState().chats.allIds).toEqual([]);
+    handle.dispose();
+  });
+
+  it("does not promote a stand-in without a live successful creation", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    beginStandIn(handle);
+    pushCreated(handle, {});
+    expect(
+      handle.store.getState().chats.byId[receipt.chatId].docResident,
+    ).toBeNull();
+    handle.dispose();
+  });
+
   it("retires when the host's environment-owned `own` row arrives in a snapshot", () => {
     signedInAs("user-b");
     const handle = newSession();

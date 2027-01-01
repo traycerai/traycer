@@ -1156,6 +1156,7 @@ async function runAgentList(): Promise<CliError> {
     epicId: "epic-1",
     senderAgentId: "agent-1",
     all: false,
+    includeArchived: false,
     live: false,
     compact: false,
   })(world.ctx);
@@ -1230,6 +1231,7 @@ describe("traycer agent list against a computer still on 1.5.4", () => {
             epicId: null,
             senderAgentId: null,
             all: false,
+            includeArchived: false,
             live: false,
             compact: true,
           })(world.ctx),
@@ -1284,6 +1286,7 @@ describe("traycer agent list against a computer still on 1.5.4", () => {
       epicId: "epic-1",
       senderAgentId: "agent-1",
       all: false,
+      includeArchived: false,
       live: false,
       compact: false,
     })(world.ctx);

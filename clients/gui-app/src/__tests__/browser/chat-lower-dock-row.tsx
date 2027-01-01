@@ -17,6 +17,8 @@ import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schem
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import {
+  chatApprovalStateSchema,
+  chatFileEditApprovalStateSchema,
   type BackgroundItem,
   type ChatQueuedPromptItem,
   type ChatRequest,
@@ -27,7 +29,17 @@ import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import {
+  NO_PROVIDER_FALLBACK,
+  type ChatProviderFallbackState,
+} from "@/components/chat/fallback/fallback-state";
+import {
+  FAILED_CLAUDE_TUPLE,
+  TARGET_CODEX_TUPLE,
+  fallbackImpendingAction,
+  pendingFallback,
+  pendingReturn,
+} from "@/components/chat/fallback/__tests__/fallback-fixtures";
 import {
   NO_QUEUED_MESSAGE_STAGES,
   QueuedMessageStagesContext,
@@ -86,7 +98,7 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { sandboxQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -122,6 +134,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { LOW_USAGE_PROVIDERS } from "./low-usage-providers";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -167,6 +180,10 @@ import { createPageQueryClient } from "./page-query-client";
  *   (default 0), so the open-requests bar renders above the message box;
  * - `childRequests`: how many open permission requests a child agent under
  *   the chat holds (default 0), so the child-request card stack renders;
+ * - `cards`: which cards stand above the line, a comma-separated list as a
+ *   query parameter (`CARDS`): the account card the composer draws
+ *   (`low-usage`, `switching`, `waiting`, `switch-back`), and the approvals
+ *   (`approval`, `file-approval`);
  * - `pane`: caps the tile's width in pixels (default none), like a narrow
  *   split pane in the app while keeping the desktop viewport;
  * - `queue`: a message queued behind the running turn;
@@ -244,6 +261,96 @@ type ViewState = "bots" | "detailed";
 type ChatMode = "bot" | "agent";
 type ListState = "none" | "working" | "failed";
 
+const CARDS = [
+  "low-usage",
+  "switching",
+  "waiting",
+  "switch-back",
+  "approval",
+  "file-approval",
+] as const;
+type Card = (typeof CARDS)[number];
+
+const COMMAND_APPROVAL = chatApprovalStateSchema.parse({
+  approvalId: "filler-approval",
+  toolName: "bash",
+  description: "Run a filler command",
+  input: { command: "echo filler" },
+  requestedAt: 1,
+  kind: "tool",
+  planId: null,
+  actions: [],
+  reason: null,
+  reviewing: null,
+});
+
+const FILE_APPROVAL = chatFileEditApprovalStateSchema.parse({
+  approvalId: "filler-file-approval",
+  toolName: "apply_patch",
+  description: "Edit a filler file",
+  requestedAt: 1,
+  input: null,
+  paths: ["filler.ts"],
+  operation: "edit",
+});
+
+/** The account card of a chat whose account reached its limit. */
+function fallbackOf(cards: ReadonlyArray<Card>): ChatProviderFallbackState {
+  const traversal = {
+    reason: "rate_limit",
+    failedTuple: FAILED_CLAUDE_TUPLE,
+    deadline: NOW + 3_600_000,
+    attempt: 1,
+    maxAttempts: 3,
+    queuedItemsMoving: 0,
+    siblingSwitching: 0,
+    traversalId: "filler-traversal",
+    revision: 1,
+  };
+  if (cards.includes("switching")) {
+    return {
+      ...NO_PROVIDER_FALLBACK,
+      pending: pendingFallback({
+        ...traversal,
+        state: "hold",
+        targetTuple: TARGET_CODEX_TUPLE,
+        impendingAction: null,
+      }),
+    };
+  }
+  if (cards.includes("waiting")) {
+    return {
+      ...NO_PROVIDER_FALLBACK,
+      pending: pendingFallback({
+        ...traversal,
+        state: "waiting",
+        targetTuple: null,
+        impendingAction: fallbackImpendingAction({
+          planId: "filler-wait",
+          rung: "wait",
+          target: null,
+          targetModelFamily: null,
+          resumesAt: NOW + 3_600_000,
+          pending: null,
+        }),
+      }),
+    };
+  }
+  if (cards.includes("switch-back")) {
+    return {
+      ...NO_PROVIDER_FALLBACK,
+      pendingReturn: pendingReturn({
+        preferredTuple: FAILED_CLAUDE_TUPLE,
+        fallbackTuple: TARGET_CODEX_TUPLE,
+        queuedItemsMoving: 0,
+        traversalId: "filler-traversal",
+        revision: 1,
+      }),
+    };
+  }
+  return NO_PROVIDER_FALLBACK;
+}
+
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
@@ -257,6 +364,7 @@ interface DockState {
   readonly question: boolean;
   readonly requests: number;
   readonly childRequests: number;
+  readonly cards: ReadonlyArray<Card>;
   readonly pane: number | null;
   readonly queue: boolean;
   readonly reconnecting: boolean;
@@ -757,8 +865,12 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       highlightedBlockId: null,
     },
     approvals: {
-      pendingFileEditApprovals: [],
-      pendingApprovals: [],
+      pendingFileEditApprovals: state.cards.includes("file-approval")
+        ? [FILE_APPROVAL]
+        : [],
+      pendingApprovals: state.cards.includes("approval")
+        ? [COMMAND_APPROVAL]
+        : [],
       onFileEditDecision: sampleNoop,
       onApprovalDecision: sampleNoop,
       highlightedApprovalId: null,
@@ -809,7 +921,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
         : SAMPLE_RESTORE,
-    providerFallback: NO_PROVIDER_FALLBACK,
+    providerFallback: fallbackOf(state.cards),
     backgroundItems: state.chips === "many" ? BACKGROUND : [],
     backgroundStopPendingTaskIds: SAMPLE_NO_PENDING_STOPS,
     backgroundStopAllPending: false,
@@ -856,6 +968,9 @@ function startState(): DockState {
     question: query.get("question") === "1",
     requests: queryNonNegativeInt(query, "requests"),
     childRequests: queryNonNegativeInt(query, "childRequests"),
+    cards: CARDS.filter((card) =>
+      (query.get("cards") ?? "").split(",").includes(card),
+    ),
     pane: queryPositiveInt(query, "pane"),
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
@@ -920,6 +1035,13 @@ export function LowerDockRowFixture(): ReactElement {
       response,
     );
   }, [binding]);
+  const lowUsage = state.cards.includes("low-usage");
+  useEffect(() => {
+    queryClient.setQueryData(
+      hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
+      lowUsage ? LOW_USAGE_PROVIDERS : { providers: [], native: null },
+    );
+  }, [lowUsage]);
   useEffect(() => {
     seedOpenRequests(requestCount);
   }, [requestCount]);

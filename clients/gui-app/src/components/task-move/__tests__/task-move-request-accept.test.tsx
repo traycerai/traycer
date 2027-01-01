@@ -40,9 +40,15 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   loading: false,
   personalAvailable: true,
+  requesterId: "user-dana" as string | null,
+  teamLabel: "Acme Platform",
+  previewRefusals: [] as string[],
+  noPersonalComputer: false,
+  refreshDestinationSetup: vi.fn<() => Promise<boolean>>(),
   directoryFailed: false,
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
+  toastError: vi.fn<(message: string) => void>(),
   toast:
     vi.fn<
       (
@@ -61,7 +67,9 @@ const auth = {
     sessionFamily: "fixture-session",
   }),
 };
-vi.mock("sonner", () => ({ toast: harness.toast }));
+vi.mock("sonner", () => ({
+  toast: Object.assign(harness.toast, { error: harness.toastError }),
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -96,7 +104,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
               kind: "team",
               ownerId: "team-acme",
               effectiveRole: "admin",
-              label: "Acme Platform",
+              label: harness.teamLabel,
             },
             ...(harness.personalAvailable
               ? [
@@ -143,16 +151,20 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
       ...INPUTS,
       direction: "team-to-person",
       environmentId: "env-personal",
-      preview: harness.loading ? null : INPUTS.preview,
+      targets: harness.noPersonalComputer ? [] : INPUTS.targets,
+      preview: null,
     },
     loading: harness.loading,
     recheckingSources: false,
     failed: false,
     outsideOwner: false,
-    refreshDestinationSetup: vi.fn(),
+    refreshDestinationSetup: harness.refreshDestinationSetup,
   }),
 }));
 
+vi.mock("@/hooks/task-move/use-task-move-navigation", () => ({
+  useTaskMoveNavigation: () => vi.fn(),
+}));
 const { TaskMoveDialogHost } = await import("../task-move-dialog");
 let queryClient: QueryClient;
 function request(): TaskMove {
@@ -161,7 +173,7 @@ function request(): TaskMove {
     to: { kind: "personal", userId: "user-me" },
     targetHostId: null,
     state: "requested",
-    requestedByUserId: "user-dana",
+    requestedByUserId: harness.requesterId,
     expiresAt: null,
   });
 }
@@ -188,10 +200,16 @@ beforeEach(() => {
   queryClient = new QueryClient();
   harness.loading = false;
   harness.personalAvailable = true;
+  harness.requesterId = "user-dana";
+  harness.teamLabel = "Acme Platform";
+  harness.previewRefusals = [];
+  harness.noPersonalComputer = false;
+  harness.refreshDestinationSetup.mockReset().mockResolvedValue(true);
   harness.directoryFailed = false;
   harness.retry.mockClear();
   harness.declineGate = null;
   harness.toast.mockReset();
+  harness.toastError.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -206,7 +224,10 @@ beforeEach(() => {
         startsAllowed: true,
       });
     if (call.op === "preview")
-      return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+      return Promise.resolve({
+        kind: "preview",
+        preview: { ...INPUTS.preview, refusals: harness.previewRefusals },
+      });
     if (call.op === "request")
       return Promise.resolve({
         kind: "move",
@@ -417,6 +438,137 @@ describe("task move request acceptance", () => {
     ).toHaveProperty("disabled", false);
     expect(screen.queryByRole("combobox", { name: "Computer" })).toBeNull();
   });
+
+  it("keeps Decline on the blocked accept screen when Personal has no computer", async () => {
+    harness.noPersonalComputer = true;
+    let finish: () => void = () => undefined;
+    harness.declineGate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const user = userEvent.setup();
+    mountAccept();
+    const blocker = await screen.findByTestId("task-move-blocker");
+    expect(blocker.textContent).toMatch(/computer/i);
+    const decline = screen.getByRole("button", { name: "Decline" });
+    expect(decline).toHaveProperty("disabled", false);
+    await user.click(decline);
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    expect(decline).toHaveProperty("disabled", true);
+    finish();
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-move-blocker")).toBeNull(),
+    );
+  });
+
+  it("lets the requester cancel a blocked self-request and shows no decline or close footer", async () => {
+    harness.requesterId = "user-me";
+    harness.noPersonalComputer = true;
+    const user = userEvent.setup();
+    mountAccept();
+
+    await screen.findByTestId("task-move-blocker");
+    const footer = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-footer"]');
+    expect(footer?.textContent).toContain("Cancel");
+    expect(footer?.textContent).toContain("Check again");
+    expect(footer?.textContent).not.toContain("Decline");
+    expect(footer?.textContent).not.toContain("Close");
+    if (!(footer instanceof HTMLElement)) throw new Error("Missing footer");
+    const cancel = within(footer).getByRole("button", { name: "Cancel" });
+    expect(cancel.dataset.variant).toBe("ghost");
+    await user.click(cancel);
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    expect(harness.toast).toHaveBeenCalledWith("Nothing was moved.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps X as a close-only action for a blocked self-request", async () => {
+    harness.requesterId = "user-me";
+    harness.previewRefusals = ["FEATURE_OFF"];
+    const user = userEvent.setup();
+    mountAccept();
+
+    await screen.findByTestId("task-move-blocker");
+    expect(
+      screen.getByRole("dialog").querySelector('[data-slot="dialog-footer"]')
+        ?.textContent,
+    ).toBe("Cancel");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls("decline")).toHaveLength(0);
+    expect(harness.toast).not.toHaveBeenCalled();
+  });
+
+  it("uses Cancel for a self-request review", async () => {
+    harness.requesterId = "user-me";
+    mountAccept();
+    await screen.findByRole("button", { name: "Accept and move" });
+    expect(screen.getByRole("button", { name: "Cancel" }).dataset.variant).toBe(
+      "ghost",
+    );
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
+  it.each([
+    ["self-request", "user-me", "Couldn't cancel the move"],
+    ["another person's request", "user-dana", "Couldn't decline. Try again."],
+  ])(
+    "shows the matching error when cancelling %s fails",
+    async (_label, requesterId, expected) => {
+      harness.requesterId = requesterId;
+      const declineAnswer = Promise.withResolvers<void>();
+      harness.declineGate = declineAnswer.promise;
+      const user = userEvent.setup();
+      mountAccept();
+      const actionName = requesterId === "user-me" ? "Cancel" : "Decline";
+      await user.click(await screen.findByRole("button", { name: actionName }));
+      await waitFor(() => expect(calls("decline")).toHaveLength(1));
+      declineAnswer.reject(new Error("transport unavailable"));
+      await waitFor(() =>
+        expect(harness.toastError).toHaveBeenCalledWith(expected),
+      );
+    },
+  );
+
+  it.each(["user-dana", null])(
+    "keeps ghost Decline for a request from %s",
+    async (requesterId) => {
+      harness.requesterId = requesterId;
+      mountAccept();
+      const decline = await screen.findByRole("button", { name: "Decline" });
+      expect(decline.dataset.variant).toBe("ghost");
+    },
+  );
+
+  it.each(["env-acme", "team-acme", "dana@acme.com"] as const)(
+    "does not show the source team identifier or email %s as its name",
+    async (untrustedName) => {
+      harness.teamLabel = untrustedName;
+      harness.noPersonalComputer = true;
+      mountAccept();
+      await screen.findByTestId("task-move-blocker");
+      expect(document.body.textContent).not.toContain(untrustedName);
+      expect(document.body.textContent).toContain("the team");
+    },
+  );
+
+  it.each([
+    ["ADMIN_REQUIRED", "The person who asked can no longer move this task."],
+    ["MOVE_ENDED", "This request is no longer open."],
+    ["NOT_RECIPIENT", "You can’t answer this request."],
+  ] as const)(
+    "handles %s from the acceptance preview as a request status",
+    async (code, line) => {
+      harness.previewRefusals = [code];
+      mountAccept();
+      await waitFor(() =>
+        expect(screen.getByRole("dialog").textContent).toContain(line),
+      );
+      expect(screen.queryByTestId("task-move-start")).toBeNull();
+      await waitFor(() => expect(calls("preview").length).toBeGreaterThan(1));
+    },
+  );
 
   it("locks Decline and the dialog close control while decline is pending", async () => {
     let finish: () => void = () => undefined;

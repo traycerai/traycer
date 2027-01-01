@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type Query,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -49,6 +50,11 @@ const TASK_MOVE_POLL_MS = 2_000;
 
 /** How often a window whose computer does not serve the task asks again. */
 const TASK_MOVE_ASK_MS = 60_000;
+
+// A new task can return an unnamed refusal until the server stores it.
+const FIRST_MOVE_RETRY_MS = [500, 1_000, 2_000];
+// All observers of the cached query share its first answer, even across remounts.
+const answeredMoveQueries = new WeakSet<Query<TaskMoveRead>>();
 
 const UNAVAILABLE = "The move could not be read";
 
@@ -134,14 +140,25 @@ export function useTaskMoveQuery(
       retry: false,
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
+        const { data, dataUpdateCount, status } = query.state;
+        if (data?.kind === "move") answeredMoveQueries.add(query);
         if (
           poll === true ||
           (poll !== false &&
-            query.state.data?.kind === "move" &&
-            taskMoveFreezes(query.state.data.move))
+            data?.kind === "move" &&
+            taskMoveFreezes(data.move))
         )
           return TASK_MOVE_POLL_MS;
-        return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
+        if (poll === "each-minute") return TASK_MOVE_ASK_MS;
+        // A failed refetch retains the old refusal without advancing the count.
+        if (
+          status === "success" &&
+          data?.kind === "refused" &&
+          data.code === "UNKNOWN" &&
+          !answeredMoveQueries.has(query)
+        )
+          return FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false;
+        return false;
       },
       refetchIntervalInBackground: false,
       queryFn: () => readTaskMove(session.auth, taskId),
@@ -181,12 +198,14 @@ export function useTaskMovePreviewQuery(
       retry: false,
       staleTime: 0,
       placeholderData: keepPreviousData,
-      queryFn: async () => {
+      queryFn: async ({ signal }) => {
         if (plan === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "preview",
           body: { taskId, plan },
         });
+        // Undo can return to this same plan before its abandoned read finishes.
+        signal.throwIfAborted();
         if (result.kind === "preview" || result.kind === "refused") {
           return result;
         }
@@ -197,10 +216,11 @@ export function useTaskMovePreviewQuery(
 }
 
 /** Every call that changes a move: start, cancel, request, decline. */
-export type TaskMoveWriteCall = Exclude<
-  TaskMoveCall,
-  { readonly op: "get" | "preview" }
->;
+export type TaskMoveWriteCall =
+  | Exclude<TaskMoveCall, { readonly op: "get" | "preview" | "decline" }>
+  | (Extract<TaskMoveCall, { op: "decline" }> & {
+      readonly selfRequest: boolean;
+    });
 
 function useTaskMoveMutationActive(op: TaskMoveWriteCall["op"]): boolean {
   return (
@@ -386,7 +406,10 @@ function useTaskMoveWrite(
       if (!current()) throw new Error(UNAVAILABLE);
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
-      const result = await sendTaskMove(session.auth, call);
+      const result = await sendTaskMove(
+        session.auth,
+        call.op === "decline" ? { op: call.op, body: call.body } : call,
+      );
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
@@ -424,7 +447,11 @@ function useTaskMoveWrite(
     },
     onError: (_error, call) => {
       if (!current()) return;
-      overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
+      const message =
+        call.op === "decline" && call.selfRequest
+          ? "Couldn't cancel the move"
+          : WRITE_FAILURE_LINES[call.op];
+      overMenu(() => toast.error(message));
       return refresh(call.body.taskId);
     },
   });

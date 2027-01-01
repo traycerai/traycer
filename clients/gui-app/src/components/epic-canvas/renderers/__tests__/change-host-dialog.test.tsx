@@ -16,7 +16,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -26,7 +30,10 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
+import {
+  chatContinueHereRequestSchema,
+  type ChatContinueHereResponse,
+} from "@traycer/protocol/host/chat-serving/index";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type {
   EnvironmentHostBinding,
@@ -38,15 +45,32 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
 import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
+import { lookupRow } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
   getChatLiveMove,
+  clearChatLiveMove,
+  endPendingChatMove,
+  beginChatLiveMove,
+  readNumberedChatMove,
+  recordNumberedChatAnswer,
+  settleChatLiveMoveFromStream,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  resolveCurrentChatOwnerHostId,
+  settleClosedChatMoves,
+} from "@/lib/chats/chat-tab-ownership";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  releaseOpenEpicSession,
+} from "@/lib/registries/epic-session-registry";
+import { chatRecordRefsFromSnapshot } from "@/stores/epics/open-epic/chat-record-refs";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -1134,5 +1158,907 @@ describe("a refused move", () => {
 
     act(() => getChatLiveMove("epic-1", "chat-1")?.retry?.());
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("moving a bot and selected threads", () => {
+  const ready = { ...ACCEPTED, kind: "ready" as const };
+  function setup() {
+    function readFolders(
+      method: string,
+      params: { ownerId: string; workspacePaths: string[] },
+    ) {
+      if (method === "worktree.getBinding") {
+        if (params.ownerId === "b")
+          return { binding: null, missingWorktreePaths: [] };
+        return {
+          missingWorktreePaths: [],
+          binding: {
+            entries: ["keep", "drop"].map((name, index) => ({
+              workspacePath: "/" + params.ownerId + "/" + name,
+              mode: "local",
+              repoIdentifier: null,
+              worktreePath: null,
+              branch: null,
+              isPrimary: index === 0,
+              isImported: false,
+              setupState: "succeeded",
+              setupTerminalSessionId: null,
+              setupExitCode: 0,
+              setupFailedAt: null,
+              createdAt: 1,
+              ownedSubmodules: [],
+            })),
+          },
+        };
+      }
+      if (method === "worktree.listByWorkspacePaths")
+        return {
+          workspaces: params.workspacePaths.map((workspacePath) => ({
+            workspacePath,
+            isGitRepo: false,
+            repoIdentifier: null,
+            resolvedAt: 1,
+            presence: "present",
+            worktrees: [],
+          })),
+          scriptsAtRefs: [],
+        };
+      throw new Error("Unexpected read " + method);
+    }
+
+    harness.client = Object.assign(chatMoveClient(request), {
+      getActiveHostId: () => TARGET_HOST_ID,
+      getRequestContextUserId: () => VIEWER_ID,
+      requestWithSignal: (
+        method: string,
+        params: { ownerId: string; workspacePaths: string[] },
+      ) => Promise.resolve(readFolders(method, params)),
+      requestWithSignalRequiringHostMethodVersion: request,
+    });
+    const task = openStoreForTest({
+      epicId: CHAT.epicId,
+      userId: VIEWER_ID,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+    });
+    getOpenEpicRegistry().acquire(CHAT.epicId, () => task);
+    onTestFinished(() => {
+      releaseOpenEpicSession(CHAT.epicId);
+      useAuthStore.setState({ contextMetadata });
+    });
+    const bot = {
+      ...threadRow(CHAT.chatId),
+      title: "Agent",
+      chatKind: "bot" as const,
+      userId: harness.owner,
+    };
+    function thread(id: string, title: string): ChatProjection {
+      return {
+        ...threadRow(id),
+        title,
+        parentId: bot.id,
+        threadOf: bot.id,
+        userId: harness.owner,
+      };
+    }
+    const rows = [
+      bot,
+      thread("a", "Review notes"),
+      {
+        ...thread("b", "Nested discussion"),
+        originThreadId: "a",
+        hostId: "third",
+      },
+      { ...thread("old", "Earlier"), archivedAt: 10 },
+      {
+        ...thread("already", "On target"),
+        hostId: TARGET_HOST_ID,
+        externalThread: true,
+      },
+      {
+        ...thread("external", "Outside"),
+        external: {
+          provider: "slack",
+          title: "Support questions",
+          conversationId: "outside",
+          url: null,
+        },
+      },
+      {
+        ...thread("worker", "Worker"),
+        chatKind: "agent" as const,
+        threadOf: undefined,
+      },
+      { ...thread("other", "Unrelated"), userId: "another-owner" },
+    ];
+    const publish = (list: ChatProjection[]) =>
+      task.store.setState({
+        chats: {
+          allIds: list.map((r) => r.id),
+          byId: Object.fromEntries(list.map((r) => [r.id, r])),
+        },
+      });
+    publish(rows);
+    harness.directory.push(computer("third", "Third computer"));
+    harness.bindings.set("third", personalBinding("third"));
+    render(
+      <EpicSessionContext value={task}>
+        <QueryClientProvider client={queryClient}>
+          <Opener chat={CHAT} pickedHostId={TARGET_HOST_ID} />
+        </QueryClientProvider>
+      </EpicSessionContext>,
+    );
+    function reportOwner(host: string, epoch: number) {
+      task.store.setState((state) => ({
+        chatRecordRefs: chatRecordRefsFromSnapshot(
+          state.chatRecordRefs,
+          [botRecord(host, epoch)],
+          null,
+          true,
+        ),
+      }));
+    }
+    return { rows, publish, thread, reportOwner, task };
+  }
+  function tick(name: string) {
+    fireEvent.click(screen.getByRole("checkbox", { name }));
+  }
+  function start() {
+    tick("Review notes");
+    tick("Nested discussion");
+    fireEvent.click(button("Move bot and 2 threads"));
+  }
+  function moves() {
+    return request.mock.calls.map((args) =>
+      chatContinueHereRequestSchema.parse(Reflect.get(args, 1)),
+    );
+  }
+  it("offers individual visible threads, including archived and nested ones, and warns by final location", () => {
+    setup();
+    expect(button("Move bot only")).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toHaveLength(
+      0,
+    );
+    expect(screen.getByText("Third computer")).toBeTruthy();
+    expect(screen.getByText("Already there")).toBeTruthy();
+    expect(screen.queryByText("Activity unknown")).toBeNull();
+    expect(screen.queryByText("Idle")).toBeNull();
+    expect(screen.queryByText(/chat service messages/)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "On target" })).toBeNull();
+    expect(screen.queryByText("Worker")).toBeNull();
+    expect(screen.queryByText("Unrelated")).toBeNull();
+    expect(screen.queryByText("Earlier")).toBeNull();
+    fireEvent.click(button("1 archived"));
+    expect(screen.getByRole("checkbox", { name: "Earlier" })).toBeTruthy();
+    tick("Review notes");
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Nested discussion",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    expect(button("Move bot and 1 thread")).toBeTruthy();
+    expect(screen.getAllByText(/Update Traycer.*folders/)).toHaveLength(2);
+    expect(screen.getByText(/Slack.*no answer/)).toBeTruthy();
+    tick("Support questions");
+    expect(screen.queryByText(/Slack.*no answer/)).toBeNull();
+    pickHost(/Third computer/);
+    expect(
+      screen.queryByRole("checkbox", { name: "Nested discussion" }),
+    ).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "On target" })).toBeTruthy();
+    expect(screen.getByText(/chat service messages/)).toBeTruthy();
+  });
+  it("warns about commands across computers and reports a bot moved alone", async () => {
+    request.mockResolvedValue(ready);
+    setup();
+    tick("Nested discussion");
+    expect(
+      screen.getByText(/Commands in the chats you move will stop/),
+    ).toBeTruthy();
+    tick("Nested discussion");
+    fireEvent.click(button("Move bot only"));
+    expect(
+      await screen.findByRole("dialog", { name: "Moved 1 of 1 chat" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Moved")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("stops after the bot is refused", async () => {
+    request.mockResolvedValue(refused("never-published"));
+    setup();
+    start();
+    expect(await screen.findByText(/nothing saved/)).toBeTruthy();
+    expect(screen.getByText("Moved 0 of 3 chats")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+  it("keeps an unconfirmed bot separate from success", async () => {
+    request.mockResolvedValue(ready).mockResolvedValueOnce(ACCEPTED);
+    setup();
+    start();
+    expect(await screen.findByText("Still checking")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(harness.openTile).not.toHaveBeenCalled();
+    const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+    if (!live) throw new Error("missing live move");
+    act(() => settleChatLiveMoveFromStream(live, null));
+    await screen.findByText("Moved 3 of 3 chats");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+  it.each(["refused", "lost"])(
+    "ends the run after a %s thread and opens a fresh selection without sending",
+    async (outcome) => {
+      request.mockResolvedValue(ready).mockResolvedValueOnce(ready);
+      if (outcome === "lost")
+        request.mockRejectedValueOnce(rpcError("RPC_ERROR", "lost"));
+      else request.mockResolvedValueOnce(refused("source-live"));
+      const { rows, publish, thread } = setup();
+      start();
+      await screen.findByRole("button", { name: /Try again/ });
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+      expect(screen.getByText("Moved 1 of 3 chats")).toBeTruthy();
+      expect(screen.getByText("Not moved")).toBeTruthy();
+      expect(screen.queryByText("Waiting")).toBeNull();
+      if (outcome === "lost")
+        expect(screen.getByText("Couldn’t be confirmed")).toBeTruthy();
+      else expect(screen.getByText(/Still on Old Mac/)).toBeTruthy();
+      act(() =>
+        publish([
+          ...rows.map((r) =>
+            r.id === CHAT.chatId ? { ...r, hostId: TARGET_HOST_ID } : r,
+          ),
+          thread("new", "New discussion"),
+        ]),
+      );
+      fireEvent.click(button("Try again"));
+      expect(
+        screen.getByRole("checkbox", {
+          name: "New discussion",
+          checked: false,
+        }),
+      ).toBeTruthy();
+      expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(
+        2,
+      );
+      expect(screen.getByText(/Slack.*no answer/)).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(2);
+      tick("Review notes");
+      fireEvent.click(button("Move 1 thread"));
+      await screen.findByText("Moved 1 of 1 chat");
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+    },
+  );
+  it.each(["pending", "confirmed", "task record"])(
+    "reopens the picker if the skipped bot leaves during selection (%s)",
+    async (evidence) => {
+      request
+        .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 })
+        .mockResolvedValueOnce(refused("source-live"))
+        .mockResolvedValue(ready);
+      const { rows, publish, reportOwner } = setup();
+      start();
+      await screen.findByText("Moved 1 of 3 chats");
+      act(() => {
+        const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+        if (live) settleChatLiveMoveFromStream(live, null);
+        publish(
+          rows.map((r) =>
+            r.id === CHAT.chatId ? { ...r, hostId: TARGET_HOST_ID } : r,
+          ),
+        );
+      });
+      fireEvent.click(button("Try again"));
+      expect(button("Move 2 threads").disabled).toBe(false);
+      act(() => {
+        if (evidence === "task record") return reportOwner(SOURCE_HOST_ID, 9);
+        const other = {
+          epicId: CHAT.epicId,
+          chatId: CHAT.chatId,
+          operationId: OPERATION_ID,
+          sourceHostId: TARGET_HOST_ID,
+          targetHostId: SOURCE_HOST_ID,
+          targetLabel: null,
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        };
+        const press = beginChatLiveMove(other);
+        recordNumberedChatAnswer({
+          ...other,
+          press,
+          stay: {
+            ownerUserId: VIEWER_ID,
+            ownerHostId: SOURCE_HOST_ID,
+            ownerEpoch: 9,
+          },
+          confirmed: evidence === "confirmed",
+        });
+        if (evidence === "confirmed")
+          clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+      });
+      fireEvent.click(button("Move 2 threads"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
+      expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(
+        2,
+      );
+      if (evidence !== "pending")
+        expect(button("Move bot and 2 threads")).toBeTruthy();
+    },
+  );
+  it.each(["disconnected", "failed stream"])(
+    "ends the queue before a late ready answer (%s)",
+    async (failure) => {
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      request.mockReturnValueOnce(reply.promise).mockResolvedValue(ready);
+      setup();
+      start();
+      await waitFor(() => expect(moves()).toHaveLength(1));
+      const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+      if (!live) throw new Error("missing live move");
+      act(() => {
+        if (failure === "failed stream")
+          settleChatLiveMoveFromStream(live, {
+            code: "CHAT_NOT_FOUND",
+            reason: "Chat removed",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          });
+        else {
+          endPendingChatMove(CHAT.epicId, CHAT.chatId, moves()[0].operationId);
+          clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+        }
+      });
+      const stopped = screen.queryByText("Moved 0 of 3 chats");
+      reply.resolve(ready);
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId]);
+      expect(stopped).toBeTruthy();
+      expect(screen.getByText("Not moved")).toBeTruthy();
+    },
+  );
+  it.each(["bot", "thread"])(
+    "continues past a %s already on the target without counting it as moved",
+    async (who) => {
+      if (who === "thread") request.mockResolvedValueOnce(ready);
+      request
+        .mockResolvedValueOnce({
+          kind: "refused",
+          reason: "already-moved",
+          ownerHostId: TARGET_HOST_ID,
+          ...MOVED_STAY,
+        })
+        .mockResolvedValue(ready);
+      setup();
+      start();
+      await screen.findByText(/^Moved \d of/);
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+      expect(screen.getByText("Moved 2 of 3 chats")).toBeTruthy();
+      expect(
+        screen.getByText("Already there").closest("section")?.textContent,
+      ).toContain(who === "bot" ? "Agent" : "Review notes");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
+  it("does not skip a bot still moving when reopening at the destination", async () => {
+    request.mockResolvedValueOnce(refused("source-live"));
+    const { rows, publish } = setup();
+    start();
+    await screen.findByText("Moved 0 of 3 chats");
+    act(() =>
+      publish(
+        rows.map((row) =>
+          row.id === CHAT.chatId
+            ? { ...row, hostId: TARGET_HOST_ID, pendingMove: true }
+            : row,
+        ),
+      ),
+    );
+    fireEvent.click(button("Try again"));
+    expect(button("Move 2 threads").disabled).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("lets the person start over after a refusal and submit a different selection", async () => {
+    request
+      .mockResolvedValue(ready)
+      .mockResolvedValueOnce(refused("source-live"));
+    setup();
+    start();
+    fireEvent.click(await screen.findByRole("button", { name: /Try again/ }));
+    expect(button("Move bot and 2 threads")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+    tick("Review notes");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await screen.findByText("Moved 2 of 2 chats");
+    expect(moves().map((m) => m.chatId)).toEqual([
+      CHAT.chatId,
+      CHAT.chatId,
+      "b",
+    ]);
+    expect(new Set(moves().map((m) => m.operationId)).size).toBe(3);
+  });
+  it.each(["before", "after"])(
+    "ends on destination loss %s acceptance even if records arrive later",
+    async (timing) => {
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      request.mockReturnValueOnce(reply.promise).mockResolvedValue(ready);
+      const { reportOwner } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 7));
+      start();
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      const accept = () => reply.resolve({ ...ACCEPTED, ownerEpoch: 8 });
+      if (timing === "after") {
+        accept();
+        await screen.findByText("Still checking");
+      }
+      act(() => {
+        endPendingChatMove(CHAT.epicId, CHAT.chatId, moves()[0].operationId);
+        clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+      });
+      if (timing === "before") accept();
+      await screen.findByRole("button", { name: /Try again/ });
+      act(() => reportOwner(TARGET_HOST_ID, 8));
+      expect(screen.getByText("Couldn’t be confirmed")).toBeTruthy();
+      fireEvent.click(button("Try again"));
+      expect(button("Move bot and 2 threads")).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("can close while a send is in flight without starting another chat", async () => {
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    request.mockReturnValueOnce(reply.promise);
+    setup();
+    start();
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    await act(async () => {
+      reply.resolve(ready);
+      await reply.promise;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("does not resume when the bot moves again and a thread loses its destination", async () => {
+    request
+      .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 })
+      .mockResolvedValueOnce(ACCEPTED);
+    const { reportOwner } = setup();
+    start();
+    await screen.findByText("Still checking");
+    act(() => {
+      reportOwner(SOURCE_HOST_ID, 9);
+      endPendingChatMove(CHAT.epicId, "a", moves()[1].operationId);
+      clearChatLiveMove(CHAT.epicId, "a");
+    });
+    await screen.findByRole("button", { name: /Try again/ });
+    expect(screen.getByText("Moved 1 of 3 chats")).toBeTruthy();
+    expect(screen.getByText("Couldn’t be confirmed")).toBeTruthy();
+    fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  function confirmSource() {
+    const move = {
+      epicId: CHAT.epicId,
+      chatId: CHAT.chatId,
+      operationId: OPERATION_ID,
+      sourceHostId: TARGET_HOST_ID,
+      targetHostId: SOURCE_HOST_ID,
+      targetLabel: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    };
+    const press = beginChatLiveMove(move);
+    recordNumberedChatAnswer({
+      ...move,
+      press,
+      stay: {
+        ownerUserId: VIEWER_ID,
+        ownerHostId: SOURCE_HOST_ID,
+        ownerEpoch: 7,
+      },
+      confirmed: true,
+    });
+    clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+  }
+  function botRecord(originHostId: string, ownerEpoch: number) {
+    return lookupRow(CHAT.chatId, {
+      originHostId,
+      ownerUserId: harness.owner,
+      chatKind: "bot",
+      ownerEpoch,
+    });
+  }
+  it.each(["refusal", "lost reply"])(
+    "retains the team's source stay across a %s and an older snapshot",
+    async (outcome) => {
+      harness.owner = TEAM_ENVIRONMENT_ID;
+      harness.directory = [
+        teamComputer(SOURCE_HOST_ID, TEAM_ID),
+        teamComputer(TARGET_HOST_ID, TEAM_ID),
+      ];
+      harness.bindings.clear();
+      request.mockResolvedValue({
+        ...ready,
+        ownerUserId: TEAM_ENVIRONMENT_ID,
+        ownerEpoch: 8,
+      });
+      if (outcome === "refusal")
+        request.mockResolvedValueOnce(refused("source-live"));
+      else request.mockRejectedValueOnce(rpcError("RPC_ERROR", "lost"));
+      const { reportOwner, rows, publish } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 7));
+      tick("Review notes");
+      fireEvent.click(button("Move bot and 1 thread"));
+      await screen.findByRole("button", { name: /Try again/ });
+      act(() => {
+        reportOwner(TARGET_HOST_ID, 6);
+        if (outcome === "lost reply")
+          publish(
+            rows.map((row) =>
+              row.id === CHAT.chatId ? { ...row, hostId: TARGET_HOST_ID } : row,
+            ),
+          );
+      });
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId]);
+      expect(readNumberedChatMove(CHAT.epicId, CHAT.chatId)?.confirmed).toEqual(
+        {
+          ownerHostId: SOURCE_HOST_ID,
+          ownerUserId: TEAM_ENVIRONMENT_ID,
+          ownerEpoch: 7,
+        },
+      );
+      expect(screen.getByText("Moved 0 of 2 chats")).toBeTruthy();
+    },
+  );
+  function reportCloud(ownerHostId: string) {
+    const queryKey = cloudChatListQueryKey({
+      hostId: TARGET_HOST_ID,
+      viewerUserId: VIEWER_ID,
+      taskId: CHAT.epicId,
+    });
+    const list = {
+      chats: [
+        {
+          identity: {
+            taskId: CHAT.epicId,
+            chatId: CHAT.chatId,
+            ownerUserId: harness.owner,
+          },
+          ownerHostId,
+          isOwnedByViewer: true,
+        },
+      ],
+    };
+    queryClient.setQueryData(queryKey, list);
+    return { queryKey, list };
+  }
+  it.each(["open tab", "closed tab", "newer source"])(
+    "checks an accepted team move while the cloud list still names the source (%s)",
+    async (evidence) => {
+      harness.owner = TEAM_ENVIRONMENT_ID;
+      harness.directory = [
+        teamComputer(SOURCE_HOST_ID, TEAM_ID),
+        teamComputer(TARGET_HOST_ID, TEAM_ID),
+      ];
+      harness.bindings.clear();
+      request
+        .mockResolvedValueOnce({
+          ...ACCEPTED,
+          ownerUserId: TEAM_ENVIRONMENT_ID,
+        })
+        .mockResolvedValue({ ...ready, ownerUserId: TEAM_ENVIRONMENT_ID });
+      const { task, reportOwner } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 0));
+      const { queryKey, list } = reportCloud(SOURCE_HOST_ID);
+      // Acceptance patches the list, but its immediate refresh can reach
+      // the server before the handoff. Nothing refreshes it on arrival.
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        staleTime: Infinity,
+        queryFn: () => Promise.resolve(list),
+      });
+      const seen: string[] = [];
+      const unsubscribe = observer.subscribe(({ data }) => {
+        if (data) seen.push(data.chats[0].ownerHostId);
+      });
+      onTestFinished(unsubscribe);
+      start();
+      await screen.findByText("Still checking");
+      await waitFor(() => expect(seen.at(-1)).toBe(SOURCE_HOST_ID));
+      expect(seen).toContain(TARGET_HOST_ID);
+      act(() => reportOwner(SOURCE_HOST_ID, 0));
+      expect(screen.getByText("Still checking")).toBeTruthy();
+      expect(moves()).toHaveLength(1);
+      if (evidence === "open tab") {
+        const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+        if (!live?.accepted) throw new Error("missing accepted move");
+        act(() => settleChatLiveMoveFromStream(live, null));
+      } else {
+        act(() => {
+          if (evidence === "newer source") reportOwner(SOURCE_HOST_ID, 2);
+          else reportOwner(TARGET_HOST_ID, 1);
+          settleClosedChatMoves(
+            CHAT.epicId,
+            task.store.getState().chatRecordRefs.byKey,
+            VIEWER_ID,
+          );
+        });
+      }
+      const result = await screen.findByText(/^Moved \d of 3 chats$/);
+      if (evidence === "newer source") {
+        expect(result.textContent).toBe("Moved 0 of 3 chats");
+        expect(moves()).toHaveLength(1);
+      } else {
+        expect(result.textContent).toBe("Moved 3 of 3 chats");
+        expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+      }
+    },
+  );
+  it("can move back from a confirmed stay while the list still shows the previous computer", async () => {
+    confirmSource();
+    const { reportOwner } = setup();
+    act(() => reportOwner(SOURCE_HOST_ID, 7));
+    reportCloud(TARGET_HOST_ID);
+    request.mockResolvedValueOnce({ ...ready, ownerEpoch: 8 });
+    fireEvent.click(button("Move bot only"));
+    expect((await screen.findByText(/^Moved \d of 1 chat$/)).textContent).toBe(
+      "Moved 1 of 1 chat",
+    );
+    expect(moves()).toHaveLength(1);
+  });
+  it("starts from the task record even before the first move when the list names another computer", async () => {
+    const { reportOwner } = setup();
+    act(() => reportOwner(SOURCE_HOST_ID, 7));
+    reportCloud("third");
+    expect(
+      resolveCurrentChatOwnerHostId({
+        queryClient,
+        epicId: CHAT.epicId,
+        chatId: CHAT.chatId,
+        ownerUserId: VIEWER_ID,
+        staleHostId: SOURCE_HOST_ID,
+      }),
+    ).toBe("third");
+    request
+      .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 })
+      .mockResolvedValue(ready);
+    start();
+    const result = await screen.findByText(/^Moved \d of 3 chats$/);
+    expect(result.textContent).toBe("Moved 3 of 3 chats");
+    expect(moves()).toHaveLength(3);
+  });
+  it("does not treat a ready reply older than the confirmed source as a settled move", async () => {
+    confirmSource();
+    request.mockResolvedValue({ ...ready, ownerEpoch: 6 });
+    setup();
+    start();
+    await screen.findByText("Moved 0 of 3 chats");
+    expect(screen.getByText("Couldn’t be confirmed")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("checks the task's newest owner before sending the bot", async () => {
+    request.mockResolvedValue(ready);
+    const { reportOwner } = setup();
+    act(() => reportOwner("third", 7));
+    start();
+    await screen.findByText(/^(Couldn’t be confirmed|Moved 3 of 3 chats)$/);
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("rejects a ready reply overtaken by a newer source stay", async () => {
+    const { reportOwner } = setup();
+    request.mockImplementationOnce(() => {
+      reportOwner(SOURCE_HOST_ID, 9);
+      return Promise.resolve({ ...ready, ownerEpoch: 8 });
+    });
+    start();
+    await screen.findByText("Moved 0 of 3 chats");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("does not warn about waiting threads while checking the last chat", async () => {
+    request.mockResolvedValueOnce(ready).mockResolvedValueOnce(ACCEPTED);
+    setup();
+    tick("Review notes");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await screen.findByText("Still checking");
+    expect(screen.queryByText(/Closing now/)).toBeNull();
+  });
+  it("does not call a lost confirmation a move or start the waiting threads", async () => {
+    setup();
+    start();
+    await screen.findByText("Still checking");
+    act(() => clearChatLiveMove(CHAT.epicId, CHAT.chatId));
+    expect(await screen.findByText("Couldn’t be confirmed")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  function sleepingTarget() {
+    harness.directory = [
+      computer(SOURCE_HOST_ID, "Old Mac"),
+      personalSandbox(TARGET_HOST_ID, "Box", "suspended"),
+    ];
+    harness.sandboxes = [
+      sandboxRow(TARGET_HOST_ID, {
+        displayName: "Box",
+        state: "suspended",
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+  }
+  it("checks a thread again after the computer wakes", async () => {
+    sleepingTarget();
+    const wake = Promise.withResolvers<boolean>();
+    harness.reach.mockResolvedValueOnce(true).mockReturnValueOnce(wake.promise);
+    request.mockResolvedValue(ready);
+    const { rows, publish } = setup();
+    tick("Review notes");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await waitFor(() => expect(harness.reach).toHaveBeenCalledTimes(2));
+    act(() =>
+      publish(
+        rows.map((r) =>
+          r.id === "a" ? { ...r, chatKind: "bot", threadOf: undefined } : r,
+        ),
+      ),
+    );
+    wake.resolve(true);
+    expect(await screen.findByText(/no longer a thread/)).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("waits for one accepted thread to settle before starting the next", async () => {
+    request
+      .mockResolvedValue(ready)
+      .mockResolvedValueOnce(ready)
+      .mockResolvedValueOnce(ACCEPTED);
+    setup();
+    start();
+    expect(await screen.findByText("Still checking")).toBeTruthy();
+    expect(screen.getByText("Waiting")).toBeTruthy();
+    expect(screen.getByText(/Closing now/)).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(2);
+    const live = getChatLiveMove(CHAT.epicId, "a");
+    if (!live) throw new Error("missing live move");
+    act(() => settleChatLiveMoveFromStream(live, null));
+    await screen.findByText("Moved 3 of 3 chats");
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+  });
+  it("warns for both a linked thread with no stated kind and a late conversation", () => {
+    const { rows, publish, thread } = setup();
+    act(() =>
+      publish([
+        ...rows.map((r) =>
+          r.id === "external" ? { ...r, chatKind: undefined } : r,
+        ),
+        { ...thread("new", "Incoming"), externalThread: true },
+      ]),
+    );
+    const linked = screen.getByRole("checkbox", { name: "Support questions" });
+    expect(linked.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Slack.*no answer/)).toBeTruthy();
+    expect(screen.getByText(/chat service messages.*no answer/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+    expect(screen.getByText(/Incoming.*added/)).toBeTruthy();
+  });
+  it("keeps the reason for a selected thread that disappears before the move", async () => {
+    request.mockResolvedValue(ready);
+    const { rows, publish } = setup();
+    tick("Review notes");
+    act(() => publish(rows.filter((r) => r.id !== "a")));
+    fireEvent.click(button("Move bot only"));
+    await screen.findByText("Moved 1 of 1 chat");
+    expect(screen.getByText(/Review notes.*no longer available/)).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("describes the computer and conversation warning to the checkbox", () => {
+    setup();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Support questions",
+        description: /Old Mac.*Slack.*no answer/,
+      }),
+    ).toBeTruthy();
+  });
+  it("keeps edited folders separate through a change of destination", async () => {
+    recordNegotiatedHostManifest(TARGET_HOST_ID, {
+      "chat.continueHere": { major: 1, minor: 3 },
+    });
+    const empty = { binding: null, missingWorktreePaths: [] };
+    harness.sourceClient = Object.assign(chatMoveClient(request), {
+      getActiveHostId: () => SOURCE_HOST_ID,
+      getRequestContextUserId: () => VIEWER_ID,
+      requestWithSignal: () => Promise.resolve(empty),
+    });
+    request.mockResolvedValue(ready);
+    setup();
+    tick("Review notes");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Change folders for Review notes",
+      }),
+    );
+    fireEvent.click(button("Move without keep"));
+    fireEvent.click(button("Done changing folders for Review notes"));
+    pickHost(/Third computer/);
+    pickHost(/This Mac/);
+    tick("Nested discussion");
+    for (const name of ["Agent", "Review notes"]) {
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Change folders for " + name,
+        }),
+      );
+      fireEvent.click(button("Move without drop"));
+      fireEvent.click(button("Done changing folders for " + name));
+    }
+    await screen.findByText("No folder");
+    fireEvent.click(button("Move bot and 2 threads"));
+    await screen.findByText("Moved 3 of 3 chats");
+    expect(
+      moves().map((m) => [
+        m.chatId,
+        m.worktreeIntent?.entries.map((e) => e.workspacePath),
+      ]),
+    ).toEqual([
+      [CHAT.chatId, ["/" + CHAT.chatId + "/keep"]],
+      ["a", ["/a/keep"]],
+      ["b", []],
+    ]);
+  });
+  it("moves a team's saved thread and leaves the empty one disabled", async () => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+    ];
+    harness.bindings.clear();
+    request.mockResolvedValue({ ...ready, ownerUserId: TEAM_ENVIRONMENT_ID });
+    const { rows, publish } = setup();
+    act(() =>
+      publish(
+        rows.map((row) =>
+          row.id === "a" ? { ...row, firstMessageAt: null } : row,
+        ),
+      ),
+    );
+    expect(screen.getByText("Nothing saved yet")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Review notes" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    tick("Support questions");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await screen.findByText("Moved 2 of 2 chats");
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "external"]);
+  });
+  it("reports changed membership while waiting for the bot", async () => {
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    request.mockReturnValueOnce(reply.promise);
+    const { rows, publish, thread } = setup();
+    start();
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    act(() =>
+      publish([
+        ...rows
+          .filter((r) => r.id !== "a")
+          .map((r) =>
+            r.id === "b"
+              ? { ...r, chatKind: "bot" as const, threadOf: undefined }
+              : r,
+          ),
+        thread("extra", "New discussion"),
+      ]),
+    );
+    reply.resolve(ready);
+    await screen.findByText(/New discussion/);
+    await waitFor(() => expect(screen.getByText(/no longer/)).toBeTruthy());
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });

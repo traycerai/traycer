@@ -54,6 +54,7 @@ import {
 import {
   OpeningBotContext,
   useCourierChatSkin,
+  useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import {
   openingPreviews,
@@ -330,8 +331,9 @@ function OpeningChatDockOwner(
     () => (request ? { confirm, offerChildren } : null),
     [request],
   );
-  // OpeningChatTranscript always reserves the working line. The queue
-  // determines whether its frame joins the box.
+  // A bot's working line stands on the box, and the queue's frame on it
+  // where the chat's queue lists the follow-ups (`OpeningChatTranscript`).
+  const lineDrawn = useIsCourierChat(chat.chatId);
   const steerByDefault = useCourierChatSkin(chat.chatId);
   const queued =
     initial !== null &&
@@ -388,7 +390,7 @@ function OpeningChatDockOwner(
                 return press.merged ? "merged" : true;
               });
             },
-            topSpacing: "connected",
+            topSpacing: lineDrawn || queued ? "connected" : "normal",
             openingDraft: unsent,
             sendDisabled: false,
             sendDisabledHint: null,
@@ -405,6 +407,8 @@ function OpeningChatDockOwner(
       request,
       chat,
       focused,
+      lineDrawn,
+      queued,
       settings,
       steerByDefault,
       tile.viewTabId,

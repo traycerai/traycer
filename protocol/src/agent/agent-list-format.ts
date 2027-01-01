@@ -391,8 +391,7 @@ function formatSelfLocationLine(agent: AgentSummary): string {
  *   - **Siblings** - agents sharing the caller's parent, each with its own
  *     delegated subtree nested beneath it.
  *   - **Children** - agents the caller spawned, with their subtrees.
- *   - **Other agents (user-triggered)** - everything else: top-level agents the
- *     user started directly plus any unrelated subtrees.
+ *   - **Other agents** - unrelated subtrees and agents whose parents are hidden.
  *
  * Caller identity comes from `caller.agentId` - the same `senderAgentId` the
  * host resolves when launching child agents - so categorization is always
@@ -492,7 +491,11 @@ function categorizeAgents(
   }
   if (otherMembers.length > 0) {
     sections.push({
-      heading: "Other agents (user-triggered):",
+      heading: otherMembers.some(
+        (agent) => agent.parentId !== null && !ids.has(agent.parentId),
+      )
+        ? "Other agents:"
+        : "Other agents (user-triggered):",
       rows: buildAgentForestRows(otherMembers),
     });
   }

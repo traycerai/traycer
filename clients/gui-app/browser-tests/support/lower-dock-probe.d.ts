@@ -7,6 +7,14 @@ export type ChipsState = "none" | "one" | "many";
 export type ViewState = "bots" | "detailed";
 export type ChatMode = "bot" | "agent";
 
+export type CardState =
+  | "low-usage"
+  | "switching"
+  | "waiting"
+  | "switch-back"
+  | "approval"
+  | "file-approval";
+
 export interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
@@ -22,6 +30,8 @@ export interface DockState {
   readonly requests: number;
   /** Open permission requests a child agent of the chat holds. */
   readonly childRequests: number;
+  /** The cards that stand above the line. */
+  readonly cards: ReadonlyArray<CardState>;
   /** The tile's width cap in pixels, or `null` for none. */
   readonly pane: number | null;
   readonly queue: boolean;

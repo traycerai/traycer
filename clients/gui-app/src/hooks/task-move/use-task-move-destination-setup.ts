@@ -32,7 +32,7 @@ interface TaskMoveDestinationSetup {
   /** The service gives these secrets to the destination's computers too. */
   readonly secretsReachComputers: boolean;
   readonly connectors: DestinationConnectorsRead;
-  readonly refresh: () => void;
+  readonly refresh: () => Promise<void>;
 }
 
 /**
@@ -104,6 +104,7 @@ export function useTaskMoveDestinationSetup(input: {
     if (!enabled || envList.isPending) return { status: "loading" };
     if (envList.isError) return { status: "unavailable" };
     if (!authorized) return { status: "unauthorized" };
+    if (secretsQuery.isError) return { status: "unavailable" };
     if (secretsQuery.data !== undefined) {
       const names = new Set<string>();
       const computerNames = new Set<string>();
@@ -123,7 +124,6 @@ export function useTaskMoveDestinationSetup(input: {
       }
       return { status: "ok", names, computerNames };
     }
-    if (secretsQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
@@ -140,10 +140,10 @@ export function useTaskMoveDestinationSetup(input: {
     if (!authorized || connectorServices.accessRefused) {
       return { status: "unauthorized" };
     }
+    if (connectorServices.isError) return { status: "unavailable" };
     if (connectorServices.data !== undefined) {
       return { status: "ok", services: connectorServices.data.connectors };
     }
-    if (connectorServices.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
@@ -159,10 +159,10 @@ export function useTaskMoveDestinationSetup(input: {
     if (!enabled || envList.isPending) return { status: "loading" };
     if (envList.isError) return { status: "unavailable" };
     if (!authorized) return { status: "unauthorized" };
+    if (mcpServersQuery.isError) return { status: "unavailable" };
     if (mcpServersQuery.data !== undefined) {
       return { status: "ok", servers: mcpServersQuery.data };
     }
-    if (mcpServersQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
@@ -179,31 +179,34 @@ export function useTaskMoveDestinationSetup(input: {
   );
 
   const refetchServices = connectorServices.refetch;
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
     if (resolvedEnvironmentId === null) return;
-    void queryClient.invalidateQueries({
-      queryKey: environmentCloudQuery(
-        "environment.secrets.list",
-        { environmentId: resolvedEnvironmentId },
-        viewerId,
-        [],
-      ).queryKey,
-    });
-    void queryClient.invalidateQueries({
-      queryKey: settingsDetailsQueryKeys.secretCapabilities(
-        resolvedEnvironmentId,
-        viewerId,
-      ),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: environmentCloudQuery(
-        "environment.configuration.mcpServers.list",
-        { environmentId: resolvedEnvironmentId },
-        viewerId,
-        [],
-      ).queryKey,
-    });
-    void refetchServices();
+    const params = { environmentId: resolvedEnvironmentId };
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: environmentCloudQuery(
+          "environment.secrets.list",
+          params,
+          viewerId,
+          [],
+        ).queryKey,
+      }),
+      queryClient.invalidateQueries({
+        queryKey: settingsDetailsQueryKeys.secretCapabilities(
+          resolvedEnvironmentId,
+          viewerId,
+        ),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: environmentCloudQuery(
+          "environment.configuration.mcpServers.list",
+          params,
+          viewerId,
+          [],
+        ).queryKey,
+      }),
+      refetchServices(),
+    ]);
   }, [queryClient, refetchServices, resolvedEnvironmentId, viewerId]);
 
   return {
