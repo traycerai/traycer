@@ -494,6 +494,31 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     expect(equivalent(revised({ "index.html": "e".repeat(64) }))).toBe(false);
   });
 
+  it.each([
+    { revision: "the adopted", sha: AFTER, keeps: true },
+    { revision: "an unadopted", sha: "e".repeat(64), keeps: false },
+  ])(
+    "keeps the page only for $revision revision when it comes with a new reader",
+    async ({ sha, keeps }) => {
+      await commentOnFirstElement(new QueryClient());
+      const frame = frames.latest;
+      if (frame === null || frame.source.kind !== "artifact")
+        throw new Error("no artifact frame");
+
+      expect(
+        frame.sourceEquivalent?.(
+          frame.source,
+          {
+            ...frame.source,
+            manifest: revised({ "index.html": sha }).manifest,
+            readSpan: () => Promise.reject(new Error("unused")),
+          },
+          true,
+        ),
+      ).toBe(keeps);
+    },
+  );
+
   it("keeps a page that took a comment's id, and loads it again when the save fails", async () => {
     const html = "<main><p>One</p></main>";
     const bytes = new TextEncoder().encode(html);

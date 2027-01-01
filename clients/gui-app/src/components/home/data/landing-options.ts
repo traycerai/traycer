@@ -1,6 +1,7 @@
 import {
   guiHarnessIdSchema,
   modelsForHarness,
+  pickDefaultModel,
   readableModelMatch,
   resolveModelBySlug,
   type GuiAgentModelOption,
@@ -635,19 +636,13 @@ export function findSelectedModel(
   models: ReadonlyArray<ModelOption>,
   selection: HarnessModelSelection,
 ): ModelOption | null {
-  if (selection.modelSlug.length === 0) return findDefaultModel(models);
+  if (selection.modelSlug.length === 0) return pickDefaultModel(models);
   return readableModelMatch(
     resolveModelBySlug(
       modelsForHarness(models, selection.harnessId),
       selection.modelSlug,
     ),
   );
-}
-
-export function findDefaultModel(
-  models: ReadonlyArray<ModelOption>,
-): ModelOption | null {
-  return models.at(0) ?? null;
 }
 
 export function modelMetadataString(value: unknown): string {

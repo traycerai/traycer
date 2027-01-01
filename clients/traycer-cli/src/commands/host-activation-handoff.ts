@@ -29,12 +29,14 @@ export function buildHostActivationHandoffCommand(
 export function buildHostActivationDeferCommand(
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): CommandFn {
   return async (ctx) => {
     const outcome = await deferDesktopActivation(
       ctx.runtime.environment,
       expected,
       installGeneration,
+      mode,
     );
     return { data: { outcome }, human: null, exitCode: 0 };
   };

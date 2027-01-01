@@ -149,6 +149,68 @@ type CardState = Pick<
   | "requestsProtocolSupported"
 >;
 
+export interface HoldingCard {
+  readonly key: string;
+  readonly answering: boolean;
+}
+
+/** Published human gates, in the order the host raised them. An approval
+ * already holding the turn can go back to review while the turn still runs. */
+export function holdingCards(
+  state: CardState & Pick<ChatSessionState, "activeTurn">,
+  kept: ReadonlySet<string>,
+): ReadonlyArray<HoldingCard> {
+  if (!state.requestsProtocolSupported && kept.size === 0) return [];
+  // Older peers carry async permission requests in the approval arrays too.
+  const running =
+    state.requestsProtocolSupported &&
+    (state.activeTurn?.status === "running" ||
+      state.activeTurn?.status === "starting");
+  return [
+    ...state.pendingApprovals.flatMap((approval) => {
+      const key = `approval:${approval.approvalId}`;
+      if (
+        !running ||
+        approval.kind === "plan" ||
+        (approval.reviewing !== null && !kept.has(key))
+      )
+        return [];
+      return [
+        {
+          key,
+          at: approval.requestedAt,
+          answering:
+            existingApprovalActionId(state, approval.approvalId) !== null,
+        },
+      ];
+    }),
+    ...state.pendingFileEditApprovals.flatMap((approval) => {
+      const key = `fileEdit:${approval.approvalId}`;
+      if (!running) return [];
+      return [
+        {
+          key,
+          at: approval.requestedAt,
+          answering:
+            existingApprovalActionId(state, approval.approvalId) !== null,
+        },
+      ];
+    }),
+    ...state.pendingInterviews.flatMap(({ blockId, requestedAt }) => {
+      const key = interviewCardKey(blockId);
+      // An interview on a retired session refuses a send instead of holding it.
+      if (!kept.has(key) && !state.requestsProtocolSupported) return [];
+      return [
+        {
+          key,
+          at: requestedAt,
+          answering: existingInterviewActionId(state, blockId) !== null,
+        },
+      ];
+    }),
+  ].sort((a, b) => a.at - b.at);
+}
+
 /**
  * The cards waiting on this person, oldest first: not one still being
  * judged, one already settled, or one whose answer is on its way.

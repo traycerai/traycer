@@ -51,6 +51,12 @@ import {
   createBytesOnlyInstallLifecycle,
   createServiceInstallLifecycle,
 } from "../service/install-lifecycle";
+import { createMacSwapLifecycle } from "../service/mac-swap-lifecycle";
+import {
+  macSwapAdmissionFor,
+  retryWhileHostStarts,
+  type MacSwapAdmission,
+} from "./mac-swap-admission";
 import {
   requireCliUpdateMutationCapability,
   withCliAttemptMutation,
@@ -409,6 +415,11 @@ export async function provisionHost(
     admission: "legacy-update-shadow" as const,
     adoption: opts.adoption,
   };
+  const macSwap = macSwapAdmissionFor("host ensure", opts.runtime.environment, {
+    changesOnlyFiles: !opts.registerService,
+    force: opts.force,
+    origin: opts.lifecycleOrigin,
+  });
   let beforeMutateRan = false;
   const beforeMutate = async (): Promise<void> => {
     if (beforeMutateRan || opts.beforeMutate === null) return;
@@ -416,15 +427,18 @@ export async function provisionHost(
     await opts.beforeMutate();
   };
   for (let relaunchWaits = 0; ; relaunchWaits += 1) {
-    const outcome = await provisionOrStartOverUpdateAttempt(
-      opts,
-      controller,
-      label,
-      progress,
-      fast,
-      yankLookup,
-      contenderOptions,
-      beforeMutate,
+    const outcome = await retryWhileHostStarts(macSwap, () =>
+      provisionOrStartOverUpdateAttempt(
+        opts,
+        controller,
+        label,
+        progress,
+        fast,
+        yankLookup,
+        contenderOptions,
+        beforeMutate,
+        macSwap,
+      ),
     );
     if (outcome.kind === "result") return outcome.result;
     // The service's supervisor is alive and relaunching its host, so the
@@ -487,6 +501,7 @@ async function provisionOrStartOverUpdateAttempt(
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   try {
     return await provisionInSegment(
@@ -498,6 +513,7 @@ async function provisionOrStartOverUpdateAttempt(
       yankLookup,
       contenderOptions,
       beforeMutate,
+      macSwap,
     );
   } catch (cause) {
     if (
@@ -869,6 +885,7 @@ async function provisionInSegment(
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   return withCliUpdateExecutionSegment(contenderOptions, async (capability) => {
     // A swap moves the old folder aside before publishing the new one.
@@ -918,6 +935,8 @@ async function provisionInSegment(
         opts.lifecycleOrigin,
       );
     }
+    // Before the download. The commit asks again.
+    if (predictedInstall) await macSwap?.admit();
     // THE STORE-FORMAT FLOOR, before staging - and reached on the `--force`
     // branch above like every other. This is the path the desktop's Force
     // restart drives (`host ensure --force`), and force is exactly what skips
@@ -950,6 +969,7 @@ async function provisionInSegment(
       capability,
       contenderOptions,
       storeFormatFloor,
+      macSwap,
     );
   });
 }
@@ -1058,6 +1078,7 @@ async function provisionUnderLock(
     readonly admission: "legacy-update-shadow";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   let stagedConsumed = false;
   opts.runtime.logger.debug("Host provisioning entering CLI lock", {
@@ -1161,10 +1182,8 @@ async function provisionUnderLock(
         // downloaded or stopped; the next ensure once that host has exited
         // installs as usual. `provisionInSegment` already refused a PREDICTED
         // install before staging it; this covers the install the locked
-        // re-read finds when the prediction did not. Only the install branch
-        // replaces the running host, and only when it registers the service:
-        // bytes-only (`registerService: false`, the packaged-macOS path) stops
-        // nothing.
+        // re-read finds when the prediction did not. The Mac lifecycle performs
+        // the same check immediately before stopping the host.
         if (reinstall && opts.registerService) {
           await refuseDesktopDisruptionOfForegroundRun(
             "host ensure",
@@ -1244,6 +1263,7 @@ async function provisionUnderLock(
               capability,
               contenderOptions,
               storeFormatFloor,
+              macSwap,
             ),
           };
         }
@@ -1323,6 +1343,7 @@ async function provisionUnderLock(
       capability,
       contenderOptions,
       storeFormatFloor,
+      macSwap,
     );
   } finally {
     // Anything staged in anticipation of the install branch that the lock
@@ -1470,6 +1491,7 @@ async function commitInstall(
     readonly admission: "legacy-update-shadow";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
+  macSwap: MacSwapAdmission | null,
 ): Promise<HostProvisionResult> {
   // When the host owns service registration, install the bytes without service
   // bootstrap. On Windows, still stop the slot first so stale processes do not
@@ -1478,27 +1500,36 @@ async function commitInstall(
     opts.registerService && !opts.force
       ? await releasedHostUpdateShutdown(opts.runtime.environment)
       : undefined;
-  const handle = opts.registerService
-    ? createServiceInstallLifecycle({
-        stagedUpdate: false,
-        environment: opts.runtime.environment,
-        command: "host ensure",
-        bootstrap: {
-          enableLinger: opts.enableLinger,
-          allowSelfInvocation: opts.allowSelfInvocation,
-        },
-        // Threaded through to the pre-swap stop, not just the busy
-        // pre-check above: without it, a busy Desktop-managed host still
-        // denied the cooperative shutdown claim and `--force` aborted
-        // anyway.
-        force: opts.force,
-        ...(shutdown === undefined ? {} : { shutdown }),
-        onWillStopHost: null,
-        // `host ensure` provisions bytes; it drives no attempt record, so
-        // it observes neither swap barrier.
-        hooks: NO_INSTALL_PHASE_HOOKS,
-      })
-    : null;
+  const handle =
+    macSwap !== null
+      ? createMacSwapLifecycle({
+          environment: opts.runtime.environment,
+          command: "host ensure",
+          stagedUpdate: false,
+          admission: macSwap,
+          onWillStopHost: null,
+        })
+      : opts.registerService
+        ? createServiceInstallLifecycle({
+            stagedUpdate: false,
+            environment: opts.runtime.environment,
+            command: "host ensure",
+            bootstrap: {
+              enableLinger: opts.enableLinger,
+              allowSelfInvocation: opts.allowSelfInvocation,
+            },
+            // Threaded through to the pre-swap stop, not just the busy
+            // pre-check above: without it, a busy Desktop-managed host still
+            // denied the cooperative shutdown claim and `--force` aborted
+            // anyway.
+            force: opts.force,
+            ...(shutdown === undefined ? {} : { shutdown }),
+            onWillStopHost: null,
+            // `host ensure` provisions bytes; it drives no attempt record, so
+            // it observes neither swap barrier.
+            hooks: NO_INSTALL_PHASE_HOOKS,
+          })
+        : null;
   const lifecycle =
     handle !== null
       ? handle.lifecycle

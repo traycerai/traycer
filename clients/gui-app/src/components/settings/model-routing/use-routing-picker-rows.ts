@@ -16,7 +16,7 @@ import {
 } from "@/components/settings/model-routing/routing-pattern";
 import type { ProviderModels } from "@/components/settings/model-routing/use-provider-models";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
-import { isClaudeDefaultModel } from "@/lib/model-label";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 
 const NO_ROWS: ReadonlyArray<HarnessModelRow> = [];

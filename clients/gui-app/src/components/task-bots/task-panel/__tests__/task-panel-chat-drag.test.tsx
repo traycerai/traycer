@@ -388,13 +388,19 @@ function startDrag(chatId: string, pointerType: "mouse" | "pen"): void {
     });
   });
   act(() => {
-    fireEvent.pointerMove(document, { pointerId: 1, clientX: 30, clientY: 10 });
+    fireEvent.pointerMove(document, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 30,
+      clientY: 10,
+    });
   });
 }
 
 async function moveOverMessageBox(): Promise<void> {
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 300,
       clientY: 20,
@@ -407,7 +413,12 @@ async function moveOverMessageBox(): Promise<void> {
 
 function release(): void {
   act(() => {
-    fireEvent.pointerUp(document, { pointerId: 1, clientX: 300, clientY: 20 });
+    fireEvent.pointerUp(document, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 300,
+      clientY: 20,
+    });
   });
 }
 
@@ -574,7 +585,12 @@ describe("a task panel row dragged to a message box", () => {
     });
     expect(keptSourceForLastActive()).toBeNull();
     act(() => {
-      fireEvent.pointerUp(document, { pointerId: 1, clientX: 30, clientY: 10 });
+      fireEvent.pointerUp(document, {
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
     });
 
     startDrag(THREAD_ID, "mouse");

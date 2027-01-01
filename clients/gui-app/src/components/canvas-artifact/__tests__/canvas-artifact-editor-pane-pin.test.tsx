@@ -95,6 +95,12 @@ const projections = {
   available: true,
   layout: null as RecordsCanvasLayoutStore | null,
 };
+const epicHandle = {
+  store: createStore(() => ({
+    chats: {},
+    artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
+  })),
+};
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
   useArtifactById: () => (projections.available ? artifact : null),
@@ -138,12 +144,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
-  useOpenEpicHandle: () => ({
-    store: createStore(() => ({
-      chats: {},
-      artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
-    })),
-  }),
+  useOpenEpicHandle: () => epicHandle,
 }));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => false,

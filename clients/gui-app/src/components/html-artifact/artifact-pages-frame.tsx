@@ -47,6 +47,7 @@ import {
   resolveManifestPath,
   type ArtifactManifest,
 } from "@/lib/sandbox/artifact-serving";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import type {
   SandboxBridgeHost,
   SandboxHtmlScroll,
@@ -652,6 +653,53 @@ function CutPage(props: {
   );
 }
 
+type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
+
+/** Whether both serve the same files at the same place, whatever reads them. */
+function servesSameFiles(
+  previous: ArtifactSource,
+  next: ArtifactSource,
+): boolean {
+  return (
+    previous.artifactId === next.artifactId &&
+    previous.treePath === next.treePath &&
+    previous.entryPath === next.entryPath &&
+    previous.canvas === next.canvas &&
+    previous.canvasLinks === next.canvasLinks &&
+    previous.resolveOutsideReference === next.resolveOutsideReference &&
+    artifactManifestsEqual(previous.manifest, next.manifest)
+  );
+}
+
+/** Whether the page asked for is the one the frame has on show. */
+function isPageHere(history: PageHistory, proven: ProvenPage | null): boolean {
+  return (
+    (history.status === "page" || history.status === "arrived") &&
+    proven?.path === history.currentPath
+  );
+}
+
+/**
+ * Keeps a whole page through a change of what reads its files, such as the
+ * task moving to another computer: the page is already here. One still on its
+ * way, or missing a file the new reader may have, loads again.
+ */
+function keepsPageThroughNewReader(
+  whole: boolean,
+  sourceEquivalent: ArtifactPagesFrameProps["sourceEquivalent"],
+): NonNullable<ArtifactPagesFrameProps["sourceEquivalent"]> {
+  return (previous, next) => {
+    if (previous.kind !== "artifact" || next.kind !== "artifact")
+      return sourceEquivalent?.(previous, next) === true;
+    if (previous.readSpan !== next.readSpan && !whole) return false;
+    const reread = { ...previous, readSpan: next.readSpan };
+    return (
+      (whole && servesSameFiles(previous, next)) ||
+      sourceEquivalent?.(reread, next) === true
+    );
+  };
+}
+
 /** Opens a page of the artifact as a link would, so Back returns from it. */
 export interface ArtifactPagesNavigator {
   readonly openPage: (path: string) => void;
@@ -659,7 +707,7 @@ export interface ArtifactPagesNavigator {
 
 interface ArtifactPagesFrameProps {
   readonly ref?: Ref<ArtifactPagesNavigator>;
-  readonly source: Extract<SandboxSource, { kind: "artifact" }>;
+  readonly source: ArtifactSource;
   readonly title: string;
   readonly preview?: ArtifactPagePreview;
   /**
@@ -681,7 +729,8 @@ interface ArtifactPagesFrameProps {
   /**
    * Keeps the mounted document through a source change it already carries,
    * such as the page's own first-comment id; `undefined` reloads on every
-   * change. See the frame's own `sourceEquivalent`.
+   * change but a new reader of the same files. See the frame's own
+   * `sourceEquivalent`.
    */
   readonly sourceEquivalent:
     | ((previous: SandboxSource, next: SandboxSource) => boolean)
@@ -758,6 +807,8 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   // `currentPath` at once while the page they leave is still loaded, so the
   // comment mode follows this, not the request.
   const [provenPage, setProvenPage] = useState<ProvenPage | null>(null);
+  // One of the artifact's own files did not reach the page in this frame.
+  const [lacksFile, setLacksFile] = useState(false);
   const coarsePointer = useCoarsePointer();
   const controlSize = coarsePointer ? "icon-touch" : "icon-sm";
   const [history, setHistory] = useState(opening.history);
@@ -912,6 +963,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       }));
     },
   };
+  const keepsPage = keepsPageThroughNewReader(
+    ready && !lacksFile && isPageHere(current, provenPage),
+    sourceEquivalent,
+  );
   const pages = pageNavigationFor(source.manifest, current);
   const zoom = fills ? { ready, scale } : null;
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
@@ -976,8 +1031,12 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
               if (bridge === null) {
                 reset();
                 setReady(false);
+                setLacksFile(false);
               }
               onBridge?.(bridge);
+            }}
+            onFileUnavailable={(_, entry) => {
+              if (entry !== null) setLacksFile(true);
             }}
             onHtmlZoom={(next) => {
               scaleRef.current = next;
@@ -988,7 +1047,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             onTextSelection={(selection) => onTextSelection?.(selection)}
             onArtifactLink={openArtifactLink}
             pageNavigation={pageNavigation}
-            sourceEquivalent={sourceEquivalent}
+            sourceEquivalent={keepsPage}
             remountKey={props.remountKey}
             ref={attachFrame}
           />

@@ -686,6 +686,7 @@ export async function commitExecutorAttemptMutation(
   if (
     intent.kind === "park-staged-apply" ||
     intent.kind === "replace-automatic-park" ||
+    intent.kind === "confirm-park" ||
     intent.kind === "retire-park"
   ) {
     return commitExecutorOnlyAttemptMutation({ handle: state.handle, intent });

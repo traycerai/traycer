@@ -445,6 +445,12 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    ...(draft.heldComputerId === undefined
+      ? {}
+      : { heldComputerId: draft.heldComputerId }),
+    ...(draft.computerChoice === undefined
+      ? {}
+      : { computerChoice: draft.computerChoice }),
     ...(draft.ruleHostId === undefined ? {} : { ruleHostId: draft.ruleHostId }),
     ...(draft.keptWorkspace === undefined
       ? {}

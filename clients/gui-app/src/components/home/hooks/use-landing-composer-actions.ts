@@ -9,7 +9,11 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  markSandboxCreate,
+  watchSandboxFlush,
+  dropSandboxCreateTiming,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -451,6 +455,11 @@ export interface LandingStagedSandboxTaskArgs {
  * never a toast-and-proceed, and never a silent fallback onto another host.
  */
 export interface LandingComposerActions {
+  /** One press refused after the worktree changed since the button rendered. */
+  readonly worktreeRefusal: Pick<
+    LandingWorkspaceContext,
+    "hostId" | "draftId"
+  > | null;
   readonly retryingActionId: string | null;
   readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
@@ -1349,6 +1358,8 @@ export function useLandingComposerActions(
   // inside the deferred `finalizeSubmission`, so without this a second submit
   // during the IndexedDB read would create a second epic.
   const submissionInFlightRef = useRef<string | null>(null);
+  const [worktreeRefusal, setWorktreeRefusal] =
+    useState<LandingComposerActions["worktreeRefusal"]>(null);
   // Guard re-entry even when submitting the first edit in an unbound tab.
   const [preparing, setPreparing] = useState<{
     readonly retryActionId: string | null;
@@ -3459,8 +3470,13 @@ export function useLandingComposerActions(
         queryClient,
         placement.hostId,
       );
-      if (
-        workspaceContext.worktreeIntentSuspended ||
+      if (workspaceContext.worktreeIntentSuspended) {
+        setWorktreeRefusal({
+          hostId: workspaceContext.hostId,
+          draftId: workspaceContext.draftId,
+        });
+        args.settled?.(false);
+      } else if (
         !dispatchSubmission(args, workspaceContext, placement.hostId)
       ) {
         args.settled?.(false);
@@ -3623,7 +3639,10 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) return null;
+      if (!placeTask()) {
+        dropSandboxCreateTiming(handed.sendId);
+        return null;
+      }
       showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
@@ -3708,6 +3727,7 @@ export function useLandingComposerActions(
         }
       };
       const refused = (): void => {
+        dropSandboxCreateTiming(handed.sendId);
         if (!sameAccount()) return;
         forgetCreate();
         giveBack();
@@ -3754,6 +3774,7 @@ export function useLandingComposerActions(
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
       const returnUnissued = async (): Promise<void> => {
+        dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3848,6 +3869,7 @@ export function useLandingComposerActions(
             )
               return;
             step = "flush";
+            watchSandboxFlush(handed.sendId);
             await flushLandingDraftProjection();
             markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
@@ -3867,6 +3889,7 @@ export function useLandingComposerActions(
             // A missing receipt can follow a successful save. Leave the
             // pending operation and its tab in place for reconciliation.
             if (!ready) {
+              dropSandboxCreateTiming(handed.sendId);
               logLandingSendStop("launch-gate", launchChecks(step));
               reportHeld("launch-not-ready");
             }
@@ -4059,7 +4082,10 @@ export function useLandingComposerActions(
         queryClient,
         hostId,
       );
-      if (workspace.worktreeIntentSuspended) return false;
+      if (workspace.worktreeIntentSuspended) {
+        setWorktreeRefusal({ hostId, draftId: runtime.draftId });
+        return false;
+      }
       const launch: NewChatLaunch = {
         target: NEW_TASK_PRESTART_TARGET,
         settings,
@@ -4139,6 +4165,7 @@ export function useLandingComposerActions(
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
       ownerReadPending,
+      worktreeRefusal,
     }),
     [
       admitIntroDraft,
@@ -4148,6 +4175,7 @@ export function useLandingComposerActions(
       supplyingAttemptId,
       createEpic.isPending,
       ownerReadPending,
+      worktreeRefusal,
       resolveOwnerForCreate,
       placementAdmitsTask,
       startTaskOnStagedSandbox,

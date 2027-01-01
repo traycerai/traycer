@@ -4360,7 +4360,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether the turn minimap's rail draws turns, which it reports itself: the
   // transcript keeps the rail's room beside its column only then.
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
-  // Width and typography changes invalidate remembered heights. Observe the
+  // Width and typography changes make remembered heights old. Observe the
   // container without rerendering the transcript because only future
   // placeholders need the hint. LegendList measures in its child layout effect
   // first, so observeLayoutBasis keeps those initial measurements. Depend on

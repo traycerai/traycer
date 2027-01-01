@@ -3286,6 +3286,7 @@ function WorktreeScriptReviewDialog(props: {
       path={{ label: "Worktree path", value: target.worktreePath }}
       scriptSeed={props.scriptSeed}
       seedPending={false}
+      followSeed={false}
       errorNote={null}
       scriptsNote={null}
       repositoryDefaultsSlot={null}
