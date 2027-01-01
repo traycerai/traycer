@@ -28,11 +28,14 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  *     one from before the drop, which is never drawn in the drop's place.
  *   - The pool's, once that one read settles, served or not (`release`).
  * - **sending, and no answer** (`unanswered`): the send ended without the
- *   computer's word, which may still have the save. The lock ends and the
- *   order the drop left goes, as for a refusal, and the save is remembered
- *   until a view settles it: one that names its command waiting makes it a
- *   save the host took, one that names it failed or serves the task at a
- *   newer version ends it.
+ *   computer's word, which may still have the save. What came of it is read
+ *   from the newest view there is, which the page may not have drawn yet. A
+ *   save that view shows the computer took becomes a save the host took. For
+ *   any other, the lock ends and the order the drop left goes, as for a
+ *   refusal, and unless that view ended it the save is remembered until a
+ *   view settles it: one that names its command waiting makes it a save the
+ *   host took, one that names it failed or serves the task at a newer
+ *   version ends it.
  *
  * Nothing waits after that: there are no timers and no second read. One thing
  * is kept, passively, for a save the host took: the order shown before the
@@ -115,11 +118,18 @@ export interface BotOrderEdits {
    */
   readonly acknowledged: (save: BotOrderSave) => void;
   /**
-   * The send ended with no answer, and the computer may still have the save:
-   * released as a refused one is, unless the latest view already names it
-   * waiting, and remembered until a view settles it (`settle`).
+   * The send ended with no answer, and the computer may still have the save.
+   * `newest`, the newest view there is, alone says what came of it; `settle`
+   * may not have been given that view yet. A save it shows the computer took
+   * (`shownTaken`) stays out as one the host took, for a `settle` with
+   * `newest` or a later view to release. Any other is released as a refused
+   * one is: forgotten when `newest` names it failed or serves the task past
+   * it with another order, and otherwise remembered until a view settles it.
    */
-  readonly unanswered: (save: BotOrderSave) => void;
+  readonly unanswered: (
+    save: BotOrderSave,
+    newest: OrganizationView | undefined,
+  ) => void;
   /**
    * The tasks the window shows now. A save of a task it does not show stops
    * showing the dropped order; the lock lasts until the save is released.
@@ -302,24 +312,27 @@ export function createBotOrderEdits(): BotOrderEdits {
     publish({ ...snapshot, saves });
   };
   // Settles against `view` the saves no answer came for, then the ones the
-  // host took, and releases, in one update, the ones it shows and `ended`,
-  // unless `view` made that one a save the host took.
-  const settleAll = (
-    view: OrganizationView | undefined,
-    ended: BotOrderSave | null,
-  ): void => {
+  // host took, and releases, in one update, the ones it shows.
+  const settleAll = (view: OrganizationView): void => {
     const out = new Map(snapshot.saves);
-    if (view !== undefined)
-      for (const save of [...late.values()]) settleLate(save, view);
-    if (ended !== null && !taken.has(ended.commandId)) out.delete(ended.taskId);
-    if (view !== undefined) {
-      for (const save of [...taken.values()]) {
-        if (settleTaken(save, view) && out.get(save.taskId)?.save === save)
-          out.delete(save.taskId);
-      }
+    for (const save of [...late.values()]) settleLate(save, view);
+    for (const save of [...taken.values()]) {
+      if (settleTaken(save, view) && out.get(save.taskId)?.save === save)
+        out.delete(save.taskId);
     }
     if (out.size === snapshot.saves.size) publishCustom();
     else publish({ ...snapshot, saves: out });
+  };
+  // Settles against `view` one save the host took, and releases it if the
+  // view shows it. The other saves wait for `settle`: `view` may be older
+  // than the one that made one of them a save the host took.
+  const settleOne = (
+    save: BotOrderSave,
+    view: OrganizationView | undefined,
+  ): void => {
+    if (view !== undefined && settleTaken(save, view))
+      replace(save.taskId, null);
+    else publishCustom();
   };
   return {
     subscribe: (listener) => {
@@ -347,14 +360,25 @@ export function createBotOrderEdits(): BotOrderEdits {
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
       taken.set(save.commandId, save);
       // The view may have shown the save before the answer came.
-      settleAll(latestView, null);
+      settleOne(save, latestView);
     },
-    unanswered: (save) => {
+    unanswered: (save, newest) => {
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
-      late.set(save.commandId, save);
-      // The view may have shown the save, or what came of it, before the
-      // wait for its answer ended.
-      settleAll(latestView, save);
+      const outcome =
+        newest === undefined ? "waiting" : unansweredOutcome(newest, save);
+      if (outcome === "taken" || outcome === "kept") {
+        taken.set(save.commandId, save);
+        // Settled now only when `newest` is the view `settle` last gave: a
+        // view from before it says nothing of this save, and the `settle`
+        // with `newest` follows.
+        if (latestView === newest) settleOne(save, newest);
+        return;
+      }
+      if (newest !== undefined && outcome === "failed")
+        failedSave(save, newest);
+      else if (outcome === "gone") sortedDrops.delete(save.commandId);
+      else late.set(save.commandId, save);
+      replace(save.taskId, null);
     },
     shown: (taskIds) => {
       shownTasks = new Set(taskIds);
@@ -366,7 +390,7 @@ export function createBotOrderEdits(): BotOrderEdits {
     settle: (view) => {
       latestView = view;
       if (view === undefined) return;
-      settleAll(view, null);
+      settleAll(view);
     },
     onFailed: (listener) => {
       failedListeners.add(listener);

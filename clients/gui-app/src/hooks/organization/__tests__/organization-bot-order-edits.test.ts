@@ -385,7 +385,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     const listener = vi.fn<() => void>();
     edits.subscribe(listener);
 
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     expect(listener).toHaveBeenCalledOnce();
     expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
@@ -394,13 +394,16 @@ describe("createBotOrderEdits after a send no answer came for", () => {
 
   it("goes to Custom in that update when the view already names it waiting", () => {
     const { edits } = sent();
-    edits.settle(
-      view([order("task-a", "3", sorted.entries)], [], waitingFor(sorted)),
+    const waiting = view(
+      [order("task-a", "3", sorted.entries)],
+      [],
+      waitingFor(sorted),
     );
+    edits.settle(waiting);
     const listener = vi.fn<() => void>();
     edits.subscribe(listener);
 
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, waiting);
 
     expect(listener).toHaveBeenCalledOnce();
     expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
@@ -416,7 +419,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     ["carries no orders", view(undefined, [], [])],
   ])("waits through a view that %s", (_how, next) => {
     const { edits, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     edits.settle(next);
     expect(onKept).not.toHaveBeenCalled();
@@ -430,7 +433,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     ["other entries", sorted.shownBefore, 0],
   ])("ends at a newer version with %s", (_what, entries, keptCount) => {
     const { edits, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     edits.settle(view([order("task-a", "4", entries)], [], []));
     edits.settle(view([order("task-a", "5", sorted.entries)], [], []));
@@ -440,7 +443,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
 
   it("ends as failed when a view names it failed", () => {
     const { edits, onFailed, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     edits.settle(
       view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
@@ -454,7 +457,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
 
   it("becomes a save the host took when a view names it waiting", () => {
     const { edits, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     edits.settle(
       view([order("task-a", "3", sorted.entries)], [], waitingFor(sorted)),
@@ -469,14 +472,14 @@ describe("createBotOrderEdits after a send no answer came for", () => {
 
   it("judges each of a task's saves", () => {
     const { edits, onFailed, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
     const second: BotOrderSave = {
       ...sorted,
       commandId: "command-b",
       entries: ["me:c", "me:a"],
     };
     edits.begin(second);
-    edits.unanswered(second);
+    edits.unanswered(second, undefined);
 
     edits.settle(view([order("task-a", "4", second.entries)], [], []));
     edits.settle(
@@ -494,9 +497,60 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     expect(onFailed).not.toHaveBeenCalled();
   });
 
+  it("is not settled by a view from before the one that shows it taken", () => {
+    const { edits, onKept } = sent();
+    edits.settle(view([], [], []));
+
+    edits.unanswered(sorted, servedPast);
+
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
+    edits.settle(servedPast);
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(sorted);
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+  });
+
+  it("is not settled by another save's answer before that view is given", () => {
+    const { edits, onKept } = sent();
+    edits.settle(view([], [], []));
+    edits.unanswered(sorted, servedPast);
+    const other = save("task-b", "command-b");
+    edits.begin(other);
+
+    edits.acknowledged(other);
+
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
+    edits.settle(servedPast);
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(sorted);
+  });
+
+  it.each([
+    [
+      "names it failed",
+      view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
+      true,
+    ],
+    [
+      "serves the task past it with another order",
+      view([order("task-a", "4", sorted.shownBefore)], [], []),
+      false,
+    ],
+  ])(
+    "is ended by a newest view that %s, whatever is served later",
+    (_how, newest, failed) => {
+      const { edits, onKept } = sent();
+
+      edits.unanswered(sorted, newest);
+      edits.settle(view([order("task-a", "5", sorted.entries)], [], []));
+
+      expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+      expect(edits.failed(sorted.commandId)).toBe(failed);
+      expect(onKept).not.toHaveBeenCalled();
+    },
+  );
+
   it("is not heard as kept once the person orders the list", () => {
     const { edits, onKept } = sent();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
 
     edits.ordered("task-a");
     edits.settle(servedPast);
@@ -510,7 +564,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
   ])("is forgotten by a reset %s the send ended", (_when, resetFirst) => {
     const { edits } = sent();
     if (resetFirst) edits.reset();
-    edits.unanswered(sorted);
+    edits.unanswered(sorted, undefined);
     if (!resetFirst) edits.reset();
 
     edits.settle(

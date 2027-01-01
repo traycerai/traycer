@@ -1992,6 +1992,24 @@ describe("a Bots-order save no answer came for", () => {
     expect(state.drawn.filter((at) => at !== DROPPED_IN_CUSTOM)).toEqual([]);
   });
 
+  it("is not forgotten by a drawn view that had stopped serving the task", async () => {
+    const call = await drop(true);
+    deliverOrders([]);
+    await waitFor(() => expect(read("order")).toBe("not served"));
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+    state.drawn.length = 0;
+
+    await noAnswerAsFramesArrive(call, [
+      [orders, view([order(NEW_ENTRIES, "4")], {})],
+    ]);
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    expect(unknownOutcomeNotices()).toBe(0);
+    expect(state.drawn).not.toEqual([]);
+    expect(state.drawn.filter((at) => at !== DROPPED_IN_CUSTOM)).toEqual([]);
+  });
+
   it("waits while the task is not served", async () => {
     const call = await drop(true);
     await noAnswer(call);

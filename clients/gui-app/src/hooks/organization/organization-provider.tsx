@@ -470,6 +470,11 @@ export function OrganizationProvider({
       readonly command: OrganizationCommand;
       readonly userId: string | null;
       readonly hostId: string | null;
+      /**
+       * Called when the command ends with no answer; returns whether the
+       * computer took it all the same, so that nothing is told as failed.
+       */
+      readonly noAnswer: (() => boolean) | null;
     }) => {
       organizationPreflight(client, variables.userId, "organization.command")();
       if (client.getActiveHostId() !== variables.hostId)
@@ -481,16 +486,12 @@ export function OrganizationProvider({
     options: {
       mutationKey: organizationKeys.command(),
       onError: (error, variables) => {
-        // A Bots-order save with no answer that the view already shows the
-        // computer took has not failed. The view is the cache's: the page
-        // hears of a new one a turn after the cache holds it.
+        // A command with no answer that the computer took all the same has
+        // not failed.
         if (
-          variables.command.action.kind === "botOrder" &&
           mayHaveReachedHost(error) &&
-          edits.shownTaken(
-            variables.command.commandId,
-            queryClient.getQueryData<OrganizationView>(key),
-          )
+          variables.noAnswer !== null &&
+          variables.noAnswer()
         )
           return;
         // A Bots-order save the pool refused is told as the host tells the
@@ -515,11 +516,14 @@ export function OrganizationProvider({
   });
   const { mutateAsync } = mutation;
   const sendCommand = useCallback(
-    async (sent: OrganizationCommand): Promise<void> => {
+    async (
+      sent: OrganizationCommand,
+      noAnswer: (() => boolean) | null,
+    ): Promise<void> => {
       const current = lifecycle.current;
       if (current !== null && !current.failuresInitialized)
         current.commandsBeforeBaseline.add(sent.commandId);
-      await mutateAsync({ command: sent, userId, hostId });
+      await mutateAsync({ command: sent, userId, hostId, noAnswer });
       if (
         client.getRequestContextUserId() !== userId ||
         client.getActiveHostId() !== hostId
@@ -530,7 +534,7 @@ export function OrganizationProvider({
   );
   const command = useCallback(
     (action: OrganizationCommandAction): Promise<void> =>
-      sendCommand({ commandId: crypto.randomUUID(), action }),
+      sendCommand({ commandId: crypto.randomUUID(), action }, null),
     [sendCommand],
   );
   // A drop on a sorted list leaves the task in Custom once its save is kept.
@@ -772,35 +776,52 @@ function toastOrganizationFailure(
  * again at the answer, either saying so is enough. A save the host took is
  * kept for its failure and released by the view that shows it; one it refused
  * is released here. A send that ended with no answer, where the computer may
- * still have the save, is told apart from a refusal. One `newestView` shows
- * the computer took is kept as a save the host took: `newestView` is the view
- * the cache holds, which the page may not have heard of yet.
+ * still have the save, is told apart from a refusal, and everything decided
+ * at its end, the notice and what becomes of the save, is read from one view:
+ * `newestView`, the one the cache holds, which the page may not have drawn
+ * yet. The pool's save ends after its read, so it reads that view again then.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
   readonly edits: BotOrderEdits;
-  readonly send: (command: OrganizationCommand) => Promise<void>;
+  readonly send: (
+    command: OrganizationCommand,
+    noAnswer: () => boolean,
+  ) => Promise<void>;
   readonly newestView: () => OrganizationView | undefined;
   readonly viaPool: () => boolean;
 }): Promise<void> {
   const { save, edits } = input;
   const sentToPool = input.viaPool();
-  let answer: "taken" | "refused" | "none" = "taken";
+  // Filled at the send's end with no answer. `newest` is the one view all
+  // that is decided there is read from.
+  const noAnswer: { ended: boolean; newest: OrganizationView | undefined } = {
+    ended: false,
+    newest: undefined,
+  };
+  let taken = true;
   try {
-    await input.send({
-      commandId: save.commandId,
-      action: {
-        kind: "botOrder",
-        taskId: save.taskId,
-        expectedVersion: save.version,
-        entries: [...save.entries],
+    await input.send(
+      {
+        commandId: save.commandId,
+        action: {
+          kind: "botOrder",
+          taskId: save.taskId,
+          expectedVersion: save.version,
+          entries: [...save.entries],
+        },
       },
-    });
-  } catch (error) {
+      () => {
+        noAnswer.ended = true;
+        noAnswer.newest = input.newestView();
+        return edits.shownTaken(save.commandId, noAnswer.newest);
+      },
+    );
+  } catch {
     // `send` also throws for a save the computer took once the account or
     // the computer changed. That reads as refused here, and forgets nothing:
     // the same change resets the saves.
-    answer = mayHaveReachedHost(error) ? "none" : "refused";
+    taken = false;
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
@@ -808,15 +829,14 @@ async function sendBotOrder(input: {
     // goes once it has, so the served order that takes its place is the
     // answer's, never the one from before the drop.
     await answersShown();
-    if (answer === "taken") edits.kept(save);
-  } else if (
-    answer === "taken" ||
-    (answer === "none" && edits.shownTaken(save.commandId, input.newestView()))
-  ) {
+    if (taken) edits.kept(save);
+    // The pool's save ends here, after its read.
+    noAnswer.newest = input.newestView();
+  } else if (taken) {
     edits.acknowledged(save);
     return;
   }
-  if (answer === "none") edits.unanswered(save);
+  if (noAnswer.ended) edits.unanswered(save, noAnswer.newest);
   else edits.release(save);
 }
 
