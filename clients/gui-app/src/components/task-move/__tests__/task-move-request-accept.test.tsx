@@ -507,6 +507,7 @@ describe("task move request acceptance", () => {
       const heading = await screen.findByRole("heading", {
         name: "Move “Deploy staging”",
       });
+      expect(document.activeElement).toBe(heading);
       const key = moveDraftKey(targetB.taskId, "env-personal");
       const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "host-box" };
       act(() =>
@@ -529,6 +530,7 @@ describe("task move request acceptance", () => {
         taskTitle: targetB.taskTitle,
       });
       expect(heading.isConnected).toBe(true);
+      expect(document.activeElement).toBe(heading);
       expect(state.draftsByKey.get(key)).toEqual(choices);
       if (action === "start")
         expect(state.started).toMatchObject({

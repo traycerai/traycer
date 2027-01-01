@@ -328,6 +328,7 @@ test("the phone progress footer clears the safe bottom inset", async ({
   await page.setViewportSize({ width: 390, height: 740 });
   for (const state of ["layout-people", "layout-overview"]) {
     const dialog = await open(page, state);
+    await settledLayer(page, dialog);
     const footer = dialog.locator('[data-slot="dialog-footer"]');
     const box = await footer.boundingBox();
     if (!box) throw new Error("missing footer");

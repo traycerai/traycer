@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown, User } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -159,13 +159,15 @@ export function TaskMoveFrame(props: {
   readonly strip: ReactNode;
   readonly footer: ReactNode;
 }): ReactNode {
+  const frameId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const heading = title.current;
     const dialog = heading?.closest<HTMLElement>('[role="dialog"]');
     if (!heading || !dialog) return;
-    const step = props.step ?? props.bodyTestId;
+    // A toast can replace the review while the same dialog stays open.
+    const step = `${frameId}:${props.step ?? props.bodyTestId}`;
     const previousStep = dialog.dataset.moveStep;
     dialog.dataset.moveStep = step;
     const previous = focused.current;
