@@ -689,7 +689,7 @@ describe("A2aReviewQueueDialogHost", () => {
 
   describe("the states in place of the desk", () => {
     it.each([
-      ["not_admin", "You're not an admin of this environment."],
+      ["not_admin", "You're not an admin or editor of this environment."],
       [
         "not_personal_host",
         "This is a team computer. Open the queue on your own computer to review messages.",
@@ -717,7 +717,7 @@ describe("A2aReviewQueueDialogHost", () => {
       await flush();
 
       expect(
-        screen.getByText("You're not an admin of this environment."),
+        screen.getByText("You're not an admin or editor of this environment."),
       ).toBeTruthy();
       expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
       expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
@@ -869,7 +869,9 @@ describe("every opening reads the queue afresh", () => {
     });
 
     expect(
-      await screen.findByText("You're not an admin of this environment."),
+      await screen.findByText(
+        "You're not an admin or editor of this environment.",
+      ),
     ).toBeTruthy();
     expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
     expect(dialogText()).not.toContain("FIRST-OPENING-BODY");
