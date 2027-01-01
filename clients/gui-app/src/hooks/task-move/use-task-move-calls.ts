@@ -179,12 +179,14 @@ export function useTaskMovePreviewQuery(
       retry: false,
       staleTime: 0,
       placeholderData: keepPreviousData,
-      queryFn: async () => {
+      queryFn: async ({ signal }) => {
         if (plan === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "preview",
           body: { taskId, plan },
         });
+        // Undo can return to this same plan before its abandoned read finishes.
+        signal.throwIfAborted();
         if (result.kind === "preview" || result.kind === "refused") {
           return result;
         }

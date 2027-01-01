@@ -3,6 +3,7 @@ import type {
   TaskMovePlan,
   TaskMovePreviewResponse,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { TaskMovePreviewRead } from "@/hooks/task-move/use-task-move-calls";
 import type { MoveChat } from "@/lib/task-move/task-move-facts";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -454,7 +455,7 @@ describe("task move review", () => {
   ] as const;
 
   function mountClash(
-    kind: (typeof clashCases)[number][0],
+    kind: (typeof clashCases)[number][0] | "late twin",
     order: string,
     answer: "leave" | "sync" | null,
   ) {
@@ -474,7 +475,7 @@ describe("task move review", () => {
         ? INPUTS.environmentId
         : "user-priya",
       chatId: workers || kind === "held private" ? "other-root" : "chat-twin",
-      isPrivate: kind === "hidden",
+      isPrivate: kind === "hidden" || kind === "late twin",
     };
     const roots = order === "mine-first" ? [mine, other] : [other, mine];
     const chats = workers
@@ -490,10 +491,13 @@ describe("task move review", () => {
         ])
       : roots;
     const hidden: MoveChat[] = kind === "hidden" ? [other] : [];
-    const extra = kind === "hidden" ? [INPUTS.chats[3]] : [];
+    const extra = other.isPrivate ? [INPUTS.chats[3]] : [];
     harness.inputs = {
       ...INPUTS,
-      chats: [...chats.filter((chat) => !hidden.includes(chat)), ...extra],
+      chats: [
+        ...chats.filter((chat) => chat !== other || !other.isPrivate),
+        ...extra,
+      ],
     };
     const held = new Set(kind === "held private" ? ["chat-twin"] : []);
     harness.taskMove.mockImplementation((call) => {
@@ -507,19 +511,19 @@ describe("task move review", () => {
       }
       return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
     });
+    const privateTicked = new Set<string>();
+    if (mine.isPrivate || kind === "at target leftover tick")
+      privateTicked.add(mine.chatId);
+    if (kind === "hidden") privateTicked.add(INPUTS.chats[3].chatId);
     useTaskMoveDialogStore
       .getState()
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
-        privateTicked: new Set(
-          mine.isPrivate || kind === "at target leftover tick"
-            ? [mine.chatId]
-            : extra.map((chat) => chat.chatId),
-        ),
+        privateTicked,
         offline: answer ? { [mine.chatId]: answer } : {},
       });
     mount();
-    return { mine, hidden, held };
+    return { mine, other, hidden, held };
   }
 
   function reopenAfterMakingPrivate(mine: MoveChat) {
@@ -669,6 +673,105 @@ describe("task move review", () => {
       });
     },
   );
+
+  function controlPreviews() {
+    const respond = harness.taskMove.getMockImplementation();
+    if (!respond) throw new Error("missing move handler");
+    const plans: TaskMovePlan[] = [];
+    const queue: Promise<TaskMovePreviewRead>[] = [];
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "preview") return respond(call);
+      plans.push(call.body.plan);
+      return queue.shift() ?? respond(call);
+    });
+    const hold = () => {
+      const reply = Promise.withResolvers<TaskMovePreviewRead>();
+      queue.push(reply.promise);
+      return reply;
+    };
+    return { plans, hold };
+  }
+
+  it("checks the plan again after Take it back even with an earlier clean preview pending", async () => {
+    const user = userEvent.setup();
+    const { hidden, other } = mountClash("late twin", "mine-first", null);
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    const { plans, hold } = controlPreviews();
+    const clean = hold();
+    if (!INPUTS.preview) throw new Error("expected a clean preview");
+    const preview = INPUTS.preview;
+    await user.click(
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ }),
+    );
+    await waitFor(() =>
+      expect(plans[0]?.privateChatIds).toEqual(["c-scratch"]),
+    );
+    hidden.push(other);
+    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Take it back" }),
+    );
+    await waitFor(() => expect(plans.slice(1)).toContainEqual(plans[0]), {
+      timeout: 2000,
+    });
+    await screen.findByText("Make yours private");
+    await act(async () => {
+      clean.resolve({ kind: "preview", preview });
+      await clean.promise;
+    });
+    expect(screen.getByText("Make yours private")).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).not.toContain("Other bot");
+  });
+
+  it("keeps the review visible across rapid choices and rechecks a completed plan", async () => {
+    const user = userEvent.setup();
+    const inputs = harness.inputs;
+    if (!inputs?.preview) throw new Error("expected loaded move inputs");
+    const scratch = inputs.chats[3];
+    harness.inputs = {
+      ...inputs,
+      chats: [
+        inputs.chats[0],
+        scratch,
+        { ...scratch, chatId: "draft", title: "Draft notes" },
+      ],
+    };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    const start = () => screen.getByTestId("task-move-start");
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+    const toggle = async (name: RegExp) => {
+      await user.click(screen.getByRole("checkbox", { name }));
+      expect(screen.getByRole("combobox", { name: "Computer" })).toBeTruthy();
+      expect(screen.queryByTestId("task-move-blocker")).toBeNull();
+      expect(start()).toHaveProperty("disabled", true);
+    };
+    const { plans, hold } = controlPreviews();
+    const first = hold();
+    await toggle(/Flame graph scratch/);
+    const second = hold();
+    await toggle(/Draft notes/);
+    const last = hold();
+    await toggle(/Draft notes/);
+    expect(plans.map((plan) => plan.privateChatIds)).toEqual([
+      ["c-scratch"],
+      ["c-scratch", "draft"],
+      ["c-scratch"],
+    ]);
+    last.resolve({ kind: "preview", preview: inputs.preview });
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+    await act(async () => {
+      first.resolve({ kind: "refused", code: "FEATURE_OFF" });
+      second.resolve({ kind: "refused", code: "NOT_OWNER" });
+      await Promise.all([first.promise, second.promise]);
+    });
+    expect(start()).toHaveProperty("disabled", false);
+    const back = hold();
+    await toggle(/Flame graph scratch/);
+    expect(plans.at(-1)?.privateChatIds).toEqual([]);
+    back.resolve({ kind: "preview", preview: inputs.preview });
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+  });
 
   it("lets a selected private bot be unticked after the preview blocks it and its worker", async () => {
     const user = userEvent.setup();
