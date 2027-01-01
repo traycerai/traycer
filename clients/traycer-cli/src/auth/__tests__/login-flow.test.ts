@@ -182,6 +182,7 @@ describe("runDeviceAuthFlow", () => {
     expect(identityMock).toHaveBeenCalledWith(
       expect.any(String),
       "minted-bearer",
+      null,
     );
     expect(signInMock).toHaveBeenCalledTimes(1);
     const credentials = signInMock.mock.calls[0][0];

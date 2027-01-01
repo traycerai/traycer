@@ -512,10 +512,15 @@ export class MockRunnerHost implements IRunnerHost {
 
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
     // Access-only (§3): the mock mirrors the desktop IPC, which no longer
     // refreshes on a failed lookup — the spend routes through `tokenStore.rotate`.
-    return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
+    return validateAuthTokenIdentityAccessOnly(
+      this.authnBaseUrl,
+      token,
+      signal,
+    );
   }
 
   private async ensureLocalHostReady(): Promise<

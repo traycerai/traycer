@@ -161,7 +161,9 @@ function subscribeAuthCallback(handler: Listener<void>): Disposable {
 export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
+  cancelAuthTokenValidation(requestId: string): Promise<void>;
   listRegisteredHosts(
     bearerToken: string,
     read: ListRead | "arrival" | void,
@@ -356,11 +358,18 @@ export interface AuthBridgeSurface {
 
 export function buildAuthBridge(): AuthBridgeSurface {
   return {
-    validateAuthTokenIdentity: (token) =>
+    validateAuthTokenIdentity: (token, requestId) =>
       invokeRunnerHost(
         RunnerHostInvoke.validateAuthTokenIdentity,
         token,
+        requestId,
       ) as Promise<AuthIdentityValidationResult>,
+
+    cancelAuthTokenValidation: (requestId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.cancelAuthTokenValidation,
+        requestId,
+      ) as Promise<void>,
 
     listRegisteredHosts: (bearerToken, read) =>
       invokeRunnerHost(

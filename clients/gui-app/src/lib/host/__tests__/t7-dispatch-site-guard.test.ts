@@ -229,7 +229,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone Sharing",
         source: "src/components/epic-canvas/mobile/switcher-panel-embed.tsx",
-        evidence: "<SharingPanel epicId={epicId} />",
+        evidence: "<SharingPanel epicId={epicId} sidebarTabId={null} />",
       },
     ],
   },

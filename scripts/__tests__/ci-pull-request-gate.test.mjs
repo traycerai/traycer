@@ -121,6 +121,8 @@ describe("Windows credential and identity change filter", () => {
     "clients/gui-app/src/lib/persist/preference-migrations.ts",
     "protocol/vitest.config.ts",
     "scripts/test-worker-environment.ts",
+    "scripts/check-scratch-base.ts",
+    "scripts/run-root-key.ts",
     "protocol/src/config/__tests__/credentials.test.ts",
     "protocol/src/auth/registry.ts",
     "protocol/utils/text/support-scrub.ts",

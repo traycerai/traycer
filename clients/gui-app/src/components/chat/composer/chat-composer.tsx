@@ -50,7 +50,12 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
+import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { hasPendingDictation } from "@/hooks/composer/use-send-once-ready";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -269,7 +274,13 @@ const SETTINGS_RESTART_REASONS = ["settings"] as const;
 // handlers imports them from one place.
 export type { ChatComposerSideChatInput };
 
+export interface QueueEditBox {
+  readonly changedOrPending: () => boolean;
+  readonly focus: () => void;
+}
+
 export interface ChatComposerProps {
+  readonly queueEditBoxRef?: RefObject<QueueEditBox | null> | undefined;
   readonly taskId: string;
   /**
    * When true, this composer is the tile currently active inside
@@ -477,6 +488,11 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  /** A folder question can delay dispatch beyond this editor's lifetime. */
+  readonly queueEdit?: {
+    readonly current: () => boolean;
+    readonly clear: () => void;
+  };
   readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
@@ -1187,10 +1203,11 @@ function ChatComposerImpl(
     [callable, currentEpicId, tabHostId, taskId],
   );
 
-  const { dictationControl, dictationPreparing } = useComposerDictation({
-    editorRef,
-    isActive: textOnlyBox.controlsFocused,
-  });
+  const { dictationControl, dictationPreparing, dictationSessionOpen } =
+    useComposerDictation({
+      editorRef,
+      isActive: textOnlyBox.controlsFocused,
+    });
 
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
@@ -1467,10 +1484,10 @@ function ChatComposerImpl(
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, noteKey, repeatsRefusal } =
-    useSendNotice(sendDisabledNotice);
+  const sendNotice = useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
+    hasPendingPress,
     submitDraft,
     steerConflict,
     annotationPreparationPending,
@@ -1515,6 +1532,31 @@ function ChatComposerImpl(
     // of the submit intent a preparation has to re-check before delivering.
     queueEditTargetId: editingQueueItemId,
   });
+  // The editor can accept a keystroke before its readiness effect. Compare
+  // against the document it mounted with, never a later readiness snapshot.
+  useImperativeHandle(props.queueEditBoxRef, () => ({
+    changedOrPending: () => {
+      const editor = editorRef.current;
+      return (
+        toolbarStore.getState().pendingSettingsEmit ||
+        pastePending ||
+        imageJobs?.pending === true ||
+        annotationPreparationPending ||
+        hasPendingDictation({ dictationControl, dictationSessionOpen }) ||
+        steerConflict.open ||
+        hasPendingPress() ||
+        (readBoxRevision() > 0 &&
+          !jsonValuesEqual(
+            normalizeComposerContentWithSelection(initialContent, null).content,
+            editor?.getJSON(),
+          ))
+      );
+    },
+    focus: () => {
+      const editor = editorRef.current;
+      if (editor && !editor.hasFocus()) editor.focus();
+    },
+  }));
   const { clear: clearHandover, onTabBlocked } = handover;
   useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
   const handleEditorInput = useCallback(
@@ -1622,7 +1664,6 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       dismissLastSignIn?.();
-      if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
         return;
@@ -1640,7 +1681,6 @@ function ChatComposerImpl(
       dismissLastSignIn,
       maySubmit,
       onStartSandbox,
-      repeatsRefusal,
       setComposerExpanded,
       startsSandboxOnly,
       submitDraft,
@@ -1789,7 +1829,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={noteKey}
+            onKeyDownCapture={consumeHeldSubmit}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1932,32 +1972,24 @@ function ChatComposerImpl(
   );
 }
 
-/**
- * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
- * joins, and whether the submit under way only repeats a refusal it has said.
- * A held Enter does: it asked at its first press, and its repeats would keep
- * the tooltip open and speak it over and over.
- */
-function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
-  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
-  /** Hears each key before the editor does. */
-  readonly noteKey: (event: ReactKeyboardEvent) => void;
-  readonly repeatsRefusal: () => boolean;
-} {
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
-  const keyRepeats = useRef(false);
-  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
-    keyRepeats.current = event.repeat;
-  }, []);
-  const repeatsRefusal = useCallback(
-    (): boolean => keyRepeats.current && tooltip.current !== null,
-    [],
-  );
-  return {
-    sendNotice: where === "tooltip" ? tooltip : null,
-    noteKey,
-    repeatsRefusal,
-  };
+  return where === "tooltip" ? tooltip : null;
+}
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
+    return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /**

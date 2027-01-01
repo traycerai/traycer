@@ -29,6 +29,9 @@ test("keyboard opens selected Usage, switches sandboxes and keeps the action men
   await expect(page.getByRole("menuitem", { name: "Resume" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.keyboard.press("Escape");
+  // A closing menu hands focus back to its button once it has faded out. Until
+  // then, that takes the keys meant for the card.
+  await expect(menu).toBeFocused();
   await selection.focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");

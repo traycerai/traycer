@@ -84,7 +84,7 @@ describe("a drop on a sorted Bots list", () => {
     const { edits, kept } = shownEdits();
     const save = drop("command-a", true);
     edits.begin(save);
-    edits.acknowledged(save);
+    edits.acknowledged(save, undefined);
     edits.release(save);
     // Released before the view shows the save: the served order is still the
     // one before the drop, so the list is not Custom over it.
@@ -100,7 +100,7 @@ describe("a drop on a sorted Bots list", () => {
     const { edits, kept } = shownEdits();
     const save = drop("command-a", true);
     edits.begin(save);
-    edits.acknowledged(save);
+    edits.acknowledged(save, undefined);
     edits.release(save);
     edits.settle(view(save.version, save.entries, []));
     expect(kept).toEqual([]);
