@@ -6051,6 +6051,19 @@ export class HostController {
     trigger: ApplyStagedTrigger,
     force: boolean,
   ): Promise<ApplyStagedOutcome> {
+    // A background check still owns the stage. Return before follow() so a
+    // busy older host cannot turn this click into an unattended retry.
+    if (
+      trigger === "manual" &&
+      !this.automaticIntentsSuspended &&
+      (this.stageLatestInFlight !== null || this.stageLatestPending)
+    ) {
+      return Promise.resolve({
+        kind: "deferred",
+        message:
+          "Traycer is still checking the host update. Try again in a moment.",
+      });
+    }
     const applying = this.runApplyStaged(trigger, force);
     if (trigger === "manual") void this.olderHostUpdate.follow(applying);
     return applying;

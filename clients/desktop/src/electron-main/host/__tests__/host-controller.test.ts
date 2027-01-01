@@ -5910,7 +5910,7 @@ describe("yank/apply ordering", () => {
     ).toContain("1.9.0-rc.1");
   });
 
-  it("applyStaged awaits the download lane before AND after reconciling eligibility (ordering edge)", async () => {
+  it("launch apply awaits the download lane before AND after reconciling eligibility (ordering edge)", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -5953,7 +5953,7 @@ describe("yank/apply ordering", () => {
     const stagePromise = controller.stageLatest();
     await flushMicrotasks();
 
-    const applyPromise = controller.applyStaged("manual", false);
+    const applyPromise = controller.applyStaged("launch", false);
     await flushMicrotasks();
     // The apply must not have reached the CLI yet - it's awaiting the
     // in-flight download/reconcile first.
@@ -5971,7 +5971,7 @@ describe("yank/apply ordering", () => {
     );
   });
 
-  it("P2/V8/V9: apply joins an in-flight yank reconcile, uses automatic staging, and re-reads the stage before consuming it", async () => {
+  it("P2/V8/V9: launch apply joins an in-flight yank reconcile, uses automatic staging, and re-reads the stage before consuming it", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -6027,7 +6027,7 @@ describe("yank/apply ordering", () => {
     await vi.waitFor(() => {
       expect(availableCalls).toBe(1);
     });
-    const apply = controller.applyStaged("manual", false);
+    const apply = controller.applyStaged("launch", false);
     // The yanked stage is still present while the asynchronous eligibility
     // probe is blocked. Apply must not consume that stale snapshot.
     expect(applyCalls).toBe(0);
@@ -6105,85 +6105,90 @@ describe("yank/apply ordering", () => {
     expect(applyCalls).toBe(0);
   });
 
-  it("F1: a queued apply rechecks staged eligibility under its own mutation without starting a second download", async () => {
-    const controller = newController("production");
-    writeInstallRecord("production", {
-      version: "1.7.0",
-      runtimeVersion: "1.7.0",
-    });
-    writeStagedRecord("production", "1.8.0", "1.8.0");
-    const layout = getHostFsLayout("production");
-    const restartGate = deferred<void>();
-    let availableCalls = 0;
-    let downloadCalls = 0;
-    let applyCalls = 0;
+  it.each(["manual", "launch"] as const)(
+    "a %s apply during a queued check leaves the single download to the check",
+    async (trigger) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      const layout = getHostFsLayout("production");
+      const restartGate = deferred<void>();
+      let availableCalls = 0;
+      let downloadCalls = 0;
+      let applyCalls = 0;
 
-    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
-      if (args.includes("purge-stage")) {
-        rmSync(layout.stagedDir, { recursive: true, force: true });
-        return { outcome: "purged", purged: true };
-      }
-      if (!args.includes("available")) return {};
-      availableCalls += 1;
-      return availableSnapshotFixture(
-        availableCalls === 1 ? "1.8.0" : "1.7.0",
-        availableCalls === 1 ? ["1.8.0"] : ["1.7.0"],
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (args.includes("purge-stage")) {
+          rmSync(layout.stagedDir, { recursive: true, force: true });
+          return { outcome: "purged", purged: true };
+        }
+        if (!args.includes("available")) return {};
+        availableCalls += 1;
+        return availableSnapshotFixture(
+          availableCalls === 1 ? "1.8.0" : "1.7.0",
+          availableCalls === 1 ? ["1.8.0"] : ["1.7.0"],
+        );
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("restart")) {
+            await restartGate.promise;
+            return { data: { activated: true } };
+          }
+          if (opts.args.includes("download")) {
+            downloadCalls += 1;
+            return { data: {} };
+          }
+          if (opts.args.includes("apply")) {
+            applyCalls += 1;
+            return {
+              data: {
+                outcome: "applied",
+                record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+                runningActivated: true,
+                installGeneration: null,
+              },
+            };
+          }
+          return { data: {} };
+        },
       );
-    });
-    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
-      if (opts.args.includes("restart")) {
-        await restartGate.promise;
-        return { data: { activated: true } };
-      }
-      if (opts.args.includes("download")) {
-        downloadCalls += 1;
-        return { data: {} };
-      }
-      if (opts.args.includes("apply")) {
-        applyCalls += 1;
-        return {
-          data: {
-            outcome: "applied",
-            record: { version: "1.8.0", runtimeVersion: "1.8.0" },
-            runningActivated: true,
-            installGeneration: null,
-          },
-        };
-      }
-      return { data: {} };
-    });
 
-    const restart = controller.respawn({ kind: "background" }, "force");
-    await vi.waitFor(() => {
-      // `--force` distinguishes respawn (the explicit force path - the
-      // Settings Force-restart offer, tray restart) from the cooperative
-      // `["host", "restart", "--lifecycle-origin", "desktop"]` that `activateInstalledCliOwned`/`recoverIfDown`
-      // send: respawn must skip the shutdown claim the busy host would deny.
-      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
-        expect.objectContaining({
-          args: [
-            "host",
-            "restart",
-            "--force",
-            "--defer-if-parked",
-            "--lifecycle-origin",
-            "desktop",
-          ],
-        }),
-      );
-    });
-    const pendingReconcile = controller.stageLatest();
-    const apply = controller.applyStaged("manual", false);
+      const restart = controller.respawn({ kind: "background" }, "force");
+      await vi.waitFor(() => {
+        // `--force` distinguishes respawn (the explicit force path - the
+        // Settings Force-restart offer, tray restart) from the cooperative
+        // `["host", "restart", "--lifecycle-origin", "desktop"]` that `activateInstalledCliOwned`/`recoverIfDown`
+        // send: respawn must skip the shutdown claim the busy host would deny.
+        expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+          expect.objectContaining({
+            args: [
+              "host",
+              "restart",
+              "--force",
+              "--defer-if-parked",
+              "--lifecycle-origin",
+              "desktop",
+            ],
+          }),
+        );
+      });
+      const pendingReconcile = controller.stageLatest();
+      const apply = controller.applyStaged(trigger, false);
 
-    restartGate.resolve(undefined);
-    await Promise.all([restart, pendingReconcile, apply]);
+      restartGate.resolve(undefined);
+      await Promise.all([restart, pendingReconcile, apply]);
 
-    expect(availableCalls).toBe(1);
-    // Eligibility is owned by the download lane; apply receives only the
-    // fingerprint and never performs an in-lane registry read.
-    expect(downloadCalls).toBe(1);
-    expect(applyCalls).toBe(1);
-  });
+      expect(availableCalls).toBe(1);
+      // Eligibility is owned by the download lane; apply receives only the
+      // fingerprint and never performs an in-lane registry read.
+      expect(downloadCalls).toBe(1);
+      expect(applyCalls).toBe(trigger === "launch" ? 1 : 0);
+    },
+  );
 
   // Fixup B13: `activateInstalled`'s "a ready update supersedes activation
   // debt" branch must re-derive `updateReady` AFTER its preflight reconcile
@@ -23045,6 +23050,111 @@ describe("manual Update now selects the carried archive", () => {
     const compatible = await oldController.readTimedStatus();
     expect(compatible.status.olderHostUpdate?.kind).not.toBe("host-busy");
     expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns immediately for a running check without scheduling an older host retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const release = deferred<void>();
+    try {
+      writeInstallRecord("production", {
+        version: "1.5.4",
+        runtimeVersion: "1.5.4",
+      });
+      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+      const checking = deferred<void>();
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (!args.includes("available")) return {};
+        checking.resolve(undefined);
+        await release.promise;
+        return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({ data: {} });
+      const controller = newController("production");
+      const background = controller.stageLatest();
+      await checking.promise;
+      const click = controller.applyStaged("manual", false);
+      const immediate = await Promise.race([click, Promise.resolve("pending")]);
+      release.resolve(undefined);
+      await background;
+      await click;
+      expect(probeHostActivityBusy).not.toHaveBeenCalled();
+      vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(immediate).toEqual({
+        kind: "deferred",
+        message:
+          "Traycer is still checking the host update. Try again in a moment.",
+      });
+      expect((await controller.getStatus()).olderHostUpdate).toBeNull();
+      expect(commands("apply")).toHaveLength(0);
+      expect(commands("ensure")).toHaveLength(0);
+    } finally {
+      release.resolve(undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns immediately for a queued check before the background ensure ends", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const checking = deferred<void>();
+    const ensuring = deferred<void>();
+    const release = deferred<void>();
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (!args.includes("available")) return {};
+      checking.resolve(undefined);
+      await ensuring.promise;
+      return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+    });
+    vi.mocked(waitForHostReady).mockResolvedValue(ready("1.7.0"));
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+      async ({ args }) => {
+        if (!args.includes("ensure")) return { data: {} };
+        ensuring.resolve(undefined);
+        await release.promise;
+        return {
+          data: {
+            running: true,
+            runtimeVersion: "1.7.0",
+            version: "1.7.0",
+            action: "noop",
+          },
+        };
+      },
+    );
+    const controller = newController("production");
+    const background = controller.stageLatest();
+    await checking.promise;
+    const ensure = controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    // The first check has finished, leaving only the refresh queued behind ensure.
+    await background;
+    expect(commands("download")).toHaveLength(0);
+    const refresh = vi.spyOn(controller, "stageLatest");
+    const click = controller.applyStaged("manual", false);
+    const immediate = await Promise.race([click, Promise.resolve("pending")]);
+    release.resolve(undefined);
+    await ensure;
+    await click;
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await refresh.mock.results[0]?.value;
+    expect(immediate).toEqual({
+      kind: "deferred",
+      message:
+        "Traycer is still checking the host update. Try again in a moment.",
+    });
+    expect(commands("download")).toHaveLength(1);
+    expect(commands("apply")).toHaveLength(0);
+    expect(commands("ensure")).toHaveLength(1);
   });
 
   it("tries the start's own update again as the start does, never with the carried archive", async () => {
