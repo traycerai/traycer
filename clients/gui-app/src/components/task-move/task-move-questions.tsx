@@ -1,0 +1,277 @@
+import { Laptop } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { Button } from "@/components/ui/button";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { plural } from "@/lib/task-move/task-move-dependencies";
+import { savedOn } from "@/lib/task-move/task-move-overview";
+import {
+  pickCopies,
+  type ChangeChoices,
+  type OfflineComputer,
+  type OfflineBot,
+} from "@/lib/task-move/task-move-questions";
+import {
+  CheckAgain,
+  WarningLine,
+  type RecheckProps,
+} from "./task-move-review-row";
+
+type PickAnswer = (change: ChangeChoices) => void;
+const card =
+  "grid cursor-pointer grid-cols-[1rem_1fr] content-start gap-x-2.5 gap-y-1 rounded-lg border p-3.5 has-[[data-state=checked]]:border-ring has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:inset-ring has-[[data-state=checked]]:inset-ring-ring";
+const segment =
+  "flex cursor-pointer items-center gap-1.5 px-2.5 py-1.25 text-[0.8125rem] font-medium has-[[data-state=checked]]:bg-foreground/8";
+const sub = "text-[0.8125rem] leading-4.5 text-muted-foreground";
+
+function owner(bot: OfflineBot): string {
+  return bot.owner === "viewer"
+    ? "you"
+    : (bot.ownerName?.split(" ")[0] ?? "its owner");
+}
+
+function BotChoice({
+  bot,
+  onChoices,
+}: {
+  readonly bot: OfflineBot;
+  readonly onChoices: PickAnswer;
+}): ReactNode {
+  const id = useId();
+  const { root, offline } = bot;
+  return (
+    <RadioGroup
+      aria-label={root.title}
+      value={offline.pick ?? ""}
+
+      onValueChange={(value) => {
+        if (value === "sync" || value === "leave")
+          onChoices(pickCopies([bot], value));
+      }}
+    >
+      <div className="flex divide-x rounded-md border">
+        <label htmlFor={id + "sync"} className={segment}>
+          <RadioGroupItem
+            id={id + "sync"}
+            value="sync"
+            aria-label={`Move copy of ${root.title}, ${savedOn(offline.publishedAt)}. Newer messages are lost for good.`}
+          />
+          Move copy
+        </label>
+        <label htmlFor={id + "leave"} className={segment}>
+          <RadioGroupItem
+            id={id + "leave"}
+            value="leave"
+            aria-label={`Keep ${root.title}. It becomes private to ${owner(bot)}.`}
+          />
+          Keep
+        </label>
+      </div>
+    </RadioGroup>
+  );
+}
+
+function savedDetail(bot: OfflineBot): string {
+  const { disabledBy, publishedAt } = bot.offline;
+  if (disabledBy) {
+    const reason =
+      disabledBy.reason === "no-synced-copy"
+        ? "No saved copy."
+        : "Can’t move right now.";
+    return `${reason} Stays with ${owner(bot)}, private.`;
+  }
+  const workers = bot.members.length - 1;
+  return [
+    publishedAt === null
+      ? "Saved copy"
+      : savedOn(publishedAt).replace("as saved on", "Saved"),
+    workers > 0 && plural(workers, "worker chat", "worker chats"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function OfflineQuestion({
+  computer,
+  team,
+  taskId,
+  onChoices,
+  ...check
+}: RecheckProps & {
+  readonly computer: OfflineComputer;
+  readonly team: string;
+  readonly taskId: string;
+  readonly onChoices: PickAnswer;
+}): ReactNode {
+  const { name, bots } = computer;
+  const available = bots.filter((bot) => !bot.offline.disabledBy);
+  const first = available[0]?.offline.pick;
+  const mixed = available.some((bot) => bot.offline.pick !== first);
+  const [each, setEach] = useState(mixed);
+  const [expanded, setExpanded] = useState(false);
+  const other = bots[0].owner === "other";
+  const whom = other
+    ? (bots[0].ownerName?.split(" ")[0] ?? "their owner")
+    : "you";
+  const count = plural(bots.length, "bot", "bots");
+  const separate = each || mixed;
+  return (
+    <section className="flex flex-col gap-4 text-sm leading-5">
+      <h3 className="text-base font-semibold">
+        {name} is off. What about{" "}
+        {other && bots[0].ownerName ? `${bots[0].ownerName}’s` : "the"} {count}{" "}
+        on it?
+      </h3>
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-foreground/3 p-3.5">
+        <Laptop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <p className="min-w-0 flex-1 basis-44 font-medium">
+          {other ? `Ask ${whom} to turn it on` : `Turn on ${name}`} to move
+          everything as it is now
+        </p>
+        <CheckAgain {...check} />
+      </div>
+      {available.length > 0 && (
+        <GroupChoices
+          available={available}
+          name={name}
+          separate={separate}
+          team={team}
+          whom={whom}
+          other={other}
+          onChoices={onChoices}
+        />
+      )}
+      <ul className="divide-y rounded-lg border">
+        <li className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-foreground/3 px-3.5 py-2">
+          <span className="font-medium">
+            {count} on {name}
+          </span>
+          {available.length > 1 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (mixed) onChoices(pickCopies(available, null));
+                setEach(!separate);
+              }}
+            >
+              {separate ? "Same for all" : "Choose for each"}
+            </Button>
+          )}
+        </li>
+        {(expanded ? bots : bots.slice(0, 4)).map((bot) => (
+          <li
+            key={bot.root.chatId}
+            className="flex flex-wrap items-center gap-2.5 px-3.5 py-2"
+          >
+            <BotMascot
+              taskId={taskId}
+              chatId={bot.root.chatId}
+              appearance={bot.root.appearance}
+              size="xs"
+            />
+            <div className="min-w-0 flex-1 @max-[31rem]:basis-1/2">
+              <p className="font-medium">{bot.root.title}</p>
+              <p className={sub}>{savedDetail(bot)}</p>
+            </div>
+            {separate && !bot.offline.disabledBy ? (
+              <BotChoice bot={bot} onChoices={onChoices} />
+            ) : null}
+          </li>
+        ))}
+        {!expanded && bots.length > 4 && (
+          <li className="px-3.5 py-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setExpanded(true)}
+            >
+              Show {bots.length - 4} more
+            </Button>
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+function GroupChoices({
+  available,
+  separate,
+  name,
+  team,
+  whom,
+  other,
+  onChoices,
+}: {
+  readonly available: readonly OfflineBot[];
+  readonly separate: boolean;
+  readonly name: string;
+  readonly team: string;
+  readonly whom: string;
+  readonly other: boolean;
+  readonly onChoices: PickAnswer;
+}): ReactNode {
+  const id = useId();
+  return (
+    <>
+      <p>Or choose how to go on without it:</p>
+      {separate ? (
+        <div className="grid gap-2.5 @min-[31rem]:grid-cols-2">
+          <p className={sub}>
+            <b>Move copy:</b> {team} gets its chats as last saved.{" "}
+            <span className="text-warning-foreground">
+              Newer messages are lost for good.
+            </span>{" "}
+            Files stay on {name}.
+          </p>
+          <p className={sub}>
+            <b>Keep:</b> it stays on {name} with everything and becomes private
+            to {whom}.
+          </p>
+        </div>
+      ) : (
+        <RadioGroup
+          aria-label={`Bots on ${name}`}
+          value={available[0].offline.pick ?? ""}
+          className="@min-[31rem]:grid-cols-2"
+          onValueChange={(value) => {
+            if (value === "sync" || value === "leave")
+              onChoices(pickCopies(available, value));
+          }}
+        >
+          <label htmlFor={id + "sync"} className={card}>
+            <RadioGroupItem id={id + "sync"} value="sync" className="mt-0.5" />
+            <span className="font-medium">Move the saved copies</span>
+            <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
+              <span className="block">
+                {team} gets their chats as last saved
+              </span>
+              <WarningLine>Newer messages are lost for good</WarningLine>
+              <span className="block">Files stay on {name}</span>
+            </span>
+          </label>
+          <label htmlFor={id + "leave"} className={card}>
+            <RadioGroupItem
+              id={id + "leave"}
+              value="leave"
+              className="mt-0.5"
+            />
+            <span className="font-medium">
+              Keep them with {other ? whom : "me"}
+            </span>
+            <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
+              <span className="block">They stay on {name} with everything</span>
+              <span className="block">
+                They become private:{" "}
+                {other ? `only ${whom} can see them` : `${team} can’t see them`}
+              </span>
+            </span>
+          </label>
+        </RadioGroup>
+      )}
+    </>
+  );
+}

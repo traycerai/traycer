@@ -1,3 +1,5 @@
+import { moveSteps } from "@/lib/task-move/task-move-questions";
+import { OfflineQuestion } from "./task-move-questions";
 import { cn } from "@/lib/utils";
 import { useId, type ReactNode } from "react";
 import { Info, LockKeyhole, Plug } from "lucide-react";
@@ -55,11 +57,84 @@ interface TaskMoveOverviewProps {
 }
 
 export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
-  const { overview, actions, mode, rechecking, computerError } = props;
+  const { overview, actions, mode, rechecking } = props;
   const route = reviewRoute(mode);
+  const busy = props.starting || (mode.kind === "accept" && mode.declining);
+  const step = overview ? moveSteps(overview) : null;
+  const subtitle = (
+    <>
+      <MoveRoute {...route} />
+      {step?.label ? (
+        <span aria-live="polite" className="ml-2 shrink-0 border-l pl-4">
+          {step.label}
+        </span>
+      ) : null}
+    </>
+  );
+  if (step?.kind === "offline" && overview && !props.reviewError) {
+    const next = step.next;
+    return (
+      <TaskMoveFrame
+        key="offline"
+        title={`Move “${props.taskTitle}”`}
+        subtitle={subtitle}
+        bodyTestId="task-move-offline"
+        strip={null}
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={actions.onCancel}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={!next || busy || rechecking}
+              onClick={next ? () => actions.onChoices(next) : undefined}
+            >
+              Continue
+            </Button>
+          </>
+        }
+      >
+        <ReviewDescription mode={mode} />
+        {step.computers.map((computer) => (
+          <OfflineQuestion
+            key={computer.hostId}
+            taskId={props.taskId}
+            computer={computer}
+            team={overview.teamName}
+            onChoices={actions.onChoices}
+            rechecking={rechecking}
+            locked={busy}
+            onCheckAgain={actions.onCheckAgain}
+          />
+        ))}
+      </TaskMoveFrame>
+    );
+  }
+  const back = step?.back;
+  return (
+    <Review
+      {...props}
+      subtitle={subtitle}
+      busy={busy}
+      route={route}
+      back={back ? () => actions.onChoices(back) : null}
+    />
+  );
+}
+
+function Review(
+  props: TaskMoveOverviewProps & {
+    readonly subtitle: ReactNode;
+    readonly busy: boolean;
+    readonly route: TaskMoveRoute;
+    readonly back: (() => void) | null;
+  },
+): ReactNode {
+  const { overview, actions, mode, rechecking, computerError } = props;
+  const { route, busy, subtitle } = props;
   const retry = mode.kind === "accept" ? mode.retryPersonal : null;
   const checking = !overview && !retry;
-  const busy = props.starting || (mode.kind === "accept" && mode.declining);
   const saved = useSavedCopies(overview, props.resumedCopies);
   const stripId = useId();
   const warningsId = useId();
@@ -89,7 +164,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   return (
     <TaskMoveFrame
       title={`Move “${props.taskTitle}”`}
-      subtitle={<MoveRoute {...route} />}
+      subtitle={subtitle}
       bodyTestId="task-move-overview"
       warnings={warnings ? { id: warningsId, content: warnings } : null}
       strip={
@@ -112,6 +187,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       }
       footer={
         <ReviewFooter
+          back={props.back}
           mode={mode}
           actions={actions}
           busy={busy}
@@ -218,6 +294,7 @@ function ReviewFooter(
     TaskMoveOverviewProps,
     "mode" | "actions" | "overview" | "starting"
   > & {
+    readonly back: (() => void) | null;
     readonly disabled: boolean;
     readonly busy: boolean;
     readonly description: string;
@@ -226,16 +303,16 @@ function ReviewFooter(
   const { mode, actions, busy, overview, disabled } = props;
   return (
     <>
-      {mode.kind === "accept" ? (
+      {mode.kind === "accept" && !props.back ? (
         <DeclineMove mode={mode} busy={busy} />
       ) : (
         <Button
           type="button"
           variant="ghost"
           disabled={busy}
-          onClick={actions.onCancel}
+          onClick={props.back ?? actions.onCancel}
         >
-          Cancel
+          {props.back ? "Back" : "Cancel"}
         </Button>
       )}
       {overview === null && mode.kind === "direct" ? null : (

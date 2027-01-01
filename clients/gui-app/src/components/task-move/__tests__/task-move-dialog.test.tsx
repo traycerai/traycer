@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
@@ -135,9 +135,14 @@ afterEach(() => {
   });
 });
 
+async function continueMove(user: UserEvent) {
+  const button = screen.getByRole("button", { name: "Continue" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  await user.click(button);
+}
+
 describe("task move review", () => {
   it("places the route above the review and permanent losses above the buttons", async () => {
-    harness.inputs = INPUTS;
     mount();
     await screen.findByRole("combobox", { name: "Computer" });
     const dialog = screen.getByRole("dialog");
@@ -175,7 +180,6 @@ describe("task move review", () => {
   });
 
   it("renders mapped person, missing-owner, and loading route labels", async () => {
-    harness.inputs = INPUTS;
     harness.source = { kind: "person", name: "Alex Rivera" };
     const view = mount();
     await screen.findByRole("combobox", { name: "Computer" });
@@ -213,11 +217,17 @@ describe("task move review", () => {
     harness.inputs = INPUTS;
     mount();
     const choice = await screen.findByRole("radio", {
-      name: /Move Compare pool sizes as saved/,
+      name: /Move the saved copies/,
     });
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2 }),
+    );
     await user.click(choice);
     expect(document.activeElement).toBe(choice);
+    await continueMove(user);
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2 }),
+    );
     const setup = screen.getByRole("button", { name: /To set up/ });
     await user.click(setup);
     expect(document.activeElement).toBe(setup);
@@ -286,9 +296,10 @@ describe("task move review", () => {
     mount();
     await user.click(
       await screen.findByRole("radio", {
-        name: /Move Compare pool sizes as saved/,
+        name: /Move the saved copies/,
       }),
     );
+    await continueMove(user);
     await waitFor(() =>
       expect(screen.getByTestId("task-move-start")).toHaveProperty(
         "disabled",
@@ -329,6 +340,10 @@ describe("task move review", () => {
     harness.inputs = INPUTS;
     const user = userEvent.setup();
     mount();
+    await user.click(
+      await screen.findByRole("radio", { name: /Move the saved copies/ }),
+    );
+    await continueMove(user);
     await user.click(await screen.findByRole("button", { name: /Stays/ }));
     const computer = await screen.findByRole("group", { name: "Mac mini" });
     expect(computer.textContent).toContain("Off, not checked");
@@ -449,8 +464,9 @@ describe("task move review", () => {
       harness.inputs = original;
       const view = mount();
       const user = userEvent.setup();
-      const radio = { name: /Move Compare pool sizes as saved on/ };
+      const radio = { name: /Move the saved copies/ };
       await user.click(await screen.findByRole("radio", radio));
+      await continueMove(user);
       const move = screen.getByTestId("task-move-start");
       await waitFor(() => expect(move).toHaveProperty("disabled", false));
       if (change === "date") {
@@ -484,25 +500,15 @@ describe("task move review", () => {
           },
         };
         await refresh();
-        await waitFor(() =>
-          expect(screen.getByRole("radio", radio)).toHaveProperty(
-            "disabled",
-            true,
-          ),
-        );
+        await screen.findByText(/Stays with you, private/);
+        expect(screen.queryByRole("radio", radio)).toBeNull();
         harness.inputs = original;
         await refresh();
-        await waitFor(() =>
-          expect(screen.getByRole("radio", radio)).toHaveProperty(
-            "disabled",
-            false,
-          ),
-        );
       }
       expect(
-        screen.getByRole("radio", radio).getAttribute("aria-checked"),
+        (await screen.findByRole("radio", radio)).getAttribute("aria-checked"),
       ).toBe("false");
-      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty(
         "disabled",
         true,
       );
@@ -546,9 +552,13 @@ describe("task move review", () => {
       });
       mount();
       const answer = await screen.findByRole(kind, {
-        name: /Move Compare pool sizes as saved/,
+        name:
+          kind === "radio"
+            ? /Move the saved copies/
+            : /Move Compare pool sizes as saved/,
       });
       await user.click(answer);
+      if (kind === "radio") await continueMove(user);
       await user.click(
         screen.getByRole("button", { name: /Add private bots/ }),
       );
@@ -562,7 +572,9 @@ describe("task move review", () => {
       await user.click(screen.getByRole("button", { name: /Stays/ }));
       for (const control of [
         screen.getByRole("combobox", { name: "Computer" }),
-        answer,
+        kind === "radio"
+          ? screen.getByRole("button", { name: "Back" })
+          : answer,
         bot,
         screen.getByRole("button", { name: "Connect now" }),
         ...screen.getAllByRole("button", { name: "Check again" }),
@@ -596,17 +608,78 @@ describe("task move review", () => {
       },
     };
     mount();
-    const group = await screen.findByRole("radiogroup", {
-      name: /Find the p99 regression.*MacBook Pro/,
+    const heading = await screen.findByRole("heading", {
+      name: /Mac mini is off/,
     });
-    const disabled = within(group).getByRole("radio", { name: /Move Find/ });
-    expect(disabled).toHaveProperty("disabled", true);
-    expect(group.textContent).toContain("Mac mini");
+    expect(heading.parentElement?.textContent).toContain(
+      "No saved copy. Stays with you, private.",
+    );
+    expect(heading.parentElement?.querySelector('[role="radio"]')).toBeNull();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("radio", { name: /Move the saved copies/ }),
+    );
+    await continueMove(user);
+    await user.click(
+      await screen.findByRole("button", { name: /Move to Acme/ }),
+    );
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
+      ).toMatchObject({
+        body: {
+          plan: { leaveChatIds: ["c-api"], cloudCopyChatIds: ["c-notes"] },
+        },
+      }),
+    );
+  });
+
+  it("requires every computer, remembers per-bot answers and drops only a reconnected source", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map(({ hostId, label }) => ({
+        hostId,
+        label,
+        state: "off",
+      })),
+    };
+    mount();
+    const next = await screen.findByRole("button", { name: "Continue" });
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Choose for each" }));
+    await user.click(screen.getByRole("radio", { name: /Move copy of Find/ }));
+    await user.click(screen.getByRole("radio", { name: /Keep Write/ }));
+    expect(next).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("radio", { name: /Keep them with me/ }));
+    await continueMove(user);
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(3);
+    harness.inputs = INPUTS;
+    await user.click(screen.getAllByRole("button", { name: "Check again" })[0]);
+    await waitFor(() =>
+      expect(screen.queryByText(/MacBook Pro is off/)).toBeNull(),
+    );
+    expect(
+      screen.getByRole("radio", { checked: true, name: /Keep them with me/ }),
+    ).toBeTruthy();
+    await continueMove(user);
+    const start = await screen.findByRole("button", { name: /Move to Acme/ });
+    await waitFor(() => expect(start).toHaveProperty("disabled", false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
+      ).toMatchObject({
+        body: { plan: { leaveChatIds: ["c-pool"], cloudCopyChatIds: [] } },
+      }),
+    );
   });
 
   it("describes an anonymous loss without assuming an invitation", async () => {
     harness.inputs = {
       ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
       names: new Map([["user-priya", "hidden@example.test"]]),
     };
     mount();
@@ -632,6 +705,7 @@ describe("task move review", () => {
     );
     harness.inputs = {
       ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
       names: new Map([
         ["member-1", "Ava"],
         ["member-2", "Blair"],
@@ -683,13 +757,17 @@ describe("task move review", () => {
     };
     mount();
     const sync = await screen.findByRole("radio", {
-      name: /Move Compare pool sizes/,
+      name: /Move the saved copies/,
     });
     const warning = /will see 1 private chat of Compare pool sizes/;
     expect(screen.queryByText(warning)).toBeNull();
     await user.click(sync);
+    await continueMove(user);
     expect(screen.getByText(warning)).toBeTruthy();
-    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("radio", { name: /Keep them with me/ }));
+    await continueMove(user);
+    await screen.findByText("Last step");
     await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
   });
 
@@ -697,6 +775,7 @@ describe("task move review", () => {
     const user = userEvent.setup();
     harness.inputs = {
       ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
       chats: [
         ...INPUTS.chats,
         {
@@ -722,6 +801,7 @@ describe("task move review", () => {
     const user = userEvent.setup();
     harness.inputs = {
       ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
       destinationSecrets: {
         ...INPUTS.destinationSecrets,
         status: "unavailable",
@@ -890,7 +970,6 @@ describe("task move review", () => {
       throw new Error("expected move preview");
     harness.inputs = {
       ...inputs,
-      sources: INPUTS.sources,
       preview: {
         ...inputs.preview,
         bindingImpacts: [
@@ -1052,9 +1131,10 @@ describe("task move review", () => {
     const user = userEvent.setup();
     const view = mount();
     const savedAnswer = await screen.findByRole("radio", {
-      name: /Move Compare pool sizes as saved/,
+      name: /Move the saved copies/,
     });
     await user.click(savedAnswer);
+    await continueMove(user);
     await user.click(await screen.findByRole("button", { name: /To set up/ }));
     await user.click(
       await screen.findByRole("button", { name: "Connect now" }),
@@ -1077,9 +1157,10 @@ describe("task move review", () => {
     );
     const setup = await screen.findByRole("button", { name: /To set up/ });
     expect(setup.getAttribute("aria-expanded")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
       screen
-        .getByRole("radio", { name: /Move Compare pool sizes as saved/ })
+        .getByRole("radio", { name: /Move the saved copies/ })
         .getAttribute("aria-checked"),
     ).toBe("true");
     await waitFor(() =>

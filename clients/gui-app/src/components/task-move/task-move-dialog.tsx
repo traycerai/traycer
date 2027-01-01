@@ -53,6 +53,7 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
+  acceptDraftKey,
   moveDraftKey,
   useTaskMoveDialogStore,
   type SuspendedMoveForConnectors,
@@ -481,7 +482,9 @@ function TaskMoveOverviewDialog(props: {
   const viewerId = useCloudChatViewerId();
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
-  const draftKey = moveDraftKey(target.taskId, target.environmentId);
+  const draftKey = acceptContext
+    ? acceptDraftKey(acceptContext.acceptTarget)
+    : moveDraftKey(target.taskId, target.environmentId);
 
   const resumeOnDetails = useTaskMoveDialogStore(
     (state) => state.resumeOnDetails,
@@ -512,25 +515,39 @@ function TaskMoveOverviewDialog(props: {
   // A copy that vanished must not regain consent if it later reappears.
   useEffect(() => {
     if (pendingPersonal || reads.loading || reads.failed) return;
-    const active = new Set(
+    const active = new Map(
       shownOverview.facts.trees.flatMap((tree) =>
-        tree.offline?.answer === "sync" ? [tree.copyKey] : [],
+        tree.offline ? [[tree.root.chatId, tree] as const] : [],
       ),
     );
-    const expired = Object.entries(choices.offline).filter(
-      ([, answer]) =>
-        answer && answer !== "leave" && !active.has(answer.copyKey),
-    );
-    if (!expired.length) return;
-    updateChoices((current) => {
-      const offline = { ...current.offline };
-      for (const [id, answer] of expired) {
-        if (offline[id] === answer) delete offline[id];
-      }
-      return { ...current, offline };
-    });
+    const stale = (id: string, answer: MoveChoices["offline"][string]) => {
+      const tree = active.get(id);
+      return (
+        !tree ||
+        (answer !== "leave" &&
+          (tree.offline?.disabledBy || tree.copyKey !== answer?.copyKey))
+      );
+    };
+    const prune = (answers: MoveChoices["offline"]) => {
+      const entries = Object.entries(answers);
+      return entries.some(([id, answer]) => stale(id, answer))
+        ? Object.fromEntries(
+            entries.filter(([id, answer]) => !stale(id, answer)),
+          )
+        : answers;
+    };
+    const offline = prune(choices.offline);
+    const pendingOffline =
+      choices.pendingOffline && prune(choices.pendingOffline);
+    if (
+      offline !== choices.offline ||
+      pendingOffline !== choices.pendingOffline
+    )
+      updateChoices((current) =>
+        current === choices ? { ...current, offline, pendingOffline } : current,
+      );
   }, [
-    choices.offline,
+    choices,
     pendingPersonal,
     reads.failed,
     reads.loading,
@@ -655,11 +672,7 @@ function TaskMoveOverviewDialog(props: {
       actions={{
         onPickTarget: (hostId) =>
           updateChoices((current) => ({ ...current, targetHostId: hostId })),
-        onOfflineAnswer: (chatId, answer) =>
-          updateChoices((current) => ({
-            ...current,
-            offline: { ...current.offline, [chatId]: answer },
-          })),
+        onChoices: updateChoices,
         onTogglePrivate: (chatId) =>
           updateChoices((current) => togglePrivateChoice(current, chatId)),
         onCheckAgain: checkAgain,

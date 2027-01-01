@@ -29,7 +29,7 @@ import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  moveDraftKey,
+  acceptDraftKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
@@ -528,7 +528,10 @@ describe("task move request acceptance", () => {
         name: "Move “Deploy staging”",
       });
       expect(document.activeElement).toBe(heading);
-      const key = moveDraftKey(targetB.taskId, "env-personal");
+      const key = acceptDraftKey({
+        taskId: targetB.taskId,
+        moveId: moveB.moveId,
+      });
       const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "host-box" };
       act(() =>
         useTaskMoveDialogStore.getState().setDraftChoices(key, choices),

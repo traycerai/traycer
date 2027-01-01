@@ -822,7 +822,7 @@ function WalkFixture(): ReactElement {
               setupOpen={false}
               actions={{
                 onPickTarget: NO_OP,
-                onOfflineAnswer: NO_OP,
+                onChoices: NO_OP,
                 onTogglePrivate: NO_OP,
                 onCheckAgain: NO_OP,
                 onSetupOpenChange: NO_OP,
@@ -988,11 +988,7 @@ function RequestFixture(): ReactElement {
               ...current,
               targetHostId: hostId,
             })),
-          onOfflineAnswer: (chatId, answer) =>
-            setAcceptChoices((current) => ({
-              ...current,
-              offline: { ...current.offline, [chatId]: answer },
-            })),
+          onChoices: setAcceptChoices,
           onTogglePrivate: NO_OP,
           onCheckAgain: NO_OP,
           onSetupOpenChange: setSetupOpen,
@@ -1139,11 +1135,7 @@ function OverviewFixture(): ReactElement {
                   ...current,
                   targetHostId: hostId,
                 })),
-              onOfflineAnswer: (chatId, answer) =>
-                setChoices((current) => ({
-                  ...current,
-                  offline: { ...current.offline, [chatId]: answer },
-                })),
+              onChoices: setChoices,
               onTogglePrivate: (chatId) =>
                 setChoices((current) => {
                   const ticked = new Set(current.privateTicked);

@@ -118,6 +118,9 @@ export interface MoveChoices {
   readonly targetHostId: string | null;
   /** Per top-level chat on an offline Personal computer. */
   readonly offline: Readonly<Partial<Record<string, OfflineAnswer>>>;
+  /** Unsubmitted picks. Preview every offline tree until Continue so we still
+   * learn which saved copies the server cannot move. */
+  readonly pendingOffline?: MoveChoices["offline"];
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
   /** Only restored on return from Connectors, for copies still matching the review. */
@@ -317,6 +320,7 @@ export interface MoveTree extends ChatTree {
   readonly offline: {
     readonly hostId: string;
     readonly answer: "sync" | "leave" | null;
+    readonly pick: "sync" | "leave" | null;
     readonly disabledBy: ChatProblem | null;
     readonly publishedAt: number | null;
   } | null;
@@ -758,6 +762,13 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
         ? {
             hostId: off.hostId,
             answer,
+            pick:
+              answer ??
+              answerForCopy(
+                choices.pendingOffline?.[root.chatId],
+                copyKey,
+                disabledBy,
+              ),
             disabledBy,
             publishedAt: savedDate(members),
           }
@@ -953,9 +964,9 @@ export function buildMoveOverview(
             ? { kind: "personal" }
             : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
-          privateChatIds: moving
-            .filter((chat) => choices.privateTicked.has(chat.chatId))
-            .map((chat) => chat.chatId),
+          privateChatIds: proposed
+            .filter((tree) => choices.privateTicked.has(tree.root.chatId))
+            .map((tree) => tree.root.chatId),
           leaveChatIds: left.map((tree) => tree.root.chatId),
           cloudCopyChatIds: proposed
             .filter((tree) => previewTransfer(tree) === "saved")

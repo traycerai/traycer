@@ -88,6 +88,12 @@ export function moveDraftKey(taskId: string, environmentId: string): string {
   return `${taskId}\n${environmentId}`;
 }
 
+export function acceptDraftKey(
+  target: Pick<TaskMoveAcceptTarget, "taskId" | "moveId">,
+): string {
+  return `${target.taskId}\naccept\n${target.moveId}`;
+}
+
 export function taskMoveInstanceKey(taskId: string, moveId: string): string {
   return `${taskId}\n${moveId}`;
 }
@@ -119,7 +125,7 @@ interface TaskMoveDialogData {
   readonly acceptTarget: TaskMoveAcceptTarget | null;
   /** Retry ids survive closing the menu and expiry of the failed mutation. */
   readonly requestDrafts: ReadonlyMap<string, RequestDraft>;
-  /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
+  /** Preserved review choices keyed by destination or request, surviving Settings link-out. */
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
   /** Suspended dialog resumed automatically on return from Settings › Connectors. */
   readonly suspendedForConnectors: SuspendedMoveForConnectors | null;
@@ -353,22 +359,23 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       acceptTarget,
       draftsByKey: dropReplacedSuspendedDraft(
         state,
-        state.suspendedForConnectors?.target.taskId === acceptTarget.taskId
-          ? state.suspendedForConnectors.draftKey
-          : null,
+        acceptDraftKey(acceptTarget),
       ),
       suspendedForConnectors: null,
       resumeOnDetails: false,
     })),
   closeAccept: (target) =>
     set((state) => {
-      if (state.acceptTarget !== target) return state;
+      const key = acceptDraftKey(target);
+      if (
+        state.acceptTarget !== target &&
+        state.acceptTarget &&
+        acceptDraftKey(state.acceptTarget) === key
+      )
+        return state;
       const nextDrafts = new Map(state.draftsByKey);
-      for (const key of nextDrafts.keys()) {
-        if (key.startsWith(`${target.taskId}\n`)) {
-          nextDrafts.delete(key);
-        }
-      }
+      nextDrafts.delete(key);
+      if (state.acceptTarget !== target) return { draftsByKey: nextDrafts };
       return {
         acceptTarget: null,
         draftsByKey: nextDrafts,
@@ -445,16 +452,21 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
           ? null
           : state.acceptTarget;
       const nextDrafts = new Map(state.draftsByKey);
-      for (const key of nextDrafts.keys()) {
-        if (key.startsWith(`${started.taskId}\n`)) nextDrafts.delete(key);
-      }
+      nextDrafts.delete(acceptDraftKey(started));
+      if (state.target && !target)
+        nextDrafts.delete(
+          moveDraftKey(started.taskId, state.target.environmentId),
+        );
+      const suspended = state.suspendedForConnectors;
+      const clearSuspended =
+        suspended?.target.taskId === started.taskId &&
+        (suspended.kind === "overview" ||
+          suspended.target.moveId === started.moveId);
+      if (clearSuspended) nextDrafts.delete(suspended.draftKey);
       return {
         target,
         acceptTarget,
-        suspendedForConnectors:
-          state.suspendedForConnectors?.target.taskId === started.taskId
-            ? null
-            : state.suspendedForConnectors,
+        suspendedForConnectors: clearSuspended ? null : suspended,
         resumeOnDetails:
           state.resumeOnDetails && (target !== null || acceptTarget !== null),
         draftsByKey: nextDrafts,

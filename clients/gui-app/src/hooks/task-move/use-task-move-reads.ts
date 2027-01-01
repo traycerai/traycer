@@ -92,6 +92,7 @@ function computeSourceLabels(input: {
   readonly known: boolean;
   readonly teamHosts: ReadonlyArray<{ readonly hostId: string }> | null;
   readonly chats: ReadonlyArray<CloudChatSummary>;
+  readonly directory: readonly HostDirectoryEntry[];
   readonly direction: MoveInputs["direction"];
   readonly viewerUserId: string;
   readonly environmentId: string;
@@ -101,6 +102,7 @@ function computeSourceLabels(input: {
   if (input.teamHosts === null || !input.known) return null;
   return sourceLabelsOf({
     chats: input.chats,
+    directory: input.directory,
     direction: input.direction,
     destinationOwnerId:
       input.direction === "team-to-person"
@@ -149,6 +151,7 @@ export function useTaskMoveReads(
     known: owner.known,
     teamHosts,
     chats: listedChats,
+    directory,
     direction,
     viewerUserId,
     environmentId: target.environmentId,
@@ -509,6 +512,7 @@ function ownerOf(
 
 function sourceLabelsOf(input: {
   readonly chats: ReadonlyArray<CloudChatSummary>;
+  readonly directory: readonly HostDirectoryEntry[];
   readonly direction: MoveDirection;
   readonly destinationOwnerId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
@@ -520,9 +524,18 @@ function sourceLabelsOf(input: {
   const teamLabels = new Map(
     sourceTeamHosts.map((host) => [host.hostId, host.hostLabel ?? ""]),
   );
+  const known = new Map(
+    input.directory.map((entry) => [entry.hostId, entry.label]),
+  );
   for (const chat of chats) {
     if (chat.identity.ownerUserId === destinationOwnerId) continue;
-    if (direction === "personal-to-team" && !chat.isOwnedByViewer) continue;
+    if (direction === "personal-to-team" && !chat.isOwnedByViewer) {
+      // A computer outside the viewer's directory may still be online.
+      const label = known.get(chat.ownerHostId);
+      if (label !== undefined)
+        labels.set(chat.ownerHostId, label || "Their computer");
+      continue;
+    }
     const member = chat.isOwnedByViewer
       ? undefined
       : names.get(chat.identity.ownerUserId);
