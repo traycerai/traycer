@@ -118,6 +118,14 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
   useHostStreamClientBindingFor: () => null,
 }));
 
+// The app loads these ahead of the first open too. Here rather than in the test:
+// compiling them takes most of its time budget.
+await Promise.all([
+  preloadEpicSurface(),
+  preloadLandingDraftSurface(),
+  preloadDraftSurfaceProvider(),
+]);
+
 const OWNER_ID = "owner-1";
 const LOCAL_HOST = "host-local";
 /** Listed as connectable, but every read sent to it fails. */
@@ -808,12 +816,6 @@ describe("hidden task screens", () => {
       );
     }
 
-    // The app loads these ahead of the first open too.
-    await Promise.all([
-      preloadEpicSurface(),
-      preloadLandingDraftSurface(),
-      preloadDraftSurfaceProvider(),
-    ]);
     const app = mountApp();
     await settle();
     // The local host's transport reports a session, so its lease is ready.
