@@ -109,7 +109,8 @@ export async function atServiceInstallEdge(): Promise<void> {
  * instead of waiting its whole acknowledgement window for a supervisor that
  * is not coming. Outside a scope it does nothing.
  *
- * One caller: a Windows install whose confirm-read found the task disabled by
+ * A failed-to-spawn marker likewise leaves no child to wait for.
+ * Another caller is a Windows install whose confirm-read found the task disabled by
  * its owner DURING staging. The install edge had already published - it sits
  * in front of the first write, and the disable landed after it - and a
  * disabled task refuses `/Run`, so the install ends as a carried-over disable
@@ -289,6 +290,14 @@ export async function runWithLeaseAtServiceSpawnEdge(
       await held.lease?.waitForSpawn();
     }
   } catch (error) {
+    // The ordinary poll may already have seen "starting". A later failed
+    // spawn observed during its grant wait is conclusive on Windows too.
+    if (
+      process.platform === "win32" &&
+      error instanceof SpawnAcknowledgementTimeoutError &&
+      error.evidence?.marker === "failed-to-spawn"
+    )
+      throw windowsSpawnFailure();
     // A record-step failure after the service manager accepted the
     // registration means the supervisor is already launching and will present
     // this lease; cancelling first would refuse an admitted child. Honour the
