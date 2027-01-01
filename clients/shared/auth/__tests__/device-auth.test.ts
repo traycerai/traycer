@@ -96,42 +96,45 @@ afterEach(() => {
 });
 
 describe("startDeviceAuthorization", () => {
-  it("binds the requested local repair and returns its one-use intent with the pair", async () => {
-    const takeover = {
-      hostId: "3b871a89-1984-4137-a7b7-02f6bc8d7fa4",
-      purpose: "personal" as const,
-      attemptId: "24d19054-bbcb-4842-896b-f9b90506cffc",
-    };
-    const takeoverIntentId = "3c83dc35-3943-4415-a2d1-405ac10978f1";
-    installMockFetch([
-      spec(
-        200,
-        {
-          device_code: "dc",
-          user_code: "code",
-          verification_uri: "https://traycer.test",
-          verification_uri_complete: "https://traycer.test/complete",
-          expires_in: 300,
-          interval: 5,
-        },
-        null,
-      ),
-      spec(
-        200,
-        { token: "access", refreshToken: "refresh", takeoverIntentId },
-        null,
-      ),
-    ]);
-    await startDeviceAuthorization(
-      AUTHN_BASE_URL,
-      { clientId: "desktop", hostLabel: "host", takeover },
-      REQUEST_OPTIONS,
-    );
-    expect.soft(calls[0].body).toMatchObject({ takeover });
-    expect(
-      await pollDeviceToken(AUTHN_BASE_URL, "dc", "desktop", REQUEST_OPTIONS),
-    ).toMatchObject({ kind: "authorized", takeoverIntentId });
-  });
+  it.each(["personal", "team"] as const)(
+    "binds the requested %s repair and returns its one-use intent with the pair",
+    async (purpose) => {
+      const takeover = {
+        hostId: "3b871a89-1984-4137-a7b7-02f6bc8d7fa4",
+        purpose,
+        attemptId: "24d19054-bbcb-4842-896b-f9b90506cffc",
+      };
+      const takeoverIntentId = "3c83dc35-3943-4415-a2d1-405ac10978f1";
+      installMockFetch([
+        spec(
+          200,
+          {
+            device_code: "dc",
+            user_code: "code",
+            verification_uri: "https://traycer.test",
+            verification_uri_complete: "https://traycer.test/complete",
+            expires_in: 300,
+            interval: 5,
+          },
+          null,
+        ),
+        spec(
+          200,
+          { token: "access", refreshToken: "refresh", takeoverIntentId },
+          null,
+        ),
+      ]);
+      await startDeviceAuthorization(
+        AUTHN_BASE_URL,
+        { clientId: "desktop", hostLabel: "host", takeover },
+        REQUEST_OPTIONS,
+      );
+      expect.soft(calls[0].body).toMatchObject({ takeover });
+      expect(
+        await pollDeviceToken(AUTHN_BASE_URL, "dc", "desktop", REQUEST_OPTIONS),
+      ).toMatchObject({ kind: "authorized", takeoverIntentId });
+    },
+  );
   it("returns the parsed authorize fields on 200", async () => {
     installMockFetch([
       spec(
