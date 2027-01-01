@@ -48,11 +48,10 @@ export const TERMINAL_QUOTE = {
   text: PUT_IN,
 };
 
-export const CARDS = [
-  { ...annotationRecord("a".repeat(64)), comment: PUT_IN },
-  canvasAnnotationRecordSchema.parse({
+export function canvasNote(annotationId: string) {
+  return canvasAnnotationRecordSchema.parse({
     kind: "browser-annotation",
-    annotationId: "canvas-note",
+    annotationId,
     source: {
       kind: "canvas",
       artifactId: "artifact-1",
@@ -66,7 +65,12 @@ export const CARDS = [
     elements: [],
     imageFileName: null,
     imageHash: null,
-  }),
+  });
+}
+
+export const CARDS = [
+  { ...annotationRecord("a".repeat(64)), comment: PUT_IN },
+  canvasNote("canvas-note"),
 ];
 
 export function typeInto(

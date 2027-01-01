@@ -1,4 +1,3 @@
-import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { expect, it, vi } from "vitest";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
@@ -12,6 +11,7 @@ import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
+import { canvasNote } from "./filled-after-send.fixture";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import {
   unrelatedTailMessage,
@@ -32,26 +32,6 @@ import { ManualSendsClock } from "./undelivered-sends-test-main";
 
 const harness = createMirroredDraftDeliveryHarness();
 
-function comment(annotationId: string) {
-  return canvasAnnotationRecordSchema.parse({
-    kind: "browser-annotation",
-    annotationId,
-    source: {
-      kind: "canvas",
-      artifactId: "artifact-1",
-      boardPath: "boards/home.html",
-      canvasPage: null,
-      artifactTitle: "Study",
-    },
-    capturedAt: 1,
-    comment: "canvas note",
-    counts: { elements: 1, regions: 0, strokes: 0 },
-    elements: [],
-    imageFileName: null,
-    imageHash: null,
-  });
-}
-
 /** The box's text and the ids of the comments attached to it. */
 function box({ composer }: Renderer) {
   const { content, browserAnnotations } =
@@ -70,7 +50,7 @@ const EMPTY_BOX = {
 function attach(renderer: Renderer, annotationId: string): void {
   renderer.composer.useComposerDraftStore
     .getState()
-    .addBrowserAnnotation(address, comment(annotationId));
+    .addBrowserAnnotation(address, canvasNote(annotationId));
   renderer.composer.recordComposerAuthoredEdit(address);
 }
 
@@ -95,7 +75,7 @@ function pressSend(renderer: Renderer) {
     deliveryPolicy: "auto",
     restore: {
       content: MESSAGE_CONTENT,
-      browserAnnotations: [comment("one")],
+      browserAnnotations: [canvasNote("one")],
       ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
     },
   });
@@ -130,7 +110,7 @@ function acceptMessage(renderer: Renderer, messageId: string): void {
       message: {
         kind: "user",
         content: MESSAGE_CONTENT,
-        browserAnnotations: [comment("one")],
+        browserAnnotations: [canvasNote("one")],
       },
       timestamp: 2,
       sessionAnchor: null,
