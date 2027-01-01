@@ -2,10 +2,9 @@
  * Docs: see ../SETTINGS.md (Agents → Avatar sheets).
  * Update that file whenever this settings surface changes.
  */
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
-  SPRITE_ICON_COLORS,
   spriteSheetGridOf,
   type EnvironmentSpriteSheet,
 } from "@traycer/protocol/host/environment/sprite-sheets";
@@ -13,6 +12,10 @@ import {
   useEnvironmentSpriteSheet,
   useTaskSpriteSheetSource,
 } from "@/components/task-bots/use-task-sprite-sheet-source";
+import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { CreateAvatarSheet } from "@/components/task-bots/create-avatar-sheet";
+import { TeamReadFailed } from "./team-read-failed";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -28,7 +31,7 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
-import { spriteCellCrop } from "@/lib/task-bots/sprite-sheet";
+import { AvatarSheetIcon } from "@/components/task-bots/avatar-sheet-icon";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -50,12 +53,85 @@ function sheetTitle(fileName: string): string {
 export function EnvironmentAvatarSheets(): ReactNode {
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const canEdit = useCanEditConfiguration();
+
   // The computer this page is showing for the team; with none picked, the
   // one a task's sheet menus ask when no task's session names one.
   const viewing = useTeamViewingHost();
   const fallback = useTaskSpriteSheetSource(null);
   const client = viewing.client ?? fallback.client;
+  return environmentId === null ? null : (
+    <AvatarSheets client={client} environmentId={environmentId} />
+  );
+}
+
+export function PersonalAvatarSheets(): ReactNode {
+  const scope = usePersonalHostScope();
+  const list = useEnvironmentListQuery("personal");
+  const personal = list.data?.environments.find(
+    (row) => row.ownerKind === "user",
+  );
+  if (list.isError) {
+    return <AvatarSheetsError onRetry={() => void list.refetch()} />;
+  }
+  if (!personal) return null;
+  return (
+    <AvatarSheets
+      key={personal.environmentId}
+      client={scope.client}
+      environmentId={personal.environmentId}
+    />
+  );
+}
+
+function AvatarSheetsSection({
+  action,
+  children,
+}: {
+  readonly action: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <section
+      aria-labelledby="environment-avatar-sheets-heading"
+      className="flex max-h-2/5 shrink-0 flex-col gap-3 overflow-y-auto border-t border-border/60 p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id="environment-avatar-sheets-heading"
+          className="text-ui-md font-semibold text-foreground"
+        >
+          Avatar sheets
+        </h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function AvatarSheetsError({
+  onRetry,
+}: {
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <AvatarSheetsSection action={null}>
+      <TeamReadFailed
+        message="Couldn’t load avatar sheets."
+        onRetry={onRetry}
+      />
+    </AvatarSheetsSection>
+  );
+}
+
+function AvatarSheets({
+  client,
+  environmentId,
+}: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly environmentId: string;
+}): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const { hostId } = useReactiveHostReadiness(client);
   const listed = useHostSupportsMethod(hostId, {
     method: SPRITE_SHEETS_LIST_METHOD,
@@ -78,34 +154,29 @@ export function EnvironmentAvatarSheets(): ReactNode {
   );
   const remove = useSpriteSheetRemove(client);
   const [removing, setRemoving] = useState<string | null>(null);
-  const sheets =
-    environmentId !== null && list.data?.outcome === "listed"
-      ? list.data.sheets
-      : null;
+  const sheets = list.data?.outcome === "listed" ? list.data.sheets : null;
   const mayRemove = canEdit && removable;
   // A confirmation left open by someone who may no longer remove, or whose
   // list is gone, is withdrawn: it cannot come back with either.
   if (removing !== null && (!mayRemove || sheets === null)) setRemoving(null);
-  if (environmentId === null || sheets === null) return null;
+  if (sheets === null) {
+    return listed && list.isError ? (
+      <AvatarSheetsError onRetry={() => void list.refetch()} />
+    ) : null;
+  }
   return (
-    <section
-      aria-labelledby="environment-avatar-sheets-heading"
-      className="flex max-h-2/5 shrink-0 flex-col gap-3 overflow-y-auto border-t border-border/60 p-5"
+    <AvatarSheetsSection
+      action={
+        canEdit && hostId !== null ? (
+          <CreateAvatarSheet hostId={hostId} onStarted={null} />
+        ) : null
+      }
     >
-      <div className="flex min-w-0 flex-col gap-1">
-        <h2
-          id="environment-avatar-sheets-heading"
-          className="text-ui-md font-semibold text-foreground"
-        >
-          Avatar sheets
-        </h2>
-        <p className="text-ui-sm text-muted-foreground">
-          The images bots&apos; avatars are cut from.
-        </p>
-      </div>
       {sheets.length === 0 ? (
         <p className="text-ui-sm text-muted-foreground">
-          Sheets appear here once you add one from a task.
+          {canEdit
+            ? "Start a new task with a prompt you can edit. Add the sheet from the preview, then choose an icon in Edit bot."
+            : "No avatar sheets yet."}
         </p>
       ) : (
         <ul
@@ -143,7 +214,7 @@ export function EnvironmentAvatarSheets(): ReactNode {
           );
         }}
       />
-    </section>
+    </AvatarSheetsSection>
   );
 }
 
@@ -175,24 +246,9 @@ function AvatarSheetRow(props: {
           data-testid={`avatar-sheet-preview-${sheet.fileName}`}
           className="flex shrink-0 items-center gap-1"
         >
-          {cells.map((cell) => {
-            const crop = spriteCellCrop(image.columns, image.rows, cell);
-            return crop === null ? null : (
-              <span
-                key={cell}
-                className="size-6 rounded-md bg-no-repeat [background-color:var(--sprite-color)] [background-image:var(--sprite-image)] [background-position:var(--sprite-position)] [background-size:var(--sprite-size)] [image-rendering:pixelated]"
-                style={
-                  {
-                    "--sprite-color":
-                      SPRITE_ICON_COLORS[cell % SPRITE_ICON_COLORS.length],
-                    "--sprite-image": `url("${image.url}")`,
-                    "--sprite-size": crop.backgroundSize,
-                    "--sprite-position": crop.backgroundPosition,
-                  } as CSSProperties
-                }
-              />
-            );
-          })}
+          {cells.map((cell) => (
+            <AvatarSheetIcon key={cell} cell={cell} image={image} />
+          ))}
         </span>
       )}
       {props.onRemove === null ? null : (

@@ -29,6 +29,11 @@ vi.mock("@/components/settings/panels/host-environment-section", () => ({
   HostEnvironmentSection: () => <div data-testid="host-environment-section" />,
 }));
 
+vi.mock("@/components/settings/environment/environment-avatar-sheets", () => ({
+  EnvironmentAvatarSheets: () => <div data-testid="team-avatar-sheets" />,
+  PersonalAvatarSheets: () => <div data-testid="personal-avatar-sheets" />,
+}));
+
 type Deferred<T> = {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -380,6 +385,22 @@ describe("AgentSelectionGuideSection", () => {
     renderPanel();
 
     expect(screen.queryByTestId("host-environment-section")).toBeNull();
+  });
+
+  it("shows personal avatar sheets on the host guide but not on Local", () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    const { rerender } = renderPanel();
+
+    expect(screen.getByTestId("personal-avatar-sheets")).toBeTruthy();
+    expect(screen.queryByTestId("team-avatar-sheets")).toBeNull();
+
+    act(() => {
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "local", hostName: "Local host" },
+      });
+    });
+    rerender(strictPanel());
+    expect(screen.queryByTestId("personal-avatar-sheets")).toBeNull();
   });
 
   // Regression: the scope refactor wrapped the loaded state in a frame that
