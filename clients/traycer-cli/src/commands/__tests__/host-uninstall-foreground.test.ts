@@ -23,7 +23,7 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // Under the contender lock, desktop `host uninstall` must refuse a live
 // foreground run with `E_HOST_NOT_SERVICE_RUN` before deregistration, stop
 // intent, stop or byte removal. Bare uninstall also stops the host, so the
-// guard applies with or without `--all`. A terminal can still stop it.
+// guard applies with or without `--all`. Linux also refuses a terminal-origin uninstall.
 //
 // Redirect `homedir()` before reloading the real `store/paths`. Clear the
 // isolated host home before each test so supervisor records cannot leak.
@@ -244,7 +244,7 @@ afterEach(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-describe("buildHostUninstallCommand --all - refusal over a foreground run (desktop origin only)", () => {
+describe("buildHostUninstallCommand --all - refusal over a foreground run", () => {
   it("desktop-origin --all over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before any write", async () => {
     await writeLiveForegroundRun();
 
@@ -303,28 +303,68 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     });
   });
 
-  // A terminal may stop that host, but this one has not published yet: there
-  // is no process to ask, so the run is not taken for a stopped one.
-  it("terminal-origin --all changes nothing while a foreground supervisor is up and its host has not published", async () => {
-    await writeLiveForegroundRun();
+  // The live supervisor owns the run even before a child publishes, and a
+  // stale predecessor publication does not make it safe to remove.
+  it.each([
+    { child: "not published", force: false },
+    { child: "not published", force: true },
+    { child: "published predecessor is dead", force: false },
+    { child: "published predecessor is dead", force: true },
+  ])(
+    "terminal-origin --all refuses a live foreground supervisor when its child is $child (--force: $force)",
+    async ({ child, force }) => {
+      await writeLiveForegroundRun();
+      if (child === "published predecessor is dead") {
+        const { hostPidMetadataPath } = await import("../../store/paths");
+        const path = hostPidMetadataPath("production");
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(
+          path,
+          JSON.stringify({
+            pid: 2_000_000_001,
+            hostId: "stale-predecessor",
+            version: "1.9.0",
+            websocketUrl: "ws://127.0.0.1:55555/rpc",
+            startedAt: "2026-09-01T00:00:00.000Z",
+            processStartIdentity: "linux:fixture-boot 44",
+            processStartIdentityRead: "present",
+            layer0: null,
+            layer0Slot: null,
+          }),
+        );
+        mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+      }
 
-    const { buildHostUninstallCommand } = await import("../host-uninstall");
-    const caught: unknown = await buildHostUninstallCommand({
-      all: true,
-      force: false,
-      lifecycleOrigin: "terminal",
-    })(fakeCtx()).then(
-      () => null,
-      (err: unknown) => err,
-    );
+      const { buildHostUninstallCommand } = await import("../host-uninstall");
+      const caught: unknown = await buildHostUninstallCommand({
+        all: true,
+        force,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()).then(
+        () => null,
+        (err: unknown) => err,
+      );
 
-    expect(caught).toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-      details: { serviceDeregistrationRequested: false },
-    });
-    expect(mocks.uninstallMock).not.toHaveBeenCalled();
-    expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
-  });
+      expect(caught).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+        details: { supervisorPid: process.pid, hostPid: null },
+      });
+      expect(mocks.uninstallMock).not.toHaveBeenCalled();
+      expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
+      expect(mocks.stopMock).not.toHaveBeenCalled();
+      expect(existsSync(stopIntentFilePath())).toBe(false);
+      expect((caught as { message: string }).message).toContain(
+        "stop it there with Ctrl-C",
+      );
+      expect((caught as { message: string }).message).not.toContain("--force");
+      expect((caught as { message: string }).message).not.toContain(
+        "service uninstall",
+      );
+      expect((caught as { message: string }).message).not.toContain(
+        "uninstall --all",
+      );
+    },
+  );
 
   it("(control) desktop-origin --all with no foreground run present still proceeds through the actuators", async () => {
     const { readLiveSupervisorRun } =

@@ -4787,6 +4787,78 @@ describe("runHostStart - crash relaunch loop", () => {
     ).toHaveLength(0);
   });
 
+  it.each([
+    [4, 0, 4],
+    [MAX_IMMEDIATE_RESTARTS, RESTART_EXIT_CODE, MAX_IMMEDIATE_RESTARTS],
+  ] as const)(
+    "a fresh uninstall intent racing exit 87 on rapid restart %i exits %i after %i spawns",
+    async (intentOnRestart, expectedExit, expectedSpawns) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const originalSpawn = deps.spawn;
+      if (originalSpawn === undefined) {
+        throw new Error("test spawn dependency missing");
+      }
+      let stopLanded = false;
+
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            {
+              ...deps,
+              maxRelaunches: MAX_CONSECUTIVE_RELAUNCHES,
+              hasStopIntent: async () => (stopLanded ? "uninstall" : null),
+              sleep: async () => undefined,
+              spawn: (command, args, options) => {
+                const child = makeStubChildWithStderr();
+                const status = new PassThrough();
+                Object.assign(child, { stdio: [null, null, null, status] });
+                originalSpawn(command, args, options);
+                const attempt = recorded.spawnCalls.length;
+                setImmediate(() => {
+                  status.end();
+                  child.stderr?.end();
+                  stopLanded = attempt === intentOnRestart;
+                  child.emit("exit", RESTART_EXIT_CODE, null);
+                });
+                return asChildProcess(child);
+              },
+              readLiveProbeContextForServiceLabel: async () => ({
+                kind: "authorised" as const,
+                context: {
+                  transitionId: "uninstall-restart-transition",
+                  probeNonce: "uninstall-restart-nonce",
+                  serviceLabel: "ai.traycer.host.uninstall-restart-race",
+                },
+              }),
+              readLayer0Frame: async (): Promise<Layer0FrameRead> => {
+                const attemptId = recorded.markers
+                  .filter((marker) => marker.phase === "starting")
+                  .at(-1)?.fields.attemptId;
+                if (typeof attemptId !== "string") {
+                  return { kind: "indeterminate", reason: "missing-attempt" };
+                }
+                return {
+                  kind: "frame",
+                  frame: { attemptId, layer0: "acquired" },
+                };
+              },
+              attestProbeSupervisor: async (serviceLabel, supervisorPid) => ({
+                serviceLabel,
+                supervisorPid,
+                capturedAt: "2026-08-12T00:00:00.000Z",
+              }),
+              writeProbeMarker: async () => undefined,
+            },
+          ),
+        recorded,
+      );
+
+      expect(recorded.spawnCalls).toHaveLength(expectedSpawns);
+      expect(recorded.exited).toBe(expectedExit);
+    },
+  );
+
   it("does not relaunch a host that exits cleanly", async () => {
     // exit 0 is the host standing down on purpose - and is also the
     // incumbent-declined path. `KeepAlive{SuccessfulExit:false}` restated.

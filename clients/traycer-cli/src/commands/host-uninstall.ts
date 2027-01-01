@@ -65,7 +65,12 @@ import {
   serviceTaskLeftInPlaceWarning,
   type ServiceRegistrationWarning,
 } from "../service/registration-owner";
-import { refuseDesktopDisruptionOfForegroundRun } from "../host/foreground-host-run";
+import {
+  findForegroundHostRun,
+  hostRunUnconfirmedRefusal,
+  refuseDesktopDisruptionOfForegroundRun,
+} from "../host/foreground-host-run";
+import { readLiveSupervisorRun } from "../host/live-supervisor-run";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import {
   getPublishedProcessIdentityVerdict,
@@ -110,11 +115,6 @@ export interface HostUninstallArgs {
 
 /** The command's own arguments: who asked, beside what to remove. */
 export interface HostUninstallCommandArgs extends HostUninstallArgs {
-  /**
-   * `--lifecycle-origin`. `desktop` refuses an uninstall over a host a person
-   * started in a terminal (`refuseDesktopDisruptionOfForegroundRun`); a
-   * terminal's uninstall stops that host as `--all` always has.
-   */
   readonly lifecycleOrigin: HostStartOrigin;
 }
 
@@ -183,15 +183,33 @@ export function buildHostUninstallCommand(
         admission: "host-uninstall-maintenance",
       },
       async (capability) => {
-        // First under the lock, before the deregister, the stop and its
-        // intent, and the byte removal: the desktop's Remove Traycer leaves a
-        // host a person started in a terminal running and changes nothing.
-        // Both forms stop a running host, so both ask.
-        await refuseDesktopDisruptionOfForegroundRun(
-          "host uninstall",
-          ctx.runtime.environment,
-          args.lifecycleOrigin,
-        );
+        // A service command cannot stop a supervisor started in a terminal,
+        // even when its child has not published a PID yet.
+        if (
+          process.platform === "linux" &&
+          args.lifecycleOrigin === "terminal"
+        ) {
+          const run = await findForegroundHostRun(ctx.runtime.environment);
+          if (run === "in-motion")
+            throw hostRunUnconfirmedRefusal("host uninstall");
+          if (run !== null)
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+              message:
+                "The host was started in a terminal. Please stop it there with Ctrl-C, then try again.",
+              details: {
+                supervisorPid: run.supervisorPid,
+                hostPid: run.hostPid,
+              },
+              exitCode: 1,
+            });
+        } else {
+          await refuseDesktopDisruptionOfForegroundRun(
+            "host uninstall",
+            ctx.runtime.environment,
+            args.lifecycleOrigin,
+          );
+        }
         return runHostUninstallWithAttempt(
           args,
           {
@@ -299,13 +317,16 @@ function hostUninstallDidNotStop(
   ctx: RunHostUninstallContext,
   liveness: LivenessObservation,
   serviceUninstalled: boolean,
+  identifiedTarget: boolean,
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
     message: `host uninstall: the host did not stop, so its install was kept. ${
-      args.force
-        ? "Retry the command."
-        : `If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`
+      process.platform === "linux" && !identifiedTarget
+        ? "Try again from a terminal on this computer."
+        : args.force
+          ? "Retry the command."
+          : `If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`
     }`,
     details: {
       environment: ctx.environment,
@@ -381,25 +402,18 @@ async function removeCheckedHost(
   const entryRead = await readPublishedHostReadOutcome(deps, ctx);
   const published = entryRead.host;
   let overPark = false;
+  let identifiedTarget = false;
   const unconfirmedStop = (observed: LivenessObservation): Error => {
     if (args.force && observed === "unknown" && !serviceUninstalled) {
-      if (
-        process.platform === "linux" &&
-        entryRead.answered &&
-        published === null &&
-        !args.requireStopped &&
-        !args.prepareRemoval
-      )
-        return cliError({
-          code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-          message:
-            "Could not identify the host. Save work and warn everyone first. 'traycer host service uninstall' can end running work. Run it in an external terminal, then run 'traycer host uninstall --all'.",
-          details: null,
-          exitCode: 1,
-        });
       return incompleteTeardownEvidence();
     }
-    return hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
+    return hostUninstallDidNotStop(
+      args,
+      ctx,
+      observed,
+      serviceUninstalled,
+      identifiedTarget,
+    );
   };
   const ensureStopped = async (): Promise<void> => {
     const current = await readPublishedHostReadOutcome(deps, ctx);
@@ -415,8 +429,27 @@ async function removeCheckedHost(
   if ((args.prepareRemoval || args.requireStopped) && args.force)
     throw unconfirmedStop("unknown");
   if (!entryRead.answered) throw unconfirmedStop("unknown");
+  const state =
+    published === null ? "gone" : await observeLiveness(deps, ctx, published);
+  if (
+    process.platform === "linux" &&
+    state === "gone" &&
+    !args.requireStopped &&
+    !args.prepareRemoval
+  ) {
+    const run = await readLiveSupervisorRun(ctx.environment);
+    if (run !== null && run !== "in-motion" && run.admission !== "foreground") {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message: args.all
+          ? "The service is still running. Save work and warn everyone first. 'traycer host service uninstall' can end running work. Run it outside Traycer, then run 'traycer host uninstall --all'."
+          : "The service is still running. Save work and warn everyone first. 'traycer host stop' can end running work. Run it outside Traycer, then run 'traycer host uninstall'.",
+        details: null,
+        exitCode: 1,
+      });
+    }
+  }
   if (published !== null) {
-    const state = await observeLiveness(deps, ctx, published);
     if (
       state === "unknown" ||
       (state === "live" &&
@@ -445,6 +478,7 @@ async function removeCheckedHost(
         pid: published.pid,
         startIdentity: published.startIdentity,
       };
+      identifiedTarget = true;
       await assertNotInsideHostUnit();
       if (args.force) {
         await actuators.verifyMutationCapability();

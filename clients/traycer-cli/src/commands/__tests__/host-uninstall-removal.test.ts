@@ -189,6 +189,34 @@ function hostExits(): void {
   rmSync(hostPidMetadataPath("production"), { force: true });
 }
 
+async function writeLiveServiceSupervisor(
+  admission: "granted" | "unattended",
+): Promise<void> {
+  const { ownProcessStartIdentity } =
+    await import("../../store/process-identity");
+  const { writeSupervisorRecords } = await import("../../host/lifecycle-files");
+  world.verdicts.set(process.pid, "current");
+  await writeSupervisorRecords("production", {
+    record: {
+      v: 1,
+      pid: process.pid,
+      cliVersion: "1.9.0",
+      capabilities: ["lifecycle-policy-v1"],
+      startedAt: "2026-09-01T00:00:00.000Z",
+    },
+    runState: {
+      v: 1,
+      supervisorPid: process.pid,
+      supervisorStartIdentity: ownProcessStartIdentity(),
+      admission,
+      origin: null,
+      adopted: false,
+      lastPresence: null,
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    },
+  });
+}
+
 function successorReplacesHost(): void {
   world.verdicts.set(HOST_PID, "dead");
   publish(SUCCESSOR_PID, SUCCESSOR_IDENTITY);
@@ -505,15 +533,90 @@ describe("Linux host uninstall --all --force", () => {
     expect(world.uninstallOptions).toMatchObject([{ removalStopped: true }]);
   });
 
-  it("refuses an active service with no published pid and names service uninstall for recovery", async () => {
-    hostExits();
-    world.removalSlotEmpty = false;
+  it.skipIf(process.platform !== "linux").each([
+    {
+      all: true,
+      force: false,
+      admission: "unattended" as const,
+      publication: "absent" as const,
+    },
+    {
+      all: true,
+      force: true,
+      admission: "granted" as const,
+      publication: "absent" as const,
+    },
+    {
+      all: false,
+      force: false,
+      admission: "granted" as const,
+      publication: "stale" as const,
+    },
+    {
+      all: false,
+      force: true,
+      admission: "unattended" as const,
+      publication: "stale" as const,
+    },
+  ])(
+    "warns about a live service supervisor with $publication publication and gives scoped recovery (all: $all, force: $force, admission: $admission)",
+    async ({ all, force, admission, publication }) => {
+      if (publication === "absent") hostExits();
+      await writeLiveServiceSupervisor(admission);
+      if (publication === "stale") world.verdicts.set(HOST_PID, "dead");
 
-    await expect(uninstall({ all: true, force: true })).rejects.toMatchObject({
-      message: expect.stringContaining("traycer host service uninstall"),
-    });
+      const caught: unknown = await uninstall({ all, force }).then(
+        () => null,
+        (error: unknown) => error,
+      );
 
-    expect(world.events).toEqual([]);
-    expect(world.uninstallOptions).toEqual([]);
-  });
+      expect(caught).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+      const message = (caught as { message: string }).message;
+      expect(message).toContain("Save work and warn everyone first");
+      expect(message).toContain("can end running work");
+      if (all) {
+        const serviceUninstall = message.indexOf(
+          "traycer host service uninstall",
+        );
+        const removeAll = message.indexOf("traycer host uninstall --all");
+        expect(serviceUninstall).toBeGreaterThanOrEqual(0);
+        expect(removeAll).toBeGreaterThan(serviceUninstall);
+      } else {
+        const stop = message.indexOf("traycer host stop");
+        const uninstall = message.indexOf("traycer host uninstall");
+        expect(stop).toBeGreaterThanOrEqual(0);
+        expect(uninstall).toBeGreaterThan(stop);
+        expect(message).not.toContain("traycer host service uninstall");
+        expect(message).not.toContain("traycer host uninstall --all");
+      }
+      expect(world.events).toEqual([]);
+      expect(world.uninstallOptions).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "does not give destructive recovery guidance when no supervisor or child evidence identifies the live slot",
+    async () => {
+      hostExits();
+      world.removalSlotEmpty = false;
+
+      const caught: unknown = await uninstall({ all: true, force: true }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(caught).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: "Could not confirm that the host stopped. Retry the command.",
+      });
+      const message = (caught as { message: string }).message;
+      expect(message).not.toContain("traycer host service uninstall");
+      expect(message).not.toContain("traycer host uninstall --all");
+      expect(message).not.toContain("--force");
+      expect(world.events).toEqual([]);
+      expect(world.uninstallOptions).toEqual([]);
+    },
+  );
 });
