@@ -914,11 +914,7 @@ describe("DesktopTouchFrames", () => {
           return send(method, params, sessionId);
         sentLift = true;
         if (laterPress)
-          harness.webContents.emit(
-            "before-input-event",
-            {},
-            { type: "keyDown", key: "Enter", isAutoRepeat: false },
-          );
+          harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
         return Promise.reject(new Error("lift refused"));
       };
       const lift = touchCommand("touchEnd", []);
@@ -1265,11 +1261,7 @@ describe("DesktopTouchFrames", () => {
       const result = harness.session.dispatch(ROOT_TARGET, up);
       await answer.reached;
       if (kind === "key")
-        harness.webContents.emit(
-          "before-input-event",
-          {},
-          { type: "keyDown", key: "Enter", isAutoRepeat: false },
-        );
+        harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
       if (kind === "cancel") await harness.session.resetTouchViewport();
       else harness.detachFrame(kind === "other" ? "oopif-b" : "oopif-a");
       await vi.advanceTimersByTimeAsync(100);

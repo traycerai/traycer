@@ -1,4 +1,3 @@
-import type { Input } from "electron";
 import {
   isValidChordString,
   normalizeCode,
@@ -72,14 +71,6 @@ const BARE_MODIFIER_KEYS = new Set<string>([
 
 export function isBareModifierKey(key: string): boolean {
   return BARE_MODIFIER_KEYS.has(key.toLowerCase());
-}
-
-export function isActivationKey(input: Pick<Input, "type" | "key">): boolean {
-  return (
-    input.type === "keyDown" &&
-    input.key !== "Escape" &&
-    !isBareModifierKey(input.key)
-  );
 }
 
 /**
