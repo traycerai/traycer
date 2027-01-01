@@ -1,5 +1,6 @@
 import { readHtml, type HtmlReading } from "./source-tree";
 import type { HtmlElement, HtmlSourceDocument } from "./types";
+import { readWords, type PageWords } from "./words";
 
 /**
  * One text and its parsed tree. The text is read on first use and only once, so
@@ -8,6 +9,7 @@ import type { HtmlElement, HtmlSourceDocument } from "./types";
 export class HtmlSource {
   private cached: HtmlReading | null = null;
   private byTid: Map<string, HtmlElement[]> | null = null;
+  private words: PageWords | null = null;
 
   constructor(readonly text: string) {}
 
@@ -20,6 +22,12 @@ export class HtmlSource {
   release(): void {
     this.cached = null;
     this.byTid = null;
+    this.words = null;
+  }
+
+  /** Whether the text has too large a tree. The document is empty then. */
+  get tooLarge(): boolean {
+    return this.reading.tooLarge;
   }
 
   get document(): HtmlSourceDocument {
@@ -30,6 +38,16 @@ export class HtmlSource {
   elementsWithTid(tid: string): HtmlElement[] {
     this.byTid ??= groupByTid(this.document.elements);
     return this.byTid.get(tid) ?? [];
+  }
+
+  /**
+   * The text of an element of this tree, with each run of whitespace as one
+   * space. One at its start or end can be missing.
+   */
+  wordsOf(element: HtmlElement): string {
+    this.words ??= readWords(this.document.children);
+    const range = this.words.ranges.get(element);
+    return range ? this.words.text.slice(range.start, range.end) : "";
   }
 }
 

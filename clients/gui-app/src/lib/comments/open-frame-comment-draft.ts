@@ -160,7 +160,7 @@ export async function openFrameCommentDraft(
   const target = await literalCommentSelection(args.selection, args.bridge);
   if (!holdsTurn() || !args.isCurrent()) return null;
   if (target === null)
-    return "This element has no container in the page. Comment on the whole page instead.";
+    return "You can't comment on this part of the page. Comment on the whole page instead.";
   const { selection, retargeted } = target;
   const locator = frameLocator(selection.element);
   const [described, servedSource] = await Promise.all([

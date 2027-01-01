@@ -23,6 +23,16 @@ export function optionsFor(
   };
 }
 
+const attributedDiv = (count: number) =>
+  `<div${Array.from({ length: count }, (_, index) => ` a${index}="v"`).join("")}></div>`;
+
+/** What, added to a page, has it served without position markers. */
+export const UNMARKED_PAGES = [
+  { which: "whose tree is too large to read", rest: attributedDiv(257) },
+  // A marker on the tag would be its 257th attribute.
+  { which: "too large to carry position markers", rest: attributedDiv(256) },
+];
+
 /** Every inline `<script>` a composed document carries, in document order. */
 export function scriptsOf(composed: string): string[] {
   return [...composed.matchAll(/<script>[\s\S]*?<\/script>/g)].map(

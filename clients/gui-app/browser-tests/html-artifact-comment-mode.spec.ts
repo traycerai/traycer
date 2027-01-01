@@ -109,8 +109,12 @@ async function openFrom(
   page: Page,
   server: "computer" | "cloud",
 ): Promise<void> {
+  await openAt(page, `server=${server}`);
+}
+
+async function openAt(page: Page, query: string): Promise<void> {
   await serveArtifactFromPage(page);
-  await page.goto(`${fixture("html-artifact-comment-mode")}?server=${server}`);
+  await page.goto(`${fixture("html-artifact-comment-mode")}?${query}`);
   await expect(pageFrame(page).locator("#counter")).toHaveText("count 0");
   await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "false");
   await expect(zoomReadout(page)).toHaveValue("100%");
@@ -1203,3 +1207,25 @@ test("a very long new comment scrolls inside the editor and follows the caret", 
     )
     .toEqual({ overflows: true, atEnd: true });
 });
+
+for (const { unmarked, which } of [
+  { unmarked: "tree", which: "whose tree is too large to read" },
+  { unmarked: "markers", which: "too large to carry position markers" },
+] as const)
+  test(`says to comment on the whole page when a paragraph is picked on a page ${which}`, async ({
+    page,
+  }) => {
+    await openAt(page, `unmarked=${unmarked}`);
+    await setComments(page, true);
+
+    await clickInPage(page, "#pay");
+
+    await expect(
+      page.getByText(
+        "You can't comment on this part of the page. Comment on the whole page instead.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "New comment" })).toHaveCount(
+      0,
+    );
+  });

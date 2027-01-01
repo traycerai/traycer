@@ -8,6 +8,7 @@ import type {
   LocateResult,
   SourceChange,
   SourceSplice,
+  StampedSource,
 } from "./types";
 
 export function applySplices(
@@ -185,14 +186,16 @@ function applyStampPlan(
 export function stampPositions(
   text: string,
   options: { attributeName: string },
-): SourceChange {
+): StampedSource {
   if (!validAttributeName(options.attributeName))
     throw new TypeError("Invalid stamp attribute name");
   const name = asciiLower(options.attributeName);
+  const original = readHtml(text, name);
+  if (original.tooLarge) return { text, splices: [], isMarked: false };
   const insertions = new Map<string, SourceSplice>();
   const removals: SourceSplice[] = [];
   const seen = new Set<number>();
-  for (const element of readHtml(text, name).document.elements) {
+  for (const element of original.document.elements) {
     const { startTag, tagNameRange } = element;
     // Uniqueness was checked against EVERY element, before deduplicating the
     // source edits themselves. An existing marker must also be stripped from
@@ -220,7 +223,10 @@ export function stampPositions(
     const changed = applyStampPlan(text, insertions, removals);
     const marked = new Set<string>();
     const conflicts = new Set<string>();
-    for (const element of readHtml(changed.text, name).document.elements) {
+    const reading = readHtml(changed.text, name);
+    // Without its tree, nothing says that the markers are unambiguous.
+    if (reading.tooLarge) break;
+    for (const element of reading.document.elements) {
       const marker = element.keptValue;
       if (marker === null) continue;
       if (
@@ -230,10 +236,10 @@ export function stampPositions(
         conflicts.add(marker);
       marked.add(marker);
     }
-    if (conflicts.size === 0) return changed;
+    if (conflicts.size === 0) return { ...changed, isMarked: true };
     for (const conflict of conflicts) insertions.delete(conflict);
   }
   // Bounded work on adversarial markup. If removing markers has not settled
   // the tree, serving without markers is safer than exposing ambiguous ones.
-  return applyStampPlan(text, new Map(), removals);
+  return { ...applyStampPlan(text, new Map(), removals), isMarked: false };
 }
