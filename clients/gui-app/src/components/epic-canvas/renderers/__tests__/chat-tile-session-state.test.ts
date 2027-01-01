@@ -859,6 +859,18 @@ describe("showRestoreResultToast", () => {
     ]);
   });
 
+  it("keeps a fast Revert result separate from the previous details closing", () => {
+    showEditRevertDetails([FAILED_RESULT], null);
+    const oldId = toastInfo.mock.lastCall?.[1]?.id;
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastDismiss).toHaveBeenCalledWith(oldId);
+    showEditRevertDetails([FAILED_RESULT], null);
+    expect(toastInfo.mock.lastCall?.[1]?.id).not.toBe(oldId);
+  });
+
   it("stays silent after editing with a complete Revert", () => {
     showEditRevertDetails(
       [{ ...FAILED_RESULT, status: "restored", reason: null }],
