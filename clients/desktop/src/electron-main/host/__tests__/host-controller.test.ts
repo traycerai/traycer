@@ -943,6 +943,7 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly waitingApply?: "automatic" | "manual";
   readonly installedVersion?: string;
   readonly installGeneration?: string;
 }): void {
@@ -955,11 +956,13 @@ function writeActivationPark(fields: {
       attemptId: fields.attemptId,
       generation: fields.generation,
       sequence: fields.sequence,
-      trigger: "manual",
-      targetVersion: fields.installedVersion ?? "1.7.0",
-      phase: "waiting-to-activate",
+      trigger: fields.waitingApply ?? "manual",
+      targetVersion: fields.waitingApply
+        ? "1.8.0"
+        : (fields.installedVersion ?? "1.7.0"),
+      phase: fields.waitingApply ? "waiting-for-work" : "waiting-to-activate",
       execution: "parked",
-      continuation: "activate",
+      continuation: fields.waitingApply ? "resume-apply" : "activate",
       progress: null,
       startedAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -969,7 +972,7 @@ function writeActivationPark(fields: {
         installedVersion: fields.installedVersion ?? "1.7.0",
         installGeneration:
           fields.installGeneration ?? activationInstallGeneration,
-        stageFingerprint: null,
+        stageFingerprint: fields.waitingApply ? "stage-1.8.0" : null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
       },
@@ -6438,6 +6441,34 @@ describe("idle activation Defer handoff", () => {
         ],
       }),
     );
+  });
+
+  it("withdraws only this computer's automatic apply and leaves manual requests alone", async () => {
+    const controller = newController("production");
+    const position = { attemptId: "waiting-1", generation: 2, sequence: 3 };
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeActivationPark({ ...position, waitingApply: "manual" });
+    await controller.withdrawAutomaticApply("host-1");
+    writeActivationPark({ ...position, waitingApply: "automatic" });
+    await controller.withdrawAutomaticApply("elsewhere");
+    expect(runBundledTraycerCliJson).not.toHaveBeenCalled();
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+      outcome: "cancelled",
+    });
+    await controller.withdrawAutomaticApply("host-1");
+    expect(runBundledTraycerCliJson).toHaveBeenCalledExactlyOnceWith([
+      "host",
+      "activation-defer",
+      "--attempt",
+      position.attemptId,
+      "--generation",
+      "2",
+      "--sequence",
+      "3",
+      "--expected-install-generation",
+      activationInstallGeneration,
+      "--automatic-apply",
+    ]);
   });
 
   it("binds the CLI cancellation to the exact host park snapshot and reports a moved claim as not cancelled", async () => {

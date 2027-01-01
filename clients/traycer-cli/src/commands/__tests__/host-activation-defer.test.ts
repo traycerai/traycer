@@ -92,7 +92,10 @@ function commandContext(): CommandContext {
   };
 }
 
-async function seedActivationPark(): Promise<{
+async function seedPark(
+  continuation: "activate" | "resume-apply",
+  trigger: "manual" | "automatic",
+): Promise<{
   readonly identity: HostUpdateAttemptIdentity;
   readonly installGeneration: string;
   readonly claim: HostUpdateAttemptClaimBaseline;
@@ -103,7 +106,7 @@ async function seedActivationPark(): Promise<{
   const claim: HostUpdateAttemptClaimBaseline = {
     installedVersion: INSTALLED_VERSION,
     installGeneration,
-    stageFingerprint: null,
+    stageFingerprint: continuation === "activate" ? null : "stage-1.8.0",
     allowDowngrade: false,
     acceptStoreFormatLoss: false,
   };
@@ -122,12 +125,12 @@ async function seedActivationPark(): Promise<{
       intent: {
         kind: "create",
         request: {
-          targetVersion: TARGET_VERSION,
-          trigger: "manual",
+          targetVersion: continuation === "activate" ? TARGET_VERSION : "1.8.0",
+          trigger,
           action: "start",
           expected: null,
           newAttemptId: "activation-debt-attempt",
-          initialPhase: "applying",
+          initialPhase: continuation === "activate" ? "applying" : "preparing",
           initialContinuation: null,
           claim,
           nowIso: "2026-01-01T00:00:00.000Z",
@@ -147,8 +150,11 @@ async function seedActivationPark(): Promise<{
         kind: "advance",
         held: created.identity,
         advance: {
-          phase: "waiting-to-activate",
-          continuation: "activate",
+          phase:
+            continuation === "activate"
+              ? "waiting-to-activate"
+              : "waiting-for-work",
+          continuation,
           progress: null,
           error: null,
           claimRefresh: null,
@@ -220,13 +226,34 @@ afterEach(async () => {
 });
 
 describe("host activation-defer command", () => {
+  it.each([
+    ["resume-apply", "automatic", "superseded"],
+    ["resume-apply", "manual", "waiting-for-work"],
+    ["activate", "automatic", "waiting-to-activate"],
+  ] as const)(
+    "switching off automatic updates leaves %s / %s in %s",
+    async (continuation, trigger, phase) => {
+      const parked = await seedPark(continuation, trigger);
+      await buildHostActivationDeferCommand(
+        parked.identity,
+        parked.installGeneration,
+        "automatic-apply",
+      )(commandContext());
+      expect(await readUpdateAttemptRecord(fixture.hostHome)).toMatchObject({
+        kind: "valid",
+        value: { phase },
+      });
+    },
+  );
+
   it("cancels the exact still-parked activation identity", async () => {
-    const parked = await seedActivationPark();
+    const parked = await seedPark("activate", "manual");
 
     await expect(
       buildHostActivationDeferCommand(
         parked.identity,
         parked.installGeneration,
+        "activate",
       )(commandContext()),
     ).resolves.toMatchObject({ data: { outcome: "cancelled" } });
 
@@ -239,13 +266,14 @@ describe("host activation-defer command", () => {
   });
 
   it("returns moved and preserves a park claimed after Desktop's snapshot", async () => {
-    const parked = await seedActivationPark();
+    const parked = await seedPark("activate", "manual");
     const claimedIdentity = await claimPark(parked.identity, parked.claim);
 
     await expect(
       buildHostActivationDeferCommand(
         parked.identity,
         parked.installGeneration,
+        "activate",
       )(commandContext()),
     ).resolves.toMatchObject({ data: { outcome: "moved" } });
 

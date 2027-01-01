@@ -392,6 +392,7 @@ export function retireLocalActivationPark(
   environment: WithCliAttemptExecutorOptions["environment"],
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): Promise<AttemptCommitOutcome | null> {
   const options = {
     environment,
@@ -399,11 +400,19 @@ export function retireLocalActivationPark(
     waitMs: 0,
     pollIntervalMs: 100,
   };
-  return withCliAttemptExecutor(options, (capability) =>
+  return withCliAttemptExecutor(options, (capability, context) =>
     withCliAttemptMutation(
       capability,
       { ...options, admission: "attempt-executor" },
       async () => {
+        // The identity and install are checked again by retire-park. A policy
+        // change cannot cancel a manual request or a restart already owed.
+        if (
+          mode === "automatic-apply" &&
+          (context.activeAttempt?.trigger !== "automatic" ||
+            context.activeAttempt.phase !== "waiting-for-work")
+        )
+          return null;
         const installed = await readHostInstallRecord(environment);
         if (
           installed === null ||
@@ -414,7 +423,7 @@ export function retireLocalActivationPark(
         return commitCliExecutorAttemptMutation(capability, options, {
           kind: "retire-park",
           expected,
-          continuation: "activate",
+          continuation: mode === "activate" ? "activate" : "resume-apply",
           installGeneration,
           nowIso: new Date().toISOString(),
         });
