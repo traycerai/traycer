@@ -93,9 +93,7 @@ const termReturn = lazySchema(() =>
     .refine(
       (r) =>
         r.restoredMc + r.newCreditsMc + r.voidedMc + r.outstandingMc ===
-          r.targetMc &&
-        (r.voidedMc === 0 || r.outstandingMc === 0) &&
-        r.targetMc <= r.capturedMc,
+          r.targetMc && r.targetMc <= r.capturedMc,
     ),
 );
 

@@ -60,7 +60,6 @@ const BAD_RETURNS = [
   // These add up to the target, so only the named amount or bound is wrong.
   { ...RETURNED, newCreditsMc: 31, outstandingMc: -1 },
   { ...RETURNED, restoredMc: 61, voidedMc: -1, outstandingMc: 0 },
-  { ...RETURNED, voidedMc: 5, outstandingMc: 5 },
   { ...RETURNED, targetMc: 101, outstandingMc: 31 },
 ];
 
@@ -148,6 +147,16 @@ describe("booking reads", () => {
     expect(
       sandboxBookingSchema.safeParse(withReturns(RETURNED, RETURNED)).success,
     ).toBe(false);
+  });
+
+  it("keeps the amount still owed when only part of a return was voided", () => {
+    const partial = { ...RETURNED, voidedMc: 5, outstandingMc: 5 };
+    const booking = sandboxBookingSchema.parse({
+      ...BOOKING,
+      returns: [partial],
+    });
+
+    expect(booking.returns).toStrictEqual([partial]);
   });
 
   it("keeps a voided return on the retained booking", () => {
