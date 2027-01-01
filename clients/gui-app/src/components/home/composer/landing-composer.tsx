@@ -1,3 +1,4 @@
+import { WORKTREE_WAIT_HINT } from "../hooks/landing-workspace-context";
 import {
   currentLandingDeadline,
   phoneLandingPress,
@@ -25,11 +26,16 @@ import {
   type SettlePress,
 } from "./landing-send-answer";
 import { shallow } from "zustand/vanilla/shallow";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import {
   captureReadyRemoteSession,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import { CancelAccountWaitContext } from "./composer-send-notice-context";
+import {
+  CancelAccountWaitContext,
+  ComposerSendNoticeContext,
+  type ComposerSendNotice,
+} from "./composer-send-notice-context";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import {
   isProviderAmbientAuthenticated,
@@ -85,6 +91,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -203,6 +210,7 @@ import {
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
+  stagedWorktreeIntentIsSuspended,
   stagedWorktreeIntentRevision,
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -1622,14 +1630,24 @@ function createsSandboxTask(
   return createOwner === null || createOwner.teamId === sandboxOwner.teamId;
 }
 
-function useDraftSendAvailable(
+function useDraftSendWait(
   draftId: string | null,
   ownerReadPending: boolean,
   hostId: string | null,
+  stagedAhead: boolean,
 ) {
+  const suspended = useSyncExternalStore(
+    useWorktreeIntentStagingStore.subscribe,
+    () =>
+      !stagedAhead &&
+      stagedWorktreeIntentIsSuspended({ surface: "landing", hostId, draftId }),
+  );
   const held = useLandingSiblingPending(draftId);
   const moving = useMovingHost(hostId);
-  return moving === null && !held && !ownerReadPending;
+  if (moving !== null) return "Moving this computer…";
+  if (held) return "Saving the draft…";
+  if (suspended) return WORKTREE_WAIT_HINT;
+  return ownerReadPending ? "Still checking who owns this computer." : null;
 }
 
 function waitingPressCurrent(press: WaitingPress) {
@@ -2381,15 +2399,17 @@ function ComputerLandingComposer(
     packBlocked: packGate.blocked,
     profileDisabled: profileEligibility.disabled,
     stagedAhead: workspaceGate.stagedAhead,
-    cataloguePending: stagedCatalogueNotice !== null,
+    catalogue: stagedCatalogueNotice,
     sendPending: capturedChatSendPending(stagedNow, stagedOwnerId),
     defaultAccountReady: accountGate !== null,
   });
-  const sendAvailable = useDraftSendAvailable(
+  const draftWait = useDraftSendWait(
     draftId,
     actions.ownerReadPending,
     resolvedHostId,
+    workspaceGate.stagedAhead,
   );
+  const sendAvailable = draftWait === null;
   const draftReadiness = {
     canMutate: sendAvailable,
     isSubmitting,
@@ -2513,6 +2533,17 @@ function ComputerLandingComposer(
     hostId: resolvedHostId,
     sandboxOpening: workspaceGate.stagedAhead,
     callSupported: callSupport === "supported",
+  });
+  const sendHint = landingSendHint({
+    submitBlockedHint,
+    draftWait,
+    modelSlug,
+    staged: workspaceGate.stagedAhead,
+    holdingAccount: heldPick !== null,
+    attachmentPending,
+    enabled,
+    hasSubmittableContent,
+    isSubmitting,
   });
   const watchStagedOwner = useMemo(
     () => watchLandingStageOwner(composerSurfaceKey, stagedOwnerId),
@@ -4175,10 +4206,27 @@ function ComputerLandingComposer(
     toolbarActions.current = { call: handleCall };
   }, [handleCall]);
   const pressCall = useCallback(() => toolbarActions.current.call(), []);
-  const pressSend = useCallback(
-    () => handleSubmit(undefined, undefined),
-    [handleSubmit],
-  );
+  const sendNotice = useRef<ComposerSendNotice | null>(null);
+  // The tooltip mounts with the reason. Ask once after that render, and
+  // never replay a refusal when switching back to this computer.
+  const showWorktreeWait = useEffectEvent(() => {
+    if (
+      actions.worktreeRefusal?.hostId === resolvedHostId &&
+      actions.worktreeRefusal.draftId === draftId &&
+      sendHint === WORKTREE_WAIT_HINT
+    )
+      sendNotice.current?.open();
+  });
+  useLayoutEffect(() => {
+    if (actions.worktreeRefusal) showWorktreeWait();
+  }, [actions.worktreeRefusal]);
+  const pressSend = useCallback(() => {
+    if (sendHint !== null && hasSubmittableContent) {
+      sendNotice.current?.open();
+      return false;
+    }
+    return handleSubmit(undefined, undefined);
+  }, [sendHint, hasSubmittableContent, handleSubmit]);
 
   useSendOnceReady({
     draftId,
@@ -4351,7 +4399,7 @@ function ComputerLandingComposer(
             isSubmitting={isSubmitting}
             editorReadOnly={false}
             attachmentPending={attachmentPending}
-            workspaceDisabledHint={submitBlockedHint}
+            workspaceDisabledHint={sendHint}
             placeholder={null}
             turnStarting={false}
             settingsLocked={false}
@@ -4417,7 +4465,11 @@ function ComputerLandingComposer(
       enabled={callAvailable}
       press={pressCall}
     >
-      <CancelAccountWaitContext value={cancel}>{page}</CancelAccountWaitContext>
+      <CancelAccountWaitContext value={cancel}>
+        <ComposerSendNoticeContext value={sendNotice}>
+          {page}
+        </ComposerSendNoticeContext>
+      </CancelAccountWaitContext>
     </LandingCallScope>
   );
 }
@@ -4494,7 +4546,7 @@ function resolveLandingSubmitBlock(args: {
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
   readonly stagedAhead: boolean;
-  readonly cataloguePending: boolean;
+  readonly catalogue: ComposerHostNoticeState | null;
   readonly sendPending: boolean;
   readonly defaultAccountReady: boolean;
 }): {
@@ -4507,14 +4559,11 @@ function resolveLandingSubmitBlock(args: {
       submitBlockedHint: HOST_PROGRESS_IDLE_HEADING,
     };
   }
-  const stageBlocked = args.cataloguePending || args.sendPending;
+  const stageHint = sandboxWaitHint(args.sendPending, args.catalogue);
+  const accountHint = args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
   if (args.stagedAhead) {
-    return {
-      submitBlocked: stageBlocked || !args.defaultAccountReady,
-      submitBlockedHint: args.defaultAccountReady
-        ? null
-        : ACCOUNTS_LOADING_HINT,
-    };
+    const hint = args.workspaceDisabledHint ?? stageHint ?? accountHint;
+    return { submitBlocked: hint !== null, submitBlockedHint: hint };
   }
   let reasonHint = args.packPreparingHint;
   if (args.profileDisabled) {
@@ -4526,16 +4575,46 @@ function resolveLandingSubmitBlock(args: {
   }
   return {
     submitBlocked:
-      stageBlocked ||
+      stageHint !== null ||
       !args.defaultAccountReady ||
       args.profileDisabled ||
       args.signedOut ||
       args.packBlocked,
     submitBlockedHint:
-      args.workspaceDisabledHint ??
-      reasonHint ??
-      (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT),
+      stageHint ?? args.workspaceDisabledHint ?? reasonHint ?? accountHint,
   };
+}
+
+function sandboxWaitHint(
+  pending: boolean,
+  catalogue: ComposerHostNoticeState | null,
+) {
+  return pending ? "Sending to the sandbox…" : (catalogue?.message ?? null);
+}
+
+function landingSendHint(input: {
+  readonly submitBlockedHint: string | null;
+  readonly draftWait: string | null;
+  readonly modelSlug: string;
+  readonly staged: boolean;
+  readonly holdingAccount: boolean;
+  readonly attachmentPending: boolean;
+  readonly enabled: boolean;
+  readonly hasSubmittableContent: boolean;
+  readonly isSubmitting: boolean;
+}): string | null {
+  if (input.submitBlockedHint !== null) return input.submitBlockedHint;
+  if (input.draftWait !== null) return input.draftWait;
+  if (
+    !input.staged &&
+    !input.holdingAccount &&
+    composerModelUnresolved(input.modelSlug)
+  )
+    return "Loading models…";
+  if (input.attachmentPending) return "Preparing attachments…";
+  if (!input.enabled && input.hasSubmittableContent && !input.isSubmitting)
+    return MESSAGE_NOT_SENT_NOTICE.message;
+  return null;
 }
 
 function noopSwitchProfileForTask(): void {}

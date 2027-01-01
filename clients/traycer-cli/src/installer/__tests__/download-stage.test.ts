@@ -24,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { c as tarCreate } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import type { HostHeldVersionRecord } from "@traycer/protocol/config/installation";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { AttemptRecoveryEvidenceObservation } from "../../host/update-recovery-evidence";
@@ -2849,10 +2850,6 @@ describe("downloadAndStageHost", () => {
         downloadGate: firstGate.promise,
         onDownloadStart: () => firstStarted.release(),
       });
-      const second = downloadAutomatic("6.6.9", versions, {
-        downloadGate: secondGate.promise,
-        onDownloadStart: () => secondStarted.release(),
-      });
       const waitForStart = (
         started: Gate,
         download: Promise<unknown>,
@@ -2863,11 +2860,16 @@ describe("downloadAndStageHost", () => {
             throw new Error("replacement completed before its transfer gate");
           }),
         ]);
+      // The snapshot lock is non-reentrant in one process. Overlap the
+      // transfers only after the first download has released that lock.
+      const second = waitForStart(firstStarted, first).then(() =>
+        downloadAutomatic("6.6.9", versions, {
+          downloadGate: secondGate.promise,
+          onDownloadStart: () => secondStarted.release(),
+        }),
+      );
       try {
-        await Promise.all([
-          waitForStart(firstStarted, first),
-          waitForStart(secondStarted, second),
-        ]);
+        await waitForStart(secondStarted, second);
         firstGate.release();
         const winner = await first;
         expect(winner).toMatchObject({
@@ -4198,6 +4200,61 @@ describe("downloadAndStageHost", () => {
       });
 
       expect(plan).toMatchObject({ kind: "no-op", targetVersion: "2.0.0+bar" });
+    });
+
+    it("install: refuses a staged target that would refuse this computer's app", async () => {
+      await writeInstall("1.0.0", {});
+      const registry = fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [{ version: "1.5.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      });
+      await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: registry,
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+      const before = snapshotTree(hostHomeFor(ENV));
+      const planWithMinimumEpoch = (minimumEpoch: number) =>
+        resolveUpdatePlan({
+          environment: ENV,
+          request: {
+            intent: "install",
+            versionRequest: null,
+            allowDowngrade: false,
+          },
+          onProgress: noopProgress,
+          registryClient: {
+            ...registry,
+            fetchManifest: async () => {
+              const manifest = await registry.fetchManifest();
+              return {
+                ...manifest,
+                versions: manifest.versions.map((entry) => ({
+                  ...entry,
+                  minimumEpoch,
+                })),
+              };
+            },
+          },
+        });
+
+      updateOriginMock.byDesktop = true;
+      await expect(
+        planWithMinimumEpoch(CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
+      });
+      await expect(
+        planWithMinimumEpoch(CURRENT_CLIENT_COMPATIBILITY_EPOCH),
+      ).resolves.toMatchObject({ kind: "already-staged" });
+      expect(snapshotTree(hostHomeFor(ENV))).toEqual(before);
     });
 
     it("install: already-staged when the target is already staged and promotable", async () => {

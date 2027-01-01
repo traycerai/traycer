@@ -113,7 +113,12 @@ export interface CustomConnectorFormSetup {
 export type ConnectorFormScreen =
   | { readonly kind: "form" }
   | { readonly kind: "browser"; readonly serverId: string }
-  | { readonly kind: "done"; readonly outcome: CustomConnectorOutcome };
+  | {
+      readonly kind: "done";
+      readonly outcome: CustomConnectorOutcome;
+      /** Starts the outcome's detail where another computer gave it. */
+      readonly from: string;
+    };
 
 /**
  * The connector as this form last saved it, for the next press: its browser
@@ -516,14 +521,20 @@ export function useCustomConnectorForm(
     const definition = customConnectorDefinition(next);
     const address = connectorAddress(definition);
     let outcome = customConnectorOutcome(next, trial);
+    let from = "";
     if (!stillOff && startsCommand(definition, saved, added !== null)) {
-      const start = await command.start(
+      const { start, from: answeredBy } = await command.start(
         { serverId: id, definition },
         pressedAt,
       );
       if (start.kind === "cancelled") return () => undefined;
       setAdded({ serverId: id, form: next, on: true });
-      if (start.kind === "failed") return () => stop(commandNotStarted(next));
+      if (start.kind === "failed")
+        return () => {
+          const stopped = commandNotStarted(next);
+          stop({ ...stopped, formError: `${answeredBy}${stopped.formError}` });
+        };
+      if (start.kind !== "started") from = answeredBy;
       outcome = { kind: "command", start, edited: saved !== null };
     }
     return () => {
@@ -531,7 +542,7 @@ export function useCustomConnectorForm(
       commit({ ...latest.current, ...pastedAfter(next, saved, aside.current) });
       // The page says that what was saved is still off.
       if (stillOff) onClose();
-      else setScreen({ kind: "done", outcome });
+      else setScreen({ kind: "done", outcome, from });
     };
   };
 
@@ -605,7 +616,11 @@ export function useCustomConnectorForm(
     failure: ConnectorFailure | null,
   ): void => {
     if (connected) {
-      setScreen({ kind: "done", outcome: { kind: "connected", tools: null } });
+      setScreen({
+        kind: "done",
+        outcome: { kind: "connected", tools: null },
+        from: "",
+      });
       return;
     }
     const stopped = signInNotFinished(latest.current);

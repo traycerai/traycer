@@ -72,6 +72,7 @@ import {
   TERMINAL_ATTEMPT_RETENTION_MS,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  verifyUpdateMutationCapability,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
   type HostUpdateAttemptIdentity,
@@ -726,6 +727,7 @@ interface InstallResultShape {
   readonly installGeneration: string | null;
   readonly postSwapError: string | null;
   readonly postSwapAction: string | null;
+  readonly stoppedBeforeSwap: boolean;
 }
 
 function parseInstallResult(raw: unknown): InstallResultShape {
@@ -736,6 +738,7 @@ function parseInstallResult(raw: unknown): InstallResultShape {
       installGeneration: null,
       postSwapError: null,
       postSwapAction: null,
+      stoppedBeforeSwap: false,
     };
   }
   const lifecycle = isPlainObject(raw.serviceLifecycle)
@@ -755,6 +758,7 @@ function parseInstallResult(raw: unknown): InstallResultShape {
       lifecycle !== null && typeof lifecycle.postSwapAction === "string"
         ? lifecycle.postSwapAction
         : null,
+    stoppedBeforeSwap: lifecycle?.stoppedBeforeSwap === true,
   };
 }
 
@@ -772,6 +776,7 @@ interface EnsureResultShape {
     | null;
   readonly installGeneration: string | null;
   readonly postSwapError: string | null;
+  readonly stoppedBeforeSwap: boolean;
 }
 
 function parseEnsureResult(raw: unknown): EnsureResultShape {
@@ -785,6 +790,7 @@ function parseEnsureResult(raw: unknown): EnsureResultShape {
       action: null,
       installGeneration: null,
       postSwapError: null,
+      stoppedBeforeSwap: false,
     };
   }
   const action =
@@ -806,6 +812,9 @@ function parseEnsureResult(raw: unknown): EnsureResultShape {
       typeof raw.installGeneration === "string" ? raw.installGeneration : null,
     postSwapError:
       typeof raw.postSwapError === "string" ? raw.postSwapError : null,
+    stoppedBeforeSwap:
+      isPlainObject(raw.serviceLifecycle) &&
+      raw.serviceLifecycle.stoppedBeforeSwap === true,
   };
 }
 
@@ -1030,6 +1039,7 @@ interface ManualMacStart {
 type MacActivationTarget = RestartTargetHost | "down" | ManualMacStart | null;
 
 type DownOnlyMacStart =
+  | { readonly kind: "after-swap"; readonly installGeneration: string }
   | ManualMacStart
   // Once the registration step returns, the bytes check overlaps readiness.
   | {
@@ -1418,7 +1428,10 @@ function decodeVerificationReport(value: unknown): DesktopVerificationOutcome {
   }
 }
 
-type LaunchApply = { readonly installed: DesktopHostInstallRecord | null };
+type LaunchApply = {
+  readonly installed: DesktopHostInstallRecord | null;
+  readonly stage: EligibleStage;
+};
 
 // The CLI may already have written the apply or activation diagnostic.
 type StagedApplyCommandOutcome =
@@ -2389,17 +2402,41 @@ export class HostController {
         launch.installed === null
           ? null
           : attestedInstallGenerationFromDisk(launch.installed);
+      let applyCommand = command;
       if (!(await this.mayUpdateAutomatically(generation))) {
-        return {
-          outcome: "no-op",
-          installedVersion: launch.installed?.version ?? null,
-        };
+        // No automatic authority. Only the matching parked request may run,
+        // and the CLI must still see it under both locks before applying.
+        const read =
+          generation !== null &&
+          command.includes("--no-service") &&
+          command.includes("--desktop-staged-target")
+            ? await readUpdateAttemptRecord(this.layout.rootDir)
+            : null;
+        if (
+          read?.kind === "valid" &&
+          read.value.phase === "waiting-for-work" &&
+          read.value.trigger === "manual" &&
+          read.value.continuation === "resume-apply" &&
+          read.value.targetVersion === launch.stage.version &&
+          read.value.claim?.stageFingerprint === launch.stage.fingerprint &&
+          read.value.claim.installGeneration === generation
+        ) {
+          applyCommand = [
+            ...command,
+            "--resume-manual-attempt",
+            read.value.attemptId,
+          ];
+        } else
+          return {
+            outcome: "no-op",
+            installedVersion: launch.installed?.version ?? null,
+          };
       }
       if (this.checkingLaunchPermission) {
         this.checkingLaunchPermission = false;
         this.publishMutationStatus();
       }
-      return this.streamResolved<unknown>(command, invocation);
+      return this.streamResolved<unknown>(applyCommand, invocation);
     };
     if (option === null) return dispatch(args);
     try {
@@ -2928,8 +2965,7 @@ export class HostController {
   // ---- Shared locked macOS SMAppService activation cycle ------------------
   //
   // Used by BOTH `activateInstalled` directly and `applyStaged`'s packaged-
-  // macOS branch (after its own non-disruptive bytes-only apply already
-  // committed the record) - the choreography past that point is identical:
+  // macOS branch (when the CLI has not brought up the new host) - the choreography past that point is identical:
   // re-read state under the desktop-held lock, probe busy, cycle
   // SMAppService, wait for readiness, stamp if the record was null.
 
@@ -2970,6 +3006,11 @@ export class HostController {
      * holder may have started the host while this caller waited.
      */
     downOnlyStart: DownOnlyMacStart | null,
+    /**
+     * `caller-wrote`: the forced-restart executor publishes its own restart
+     * note before this step and withdraws it before it settles its record.
+     */
+    restartNote: "write" | "caller-wrote",
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
@@ -2989,6 +3030,16 @@ export class HostController {
         ? START_REFUSED
         : HOST_NO_LONGER_DOWN;
     const stillDown = async (): Promise<boolean> => {
+      if (downOnlyStart?.kind === "after-swap") {
+        // The CLI already waited for an unpublished child. Re-check every
+        // destructive edge in case a host published while the locks changed.
+        return (
+          attestedInstallGenerationFromDisk(record) ===
+            downOnlyStart.installGeneration &&
+          !(await isHostRemovedByUser()) &&
+          !(await this.publishedHostMayBeRunning())
+        );
+      }
       if (downOnlyStart?.kind !== "manual-start")
         return this.isInstalledHostDown();
       const current = await this.getHostStartStatus();
@@ -3068,19 +3119,43 @@ export class HostController {
             }
             return !belowFloor;
           };
-    const registerResult: RegisterHostLoginItemResult = publishStartGrant
-      ? await registerHostLoginItemWithStartGrant(
-          capability,
-          this.layout.rootDir,
-          smAppServiceAgentLabelId(labelForEnvironment(this.environment).id),
-          confirmTarget,
-        )
-      : await registerHostLoginItemWithAttempt(
-          capability,
-          this.layout.rootDir,
-          async () => true,
-          confirmTarget,
-        );
+    const register = (
+      confirm: (() => Promise<boolean>) | null,
+    ): Promise<RegisterHostLoginItemResult> =>
+      publishStartGrant
+        ? registerHostLoginItemWithStartGrant(
+            capability,
+            this.layout.rootDir,
+            smAppServiceAgentLabelId(labelForEnvironment(this.environment).id),
+            confirm,
+          )
+        : registerHostLoginItemWithAttempt(
+            capability,
+            this.layout.rootDir,
+            async () => true,
+            confirm,
+          );
+    let registerResult: RegisterHostLoginItemResult;
+    // A start of a host that is down stops nothing, so it owes no note.
+    if (restartNote === "caller-wrote" || downOnlyStart !== null) {
+      registerResult = await register(confirmTarget);
+    } else {
+      const noted = await this.registerWithRestartNote(
+        capability,
+        {
+          mayStop: async () => confirmTarget === null || confirmTarget(),
+          stillMayStop: async () =>
+            force || (await probeHostBusyVerdict(this.layout)) !== "busy",
+          // A forced activation is also the repair for a broken host.
+          stopWithoutNote: force,
+        },
+        register,
+      );
+      if (noted.noteRefused) {
+        return { phase: "terminal", outcome: HOST_UPDATE_SHUTDOWN_DEFERRED };
+      }
+      registerResult = noted.status;
+    }
     if (registerResult === "deferred-busy" && hostNoLongerDown) {
       return { phase: "terminal", outcome: startRefusal };
     }
@@ -3150,6 +3225,101 @@ export class HostController {
     };
   }
 
+  /**
+   * Registers the login item with a restart note on disk whenever the cycle
+   * can stop a running host. Without the note the stopping host announces a
+   * final stop and every client drops it.
+   *
+   * The note is written again at each edge that can stop a host, because the
+   * host only honours one under 30s old. Only the first write can refuse
+   * (`noteRefused`): after it the host may already be stopped, and refusing
+   * would leave it down and unregistered. Lost authority refuses at any edge.
+   */
+  private async registerWithRestartNote(
+    capability: UpdateMutationCapability,
+    gate: {
+      /** Asked at each edge, before the note is written. */
+      readonly mayStop: () => Promise<boolean>;
+      /**
+       * Asked once, after the first write: that can take seconds on a stalled
+       * disk, long enough for the host to pick up work.
+       */
+      readonly stillMayStop: () => Promise<boolean>;
+      /** Whether to go on when the first note can't be written. */
+      readonly stopWithoutNote: boolean;
+    },
+    register: (
+      confirm: () => Promise<boolean>,
+    ) => Promise<RegisterHostLoginItemResult>,
+  ): Promise<{
+    readonly status: RegisterHostLoginItemResult;
+    readonly noteRefused: boolean;
+  }> {
+    let noted = false;
+    let noteRefused = false;
+    let restarting = false;
+    try {
+      const status = await register(async () => {
+        if (!(await gate.mayStop())) return false;
+        if (!(await this.publishedHostMayBeRunning())) return true;
+        const note = await publishRestartTombstoneWithAttempt(
+          capability,
+          this.layout,
+        ).catch(() => null);
+        if (note === null || note.kind !== "published") {
+          // Asked again: authority lost during the write only reads as one more
+          // reason the note wasn't published.
+          const authority = await verifyUpdateMutationCapability(
+            capability,
+            this.layout.rootDir,
+          );
+          noteRefused =
+            authority.kind !== "live" || !(noted || gate.stopWithoutNote);
+          log.warn(
+            "[host-controller] login item registration: no restart note",
+            {
+              cause: note === null ? "authority lost" : note.cause,
+              refused: noteRefused,
+            },
+          );
+          return !noteRefused;
+        }
+        if (noted) return true;
+        noted = true;
+        return gate.stillMayStop();
+      });
+      // After these four, this cycle brings no host back. Every other status
+      // is a host that returns: registered, or restored by the CLI takeover.
+      restarting =
+        status !== "removed-by-user" &&
+        status !== "deferred-busy" &&
+        status !== "parked" &&
+        status !== "requires-approval";
+      return { status, noteRefused };
+    } finally {
+      if (noted && !restarting) {
+        // Safe even after a bootout: the cycle waits for the stopped job to
+        // be gone, so its host has read the note. Refused only once this
+        // cycle lost its authority, when the note may be another holder's;
+        // ours expires by itself.
+        await clearRestartTombstoneWithAttempt(capability, this.layout).catch(
+          () => undefined,
+        );
+      }
+    }
+  }
+
+  /** False only on proof: no pid record, or one whose process is gone. */
+  private async publishedHostMayBeRunning(): Promise<boolean> {
+    const published = await readPidMetadataState(this.layout.pidMetadataFile);
+    if (published.kind !== "parsed") return published.kind !== "absent";
+    const verdict = await getPublishedProcessIdentityVerdict(
+      published.snapshot.pid,
+      published.startIdentity,
+    );
+    return verdict !== "dead" && verdict !== "mismatch";
+  }
+
   private async hasPublishedBelowFloorHost(): Promise<boolean> {
     const published = await readPidMetadataState(this.layout.pidMetadataFile);
     if (
@@ -3178,6 +3348,7 @@ export class HostController {
       !force &&
       target === null &&
       downOnlyStart?.kind !== "recover-down" &&
+      downOnlyStart?.kind !== "after-swap" &&
       (await this.hasPublishedBelowFloorHost())
     ) {
       const installed = await readDesktopHostInstallRecord(this.layout, null);
@@ -3228,8 +3399,8 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
-      downOnlyStart === null
-        ? null
+      downOnlyStart === null || downOnlyStart.kind === "after-swap"
+        ? downOnlyStart
         : { kind: "start-installed", afterRegister: null },
     );
     if (second.kind !== "retryable-readiness-timeout") return second;
@@ -3585,6 +3756,7 @@ export class HostController {
           publishStartGrant,
           target,
           downOnlyStart,
+          "write",
         );
         log.info("[host-controller] activation register step done", {
           phase: step.phase,
@@ -3863,6 +4035,7 @@ export class HostController {
           false,
           null,
           downOnlyStart,
+          "write",
         ),
     );
     if (outcome.kind === "nonterminal-attempt") {
@@ -4173,70 +4346,34 @@ export class HostController {
         // queued isn't killed anyway. Only up to the bootout: after it there
         // is no host to be idle, and asking again would leave the service
         // stopped and unregistered.
-        let restartNoted = false;
-        let restarting = false;
-        let status: RegisterHostLoginItemResult;
-        try {
-          status = await registerHostLoginItemWithAttempt(
-            capability,
-            this.layout.rootDir,
-            async () => true,
-            async () => {
-              // Inside the registration lock, before manifest removal and
-              // each bootout. Leave a working fallback to the next explicit
+        const { status } = await this.registerWithRestartNote(
+          capability,
+          {
+            mayStop: async () => {
+              // Inside the registration lock, before manifest removal and each
+              // bootout. Leave a working fallback to the next explicit
               // activation instead of tearing it down on every app launch.
               if (!(await canRefreshHostLoginItem())) {
                 this.pendingRevisionRefreshQuarantined = true;
                 return false;
               }
-              if (
-                (await probeHostBusyVerdict(this.layout)) !== "idle" ||
-                (await this.hasPublishedBelowFloorHost())
-              ) {
-                return false;
-              }
-              // Without this note the stopping host announces a final stop
-              // and every client drops it. Written again at each edge,
-              // because the host only honours a note under 30s old. No note,
-              // no bootout; it throws only when the authority is gone.
-              const note = await publishRestartTombstoneWithAttempt(
-                capability,
-                this.layout,
-              ).catch(() => null);
-              if (note === null) return false;
-              if (note.kind !== "published") {
-                log.warn(
-                  "[host-controller] pending LaunchAgent revision deferred - restart note not written",
-                  { cause: note.cause },
-                );
-                return false;
-              }
-              restartNoted = true;
-              // The write can take seconds on a stalled disk, long enough for
-              // the host to pick up work.
-              return (await probeHostBusyVerdict(this.layout)) === "idle";
+              return (
+                (await probeHostBusyVerdict(this.layout)) === "idle" &&
+                !(await this.hasPublishedBelowFloorHost())
+              );
             },
-          );
-          // After these four, this cycle brings no host back. Every other
-          // status is a host that returns: registered, or restored below by
-          // the CLI takeover.
-          restarting =
-            status !== "removed-by-user" &&
-            status !== "deferred-busy" &&
-            status !== "parked" &&
-            status !== "requires-approval";
-        } finally {
-          if (restartNoted && !restarting) {
-            // Safe even after a bootout: the cycle waits for the stopped job
-            // to be gone, so its host has read the note. Refused only once
-            // this cycle lost its authority, when the note may be another
-            // holder's; ours expires by itself.
-            await clearRestartTombstoneWithAttempt(
+            stillMayStop: async () =>
+              (await probeHostBusyVerdict(this.layout)) === "idle",
+            stopWithoutNote: false,
+          },
+          (confirm) =>
+            registerHostLoginItemWithAttempt(
               capability,
-              this.layout,
-            ).catch(() => undefined);
-          }
-        }
+              this.layout.rootDir,
+              async () => true,
+              confirm,
+            ),
+        );
         return {
           status,
           prePid,
@@ -4986,6 +5123,7 @@ export class HostController {
     ) {
       return this.startInstalledHostThenEnsure(policy);
     }
+    const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const ensure = await this.runPackagedMacBytesEnsure(force, policy);
     if (ensure.kind === "refused") return ensure.outcome;
     const result = ensure.result;
@@ -5012,7 +5150,7 @@ export class HostController {
       }
       return this.startOrAwaitInstalledHost();
     }
-    return this.activatePackagedMacForConverge(force, null);
+    return this.activatePackagedMacAfterEnsure(force, result, prePid);
   }
 
   /**
@@ -5066,7 +5204,7 @@ export class HostController {
       if (version !== null && (await this.publishReachableHostSnapshot())) {
         return { kind: "ok", value: { running: true, version } };
       }
-      return this.activatePackagedMacForConverge(false, null);
+      return this.activatePackagedMacAfterEnsure(false, ensure.result, null);
     }
     if (
       started.kind === "deferred" &&
@@ -5188,7 +5326,81 @@ export class HostController {
     return published !== null && (await publishedHostProcessIsGone(published));
   }
 
-  /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */
+  private async activatePackagedMacAfterEnsure(
+    force: boolean,
+    ensured: EnsureResultShape,
+    prePid: number | null,
+  ): Promise<MutationOutcome<ConvergeReadyOk>> {
+    if (await this.macSwapRestartedHost(ensured, prePid)) {
+      const version = await this.runningInstalledRuntimeVersion();
+      if (version !== null) {
+        return { kind: "ok", value: { running: true, version } };
+      }
+    }
+    return this.activatePackagedMacForConverge(force, null);
+  }
+
+  /**
+   * Whether the host the command stopped for its swap came back on the new
+   * files. The command only asked launchd for that start. On `false` the
+   * caller registers the login item again.
+   */
+  private async macSwapRestartedHost(
+    swapped: Pick<
+      ApplyResultShape,
+      | "stoppedBeforeSwap"
+      | "postSwapError"
+      | "runtimeVersion"
+      | "installGeneration"
+    >,
+    prePid: number | null,
+  ): Promise<boolean> {
+    if (!swapped.stoppedBeforeSwap || swapped.postSwapError !== null) {
+      return false;
+    }
+    try {
+      await this.completeServiceStart(
+        prePid,
+        swapped.runtimeVersion === null ? swapped.installGeneration : null,
+        swapped.runtimeVersion,
+        false,
+      );
+      return true;
+    } catch (err) {
+      log.warn(
+        "[host-controller] the host did not come back after its files were replaced; registering the login item again",
+        { err },
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The published host's pid, or a refusal when macOS may not start that host
+   * again after the swap stops it.
+   */
+  private async prepareMacSwap(): Promise<
+    | { readonly kind: "ready"; readonly prePid: number | null }
+    | {
+        readonly kind: "failed";
+        readonly message: string;
+        readonly errorCode: null;
+      }
+  > {
+    const published = await readRunningHostIdentity(this.layout);
+    if (published === null || (await publishedHostProcessIsGone(published))) {
+      return { kind: "ready", prePid: null };
+    }
+    return readHostLoginItemStatus() === "requires-approval"
+      ? {
+          kind: "failed",
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+          errorCode: null,
+        }
+      : { kind: "ready", prePid: published.pid };
+  }
+
+  /** `host ensure --no-service-register`: the CLI installs bytes and registers nothing. */
   private async runPackagedMacBytesEnsure(
     force: boolean,
     policy: ConvergeReadyVersionPolicy | "background",
@@ -5925,7 +6137,12 @@ export class HostController {
               "defer",
               async () => {
                 // Explicit update: no --keep-installed or --respect-hold.
-                const outcome = (await this.isPackagedMacOwned())
+                const mac = await this.isPackagedMacOwned();
+                if (mac) {
+                  const swap = await this.prepareMacSwap();
+                  if (swap.kind === "failed") return swap;
+                }
+                const outcome = mac
                   ? await this.convergeReadyPackagedMac(force, "pinned-minimum")
                   : await this.convergeReadyCliOwned(
                       force,
@@ -6024,7 +6241,9 @@ export class HostController {
               return this.applyEligibleStage(
                 force,
                 eligibleStage,
-                trigger === "launch" ? { installed } : null,
+                trigger === "launch"
+                  ? { installed, stage: eligibleStage }
+                  : null,
               );
             },
           );
@@ -6328,6 +6547,8 @@ export class HostController {
   ): Promise<StagedApplyCommandOutcome> {
     const respectHold = launch !== null;
     const expectedStageFingerprint = stage.fingerprint;
+    const swap = await this.prepareMacSwap();
+    if (swap.kind === "failed") return swap;
     let raw: unknown;
     try {
       raw = await this.streamBundledWithPrivateOption(
@@ -6337,6 +6558,7 @@ export class HostController {
           "--no-service",
           "--expected-stage-fingerprint",
           expectedStageFingerprint,
+          ...(force ? ["--force"] : []),
           ...(respectHold ? ["--respect-hold"] : []),
         ],
         ["--desktop-staged-target", stage.version],
@@ -6388,12 +6610,60 @@ export class HostController {
       }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
+    if (
+      isPlainObject(raw) &&
+      raw.desktopActivationHandoff === "start-installed" &&
+      result.installGeneration !== null
+    ) {
+      const activation = await this.runLockedMacActivationCycle(
+        false,
+        "activate",
+        false,
+        false,
+        null,
+        { kind: "after-swap", installGeneration: result.installGeneration },
+      );
+      if (activation.kind !== "ok")
+        return { kind: "activation-unconfirmed", outcome: activation };
+      return {
+        kind: "ok",
+        value: {
+          applied: true,
+          appliedVersion: result.version ?? "",
+          runningActivated: activation.value.activated,
+        },
+      };
+    }
+    if (
+      isPlainObject(raw) &&
+      isPlainObject(raw.serviceLifecycle) &&
+      raw.serviceLifecycle.macSwapAction === "leave-running"
+    ) {
+      return {
+        kind: "ok",
+        value: {
+          applied: true,
+          appliedVersion: result.version ?? "",
+          runningActivated: false,
+        },
+      };
+    }
     if (isPlainObject(raw) && "desktopActivationHandoff" in raw) {
       return this.finishApplyHandoff(raw, result, respectHold);
     }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
-    if (respectHold) {
+    if (await this.macSwapRestartedHost(result, swap.prePid)) {
+      return {
+        kind: "ok",
+        value: {
+          appliedVersion: result.version ?? "",
+          runningActivated: true,
+          applied: true,
+        },
+      };
+    }
+    if (respectHold && !result.stoppedBeforeSwap) {
       if (await isHostRemovedByUser()) {
         return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
       }
@@ -6429,7 +6699,7 @@ export class HostController {
       };
     }
     const activation = await this.runLockedMacActivationCycle(
-      false,
+      force,
       "activate",
       false,
       false,
@@ -7267,6 +7537,8 @@ export class HostController {
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
+    const swap = await this.prepareMacSwap();
+    if (swap.kind === "failed") return swap;
     let raw: unknown;
     try {
       raw = await this.streamBundled<unknown>([
@@ -7275,9 +7547,9 @@ export class HostController {
         "--release",
         pin,
         "--no-service-register",
+        ...(force ? ["--force"] : []),
       ]);
     } catch (err) {
-      // Bytes-only install never busy-checks CLI-side either.
       return this.classifyMutationSubprocessError(err, "retry-with-force");
     }
     const result = parseInstallResult(raw);
@@ -7285,14 +7557,16 @@ export class HostController {
     // post-commit (continuation: "activate"), same as apply's mac path.
     // Preserve Force consent on pin resubmission so activation can proceed past
     // a busy host.
-    const activation = await this.runLockedMacActivationCycle(
-      force,
-      "activate",
-      false,
-      false,
-      null,
-      null,
-    );
+    const activation = (await this.macSwapRestartedHost(result, swap.prePid))
+      ? { kind: "ok" as const, value: { activated: true } }
+      : await this.runLockedMacActivationCycle(
+          force,
+          "activate",
+          false,
+          false,
+          null,
+          null,
+        );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<InstallVersionOk>;
     }
@@ -7362,11 +7636,21 @@ export class HostController {
             record.runtimeVersion === null
               ? attestedInstallGenerationFromDisk(record)
               : null;
-          const status = await registerHostLoginItemWithAttempt(
+          const { status } = await this.registerWithRestartNote(
             capability,
-            this.layout.rootDir,
-            async () => true,
-            async () => !(await this.hasPublishedBelowFloorHost()),
+            {
+              mayStop: async () => !(await this.hasPublishedBelowFloorHost()),
+              stillMayStop: async () => true,
+              // "Register service" is a repair, so it goes on.
+              stopWithoutNote: true,
+            },
+            (confirm) =>
+              registerHostLoginItemWithAttempt(
+                capability,
+                this.layout.rootDir,
+                async () => true,
+                confirm,
+              ),
           );
           return {
             status,
@@ -7909,6 +8193,7 @@ export class HostController {
             // the record terminalized with its bytes left placed.
             target,
             null,
+            "caller-wrote",
           );
           if (step.phase === "registered") return { kind: "activated" };
           if (step.phase === "parked") {

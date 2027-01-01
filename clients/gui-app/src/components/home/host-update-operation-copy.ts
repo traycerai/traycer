@@ -302,7 +302,7 @@ export function describeLastSeenUpdateClause(
  * it legible. A zero or unknown session count still allows other work to
  * hold the update.
  */
-function waitingForWorkSentence(
+export function waitingForWorkSentence(
   blockingSessionCount: number | null,
   cliFloorBlocked: boolean,
 ): string {

@@ -247,6 +247,11 @@ const attemptOpenGap = vi.hoisted(() => ({
   step: null as (() => void) | null,
 }));
 
+/** Runs once, when a restart note's temporary file is opened. */
+const restartNoteOpened = vi.hoisted(() => ({
+  step: null as (() => void) | null,
+}));
+
 const supervisorListingRace = vi.hoisted(() => ({
   path: null as string | null,
   before: null as (() => void) | null,
@@ -306,6 +311,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         String(args[0]) === attemptOpenGap.path
       ) {
         rmSync(attemptOpenGap.path);
+      }
+      if (basename(String(args[0])).startsWith(".stop-intent.")) {
+        const step = restartNoteOpened.step;
+        restartNoteOpened.step = null;
+        step?.();
       }
       try {
         return await actual.open(...args);
@@ -610,6 +620,7 @@ import {
   type HostUpdateParkReason,
 } from "../host-update-park-latch";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
+import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import {
@@ -932,6 +943,7 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly waitingApply?: "automatic" | "manual";
   readonly installedVersion?: string;
   readonly installGeneration?: string;
 }): void {
@@ -944,11 +956,13 @@ function writeActivationPark(fields: {
       attemptId: fields.attemptId,
       generation: fields.generation,
       sequence: fields.sequence,
-      trigger: "manual",
-      targetVersion: fields.installedVersion ?? "1.7.0",
-      phase: "waiting-to-activate",
+      trigger: fields.waitingApply ?? "manual",
+      targetVersion: fields.waitingApply
+        ? "1.8.0"
+        : (fields.installedVersion ?? "1.7.0"),
+      phase: fields.waitingApply ? "waiting-for-work" : "waiting-to-activate",
       execution: "parked",
-      continuation: "activate",
+      continuation: fields.waitingApply ? "resume-apply" : "activate",
       progress: null,
       startedAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -958,7 +972,7 @@ function writeActivationPark(fields: {
         installedVersion: fields.installedVersion ?? "1.7.0",
         installGeneration:
           fields.installGeneration ?? activationInstallGeneration,
-        stageFingerprint: null,
+        stageFingerprint: fields.waitingApply ? "stage-1.8.0" : null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
       },
@@ -1002,6 +1016,67 @@ function removePidMetadata(environment: "production" | "dev"): void {
   } catch {
     // absent is the point
   }
+}
+
+function restartNotePath(): string {
+  return hostStopIntentPath(getHostFsLayout("production").rootDir);
+}
+
+function packagedMacHost(running: boolean): HostController {
+  vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+  const controller = newController("production");
+  writeInstallRecord("production", {
+    version: "1.7.0",
+    runtimeVersion: "1.7.0",
+  });
+  if (running) {
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: process.pid,
+      websocketUrl: "ws://127.0.0.1:55555/rpc",
+    });
+  }
+  vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+  vi.mocked(waitForHostReady).mockResolvedValue({
+    ready: true,
+    version: "1.7.0",
+    pid: process.pid,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    reason: "ready",
+  });
+  return controller;
+}
+
+/** Answers with `result` once the caller has allowed the bootout. */
+function registerAfterConfirm(result: RegisterHostLoginItemResult): {
+  readonly noteAtBootout: () => unknown;
+} {
+  let noteAtBootout: unknown = "no bootout";
+  vi.mocked(registerHostLoginItem).mockImplementationOnce(
+    async (_revalidate, confirmTarget) => {
+      if (confirmTarget !== null && !(await confirmTarget())) {
+        return "deferred-busy";
+      }
+      noteAtBootout = statSync(restartNotePath(), {
+        throwIfNoEntry: false,
+      })?.isFile()
+        ? JSON.parse(readFileSync(restartNotePath(), "utf8"))
+        : "no restart note";
+      return result;
+    },
+  );
+  return { noteAtBootout: () => noteAtBootout };
+}
+
+/** A folder in the note's place: its rename fails. */
+function blockRestartNote(): void {
+  mkdirSync(join(restartNotePath(), "occupied"), { recursive: true });
+}
+
+/** The update lock is gone by the time the next note is written. */
+function loseAuthorityDuringNextNote(): void {
+  restartNoteOpened.step = () =>
+    rmSync(updateAttemptLockPath(getHostFsLayout("production").rootDir));
 }
 
 /** Deferred control over a mocked async call - resolve/reject on demand. */
@@ -1064,6 +1139,25 @@ function availableSnapshotFixture(
     manifestUrl: "https://example.com/versions.json",
     platformKey: "darwin-arm64",
     includePreReleases: false,
+  };
+}
+
+function unavailableSnapshotFixture(version: string, reason: string): unknown {
+  return {
+    manifest: {
+      latest: version,
+      versions: [
+        {
+          version,
+          yanked: false,
+          platforms: {
+            "darwin-arm64": { available: false, unavailableReason: reason },
+          },
+        },
+      ],
+    },
+    manifestUrl: "https://example.com/versions.json",
+    platformKey: "darwin-arm64",
   };
 }
 
@@ -1946,6 +2040,32 @@ describe("coalescing: duplicate in-flight submissions join rather than re-execut
 // host, and re-kicks once the mutation completes.
 // ---------------------------------------------------------------------------
 describe("two lanes: mutation vs download independence", () => {
+  // The CLI marks a host that would refuse this app unavailable.
+  it("stageLatest downloads nothing when the latest host is unavailable here", async () => {
+    const controller = newController("production");
+    await writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? unavailableSnapshotFixture("1.8.0", HOST_APP_FLOOR_REASON)
+        : {},
+    );
+    const downloads: string[][] = [];
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("download")) downloads.push([...opts.args]);
+      return { data: {} };
+    });
+
+    await controller.stageLatest();
+
+    expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.arrayContaining(["available"]),
+    );
+    expect(downloads).toEqual([]);
+  });
+
   it("stageLatest defers starting a new download while a mutation is active, then re-kicks once it settles", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -6533,7 +6653,7 @@ describe("platform matrix", () => {
         readonly desktopActivationHandoff: "activated";
         readonly desktopActivationPreviousPid?: number;
       }
-    | { readonly desktopActivationHandoff: "not-activated" }
+    | { readonly desktopActivationHandoff: "not-activated" | "start-installed" }
     | { readonly desktopActivationHandoff: "unsupported" }
     | {
         readonly desktopActivationHandoff: "failed";
@@ -7026,6 +7146,153 @@ describe("platform matrix", () => {
       }),
     );
     expectNoNativeActivation(lifecycle);
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "asks the login item to start after an unpublished host repair on %s",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "start-installed" },
+        "1.8.0",
+      );
+      removePidMetadata("production");
+      await newController("production").applyStaged(trigger, false);
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(waitForHostReady).toHaveBeenCalled();
+    },
+  );
+
+  it("launch with automatic updates off can only resume the selected manual wait", async () => {
+    stagePackagedMacApply(
+      "launch",
+      { desktopActivationHandoff: "not-activated" },
+      "1.8.0",
+    );
+    writeActivationPark({
+      attemptId: "manual-choice",
+      generation: 1,
+      sequence: 2,
+      waitingApply: "manual",
+    });
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await controller.applyStaged("launch", false);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "apply",
+          "--respect-hold",
+          "--resume-manual-attempt",
+          "manual-choice",
+        ]),
+      }),
+    );
+  });
+
+  it("refuses a Mac swap before invoking apply when the login item needs approval", async () => {
+    stagePackagedMacApply(
+      "manual",
+      { desktopActivationHandoff: "unsupported" },
+      "1.8.0",
+    );
+    vi.mocked(readHostLoginItemStatus).mockReturnValue("requires-approval");
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("disabled by macOS"),
+    });
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining(["apply"]) }),
+    );
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "confirms the CLI restart at %s without a second registration",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "unsupported" },
+        "1.8.0",
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async ({ args }) => {
+          if (!args.includes("apply")) return { data: {} };
+          writeInstallRecord("production", {
+            ...appliedMacInstall,
+            runtimeVersion: "1.8.0",
+          });
+          writePidMetadata("production", {
+            version: "1.8.0",
+            pid: process.pid,
+          });
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+              serviceLifecycle: {
+                stoppedBeforeSwap: true,
+                postSwapAction: "start",
+              },
+            },
+          };
+        },
+      );
+      const result = await newController("production").applyStaged(
+        trigger,
+        false,
+      );
+      expect(result).toMatchObject({
+        kind: "ok",
+        value: { runningActivated: true },
+      });
+      expect(waitForHostReady).toHaveBeenCalledTimes(1);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it("registers again if the CLI restart after an install never becomes ready", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+      data: {
+        version: "1.8.0",
+        runtimeVersion: "1.8.0",
+        serviceLifecycle: { stoppedBeforeSwap: true, postSwapAction: "start" },
+      },
+    });
+    vi.mocked(waitForHostReady)
+      .mockResolvedValueOnce({
+        ready: false,
+        version: null,
+        pid: null,
+        startedAt: null,
+        reason: "pid metadata never appeared",
+      })
+      .mockResolvedValue({
+        ready: true,
+        version: "1.8.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
+    const result = await newController("production").installVersion(
+      "1.8.0",
+      false,
+    );
+    expect(result.kind).toBe("ok");
+    expect(waitForHostReady).toHaveBeenCalledTimes(2);
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
   it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
@@ -8212,6 +8479,11 @@ describe("platform matrix", () => {
 
     expect(outcome.kind).toBe("ok");
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--force"]),
+      }),
+    );
   });
 
   // Approval can change during the wait. Diagnose timeouts with a fresh
@@ -13689,50 +13961,10 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
   // A host stopped without a restart note announces a final stop, and every
   // client drops it instead of waiting for it to come back.
   describe("restart note", () => {
-    const notePath = (): string =>
-      hostStopIntentPath(getHostFsLayout("production").rootDir);
-
     function idleHostOwedRefresh(): HostController {
-      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
-      const controller = newController("production");
-      writeInstallRecord("production", {
-        version: "1.7.0",
-        runtimeVersion: "1.7.0",
-      });
-      writePidMetadata("production", {
-        version: "1.7.0",
-        pid: process.pid,
-        websocketUrl: "ws://127.0.0.1:55555/rpc",
-      });
+      const controller = packagedMacHost(true);
       vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
-      vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
-      vi.mocked(waitForHostReady).mockResolvedValue({
-        ready: true,
-        version: "1.7.0",
-        pid: process.pid,
-        startedAt: "2026-01-01T00:00:00.000Z",
-        reason: "ready",
-      });
       return controller;
-    }
-
-    /** Answers with `result` once the caller has allowed the bootout. */
-    function registerAfterConfirm(result: RegisterHostLoginItemResult): {
-      readonly noteAtBootout: () => unknown;
-    } {
-      let noteAtBootout: unknown = null;
-      vi.mocked(registerHostLoginItem).mockImplementationOnce(
-        async (_revalidate, confirmTarget) => {
-          if (confirmTarget === null || !(await confirmTarget())) {
-            return "deferred-busy";
-          }
-          noteAtBootout = existsSync(notePath())
-            ? JSON.parse(readFileSync(notePath(), "utf8"))
-            : "no restart note";
-          return result;
-        },
-      );
-      return { noteAtBootout: () => noteAtBootout };
     }
 
     it("is on disk when the idle host is stopped, and stays for the host that comes back", async () => {
@@ -13743,7 +13975,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
 
       expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
-      expect(existsSync(notePath())).toBe(true);
+      expect(existsSync(restartNotePath())).toBe(true);
       expect(outcome).toEqual({
         kind: "ok",
         value: { running: true, version: "1.7.0" },
@@ -13764,7 +13996,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
 
         expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
-        expect(existsSync(notePath())).toBe(false);
+        expect(existsSync(restartNotePath())).toBe(false);
       },
     );
 
@@ -13773,7 +14005,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
       vi.mocked(registerHostLoginItem).mockImplementationOnce(
         async (_revalidate, confirmTarget) => {
           await confirmTarget?.();
-          expect(existsSync(notePath())).toBe(true);
+          expect(existsSync(restartNotePath())).toBe(true);
           throw new Error("register exploded");
         },
       );
@@ -13782,7 +14014,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
       ).rejects.toThrow("register exploded");
 
-      expect(existsSync(notePath())).toBe(false);
+      expect(existsSync(restartNotePath())).toBe(false);
     });
 
     it("is not written for a host that picked up work", async () => {
@@ -13791,7 +14023,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         async (_revalidate, confirmTarget) => {
           vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
           expect(await confirmTarget?.()).toBe(false);
-          expect(existsSync(notePath())).toBe(false);
+          expect(existsSync(restartNotePath())).toBe(false);
           return "deferred-busy";
         },
       );
@@ -13805,7 +14037,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     it("leaves a host running that picked up work while it was written", async () => {
       const controller = idleHostOwedRefresh();
       vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
-        existsSync(notePath()),
+        existsSync(restartNotePath()),
       );
       const register = registerAfterConfirm("enabled");
 
@@ -13814,35 +14046,35 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
       ).toBeNull();
 
       expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
-      expect(register.noteAtBootout()).toBeNull();
-      expect(existsSync(notePath())).toBe(false);
+      expect(register.noteAtBootout()).toBe("no bootout");
+      expect(existsSync(restartNotePath())).toBe(false);
     });
 
-    it("is written again at each later point that can stop the host, and stops the cycle there when that fails", async () => {
+    it("is written again at each later point that can stop the host, and the cycle goes on there when that fails", async () => {
       const controller = idleHostOwedRefresh();
       vi.mocked(registerHostLoginItem).mockImplementationOnce(
         async (_revalidate, confirmTarget) => {
           expect(await confirmTarget?.()).toBe(true);
-          rmSync(notePath());
+          rmSync(restartNotePath());
           expect(await confirmTarget?.()).toBe(true);
-          expect(existsSync(notePath())).toBe(true);
-          rmSync(notePath());
-          mkdirSync(join(notePath(), "occupied"), { recursive: true });
-          expect(await confirmTarget?.()).toBe(false);
-          return "deferred-busy";
+          expect(existsSync(restartNotePath())).toBe(true);
+          rmSync(restartNotePath());
+          blockRestartNote();
+          // The host may already be stopped here: refusing would leave it down.
+          expect(await confirmTarget?.()).toBe(true);
+          return "enabled";
         },
       );
 
       expect(
         await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
-      ).toBeNull();
+      ).toEqual({ kind: "ok", value: { running: true, version: "1.7.0" } });
       expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
     });
 
     it("leaves the host running when it cannot be written", async () => {
       const controller = idleHostOwedRefresh();
-      // A folder in its place: the note's rename fails.
-      mkdirSync(join(notePath(), "occupied"), { recursive: true });
+      blockRestartNote();
       const register = registerAfterConfirm("enabled");
 
       expect(
@@ -13850,7 +14082,7 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
       ).toBeNull();
 
       expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
-      expect(register.noteAtBootout()).toBeNull();
+      expect(register.noteAtBootout()).toBe("no bootout");
       expect(waitForHostReady).not.toHaveBeenCalled();
     });
   });
@@ -19186,6 +19418,179 @@ describe("installVersion busy/force continuation (CLI-owned)", () => {
     const retryOutcome = await controller.installVersion("1.8.0", false);
     expect(retryOutcome.kind).toBe("ok");
     expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(3);
+  });
+});
+
+// A host stopped without a restart note announces a final stop, and every
+// client drops it instead of waiting for it to come back.
+describe("packaged-mac activation: restart note", () => {
+  it.each([true, false])(
+    "is on disk when an activation stops the running host, and stays for the host that comes back (force: %s)",
+    async (force) => {
+      const controller = packagedMacHost(true);
+      const register = registerAfterConfirm("enabled");
+
+      const outcome = await controller.activateInstalled(force, true);
+
+      expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+      expect(existsSync(restartNotePath())).toBe(true);
+      expect(outcome.kind).toBe("ok");
+    },
+  );
+
+  it("is on disk when registering the service stops the running host", async () => {
+    const controller = packagedMacHost(true);
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.registerService({ kind: "background" });
+
+    expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+    expect(existsSync(restartNotePath())).toBe(true);
+    expect(outcome).toEqual({ kind: "ok", value: { registered: true } });
+  });
+
+  it.each(["removed-by-user", "requires-approval"] as const)(
+    "is removed when the activation ends %s and no host comes back from it",
+    async (result) => {
+      const controller = packagedMacHost(true);
+      const register = registerAfterConfirm(result);
+
+      await controller.activateInstalled(true, true);
+
+      expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+      expect(existsSync(restartNotePath())).toBe(false);
+    },
+  );
+
+  it("is not written when no host is running", async () => {
+    const controller = packagedMacHost(false);
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toBe("no restart note");
+    expect(outcome.kind).toBe("ok");
+  });
+
+  it("leaves a host running that picked up work while it was written", async () => {
+    const controller = packagedMacHost(true);
+    vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
+      existsSync(restartNotePath()),
+    );
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(false, true);
+
+    expect(register.noteAtBootout()).toBe("no bootout");
+    expect(outcome.kind).toBe("busy");
+    expect(existsSync(restartNotePath())).toBe(false);
+  });
+
+  it("goes on with a forced activation when the host picked up work while it was written", async () => {
+    const controller = packagedMacHost(true);
+    vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
+      existsSync(restartNotePath()),
+    );
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+    expect(outcome.kind).toBe("ok");
+  });
+
+  // Nothing after the bootout could register the host again.
+  it.each<[string, (controller: HostController) => Promise<unknown>]>([
+    ["a forced activation", (c) => c.activateInstalled(true, true)],
+    ["Register service", (c) => c.registerService({ kind: "background" })],
+  ])(
+    "leaves the host running when %s loses the update lock while it is written",
+    async (_name, run) => {
+      const controller = packagedMacHost(true);
+      loseAuthorityDuringNextNote();
+      const register = registerAfterConfirm("enabled");
+
+      await run(controller).catch(() => undefined);
+
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(register.noteAtBootout()).toBe("no bootout");
+    },
+  );
+
+  it("stops the cycle at a later point when the update lock is lost while it is written", async () => {
+    const controller = packagedMacHost(true);
+    const answers: unknown[] = [];
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (_revalidate, confirmTarget) => {
+        answers.push(await confirmTarget?.());
+        loseAuthorityDuringNextNote();
+        answers.push(await confirmTarget?.());
+        return "deferred-busy";
+      },
+    );
+
+    await controller.activateInstalled(true, true).catch(() => undefined);
+
+    expect(answers).toEqual([true, false]);
+  });
+
+  it("leaves the host running when it cannot be written, and says the update waits", async () => {
+    const controller = packagedMacHost(true);
+    blockRestartNote();
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(false, true);
+
+    expect(register.noteAtBootout()).toBe("no bootout");
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: "The host isn't ready to restart. The update is still waiting.",
+    });
+    expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+
+  it("goes on without it when a forced activation cannot write it", async () => {
+    const controller = packagedMacHost(true);
+    blockRestartNote();
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toBe("no restart note");
+    expect(outcome.kind).toBe("ok");
+  });
+
+  it("goes on without it when registering the service cannot write it", async () => {
+    const controller = packagedMacHost(true);
+    blockRestartNote();
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.registerService({ kind: "background" });
+
+    expect(register.noteAtBootout()).toBe("no restart note");
+    expect(outcome).toEqual({ kind: "ok", value: { registered: true } });
+  });
+
+  // The host may already be stopped there: refusing would leave it down.
+  it("does not end the activation at a later point, for work or for a failed rewrite", async () => {
+    const controller = packagedMacHost(true);
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (_revalidate, confirmTarget) => {
+        expect(await confirmTarget?.()).toBe(true);
+        rmSync(restartNotePath());
+        vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+        expect(await confirmTarget?.()).toBe(true);
+        expect(existsSync(restartNotePath())).toBe(true);
+        rmSync(restartNotePath());
+        blockRestartNote();
+        expect(await confirmTarget?.()).toBe(true);
+        return "enabled";
+      },
+    );
+
+    const outcome = await controller.activateInstalled(false, true);
+
+    expect(outcome.kind).toBe("ok");
   });
 });
 

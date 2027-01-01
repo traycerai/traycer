@@ -14,6 +14,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   effectiveChatAccessVerdict,
+  hasReadableContent,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 
@@ -300,7 +301,9 @@ function useSessionStands(
         shown.handle,
   );
   const handle = shown?.handle ?? null;
-  const readable = useSessionFact(handle, hasReadableContent);
+  const readable = useSessionFact(handle, (session) =>
+    hasReadableContent(session.store.getState()),
+  );
   // The caller checks whether this owner's transient close can be retried.
   return (
     registered &&
@@ -308,13 +311,6 @@ function useSessionStands(
     handle?.userId === viewer &&
     !newIdentity
   );
-}
-
-function hasReadableContent(handle: ChatSessionStoreHandle): boolean {
-  const state = handle.store.getState();
-  if (!state.snapshotLoaded || state.fatalClose !== null) return false;
-  const verdict = effectiveChatAccessVerdict(state);
-  return verdict.kind !== "refused" || verdict.code !== "task-denied";
 }
 
 /** A fact read live from a session, `false` without one. */

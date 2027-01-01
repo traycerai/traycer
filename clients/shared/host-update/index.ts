@@ -161,6 +161,12 @@ export {
   discardAttemptRecordWithCapability,
   withUpdateContenderAdoption,
 } from "./contender";
+export type { DesktopAppRecord } from "./desktop-app-record";
+export {
+  desktopAppRecordPath,
+  parseDesktopAppRecord,
+  serializeDesktopAppRecord,
+} from "./desktop-app-record";
 export {
   HOST_UPDATE_INITIATOR_DESKTOP,
   HOST_UPDATE_INITIATOR_ENV_VAR,

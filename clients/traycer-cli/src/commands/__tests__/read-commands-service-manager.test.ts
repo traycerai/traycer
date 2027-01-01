@@ -25,10 +25,11 @@ import {
 import { noopLogger } from "../../logger";
 import type { CommandContext, CommandFn } from "../../runner/runner";
 
-await vi.hoisted(async () => {
+const privateHome = await vi.hoisted(async () => {
+  vi.resetModules();
   const { usePrivateHome } =
     await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
+  return usePrivateHome();
 });
 
 // The read-only contract of the commands that ask about the OS service, on
@@ -95,8 +96,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, platform: () => mocks.platform };
 });
 
-// Every test file runs on a temp HOME (`vitest.setup.ts`). Here that home
-// stands for the account's own, the one its service manager runs.
+// The service manager sees the suite's private home as its account home.
 vi.mock("../../service/home-binding", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/home-binding")>();
@@ -213,6 +213,7 @@ import {
 import {
   cliCredentialsPath,
   cliLogPath,
+  hostHomeDir,
   hostDoctorLeasePath,
 } from "../../store/paths";
 import { hostDoctorCommand } from "../host-doctor";
@@ -285,6 +286,10 @@ beforeAll(async () => {
 let filesBefore: Record<string, string>;
 
 beforeEach(async () => {
+  expect(credentialsPath).toBe(
+    join(privateHome, ".traycer", "cli", "credentials"),
+  );
+  expect(hostHomeDir("production")).toBe(join(privateHome, ".traycer", "host"));
   await writeHostInstallRecord("production", {
     installId: "install-1",
     version: "1.2.3",

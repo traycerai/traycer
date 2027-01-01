@@ -745,7 +745,7 @@ function FixtureApp(): ReactNode {
   );
   const panel = (
     <RootDndProvider key={epoch}>
-      <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
+      <div className="fixed inset-0 flex gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
         <section
           aria-label="Bots area"
           className="h-full min-h-0 w-full max-w-96 shrink-0 overflow-y-auto"

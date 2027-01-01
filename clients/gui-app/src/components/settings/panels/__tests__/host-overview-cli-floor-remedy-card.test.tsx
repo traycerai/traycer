@@ -149,6 +149,7 @@ function manualRemedy(binaryPath: string): CliFloorRemedy {
     cliBinaryPath: binaryPath,
     cliVersion: "1.2.0",
     requiredCliVersion: "1.3.0",
+    needsNewerApp: false,
     desktopUpdate: null,
     hostName: "build-host",
   });
@@ -200,6 +201,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: binaryPath,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: {
         ...SNAPSHOT,
         latestVersion: "1.2.0",
@@ -230,6 +232,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: SNAPSHOT,
       hostName: "build-host",
     });
@@ -259,6 +262,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
         cliBinaryPath: null,
         cliVersion: "1.2.0",
         requiredCliVersion: "1.3.0",
+        needsNewerApp: false,
         desktopUpdate,
         hostName: "build-host",
       });
@@ -282,6 +286,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: {
         ...SNAPSHOT,
         status: "ready",
@@ -313,6 +318,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "ready" },
       hostName: "build-host",
     });
@@ -347,6 +353,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
         cliBinaryPath: null,
         cliVersion: "1.2.0",
         requiredCliVersion: "1.3.0",
+        needsNewerApp: false,
         desktopUpdate: {
           ...SNAPSHOT,
           status: failure.status,
@@ -374,6 +381,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
             cliBinaryPath: null,
             cliVersion: "1.2.0",
             requiredCliVersion: "1.3.0",
+            needsNewerApp: false,
             desktopUpdate: { ...SNAPSHOT, status: "checking" },
             hostName: "build-host",
           }),
@@ -410,6 +418,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "idle" },
       hostName: "build-host",
     });
@@ -430,6 +439,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
           cliBinaryPath: null,
           cliVersion: "1.2.0",
           requiredCliVersion: "1.3.0",
+          needsNewerApp: false,
           desktopUpdate: { ...SNAPSHOT, status: "checking" },
           hostName: "build-host",
         }),
@@ -465,6 +475,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "idle", lastCheckedAt: null },
       hostName: "build-host",
     });

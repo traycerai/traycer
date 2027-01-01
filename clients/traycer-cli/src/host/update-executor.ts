@@ -47,8 +47,11 @@ import {
   type HostInstallPlatform,
 } from "../manifest/host-install";
 import type { ApplyHostOutcome } from "../installer/apply";
-import { assertHostNotBusy } from "./busy-check";
-import { refuseForegroundHostRun } from "./foreground-host-run";
+import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
+import {
+  publishedHostProcessGoneAsync,
+  readHostPidMetadataEvidence,
+} from "./pid-metadata";
 import { decideUpdateExecutorCohort } from "./update-executor-cohort";
 import {
   observeAttemptRecoveryEvidence,
@@ -222,12 +225,14 @@ export interface DesktopStagedApply {
   readonly noService: boolean;
   readonly force: boolean;
   readonly respectHold: boolean;
+  readonly resumeManualAttempt?: string;
   readonly acceptStoreFormatLoss: boolean;
 }
 
 export type RunStagedHostApply = (
   capability: UpdateMutationCapability,
   cooperativeResume: boolean,
+  manualWait: boolean,
 ) => Promise<ApplyHostOutcome>;
 
 /**
@@ -250,9 +255,22 @@ export function runDesktopStagedApply(
         const installGeneration =
           installed === null ? null : encodeInstallGeneration(installed);
         const previous = context.activeAttempt;
+        const manualWait = previous?.trigger === "manual";
+        if (
+          staged.resumeManualAttempt !== undefined &&
+          (!manualWait || previous.attemptId !== staged.resumeManualAttempt)
+        ) {
+          return {
+            outcome: "no-op" as const,
+            installedVersion: installed?.version ?? "",
+          };
+        }
         if (
           previous !== null &&
-          (staged.respectHold ||
+          ((staged.respectHold &&
+            !(
+              staged.noService && (await appFinishesWaitingUpdate(environment))
+            )) ||
             previous.phase !== "waiting-for-work" ||
             previous.targetVersion !== staged.targetVersion ||
             previous.claim?.stageFingerprint !== staged.stageFingerprint ||
@@ -274,20 +292,37 @@ export function runDesktopStagedApply(
           previous !== null && process.platform === "darwin" && !staged.force;
         let outcome: ApplyHostOutcome;
         try {
-          // The bytes-only actuator skips both checks. A terminal can take
-          // ownership after Desktop's preflight, before we hold these locks.
-          if (cooperativeResume && staged.noService) {
-            await refuseForegroundHostRun("host apply", environment, "desktop");
-            await assertHostNotBusy(environment);
-          }
-          outcome = await apply(capability, cooperativeResume);
+          outcome = await apply(capability, cooperativeResume, manualWait);
         } catch (err) {
           if (
             !(err instanceof CliError) ||
             err.code !== CLI_ERROR_CODES.HOST_BUSY
           )
             throw err;
-          if (cooperativeResume) {
+          if (
+            !staged.respectHold &&
+            previous?.trigger === "automatic" &&
+            installGeneration !== null
+          ) {
+            const confirmation = await commitCliExecutorAttemptMutation(
+              capability,
+              options,
+              {
+                kind: "confirm-park",
+                expected: attemptIdentityOf(previous),
+                continuation: "resume-apply",
+                installGeneration,
+                nowIso: new Date().toISOString(),
+              },
+            );
+            if (confirmation.kind !== "committed")
+              throw nonterminalCliAttemptError(
+                options.reason,
+                "yield",
+                previous,
+              );
+          }
+          if (cooperativeResume && staged.respectHold) {
             throw nonterminalCliAttemptError(options.reason, "yield", previous);
           }
           if (
@@ -300,6 +335,8 @@ export function runDesktopStagedApply(
               capability,
               staged,
               null,
+              // A newer release may replace an update nobody asked for.
+              staged.respectHold ? "automatic" : "manual",
               installed.version,
               installGeneration,
             );
@@ -327,6 +364,23 @@ export function runDesktopStagedApply(
   );
 }
 
+/**
+ * Whether an app start on a Mac finishes an update that waits for work. Hosts
+ * from 1.3.0 do that themselves, so the app steps in only for an older host,
+ * or when none runs.
+ */
+async function appFinishesWaitingUpdate(
+  environment: WithCliAttemptExecutorOptions["environment"],
+): Promise<boolean> {
+  const evidence = await readHostPidMetadataEvidence(environment);
+  return (
+    evidence.kind === "absent" ||
+    (evidence.kind === "read" &&
+      (isHostVersionBelow(evidence.metadata.version, "1.3.0") ||
+        (await publishedHostProcessGoneAsync(evidence.metadata))))
+  );
+}
+
 export async function parkStagedApply(
   options: WithCliAttemptExecutorOptions,
   capability: UpdateMutationCapability,
@@ -335,6 +389,7 @@ export async function parkStagedApply(
     "targetVersion" | "stageFingerprint" | "acceptStoreFormatLoss"
   >,
   replacing: HostUpdateAttemptIdentity | null,
+  trigger: "manual" | "automatic",
   installedVersion: string,
   installGeneration: string,
 ): Promise<void> {
@@ -347,7 +402,7 @@ export async function parkStagedApply(
       expected: replacing,
       newAttemptId: randomUUID(),
       targetVersion: staged.targetVersion,
-      trigger: replacing === null ? "manual" : "automatic",
+      trigger,
       initialPhase: "preparing",
       initialContinuation: null,
       claim: {

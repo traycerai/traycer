@@ -21,6 +21,38 @@ export function sameDraftHostContent(a: JsonContent, b: JsonContent): boolean {
   return sameHostJsonValue(a, b);
 }
 
+/**
+ * Whether a draft written outside the editor is what the editor shows for it.
+ * The editor gives every node all of its schema's attributes, so one the draft
+ * leaves out comes back holding its default.
+ */
+export function sameDraftEditorContent(
+  draft: JsonContent,
+  shown: JsonContent,
+): boolean {
+  return (
+    sameDraftHostContent(draft, shown) ||
+    sameDraftHostContent(withoutDefaultAttrs(draft), withoutDefaultAttrs(shown))
+  );
+}
+
+function withoutDefaultAttrs(node: JsonContent): JsonContent {
+  const attrs = Object.entries(node.attrs ?? {}).filter(
+    ([name, value]) =>
+      value !== null &&
+      !(
+        node.type === "mention" &&
+        name === "mentionSuggestionChar" &&
+        value === "@"
+      ),
+  );
+  return {
+    ...node,
+    attrs: attrs.length === 0 ? undefined : Object.fromEntries(attrs),
+    content: node.content?.map(withoutDefaultAttrs),
+  };
+}
+
 function sameHostJsonValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   // JSON sends nonfinite editor numbers as null.

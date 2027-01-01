@@ -546,6 +546,8 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           selectionBridge = mountSelectionAuthorityBridge({
             client: runnerHost.selectionAuthority,
             kernel: selectionKernel,
+            hostVersionOf: (hostId) =>
+              directory.findById(hostId)?.version ?? null,
           });
           // Dial the pool immediately once auth, directory, runtime and the
           // selection bridge are wired, rather than waiting for the rest of

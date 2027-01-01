@@ -468,7 +468,10 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 import {
@@ -4208,6 +4211,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const {
     index,
     session: transcriptSession,
+    sendSession,
     loaded: opensLoaded,
   } = useTranscriptOnScreen(
     props.handle,
@@ -4255,6 +4259,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
             {...props}
             courierSkin={index === "focused"}
             transcriptSession={transcriptSession}
+            sendSession={sendSession}
             sessionTranscript={sessionTranscript}
             opening={courierSkin === (index === "focused") ? opening : null}
             openingText={openingText}
@@ -4284,6 +4289,8 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
    * the function it is handed to all come from this one store.
    */
   readonly transcriptSession: StoreApi<ChatSessionState>;
+  /** Where a message sent now waits for its row: {@link useTranscriptOnScreen}. */
+  readonly sendSession: StoreApi<ChatSessionState>;
   /** What the tile draws: that session's, or its snapshot's while hidden. */
   readonly sessionTranscript: TranscriptFields;
   /** The chat as the tile draws it until the session has its first snapshot. */
@@ -6945,8 +6952,8 @@ function useChatTileSessionViewModel(
   // apply only to a chat with no rows yet.
   const sends = transcriptSendSource(
     handle.store,
-    props.transcriptSession,
-    !!props.sessionTranscript.transcriptWindow.turns,
+    props.sendSession,
+    useStore(props.sendSession, (s) => !!s.transcriptWindow.turns),
   );
   const drainingQueueItems = useStore(sends, (s) => s.drainingQueueItems);
   const directRows = useStore(
@@ -8503,7 +8510,12 @@ function useChatTileSessionViewModel(
       const row = live.queue.items.find(
         (item) => item.queueItemId === folders.queueItemId,
       );
-      if (row === undefined || row.kind !== "prompt") return null;
+      if (
+        row === undefined ||
+        row.kind !== "prompt" ||
+        row.messageId !== folders.messageId
+      )
+        return null;
       const picked = readStagedWorktreeIntent(editKey);
       const rowIntent = row.worktreeIntent ?? null;
       const editedIntent = queuedRowWorktreeIntentAfterEdit(rowIntent, picked);
@@ -9045,6 +9057,97 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  // Durable settings sync: mirror composer selection changes onto the host's
+  // per-chat record so headless turns (incoming A2A messages) run on the
+  // freshly picked profile. Best-effort - an old host rejects the optional
+  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
+  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
+  // local chain) so a task-wide switch's sibling writes
+  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
+  // composer writes too, not just against each other.
+  const updateChatRunSettings = useEpicUpdateChatRunSettings();
+  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
+  const { chat: keptPicksChat } = keptPicks;
+  const persistChatRunSettings = useCallback(
+    (settings: ChatRunSettings): void => {
+      const { chat: writtenOver } = handle.store.getState();
+      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
+        epicId: currentEpicId,
+        chatId: node.id,
+        settings,
+      }).then((taken) => {
+        if (taken !== null)
+          useKeptPicksStore
+            .getState()
+            .writeTaken(keptPicksChat, writtenOver, taken);
+      });
+    },
+    [
+      currentEpicId,
+      handle.store,
+      keptPicksChat,
+      node.id,
+      updateChatRunSettingsMutateAsync,
+    ],
+  );
+  // The folder dialog asking about an edit's Save closes the moment the
+  // edit's row leaves the queue, saying why: nothing is left to save, and
+  // its Save button goes with it.
+  const closeTeardownForDepartedRow = useCallback(
+    (queueItemId: string): void => {
+      const armed = pendingSubmitRef.current;
+      if (armed === null) return;
+      const { folders } = armed.input.send;
+      if (folders.kind !== "queue-edit" || folders.queueItemId !== queueItemId)
+        return;
+      pendingSubmitRef.current = null;
+      armed.input.settle(false);
+      setTeardownDialog(null);
+      sayQueueEditDialogClosed(folders, handle.store.getState());
+    },
+    [handle.store],
+  );
+  const editPending = useCallback(
+    () =>
+      queueEditWorkspace?.changesWorkspace === true ||
+      pendingSubmitRef.current !== null,
+    [queueEditWorkspace?.changesWorkspace],
+  );
+  const {
+    finishQueueEdit,
+    editBoxRef,
+    editQueuedItem,
+    cancelQueuedItem,
+    abortSteerQueuedItem,
+    cancelQueueEditMode,
+    reorderQueuedItem,
+    steerQueuedItemNow,
+    waitingSend,
+    handleComposerSettingsChange,
+    steerRestart,
+  } = useChatQueueActions({
+    chatActions,
+    handle,
+    nodeId: node.id,
+    tileInstanceId: node.instanceId,
+    replaceDraftContent,
+    clearDraftContent,
+    // A change is measured against the chat's own values: a pick made over the
+    // cloud's copy is one to it.
+    currentComposerSettings: ownComposerSettings,
+    nextStepSettings: sendNowSettings,
+    currentEpicId,
+    editingQueueItemId: uiState.editingQueueItemId,
+    activeEditingQueueItemId,
+    dispatchUi,
+    setEpicRunSettings,
+    persistChatRunSettings,
+    onEditedRowLeftQueue: closeTeardownForDepartedRow,
+    editPending,
+    personWriteRefusal,
+    sendWaitsRefusal: sendNowRefusal,
+  });
+
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
@@ -9093,9 +9196,20 @@ function useChatTileSessionViewModel(
         // picks untouched.
         const queueItemId = activeEditingQueueItemId;
         const replyQuote = uiState.queueEditReplyQuote;
+        const address = { epicId: currentEpicId, chatId: node.id };
+        const before = readComposerDraftSnapshot(address);
         return submitThroughRebindGate({
           submit: input,
           dispatch: (message) => {
+            const live = readComposerDraftSnapshot(address);
+            if (
+              live.draftId !== before.draftId ||
+              live.draftEditId !== before.draftEditId ||
+              live.resetEpoch !== before.resetEpoch ||
+              live.revision !== before.revision ||
+              message.queueEdit?.current() === false
+            )
+              return false;
             const content = sendableOrTold(
               replyQuote === null
                 ? message.content
@@ -9134,7 +9248,8 @@ function useChatTileSessionViewModel(
               steerInitiatorId: node.instanceId,
             });
             if (actionId === null) return false;
-            dispatchUi({ type: "endQueueEdit" });
+            message.queueEdit?.clear();
+            finishQueueEdit();
             return true;
           },
           refusal: NO_LIVE_SEND_REFUSAL,
@@ -9162,7 +9277,9 @@ function useChatTileSessionViewModel(
       submitThroughRebindGate,
       canAct,
       chatActions,
-      dispatchUi,
+      finishQueueEdit,
+      currentEpicId,
+      node.id,
       node.instanceId,
       profile,
       handle.store,
@@ -9546,87 +9663,6 @@ function useChatTileSessionViewModel(
       sendImplementPlanMessage,
     ],
   );
-  // Durable settings sync: mirror composer selection changes onto the host's
-  // per-chat record so headless turns (incoming A2A messages) run on the
-  // freshly picked profile. Best-effort - an old host rejects the optional
-  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
-  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
-  // local chain) so a task-wide switch's sibling writes
-  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
-  // composer writes too, not just against each other.
-  const updateChatRunSettings = useEpicUpdateChatRunSettings();
-  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
-  const { chat: keptPicksChat } = keptPicks;
-  const persistChatRunSettings = useCallback(
-    (settings: ChatRunSettings): void => {
-      const { chat: writtenOver } = handle.store.getState();
-      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
-        epicId: currentEpicId,
-        chatId: node.id,
-        settings,
-      }).then((taken) => {
-        if (taken !== null)
-          useKeptPicksStore
-            .getState()
-            .writeTaken(keptPicksChat, writtenOver, taken);
-      });
-    },
-    [
-      currentEpicId,
-      handle.store,
-      keptPicksChat,
-      node.id,
-      updateChatRunSettingsMutateAsync,
-    ],
-  );
-  // The folder dialog asking about an edit's Save closes the moment the
-  // edit's row leaves the queue, saying why: nothing is left to save, and
-  // its Save button goes with it.
-  const closeTeardownForDepartedRow = useCallback(
-    (queueItemId: string): void => {
-      const armed = pendingSubmitRef.current;
-      if (armed === null) return;
-      const { folders } = armed.input.send;
-      if (folders.kind !== "queue-edit" || folders.queueItemId !== queueItemId)
-        return;
-      pendingSubmitRef.current = null;
-      armed.input.settle(false);
-      setTeardownDialog(null);
-      sayQueueEditDialogClosed(folders, handle.store.getState());
-    },
-    [handle.store],
-  );
-  const {
-    editQueuedItem,
-    cancelQueuedItem,
-    abortSteerQueuedItem,
-    cancelQueueEditMode,
-    reorderQueuedItem,
-    steerQueuedItemNow,
-    waitingSend,
-    handleComposerSettingsChange,
-    steerRestart,
-  } = useChatQueueActions({
-    chatActions,
-    handle,
-    nodeId: node.id,
-    tileInstanceId: node.instanceId,
-    replaceDraftContent,
-    clearDraftContent,
-    // A change is measured against the chat's own values: a pick made over the
-    // cloud's copy is one to it.
-    currentComposerSettings: ownComposerSettings,
-    nextStepSettings: sendNowSettings,
-    currentEpicId,
-    editingQueueItemId: uiState.editingQueueItemId,
-    activeEditingQueueItemId,
-    dispatchUi,
-    setEpicRunSettings,
-    persistChatRunSettings,
-    onEditedRowLeftQueue: closeTeardownForDepartedRow,
-    personWriteRefusal,
-    sendWaitsRefusal: sendNowRefusal,
-  });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
       if (!open) setForkTarget(null);
@@ -10158,14 +10194,47 @@ function useChatTileSessionViewModel(
     )
       ? chatActions.resumeQueue
       : null;
+  const editWaitingMessage = useCallback(
+    (item: OpenChatQueuedPromptItem) => {
+      const live = handle.store.getState();
+      if (
+        personWriteRefusal() !== null ||
+        queuedPromptHasBegun(live, item.messageId)
+      )
+        return;
+      if (
+        editingQueueItem &&
+        (queuedPromptHasBegun(live, editingQueueItem.messageId) ||
+          !live.queue.items.some(
+            (candidate) =>
+              candidate.kind === "prompt" &&
+              candidate.queueItemId === editingQueueItem.queueItemId &&
+              candidate.messageId === editingQueueItem.messageId,
+          ))
+      )
+        return;
+      const row = live.queue.items.find(
+        (candidate) => candidate.queueItemId === item.queueItemId,
+      );
+      if (
+        row?.kind !== "prompt" ||
+        row.delivery !== item.delivery ||
+        row.messageId !== item.messageId
+      )
+        return;
+      editQueuedItem(row);
+    },
+    [handle.store, personWriteRefusal, editQueuedItem, editingQueueItem],
+  );
   const lowerQueue = useMemo(
     () => ({
+      editBoxRef,
       editingItem: editingQueueItem,
       editingItemId: activeEditingQueueItemId,
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
       value: panelQueue,
-      onEdit: editQueuedItem,
+      onEdit: editWaitingMessage,
       onCancel: cancelQueuedItem,
       onAbortSteer: abortSteerQueuedItem,
       onCancelEdit: cancelQueueEditMode,
@@ -10177,12 +10246,13 @@ function useChatTileSessionViewModel(
       onSteerNow: steerQueuedItemNow,
     }),
     [
+      editBoxRef,
       editingQueueItem,
       activeEditingQueueItemId,
       queueEditWorkspace,
       legacyResume,
       panelQueue,
-      editQueuedItem,
+      editWaitingMessage,
       cancelQueuedItem,
       abortSteerQueuedItem,
       cancelQueueEditMode,

@@ -1,3 +1,4 @@
+import { occupyChatDraft } from "@/stores/chats/pending-queue-moves";
 import {
   use,
   useCallback,
@@ -111,6 +112,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerSendNotice } from "@/components/home/composer/composer-send-notice-context";
 import type { ChatComposerSubmitInput } from "./chat-composer";
+import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
 import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
@@ -428,6 +430,7 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly hasPendingPress: () => boolean;
   readonly canWaitForStop: boolean;
   readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
@@ -654,6 +657,8 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly queueEditTargetId: string | null;
+    readonly resetEpoch: number;
     readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
@@ -661,7 +666,12 @@ export function useChatComposerSubmit(
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
   };
-  const submitReentry = useRef<SubmitReentry | null>(null);
+  const submitReentry = useRef<
+    | (SubmitReentry & {
+        readonly incarnation: ComposerEditorIncarnation | null;
+      })
+    | null
+  >(null);
   const startingReentry = useRef<SubmitReentry | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
@@ -693,11 +703,12 @@ export function useChatComposerSubmit(
       const editor = editorRef.current;
       const accepted = submit(input);
       // Main holds desktop drafts through delivery and compares their identities.
-      if (accepted === false || input.draftDeliveries !== undefined) return;
+      if (accepted === false) return;
       const clear = (created: boolean) => {
         const current = readComposerDraftSnapshot(storedDraft);
         if (
           created &&
+          input.draftDeliveries === undefined &&
           !writePressEnded(press) &&
           editor === editorRef.current &&
           current.draftId === submitted.draftId &&
@@ -705,10 +716,16 @@ export function useChatComposerSubmit(
         )
           clearAcceptedDraft(false);
       };
-      if (accepted === true) clear(true);
-      else void accepted.then(clear);
+      if (accepted === true) {
+        clear(true);
+        return;
+      }
+      // Ending the pencil can remount this composer before creation finishes.
+      // A Move must wait for this question's own clear (or refusal).
+      const release = occupyChatDraft(draftAddress);
+      void accepted.then(clear).finally(release);
     },
-    [clearAcceptedDraft, editorRef, storedDraft],
+    [clearAcceptedDraft, draftAddress, editorRef, storedDraft],
   );
 
   const handover = useDraftHandover(
@@ -723,6 +740,7 @@ export function useChatComposerSubmit(
     (
       input: ChatComposerSubmitInput,
       automaticAccount: ComposerSubmitAccount | null,
+      press: WritePress,
     ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
@@ -744,9 +762,42 @@ export function useChatComposerSubmit(
               },
             }
           : input;
+      // A confirmed folder change runs dispatch synchronously in the tile.
+      // Retire the submitted correction there, before the tile puts back the
+      // first pencil's draft. The later promise must leave that draft alone.
+      let message: ChatComposerSubmitInput = submit;
+      if (queueEditTargetId !== null) {
+        const incarnation = editorRef.current?.getEditorIncarnation();
+        const edits = readBoxRevision?.();
+        message = {
+          ...submit,
+          queueEdit: {
+            current: () => {
+              const editor = editorRef.current;
+              return (
+                !writePressEnded(press) &&
+                (automaticAccount === null ||
+                  !submitAccountChangedOnHost(automaticAccount, {
+                    ...toolbarStore.getState().selection,
+                    hostId: targetHostId,
+                  })) &&
+                queueEditTargetIdRef.current === queueEditTargetId &&
+                editor !== null &&
+                editor.getEditorIncarnation() === incarnation &&
+                edits === readBoxRevision?.() &&
+                jsonValuesEqual(editor.getJSON(), input.restore.content)
+              );
+            },
+            clear: () => {
+              draft.keepProjection = true;
+              clearAcceptedDraft(deferHostDelete);
+            },
+          },
+        };
+      }
       const accepted =
         onSubmitMessage !== null
-          ? attempt(submit, automaticAccount)
+          ? attempt(message, automaticAccount)
           : (
               appendMessage(taskId, {
                 role: "user",
@@ -784,6 +835,9 @@ export function useChatComposerSubmit(
     },
     [
       appendMessage,
+      toolbarStore,
+      editorRef,
+      queueEditTargetId,
       clearAcceptedDraft,
       draftAddress,
       draftStored,
@@ -907,6 +961,9 @@ export function useChatComposerSubmit(
         intent,
         current: (live, stored) =>
           !writePressEnded(intent.press) &&
+          intent.queueEditTargetId === queueEditTargetIdRef.current &&
+          intent.resetEpoch ===
+            readComposerDraftSnapshot(storedDraft).resetEpoch &&
           (lifetime === null
             ? captureDraftOwnerLifetime() === null
             : draftOwnerLifetimeCurrent(lifetime)) &&
@@ -969,6 +1026,8 @@ export function useChatComposerSubmit(
       // Re-enter the same press with its original account and send time.
       const toolbar = toolbarStore.getState();
       const sendPress: SubmitReentry = reentry ?? {
+        queueEditTargetId,
+        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
@@ -1248,6 +1307,7 @@ export function useChatComposerSubmit(
               finalizeSend(
                 { ...sendInput, restartConfirmed: true },
                 automaticAccount,
+                press,
               );
               return;
             }
@@ -1286,7 +1346,7 @@ export function useChatComposerSubmit(
             return;
           }
         }
-        finalizeSend(sendInput, automaticAccount);
+        finalizeSend(sendInput, automaticAccount, press);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1575,7 +1635,11 @@ export function useChatComposerSubmit(
           //
           // The user's submit reads the live document and runs its own
           // checks. A dropped re-entry should not duplicate that send.
-          submitReentry.current = { ...sendPress, account: submittedAccount };
+          submitReentry.current = {
+            ...sendPress,
+            account: submittedAccount,
+            incarnation,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1713,13 +1777,27 @@ export function useChatComposerSubmit(
     }
     // The re-entered Send's hand-over: the wait it follows can outlast the
     // account the Send was made as, and then it ends unsent.
-    if (writePressEnded(reentry.press)) {
+    if (
+      writePressEnded(reentry.press) ||
+      reentry.queueEditTargetId !== queueEditTargetId ||
+      (queueEditTargetId !== null &&
+        reentry.incarnation !== editorRef.current?.getEditorIncarnation()) ||
+      reentry.resetEpoch !== readComposerDraftSnapshot(storedDraft).resetEpoch
+    ) {
       submitReentryAttempt.current = 0;
       return;
     }
     startingReentry.current = reentry;
     submitDraft(reentry.source);
-  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
+  }, [
+    submitReentryTick,
+    editorRef,
+    submitDraft,
+    targetHostId,
+    toolbarStore,
+    queueEditTargetId,
+    storedDraft,
+  ]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict, answer: ConflictAnswer): void => {
@@ -1776,6 +1854,7 @@ export function useChatComposerSubmit(
             restartConfirmed: restart,
           },
           pendingConflict.automaticAccount,
+          pendingConflict.press,
         )
       ) {
         setPendingConflict(null);
@@ -1916,6 +1995,8 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    hasPendingPress: () =>
+      pendingPress.current !== null || annotationPrepFlight.current,
     canWaitForStop: localStop !== undefined,
     handover,
     submitDraft,

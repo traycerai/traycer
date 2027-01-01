@@ -1,42 +1,11 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// `buildHostInstallCommand`'s own
-// case: "The desktop leaves a host that a person started in a terminal
-// untouched; the mode governs the service run only." `host restart` and
-// `host stop` already refuse a live FOREGROUND run (a `traycer host start`
-// run in a terminal - see `../../host/foreground-host-run.ts`) under
-// `lifecycleOrigin: "desktop"`. `host install` has no such guard on current,
-// unmodified production bytes: it proceeds straight to
-// `commitHostInstallSourceWithAttempt` over a foreground run regardless of
-// origin. This file is RED against that gap.
-//
-// Fixture template: `host-restart-foreground.test.ts` (own file, not
-// imported - that file is off-limits to edit). Same technique: real
-// `supervisor.json` / `supervisor-run.json` records naming THIS test
-// process's own pid and start identity (`admission: "foreground"`), so
-// `readLiveSupervisorRun` (inside `findForegroundHostRun`, left UNMOCKED)
-// runs its genuine OS liveness/identity probe against a process that really
-// is alive. `findLiveIncumbentHost` (a live *host*, not a live
-// *supervisor*) is mocked to report a fake reachable host - the same
-// acceptable substitute the restart-foreground fixture uses.
-//
-// Isolation pattern: modelled on the sibling suite for this same command,
-// `host-install-lock.test.ts` (installer/service-lifecycle/busy-check mocks,
-// `node:os.homedir()` override, `vi.resetModules()` after the redirect).
-// `versionRequest: "latest"` picks the UNGATED store-format-floor branch
-// (`gateInstallStoreFormatFloor`), so this suite never needs to stub the
-// registry fetch the gated branch would otherwise reach.
+// The home and module mocks are fixed for this file. Load the command once
+// after the hoisted reset, then isolate each case with fresh supervisor
+// records and mock state. The liveness check probes the real test process.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -49,12 +18,6 @@ vi.mock("node:os", async (importOriginal) => {
     );
   }
   return { ...actual, homedir: () => osHome.current };
-});
-
-beforeAll(async () => {
-  const { hostHomeDir } = await import("../../store/paths");
-  expect(osHome.current).not.toBe("");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
 });
 
 afterAll(() => {
@@ -182,6 +145,8 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { readLiveSupervisorRun } from "../../host/live-supervisor-run";
+import { hostHomeDir } from "../../store/paths";
+import { buildHostInstallCommand, type HostInstallArgs } from "../host-install";
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -275,13 +240,7 @@ function fakeCtx(): CommandContext {
   };
 }
 
-type HostInstallArgsShape = Parameters<
-  typeof import("../host-install").buildHostInstallCommand
->[0];
-
-function baseArgs(
-  overrides: Partial<HostInstallArgsShape>,
-): HostInstallArgsShape {
+function baseArgs(overrides: Partial<HostInstallArgs>): HostInstallArgs {
   return {
     team: null,
     versionRequest: "latest",
@@ -299,11 +258,10 @@ function baseArgs(
   };
 }
 
-beforeEach(async () => {
-  vi.resetModules();
-  const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
-  rmSync(hostHomeDir("production"), { recursive: true, force: true });
+beforeEach(() => {
+  expect(osHome.current).not.toBe("");
+  expect(hostHomeDir("production")).toBe(hostRoot());
+  rmSync(hostRoot(), { recursive: true, force: true });
   mocks.stageCalls = [];
   mocks.commitCalls = [];
   mocks.discardCalls = [];
@@ -316,7 +274,6 @@ describe("host install - foreground-run guard", () => {
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop', never probing busy or committing, and scrubs the staged temp", async () => {
     await writeLiveForegroundRun();
 
-    const { buildHostInstallCommand } = await import("../host-install");
     const command = buildHostInstallCommand(
       baseArgs({ lifecycleOrigin: "desktop", ifIdle: true }),
     );
@@ -341,7 +298,6 @@ describe("host install - foreground-run guard", () => {
     await writeLiveForegroundRun();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
 
-    const { buildHostInstallCommand } = await import("../host-install");
     const caught: unknown = await buildHostInstallCommand(
       baseArgs({ lifecycleOrigin: "desktop" }),
     )(fakeCtx()).then(
@@ -359,7 +315,6 @@ describe("host install - foreground-run guard", () => {
   it("(control) lifecycleOrigin 'terminal' over the same live foreground run still proceeds to commit", async () => {
     await writeLiveForegroundRun();
 
-    const { buildHostInstallCommand } = await import("../host-install");
     const command = buildHostInstallCommand(
       baseArgs({ lifecycleOrigin: "terminal" }),
     );
@@ -376,7 +331,6 @@ describe("host install - foreground-run guard", () => {
     // Verify the shared temporary home has no leftover supervisor record.
     expect(await readLiveSupervisorRun("production")).toBeNull();
 
-    const { buildHostInstallCommand } = await import("../host-install");
     const command = buildHostInstallCommand(
       baseArgs({ lifecycleOrigin: "desktop" }),
     );
@@ -389,12 +343,11 @@ describe("host install - foreground-run guard", () => {
     });
   });
 
-  it("(control) lifecycleOrigin 'desktop' with noServiceRegister over the same live foreground run still proceeds (bytes-only path unaffected)", async () => {
+  it("a typed files-only install leaves a live foreground run alone", async () => {
     await writeLiveForegroundRun();
 
-    const { buildHostInstallCommand } = await import("../host-install");
     const command = buildHostInstallCommand(
-      baseArgs({ lifecycleOrigin: "desktop", noServiceRegister: true }),
+      baseArgs({ lifecycleOrigin: "terminal", noServiceRegister: true }),
     );
     const result = await command(fakeCtx());
 

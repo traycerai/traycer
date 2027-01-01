@@ -22,6 +22,12 @@ import { LOCAL_CLI_VERSION } from "../cli-version";
  * would make `make dev-desktop` unable to install a floored host at all. It
  * is exempted BY NAME rather than by a range check, so the exemption cannot
  * widen: a real released version that happens to sort low is still refused.
+ *
+ * The release's `minimumEpoch` is the second floor, and it is about the APP: a
+ * host refuses every client below it, so installing one over a working host
+ * leaves the app on that computer without a host. It is asked first, because
+ * updating the app repairs both. It has no local-build waiver: the number is a
+ * source constant, as true in a local build as in a released one.
  */
 export type HostClientFloorVerdict =
   /** No floor declared for this version. */
@@ -43,17 +49,30 @@ export type HostClientFloorVerdict =
    * wide, silently. `requiredCliVersion` here is the declared text BOUNDED
    * for rendering (`describeUnreadableFloor`), not the raw value.
    */
-  | { readonly kind: "floor-unreadable"; readonly requiredCliVersion: string };
+  | { readonly kind: "floor-unreadable"; readonly requiredCliVersion: string }
+  /** The host would refuse the Traycer app on this computer. */
+  | {
+      readonly kind: "app-below-epoch";
+      readonly minimumEpoch: number;
+      readonly appEpoch: number;
+    };
 
 export type HostClientFloorInput = {
   readonly cliVersion: string;
   readonly requiredCliVersion: string | null;
+  /** The oldest client generation the host accepts; `null` when undeclared. */
+  readonly minimumEpoch: number | null;
+  /** From `installedAppEpoch`; `null` when no app is installed here. */
+  readonly appEpoch: number | null;
 };
 
 export function evaluateHostClientFloor(
   input: HostClientFloorInput,
 ): HostClientFloorVerdict {
-  const requiredCliVersion = input.requiredCliVersion;
+  const { appEpoch, minimumEpoch, requiredCliVersion } = input;
+  if (appEpoch !== null && minimumEpoch !== null && appEpoch < minimumEpoch) {
+    return { kind: "app-below-epoch", minimumEpoch, appEpoch };
+  }
   if (requiredCliVersion === null) return { kind: "unfloored" };
   if (!isValidHostVersion(requiredCliVersion)) {
     // Bounded HERE, at the verdict's construction, so every consumer of
@@ -89,29 +108,34 @@ export function evaluateHostClientFloor(
   return { kind: "satisfied", requiredCliVersion };
 }
 
-/** The two verdicts that stop an install. */
-export type HostClientFloorRefusal =
-  | {
-      readonly kind: "below-floor";
-      readonly requiredCliVersion: string;
-      readonly cliVersion: string;
-    }
-  | { readonly kind: "floor-unreadable"; readonly requiredCliVersion: string };
+/** The verdicts that stop an install. */
+export type HostClientFloorRefusal = Extract<
+  HostClientFloorVerdict,
+  { readonly kind: "below-floor" | "floor-unreadable" | "app-below-epoch" }
+>;
 
 export function isHostClientFloorRefusal(
   verdict: HostClientFloorVerdict,
 ): verdict is HostClientFloorRefusal {
-  return verdict.kind === "below-floor" || verdict.kind === "floor-unreadable";
+  return (
+    verdict.kind === "below-floor" ||
+    verdict.kind === "floor-unreadable" ||
+    verdict.kind === "app-below-epoch"
+  );
 }
 
 export function hostClientFloorRefusalMessage(
   refusal: HostClientFloorRefusal,
   resolvedVersion: string,
 ): string {
-  if (refusal.kind === "below-floor") {
-    return `host registry: version '${resolvedVersion}' requires Traycer CLI ${refusal.requiredCliVersion} or newer, and this is ${refusal.cliVersion}. Update Traycer first, then install the host.`;
+  switch (refusal.kind) {
+    case "app-below-epoch":
+      return `host registry: version '${resolvedVersion}' doesn't work with the version of the Traycer app on the host's computer. Update the Traycer app there and open it once, then install the host.`;
+    case "below-floor":
+      return `host registry: version '${resolvedVersion}' requires Traycer CLI ${refusal.requiredCliVersion} or newer, and this is ${refusal.cliVersion}. Update Traycer first, then install the host.`;
+    case "floor-unreadable":
+      return `host registry: version '${resolvedVersion}' declares requiredCliVersion ${JSON.stringify(refusal.requiredCliVersion)}, which is not a version this CLI can compare against. The manifest is wrong; do not work around it by installing a different version.`;
   }
-  return `host registry: version '${resolvedVersion}' declares requiredCliVersion ${JSON.stringify(refusal.requiredCliVersion)}, which is not a version this CLI can compare against. The manifest is wrong; do not work around it by installing a different version.`;
 }
 
 // An unreadable floor is registry text this CLI could not parse. A valid

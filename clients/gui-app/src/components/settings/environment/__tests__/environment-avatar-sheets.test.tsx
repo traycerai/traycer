@@ -1,5 +1,14 @@
 import { type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   act,
   cleanup,
@@ -30,7 +39,10 @@ import {
   ConfigurationSourceContext,
   type ConfigurationRole,
 } from "@/components/settings/environment/configuration-source";
-import { EnvironmentAvatarSheets } from "@/components/settings/environment/environment-avatar-sheets";
+import {
+  EnvironmentAvatarSheets,
+  PersonalAvatarSheets,
+} from "@/components/settings/environment/environment-avatar-sheets";
 import type {
   LoadedSpriteSheet,
   TaskSpriteSheetSource,
@@ -73,6 +85,15 @@ const bound = vi.hoisted(
     readHosts: readonly HostClient<HostRpcRegistry>[];
     /** The computers each sheet's preview was last told to ask. */
     previewHosts: Map<string, readonly HostClient<HostRpcRegistry>[]>;
+    personalClient: HostClient<HostRpcRegistry> | null;
+    personalListError: boolean;
+    refetchPersonal: Mock<() => void>;
+    startDraft: Mock<(content: JsonContent) => boolean>;
+    draftOptions: {
+      hostId: string | null;
+      required: boolean;
+      restoreWorkspace: boolean;
+    } | null;
   } => ({
     binding: null,
     source: null,
@@ -80,6 +101,11 @@ const bound = vi.hoisted(
     images: new Map(),
     readHosts: [],
     previewHosts: new Map(),
+    personalClient: null,
+    personalListError: false,
+    refetchPersonal: vi.fn(),
+    startDraft: vi.fn(() => true),
+    draftOptions: null,
   }),
 );
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -104,6 +130,33 @@ vi.mock("@/components/task-bots/use-task-sprite-sheet-source", () => ({
 }));
 vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
   useSpriteSheetReadHosts: () => bound.readHosts,
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    isError: bound.personalListError,
+    refetch: bound.refetchPersonal,
+    data: bound.personalListError
+      ? undefined
+      : {
+          environments: [
+            { environmentId: "team-1", ownerKind: "team" },
+            { environmentId: ENVIRONMENT_ID, ownerKind: "user" },
+          ],
+        },
+  }),
+}));
+vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
+  usePersonalHostScope: () => ({ client: bound.personalClient }),
+}));
+vi.mock("@/hooks/host/use-start-host-landing-draft", () => ({
+  useStartHostLandingDraft: (
+    hostId: string | null,
+    required: boolean,
+    options: { restoreWorkspace: boolean },
+  ) => {
+    bound.draftOptions = { hostId, required, ...options };
+    return bound.startDraft;
+  },
 }));
 
 interface Sheet {
@@ -281,6 +334,11 @@ afterEach(() => {
   bound.images.clear();
   bound.readHosts = [];
   bound.previewHosts.clear();
+  bound.personalClient = null;
+  bound.personalListError = false;
+  bound.refetchPersonal.mockClear();
+  bound.startDraft.mockClear();
+  bound.draftOptions = null;
   clearSpriteSheetImages();
   installTranscriptImageBytesBackend(null);
   useAuthStore.getState().setSignedOut();
@@ -290,6 +348,71 @@ afterEach(() => {
 });
 
 describe("an environment's avatar sheets in settings", () => {
+  it("offers to retry a failed Personal environment list", () => {
+    bound.personalListError = true;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PersonalAvatarSheets />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { name: "Avatar sheets" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(bound.refetchPersonal).toHaveBeenCalledOnce();
+  });
+  it("reads Personal's sheets from the selected computer", async () => {
+    const selected = computerHolding(
+      mockLocalHostEntry,
+      [{ fileName: DOGS, columns: 2, rows: 2 }],
+      { outcome: "removed" },
+    );
+    const other = computerHolding(mockRemoteHostEntry, TWO_SHEETS, {
+      outcome: "removed",
+    });
+    bound.personalClient = selected.client;
+    bound.readHosts = [other.client];
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PersonalAvatarSheets />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Remove dogs" }),
+    ).toBeTruthy();
+    expect(selected.listReads()).toBe(1);
+    expect(other.listReads()).toBe(0);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create avatar sheet" }),
+    );
+    expect(bound.draftOptions).toEqual({
+      hostId: mockLocalHostEntry.hostId,
+      required: true,
+      restoreWorkspace: false,
+    });
+    expect(bound.startDraft).toHaveBeenCalledWith({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Use the traycer-sprite-sheets skill to create a 4 × 4 avatar sheet of friendly pixel-art robots. Give each bot a distinct silhouette and color. Show me the preview so I can choose whether to add it.",
+            },
+          ],
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove dogs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(selected.removed).toEqual([
+        { environmentId: ENVIRONMENT_ID, fileName: DOGS },
+      ]),
+    );
+    expect(other.removed).toEqual([]);
+  });
+
   it("lists each sheet by its name, with its first icons once its image is held", async () => {
     bound.images.set(ROBOTS, { columns: 4, rows: 2, url: "blob:robots" });
     mounted = await renderSection({
@@ -325,7 +448,7 @@ describe("an environment's avatar sheets in settings", () => {
     });
 
     expect(
-      screen.getByText("Sheets appear here once you add one from a task."),
+      screen.getByText(/Start a new task with a prompt you can edit/),
     ).toBeTruthy();
     expect(screen.queryByRole("list")).toBeNull();
   });
