@@ -22,7 +22,7 @@ import {
 } from "./linux-update-guidance";
 import {
   hasNoNewPrivileges,
-  installThroughUserManager,
+  installLinuxPackage,
   reopenAfterLinuxUpdate,
 } from "./linux-package-update";
 import { UPDATE_BLOCKED_LOCATION_REASON } from "./relocate-to-applications";
@@ -1781,7 +1781,10 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
   // an install started (a successful install emits nothing further - it ends
   // the process), and it's what disarms the restart affordances in every window.
   emitSnapshot({});
-  if (linuxPackageType !== null && hasNoNewPrivileges()) {
+  // electron-updater 6.8.12 disables RPM signature checks. Both
+  // launch modes use the native, strict installation path for RPMs.
+  const restricted = linuxPackageType !== null && hasNoNewPrivileges();
+  if (linuxPackageType !== null && (restricted || linuxPackageType === "rpm")) {
     const file =
       typeof linuxDownloadedFile === "string" &&
       isAbsolute(linuxDownloadedFile) &&
@@ -1790,7 +1793,7 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
         : null;
     try {
       if (file === null) throw new Error("Missing downloaded Linux package");
-      installThroughUserManager(linuxPackageType, file);
+      installLinuxPackage(linuxPackageType, file, restricted);
     } catch (err) {
       log.warn(
         "[updater] Linux package install failed",
@@ -1810,13 +1813,15 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
       emitSnapshot({
         status: "error",
         errorMessage:
-          "The update didn't finish. Quit and reopen Traycer, then update again.",
+          linuxPackageType === "rpm"
+            ? "The update didn't finish. RPM may have refused the signature. Check the signing certificate before retrying."
+            : "The update didn't finish. Quit and reopen Traycer, then update again.",
         lastCheckedAt: new Date().toISOString(),
         lastCheckIntent: "manual",
       });
       return currentSnapshot;
     }
-    reopenAfterLinuxUpdate(true);
+    reopenAfterLinuxUpdate(restricted);
     app.quit();
     return currentSnapshot;
   }

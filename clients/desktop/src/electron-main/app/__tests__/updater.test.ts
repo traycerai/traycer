@@ -101,14 +101,18 @@ let lastChannelManifest: {
 } | null = null;
 let unstubbedFetchCalls: string[] = [];
 
+let dnfInstalled = false;
 let noNewPrivileges = false;
 beforeEach(() => {
   // A runner may itself be restricted. Never inherit that state in tests.
   noNewPrivileges = false;
+  dnfInstalled = false;
   vi.doMock("node:fs", async (original) => {
     const fs = await original<typeof import("node:fs")>();
     return {
       ...fs,
+      existsSync: (path: string) =>
+        path === "/usr/bin/dnf" ? dnfInstalled : fs.existsSync(path),
       readFileSync: (path: string, encoding: BufferEncoding) =>
         path === "/proc/self/status"
           ? `State:\tR\nNoNewPrivs:\t${noNewPrivileges ? 1 : 0}\nSeccomp:\t2\n`
@@ -2233,7 +2237,7 @@ describe("Linux deb/rpm silent-install gating", () => {
     return { ...loaded, app, execFileSync, spawn, unref, file };
   }
 
-  it.each(["deb", "rpm"] as const)(
+  it.each(["deb"] as const)(
     "restarts a successful %s after releasing the single-instance lock",
     async (type) => {
       const { updater, autoUpdater, nativeAutoUpdater, app, spawn, unref } =
@@ -2282,6 +2286,7 @@ describe("Linux deb/rpm silent-install gating", () => {
           "/usr/bin/pkexec",
           "--disable-internal-agent",
           `/usr/bin/${manager}`,
+          ...(type === "rpm" ? ["--define", "_pkgverify_level all"] : []),
           action,
           file,
         ],
@@ -2312,6 +2317,74 @@ describe("Linux deb/rpm silent-install gating", () => {
     },
   );
 
+  it("requires a signature even for an unrestricted RPM installation", async () => {
+    const { updater, autoUpdater, app, execFileSync, file, spawn, unref } =
+      await readyPackage("rpm", false);
+    updater.installDownloadedUpdate();
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(execFileSync.mock.calls[0]?.[0]).toBe("/usr/bin/pkexec");
+    expect(execFileSync.mock.calls[0]?.[1]).toEqual([
+      "--disable-internal-agent",
+      "/usr/bin/rpm",
+      "--define",
+      "_pkgverify_level all",
+      "-U",
+      file,
+    ]);
+    expect(app.quit).toHaveBeenCalledOnce();
+    expect(spawn).not.toHaveBeenCalled();
+    app.emit("quit");
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledBefore(spawn);
+    expect(spawn).toHaveBeenCalledWith(process.execPath, launchArgs, {
+      detached: true,
+      stdio: "ignore",
+    });
+    expect(unref).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "resolves dependencies with DNF and enforces local signatures (restricted %s)",
+    async (restricted) => {
+      dnfInstalled = true;
+      const { updater, execFileSync, file } = await readyPackage(
+        "rpm",
+        restricted,
+      );
+      updater.installDownloadedUpdate();
+      expect(execFileSync.mock.calls[0]?.[1].slice(-5)).toEqual([
+        "/usr/bin/dnf",
+        "--setopt=localpkg_gpgcheck=1",
+        "-y",
+        "install",
+        file,
+      ]);
+    },
+  );
+
+  it("keeps the app open when RPM refuses an untrusted upgrade", async () => {
+    const { updater, autoUpdater, app, execFileSync } = await readyPackage(
+      "rpm",
+      false,
+    );
+    execFileSync.mockImplementation(() => {
+      throw Object.assign(new Error("Signature verification failed"), {
+        status: 1,
+      });
+    });
+    expect(updater.installDownloadedUpdate()).toMatchObject({
+      status: "error",
+      installInFlight: false,
+      installGuidance: {
+        command: expect.stringContaining(
+          "sudo rpm --define '_pkgverify_level all' -U",
+        ),
+      },
+    });
+    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(app.quit).not.toHaveBeenCalled();
+  });
+
   it("asks the user to reopen if the session fails to start the installed app", async () => {
     const { updater, app, execFileSync } = await readyPackage("rpm", true);
     const { dialog } = await import("electron");
@@ -2328,9 +2401,9 @@ describe("Linux deb/rpm silent-install gating", () => {
 
   it.each([
     ["deb", { status: 126 }, "sudo dpkg -i"],
-    ["rpm", { status: 127 }, "sudo rpm -U"],
+    ["rpm", { status: 127 }, "sudo rpm --define '_pkgverify_level all' -U"],
     ["deb", { status: 1 }, "sudo dpkg -i"],
-    ["rpm", { code: "ENOENT" }, "sudo rpm -U"],
+    ["rpm", { code: "ENOENT" }, "sudo rpm --define '_pkgverify_level all' -U"],
   ] as const)(
     "keeps manual %s instructions if the restricted install fails (%j)",
     async (type, failure, command) => {
@@ -2346,7 +2419,9 @@ describe("Linux deb/rpm silent-install gating", () => {
           command: `${command} "${file.replace("$HOME", "\\$HOME")}"`,
         },
         errorMessage: expect.stringContaining(
-          "Quit and reopen Traycer, then update",
+          type === "rpm"
+            ? "refused the signature"
+            : "Quit and reopen Traycer, then update",
         ),
       });
       expect(app.quit).not.toHaveBeenCalled();

@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { isWsl } from "./wsl";
+import { config, configuredDesktopReleaseRepo } from "../../config";
 import { desktopReleasesUrl } from "./desktop-release-feed";
 import type { DesktopAppUpdateGuidance } from "../../ipc-contracts/app-update-types";
 
@@ -83,6 +84,29 @@ export async function resolveLinuxSilentInstallSupported(
   return isRegisteredAtRunningLocation(packageType);
 }
 
+// Only trust the fingerprint embedded in the installed app by the release
+// workflow. Never derive an import instruction from the downloaded file.
+function installedFingerprint(): string | null {
+  try {
+    const raw = readFileSync(
+      join(process.resourcesPath, "app.asar", "package.json"),
+      "utf8",
+    );
+    const metadata: unknown = JSON.parse(raw);
+    if (
+      metadata &&
+      typeof metadata === "object" &&
+      "rpmSigningFingerprint" in metadata
+    ) {
+      const pin = metadata.rpmSigningFingerprint;
+      if (typeof pin === "string" && /^[0-9A-F]{40}$/u.test(pin)) return pin;
+    }
+  } catch {
+    // A package built before fingerprint stamping has no local pin.
+  }
+  return null;
+}
+
 export function buildLinuxUpdateGuidance(
   packageType: LinuxPackageType,
   latestVersion: string | null,
@@ -97,7 +121,27 @@ export function buildLinuxUpdateGuidance(
       ? null
       : packageType === "deb"
         ? `sudo dpkg -i "${path}"`
-        : `sudo rpm -U "${path}"`;
+        : `sudo rpm --define '_pkgverify_level all' -U "${path}"`;
+  if (packageType === "rpm") {
+    const pin = installedFingerprint();
+    const link =
+      config.environment === "staging"
+        ? `https://github.com/${configuredDesktopReleaseRepo()}/raw/refs/heads/development/scripts/native-packaging/rpm-keys/staging.asc`
+        : "https://releases.traycer.ai/keys/traycer-rpm-1.asc";
+    return {
+      summary: `Traycer downloaded ${versionLabel}. RPM may have refused its signature. Check the signing certificate before retrying.`,
+      steps: [
+        `If the certificate is missing, download ${link} and save it as traycer-rpm-1.asc.`,
+        pin
+          ? `Run gpg --show-keys --fingerprint traycer-rpm-1.asc. Continue only if the sole fingerprint is ${pin}.`
+          : "Run gpg --show-keys --fingerprint traycer-rpm-1.asc. Stop unless the only fingerprint matches the official release notes.",
+        "After checking it, run sudo rpmkeys --import traycer-rpm-1.asc once. This adds system-wide trust.",
+        "Run the install command below. If verification fails, stop. Restart Traycer after installation.",
+      ],
+      command,
+      releaseUrl: desktopReleasesUrl(),
+    };
+  }
   return {
     summary: `Traycer downloaded ${versionLabel}, but this install can't apply it automatically - one manual step finishes it.`,
     steps: [

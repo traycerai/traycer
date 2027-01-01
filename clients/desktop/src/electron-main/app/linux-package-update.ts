@@ -1,6 +1,6 @@
 import { app, dialog } from "electron";
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { LinuxPackageType } from "./linux-update-guidance";
 
 export function hasNoNewPrivileges(): boolean {
@@ -23,25 +23,32 @@ const userService = [
   "--expand-environment=no",
 ];
 
-export function installThroughUserManager(
+export function installLinuxPackage(
   packageType: LinuxPackageType,
   file: string,
+  restricted: boolean,
 ): void {
+  // Have RPM enforce trust and integrity during the privileged transaction.
+  // A separate check followed by an ordinary install could install a different
+  // file if the updater cache changed between verification and installation.
+  const install = [
+    "--disable-internal-agent",
+    ...(packageType === "deb"
+      ? ["/usr/bin/dpkg", "-i"]
+      : existsSync("/usr/bin/dnf")
+        ? ["/usr/bin/dnf", "--setopt=localpkg_gpgcheck=1", "-y", "install"]
+        : ["/usr/bin/rpm", "--define", "_pkgverify_level all", "-U"]),
+    file,
+  ];
+  if (!restricted) {
+    execFileSync("/usr/bin/pkexec", install, { stdio: "ignore" });
+    return;
+  }
   // Wait for the package manager's exit, not just service creation. A
   // cancelled prompt must never trigger a dependency repair or a second try.
   execFileSync(
     "/usr/bin/systemd-run",
-    [
-      ...userService,
-      "--wait",
-      "--",
-      "/usr/bin/pkexec",
-      "--disable-internal-agent",
-      ...(packageType === "deb"
-        ? ["/usr/bin/dpkg", "-i"]
-        : ["/usr/bin/rpm", "-U"]),
-      file,
-    ],
+    [...userService, "--wait", "--", "/usr/bin/pkexec", ...install],
     { stdio: "ignore" },
   );
 }
