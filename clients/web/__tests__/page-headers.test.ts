@@ -247,6 +247,8 @@ describe.each([
     // First of all: a browser takes no map once a module has begun to load.
     expect(map.type).toBe("importmap");
     expect(document.querySelector("script, link[rel=modulepreload]")).toBe(map);
+    // The map is big, and a browser draws the loading screen while it arrives.
+    expect(document.querySelector("#root ~ script")).toBe(map);
     expect(scripts.length).toBeGreaterThan(0);
     for (const script of scripts) {
       expect(script.getAttribute("src")).not.toBeNull();
