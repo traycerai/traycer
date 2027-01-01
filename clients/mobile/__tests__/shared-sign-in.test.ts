@@ -583,6 +583,27 @@ describe("the choices a share follows", () => {
     });
   });
 
+  it("keep the suggestion of a message sent after Tracy was turned on again", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    extension.beforeChoicesWrite = () => held;
+    const off = app.shareExtension?.setChoices({
+      ...CHOICES,
+      tracyEnabled: false,
+    });
+    const on = app.shareExtension?.setChoices(CHOICES);
+    await app.shareExtension?.messagedTracy(ME);
+
+    release();
+    await Promise.all([off, on]);
+
+    expect(extension.suggestion).toBe(ME);
+  });
+
   it("are tried again on resume when saving them failed", async () => {
     const app = host();
     await signIn(app, SIGNED_IN);

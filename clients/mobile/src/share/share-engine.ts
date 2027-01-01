@@ -125,6 +125,10 @@ export class ShareEngine {
     );
   }
 
+  get userId(): string {
+    return this.signIn.userId;
+  }
+
   /**
    * Who is sharing, whether Tracy is theirs to pick, and what a message sent
    * now is billed to. Rejects once the sheet's account is signed out.

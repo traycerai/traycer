@@ -132,7 +132,8 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     this.choices = choices;
     this.choicesShared = false;
     await this.shareChoices();
-    if (!choices.tracyEnabled) {
+    // Not once she is on again: it would take back a later message's suggestion.
+    if (this.choices === choices && !choices.tracyEnabled) {
       await this.attempt("withdrawing the suggestion", () =>
         this.plugin.withdrawTracy(),
       );

@@ -4,7 +4,11 @@ import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host
 import { manualRedirectFetch } from "../manual-redirect-fetch";
 import type { NativeAnswer } from "../native-environment-transport";
 import { ShareEngine } from "./share-engine";
-import { ShareFailure, type ShareFailureCode } from "./share-failure";
+import {
+  ShareFailure,
+  accountChanged,
+  type ShareFailureCode,
+} from "./share-failure";
 
 /**
  * The script the share extension runs in a web view nobody sees
@@ -86,11 +90,13 @@ const inputSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal("account") }),
   z.object({
     name: z.literal("tasks"),
+    userId: z.string(),
     query: z.string(),
     cursor: z.string().nullable(),
   }),
   z.object({
     name: z.literal("chats"),
+    userId: z.string(),
     taskId: z.string(),
     hostId: z.string(),
   }),
@@ -129,6 +135,11 @@ const inputSchema = z.discriminatedUnion("name", [
 async function answer(call: unknown): Promise<unknown> {
   const input = inputSchema.parse(call);
   const share = await opened();
+  // WebKit may have restarted this script since the sheet opened, and it opens
+  // for whoever is signed in by then.
+  if (input.name !== "account" && input.userId !== share.userId) {
+    throw accountChanged();
+  }
   switch (input.name) {
     case "account":
       return share.account();

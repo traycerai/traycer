@@ -69,6 +69,8 @@ final class ShareModel: ObservableObject {
     private let engine: ShareEngine
     private let suggestedConversation: String?
     private var userId = ""
+    /// Counts each time the sheet is left or returned to.
+    private var turns = 0
     /// This sheet's own share, once Send was pressed.
     private var sentMessageId: String?
 
@@ -88,9 +90,14 @@ final class ShareModel: ObservableObject {
             return
         }
         // Only now: the other app may have taken long to hand over its content.
-        guard let account = await account() else { return }
-        userId = account.userId
-        tracyEnabled = account.tracyEnabled
+        // Asked again if the sheet was left meanwhile.
+        var asked: Int
+        repeat {
+            asked = turns
+            guard let account = await account() else { return }
+            tracyEnabled = account.tracyEnabled
+            if asked == turns { userId = account.userId }
+        } while asked != turns
         do {
             unconfirmed = try store.load()
         } catch {
@@ -113,7 +120,7 @@ final class ShareModel: ObservableObject {
     func send() async {
         guard canSend, let picked else { return }
         phase = .sending
-        guard let account = await account() else { return }
+        guard let account = await account(), phase == .sending else { return }
         let messageId = UUID().uuidString.lowercased()
         sentMessageId = messageId
         let share = PendingShare(
@@ -131,7 +138,7 @@ final class ShareModel: ObservableObject {
         guard phase == .editing else { return }
         // Nothing else can start while the sign-in is checked.
         phase = .opening
-        guard await account() != nil else { return }
+        guard await account() != nil, phase == .opening else { return }
         store.remove()
         unconfirmed = nil
         unreadable = false
@@ -150,18 +157,25 @@ final class ShareModel: ObservableObject {
 
     private func list<Value: Decodable>(_ name: String, _ input: [String: Any]) async throws -> Value {
         do {
-            return try await engine.call(name, input)
+            return try await engine.call(name, input.merging(["userId": userId]) { $1 })
         } catch let failure as ShareFailure where failure.code == .signIn {
             phase = .blocked(failure.message)
             throw failure
         }
     }
 
-    func cover() { covered = true }
+    func cover() {
+        turns += 1
+        covered = true
+    }
 
+    /// An answer asked for before the sheet was left may name a login that has
+    /// ended since, so the cover waits for one of its own.
     func uncover() async {
-        if phase != .opening { _ = await account() }
-        covered = false
+        turns += 1
+        let turn = turns
+        if !userId.isEmpty { _ = await account() }
+        if turn == turns { covered = false }
     }
 
     /// The sheet's account while it is signed in. Without it the sheet ends:
@@ -208,7 +222,7 @@ final class ShareModel: ObservableObject {
             guard phase == .sending else { return }
             if failure.code == .signIn {
                 phase = .blocked(failure.message)
-            } else if await account() != nil {
+            } else if await account() != nil, phase == .sending {
                 phase = .editing
             }
         }
