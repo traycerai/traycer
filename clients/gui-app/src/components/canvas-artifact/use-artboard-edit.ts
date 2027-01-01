@@ -26,6 +26,8 @@ import {
 } from "./canvas-selection-store";
 import { adoptSavedText } from "./adopt-saved-text";
 import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
+import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import { adoptInsertedId } from "./insert-id-in-place";
 import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
@@ -36,6 +38,8 @@ export interface CanvasEditVariables {
 }
 interface CanvasEditContext {
   readonly hostId: string | null;
+  /** The board as it was when the edit was asked for. */
+  readonly pressed: CanvasSelectionFrame | null;
 }
 /** The selection in the file as this app last wrote it. */
 function atNewestRevision(selection: CanvasSelection): CanvasSelection {
@@ -69,8 +73,8 @@ export function useCanvasEditComputerNeeded(): boolean {
 /**
  * All element edits, including id insertion, stay pending while waiting for
  * their board's comments outside the artifact scope. Other boards can edit.
- * Raw mutate would skip that wait. Try to apply saved text to live pages
- * before sending the next edit. mayBeSaved flags a sent edit that may have
+ * Raw mutate would skip that wait. Try to apply saved text and ids to live
+ * pages before sending the next edit. mayBeSaved flags a sent edit that may have
  * reached the file despite a missing reply.
  */
 export function useArtboardEdit(
@@ -133,7 +137,10 @@ export function useArtboardEdit(
         id: `canvas-edit:${requesterHostId ?? ""}:${epicId}:${artifactId}`,
       },
       retry: false,
-      onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
+      onMutate: ({ selection }) => ({
+        hostId: client?.getActiveHostId() ?? null,
+        pressed: revisions?.registry.get(selection.boardPath) ?? null,
+      }),
       onSuccess: async (result, { selection: made, edit }, context) => {
         if (!result.ok || context.hostId !== client?.getActiveHostId()) return;
         if (result.tid !== null) noteSavedTid(result.tid);
@@ -149,13 +156,23 @@ export function useArtboardEdit(
             selection.element.marker,
             result.tid,
           );
-        // Where the page cannot take it in, servedSha256 stays frozen until the
-        // replacement frame supplies its revision; subsequent edits can resolve
-        // via the acknowledged tid.
+        // Taken in before the next edit is sent, which goes by the file this one
+        // left. Where the page cannot take it in, servedSha256 stays frozen until
+        // the replacement frame supplies its revision; subsequent edits can
+        // resolve via the acknowledged tid.
         if (revisions !== null && edit.kind === "set-text-node")
           await adoptSavedText(
             { revisions, queryClient },
             { selection, edit, saved: result },
+          );
+        if (
+          revisions !== null &&
+          context.pressed !== null &&
+          edit.kind === "insert-tid-only"
+        )
+          await adoptInsertedId(
+            { revisions, queryClient },
+            { selection, pressed: context.pressed, answer: result },
           );
       },
       // Errors and normal refusals are shown beside the text field.
@@ -171,9 +188,12 @@ export function useArtboardEdit(
     edit,
   }: CanvasEditVariables): Promise<EpicEditArtboardResponse> => {
     setWaiting((count) => count + 1);
+    const send = () => mutation.mutateAsync({ selection, edit });
     return editInBoardOrder(
       selection,
-      () => mutation.mutateAsync({ selection, edit }),
+      revisions !== null && edit.kind === "insert-tid-only"
+        ? () => revisions.keepDuring(selection.boardPath, send)
+        : send,
       (outcome) => {
         if (outcome.status === "rejected") return mayBeSaved(outcome.reason);
         const answer = outcome.value;

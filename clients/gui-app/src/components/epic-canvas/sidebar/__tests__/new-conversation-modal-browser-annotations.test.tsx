@@ -57,6 +57,11 @@ import {
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { Toaster } from "@/components/ui/sonner";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
+import { attachedElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
@@ -1030,6 +1035,47 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       );
     },
   );
+
+  /** A card on an element that had no id when it was attached. */
+  function attachElementComment(annotationId: string) {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const record = {
+      ...annotationRecord(),
+      annotationId,
+      elements: [attachedElement({})],
+    };
+    rememberAttachedCommentRevision(annotationId, "sha-commented");
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+    return record;
+  }
+
+  async function sentAnnotations() {
+    submit();
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+    await waitFor(() =>
+      expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]),
+    );
+    return sentInitialMessage(testState.createRequests[0]).browserAnnotations;
+  }
+
+  it("sends the id a card's element got after it was attached", async () => {
+    const record = attachElementComment("card-given-id");
+    rememberAttachedCommentTid(record.annotationId, "tid-given");
+    renderModal(TEXT);
+
+    expect(await sentAnnotations()).toEqual([
+      { ...record, elements: [attachedElement({ tid: "tid-given" })] },
+    ]);
+  });
+
+  it("sends a card without waiting for its element's id", async () => {
+    const record = attachElementComment("card-no-id-yet");
+    renderModal(TEXT);
+
+    expect(await sentAnnotations()).toEqual([record]);
+  });
 
   it("says a crop read ran out of time, creating nothing and keeping the card", async () => {
     recordNegotiatedHostManifest(HOST_ID, {

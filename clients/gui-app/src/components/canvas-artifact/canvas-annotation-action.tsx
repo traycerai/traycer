@@ -17,6 +17,8 @@ import {
   captureAndAttachCanvasAnnotation,
 } from "./canvas-annotation-send";
 import type { CanvasSelection } from "./canvas-selection-store";
+import type { LiveBoardRevisions } from "./live-board-revisions";
+import { useAttachedElementId } from "./use-attached-element-id";
 import { useCanvasAnnotationNewChat } from "./use-canvas-annotation-new-chat";
 
 export interface CanvasAnnotationScope {
@@ -32,6 +34,7 @@ export interface CanvasAnnotationScope {
 export function CanvasSelectionAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly selection: CanvasSelection;
+  readonly revisions: LiveBoardRevisions;
   readonly captureRect: () => CanvasBox | null;
   /** What the selection's board is read under now. */
   readonly authority: () => number | null;
@@ -40,6 +43,7 @@ export function CanvasSelectionAction(props: {
     epicId: props.scope.epicId,
     sha256: props.selection.servedSha256,
   });
+  const giveId = useAttachedElementId(props.scope.artifactId, props.revisions);
   return (
     <CanvasAnnotationAction
       scope={props.scope}
@@ -52,6 +56,7 @@ export function CanvasSelectionAction(props: {
         )
       }
       captureRect={props.captureRect}
+      onAttached={(annotationId) => giveId(annotationId, props.selection)}
     />
   );
 }
@@ -60,6 +65,8 @@ export function CanvasAnnotationAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly record: () => CanvasAnnotationRecord;
   readonly captureRect: () => CanvasBox | null;
+  /** Told of each new comment once it is in a chat's input. */
+  readonly onAttached: ((annotationId: string) => void) | null;
 }) {
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
@@ -80,12 +87,13 @@ export function CanvasAnnotationAction(props: {
       // Capture on the explicit action, before revealing another tile.
       const annotation = props.record();
       if (chatId === null) {
-        await newChat.send({
+        const isPlaced = await newChat.send({
           record: annotation,
           captureRect: props.captureRect,
           guard: null,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
+        if (isPlaced) props.onAttached?.(annotation.annotationId);
         return null;
       }
       const record = await captureAndAttachCanvasAnnotation({
@@ -96,6 +104,7 @@ export function CanvasAnnotationAction(props: {
         awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;
+      props.onAttached?.(record.annotationId);
       return { chatId, record };
     },
     onSuccess: (result) => {
