@@ -43,6 +43,10 @@ import type {
   PendingInterviewView,
   UnanswerableInterviewView,
 } from "./chat-tile-types";
+import {
+  RestoreDetailsDescription,
+  type RestoreDetail,
+} from "./restore-details-description";
 import { RestoreMovedPathsDescription } from "./restore-moved-paths-description";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -521,7 +525,7 @@ export function showRestoreResultToast(
   const counts = restoreResultCounts(results);
   const title = `${counts.restored} restored, ${counts.skipped} skipped, ${counts.failed} failed`;
   const details = restoreResultDetails(results);
-  if (details === null) {
+  if (details.length === 0) {
     toast.success(title);
     return;
   }
@@ -538,7 +542,9 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", { description: details });
+        toast.info("Restore details", {
+          description: createElement(RestoreDetailsDescription, { details }),
+        });
       },
     },
   };
@@ -579,22 +585,36 @@ function restoreResultCounts(
 
 function restoreResultDetails(
   results: ReadonlyArray<RestoreResultEntry>,
-): string | null {
-  const details = results.flatMap((result) =>
-    result.status === "restored"
+): ReadonlyArray<RestoreDetail> {
+  return results.flatMap(({ status, filePath, reason }) =>
+    status === "restored"
       ? []
       : [
-          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${restoreReasonCopy(result.reason)})`}`,
+          {
+            outcome: `${status}: ${filePath}`,
+            reason: reason === null ? "" : restoreReasonCopy(reason),
+          },
         ],
   );
-  if (details.length === 0) return null;
-  return details.join("\n");
 }
 
 function restoreReasonCopy(reason: string): string {
-  return reason === RESTORE_REASON_PATH_MOVED
-    ? "this path now leads to a different file than the one that was edited"
-    : reason;
+  switch (reason) {
+    case RESTORE_REASON_PATH_MOVED:
+      return "this path now leads to a different file than the one that was edited";
+    case "kept_only_copy":
+      return "kept, because it may be the only good copy left";
+    case "blob_missing":
+      return "the saved copy is missing or damaged";
+    case "outside_root":
+      return "left alone, because it is outside this chat's folders";
+    case "not_undoable":
+      return "left alone, because this change can't be undone";
+    case "fs_error":
+      return "the file changed during Undo, or couldn't be read or written";
+    default:
+      return reason;
+  }
 }
 
 export function userMessageSenderForProfile(
