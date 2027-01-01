@@ -64,6 +64,7 @@ interface Job extends MoveProgressRow {
   intent: MoveWorkspace["intent"];
 }
 interface Batch {
+  bot: Job;
   target: HostScopeOption;
   jobs: Job[];
   skipped: { id: string; note: string }[];
@@ -179,9 +180,9 @@ export function BotMoveDialog(
     return (
       <RunBatch
         batch={batch}
-        restart={(ids) =>
+        restart={(ids, host) =>
           props.reopen(
-            currentBot?.hostId ?? botSource.sourceHostId,
+            host ?? currentBot?.hostId ?? botSource.sourceHostId,
             batch.target.hostId,
             ids,
           )
@@ -232,17 +233,16 @@ export function BotMoveDialog(
   }
   function start() {
     if (!target || !currentBot) return;
-    const jobs: Job[] = [];
-    if (!there)
-      jobs.push({
-        id: chatId,
-        title: botName,
-        source: botSource.sourceHostId,
-        sourceName: props.source?.name,
-        owner: currentBot.userId,
-        intent: workspace?.intent,
-        status: "moving",
-      });
+    const bot: Job = {
+      id: chatId,
+      title: botName,
+      source: botSource.sourceHostId,
+      sourceName: props.source?.name,
+      owner: currentBot.userId,
+      intent: workspace?.intent,
+      status: "moving",
+    };
+    const jobs = there ? [] : [bot];
     for (const row of selected) {
       const draft = drafts.current.get(row.id);
       if (!row.hostId || (props.allowFolders && !draft) || draft?.blocked)
@@ -265,7 +265,7 @@ export function BotMoveDialog(
         id: row.id,
         note: row.title + " — " + (row.reason ?? "Already there"),
       }));
-    setBatch({ target, jobs, skipped });
+    setBatch({ target, jobs, skipped, bot });
   }
   let description = props.description;
   if (props.move && target) {
@@ -413,7 +413,7 @@ interface RunProps {
   batch: Batch;
   source: ChatOfferSource;
   close: () => void;
-  restart: (ids: string[]) => void;
+  restart: (ids: string[], host: string | null) => void;
   changes: React.ReactNode;
 }
 
@@ -431,6 +431,7 @@ function RunBatch({ batch, source, close, changes, restart }: RunProps) {
       next[index] = {
         ...job,
         status: result.kind,
+        alreadyThere: result.kind === "moved" && result.alreadyThere,
         reason: "reason" in result ? result.reason : undefined,
       };
       if (result.kind === "moved" && next[index + 1])
@@ -458,6 +459,7 @@ function RunBatch({ batch, source, close, changes, restart }: RunProps) {
             jobs
               .filter((j) => j.id !== source.chatId && j.status !== "moved")
               .map((j) => j.id),
+            null,
           )
         }
         close={close}
@@ -469,6 +471,15 @@ function RunBatch({ batch, source, close, changes, restart }: RunProps) {
           source={source}
           target={target}
           finish={finish}
+          skippedBot={
+            active === batch.jobs[0] && active !== batch.bot ? batch.bot : null
+          }
+          review={(host) =>
+            restart(
+              jobs.map((row) => row.id),
+              host,
+            )
+          }
         />
       ) : null}
     </>
@@ -479,7 +490,11 @@ function RunMove({
   source,
   target,
   finish,
+  skippedBot,
+  review,
 }: {
+  skippedBot: Job | null;
+  review: (host: string | null) => void;
   job: Job;
   source: ChatOfferSource;
   target: HostScopeOption;
@@ -501,17 +516,22 @@ function RunMove({
   const started = useRef(false);
 
   const check = useCallback(
-    (expected: string) => {
+    (subject: Job, expected: string) => {
       const state = handle?.store.getState();
-      const row = state?.chats.byId[job.id];
-      if (!row || !sameChat(job, source, row))
+      const row = state?.chats.byId[subject.id];
+      if (!row || !sameChat(subject, source, row))
         return {
           kind: "failed" as const,
-          reason: bot
-            ? "Bot no longer available."
-            : "This is no longer a thread of this bot.",
+          reason:
+            subject.id === source.chatId
+              ? "Bot no longer available."
+              : "This is no longer a thread of this bot.",
         };
-      const stay = currentPlacement(job, source, state.chatRecordRefs.byKey);
+      const stay = currentPlacement(
+        subject,
+        source,
+        state.chatRecordRefs.byKey,
+      );
       const cloud = readCachedCloudChatsForTask(
         queryClient,
         epicId,
@@ -521,16 +541,16 @@ function RunMove({
         stay === "conflict" ||
         row.pendingMove ||
         (stay && stay.ownerHostId !== expected) ||
-        cloudDisagrees(job, source, expected, cloud)
+        cloudDisagrees(subject, source, expected, cloud)
       )
         return unconfirmed;
-      if (expected === target.hostId) return confirmArrival(row, job, stay);
-      return checkDeparture(row, job, epicId, stay);
+      if (expected === target.hostId) return confirmArrival(row, subject, stay);
+      return checkDeparture(row, subject, epicId, stay);
     },
-    [bot, epicId, handle, job, queryClient, source, target.hostId],
+    [epicId, handle, queryClient, source, target.hostId],
   );
 
-  const { move } = useChatMove({
+  const { move, moving } = useChatMove({
     epicId,
     chatId: job.id,
     sourceHostId: job.source,
@@ -546,11 +566,25 @@ function RunMove({
     onClose: () => {},
     onResult: (result) => {
       if (result.kind !== "moved") return finish(job, result);
-      const confirmed = check(target.hostId);
-      finish(job, confirmed.kind === "moved" ? confirmed : unconfirmed);
+      if (readNumberedChatMove(epicId, job.id)?.waitEnded)
+        return finish(job, unconfirmed);
+      const confirmed = check(job, target.hostId);
+      finish(job, confirmed.kind === "moved" ? result : unconfirmed);
     },
     beforeSend: (send) => {
-      const result = check(job.source);
+      if (skippedBot) {
+        const arrival = check(skippedBot, target.hostId);
+        const stay = readNumberedChatMove(epicId, skippedBot.id);
+        const current = getChatLiveMove(epicId, skippedBot.id);
+        if (
+          arrival.kind !== "moved" ||
+          stay?.pending ||
+          (current?.phase === "moving" &&
+            current.targetHostId !== target.hostId)
+        )
+          return review(stay?.confirmed?.ownerHostId ?? null);
+      }
+      const result = check(job, job.source);
       if (result.kind !== "send") finish(job, result);
       else if (
         sourceOnline.current &&
@@ -564,8 +598,10 @@ function RunMove({
     },
   });
   useEffect(() => {
+    if (moving && readNumberedChatMove(epicId, job.id)?.waitEnded)
+      return finish(job, unconfirmed);
     if (job.status === "checking") {
-      const result = check(target.hostId);
+      const result = check(job, target.hostId);
       const stay = readNumberedChatMove(epicId, job.id);
       if (!stay || stay.waitEnded || live?.phase === "failed")
         finish(job, unconfirmed);
@@ -577,7 +613,7 @@ function RunMove({
     if (started.current) return;
     started.current = true;
     move();
-  }, [job, move, live, records, finish, check, target.hostId, epicId]);
+  }, [job, move, moving, live, records, finish, check, target.hostId, epicId]);
   return null;
 }
 function confirmArrival(

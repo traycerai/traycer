@@ -233,7 +233,7 @@ function movePreview(
 }
 
 export type ChatMoveResult =
-  | { kind: "moved" }
+  | { kind: "moved"; alreadyThere?: boolean }
   | { kind: "checking" }
   | { kind: "failed" | "unconfirmed"; reason: string };
 
@@ -435,11 +435,13 @@ export function useChatMove(args: {
         if (onResult) {
           if (ownerHostId !== targetHostId)
             onResult({ kind: "failed", reason: "The chat moved elsewhere." });
+          // Only an already-moved refusal naming the requested host can
+          // advance the queue. This request did not move that chat.
           else
             onResult(
               answer.kind === "accepted"
                 ? { kind: "checking" }
-                : { kind: "moved" },
+                : { kind: "moved", alreadyThere: answer.kind === "refused" },
             );
           return;
         }

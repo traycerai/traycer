@@ -178,6 +178,7 @@ export interface MoveProgressRow {
   title: string;
   status: MoveStatus;
   reason?: string | undefined;
+  alreadyThere?: boolean | undefined;
 }
 
 const groups = [
@@ -186,6 +187,12 @@ const groups = [
     icon: CircleCheck,
     color: "text-success-foreground",
     statuses: ["moved"],
+  },
+  {
+    title: "Already there",
+    icon: MapPin,
+    color: "text-muted-foreground",
+    statuses: ["already-moved"],
   },
   {
     title: "Not moved",
@@ -217,9 +224,11 @@ export function MoveProgress({
   const active = rows.some(
     (row) => row.status === "moving" || row.status === "checking",
   );
-  const moved = rows.filter((row) => row.status === "moved").length;
+  const moved = rows.filter(
+    (row) => row.status === "moved" && !row.alreadyThere,
+  ).length;
   const count = `${moved} of ${rows.length} chat${rows.length === 1 ? "" : "s"}`;
-  const stopped = !active && moved < rows.length;
+  const stopped = !active && rows.some((row) => row.status !== "moved");
   let description = `Destination · ${target}`;
   if (active) {
     description = count + " moved.";
@@ -269,23 +278,27 @@ export function MoveProgress({
                     {row.title}
                   </span>
                   <span className="text-ui-sm text-muted-foreground">
-                    {
-                      {
-                        queued: "Waiting",
-                        moving: "Moving",
-                        checking: "Still checking",
-                        moved: "Moved",
-                        failed: "Not moved",
-                        unconfirmed: "Unconfirmed",
-                      }[row.status]
-                    }
+                    {row.alreadyThere
+                      ? "Already there"
+                      : {
+                          queued: "Waiting",
+                          moving: "Moving",
+                          checking: "Still checking",
+                          moved: "Moved",
+                          failed: "Not moved",
+                          unconfirmed: "Unconfirmed",
+                        }[row.status]}
                   </span>
                 </div>
               ))}
             </div>
           ) : (
             groups.map(({ title, icon: Icon, color, statuses }) => {
-              const chats = rows.filter((row) => statuses.includes(row.status));
+              const chats = rows.filter((row) =>
+                statuses.includes(
+                  row.alreadyThere ? "already-moved" : row.status,
+                ),
+              );
               if (!chats.length) return null;
               return (
                 <section key={title}>

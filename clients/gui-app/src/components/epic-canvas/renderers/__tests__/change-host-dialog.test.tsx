@@ -1427,6 +1427,119 @@ describe("moving a bot and selected threads", () => {
       expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
     },
   );
+  it.each(["pending", "confirmed", "task record"])(
+    "reopens the picker if the skipped bot leaves during selection (%s)",
+    async (evidence) => {
+      request
+        .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 })
+        .mockResolvedValueOnce(refused("source-live"))
+        .mockResolvedValue(ready);
+      const { rows, publish, reportOwner } = setup();
+      start();
+      await screen.findByText("Moved 1 of 3 chats");
+      act(() => {
+        const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+        if (live) settleChatLiveMoveFromStream(live, null);
+        publish(
+          rows.map((r) =>
+            r.id === CHAT.chatId ? { ...r, hostId: TARGET_HOST_ID } : r,
+          ),
+        );
+      });
+      fireEvent.click(button("Try again"));
+      expect(button("Move 2 threads").disabled).toBe(false);
+      act(() => {
+        if (evidence === "task record") return reportOwner(SOURCE_HOST_ID, 9);
+        const other = {
+          epicId: CHAT.epicId,
+          chatId: CHAT.chatId,
+          operationId: OPERATION_ID,
+          sourceHostId: TARGET_HOST_ID,
+          targetHostId: SOURCE_HOST_ID,
+          targetLabel: null,
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        };
+        const press = beginChatLiveMove(other);
+        recordNumberedChatAnswer({
+          ...other,
+          press,
+          stay: {
+            ownerUserId: VIEWER_ID,
+            ownerHostId: SOURCE_HOST_ID,
+            ownerEpoch: 9,
+          },
+          confirmed: evidence === "confirmed",
+        });
+        if (evidence === "confirmed")
+          clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+      });
+      fireEvent.click(button("Move 2 threads"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
+      expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(
+        2,
+      );
+      if (evidence !== "pending")
+        expect(button("Move bot and 2 threads")).toBeTruthy();
+    },
+  );
+  it.each(["disconnected", "failed stream"])(
+    "ends the queue before a late ready answer (%s)",
+    async (failure) => {
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      request.mockReturnValueOnce(reply.promise).mockResolvedValue(ready);
+      setup();
+      start();
+      await waitFor(() => expect(moves()).toHaveLength(1));
+      const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+      if (!live) throw new Error("missing live move");
+      act(() => {
+        if (failure === "failed stream")
+          settleChatLiveMoveFromStream(live, {
+            code: "CHAT_NOT_FOUND",
+            reason: "Chat removed",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          });
+        else {
+          endPendingChatMove(CHAT.epicId, CHAT.chatId, moves()[0].operationId);
+          clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+        }
+      });
+      const stopped = screen.queryByText("Moved 0 of 3 chats");
+      reply.resolve(ready);
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId]);
+      expect(stopped).toBeTruthy();
+      expect(screen.getByText("Not moved")).toBeTruthy();
+    },
+  );
+  it.each(["bot", "thread"])(
+    "continues past a %s already on the target without counting it as moved",
+    async (who) => {
+      if (who === "thread") request.mockResolvedValueOnce(ready);
+      request
+        .mockResolvedValueOnce({
+          kind: "refused",
+          reason: "already-moved",
+          ownerHostId: TARGET_HOST_ID,
+          ...MOVED_STAY,
+        })
+        .mockResolvedValue(ready);
+      setup();
+      start();
+      await screen.findByText(/^Moved \d of/);
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+      expect(screen.getByText("Moved 2 of 3 chats")).toBeTruthy();
+      expect(
+        screen.getByText("Already there").closest("section")?.textContent,
+      ).toContain(who === "bot" ? "Agent" : "Review notes");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
   it("does not skip a bot still moving when reopening at the destination", async () => {
     request.mockResolvedValueOnce(refused("source-live"));
     const { rows, publish } = setup();
