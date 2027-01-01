@@ -1,3 +1,4 @@
+import type { SchemaVersion } from "@traycer/protocol/framework";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 /**
@@ -30,11 +31,13 @@ export type AuthIdentityValidResult =
   | {
       readonly kind: "valid";
       readonly user: AuthenticatedUser;
+      readonly scopedMethods?: ReadonlyMap<string, SchemaVersion>;
       readonly serverTime?: AuthServerTimeObservation;
     }
   | {
       readonly kind: "valid";
       readonly user: AuthenticatedUser;
+      readonly scopedMethods?: ReadonlyMap<string, SchemaVersion>;
       // A refresh rotates BOTH the bearer (`refreshedToken`) and the refresh
       // token (`refreshedRefreshToken`); callers must persist both.
       readonly refreshedToken: string;

@@ -31,6 +31,8 @@
  * reading as a dead credential.
  */
 import {
+  parseScopedMethods,
+  SCOPED_METHODS_RESPONSE_HEADER,
   servedRecordMajor,
   USER_RECORD_MAJORS_REQUEST_HEADER,
   USER_RECORD_VERSION_RESPONSE_HEADER,
@@ -105,11 +107,9 @@ type AuthenticatedUserResponseMajor =
  * `auth-validation.test.ts` pins the list against the registry so a NEW major
  * fails a test instead of going silently unadvertised.
  *
- * The majors are the ENVELOPE's, not the nested `user` the header is named
- * after, because what this build can PARSE is the envelope. They have
- * drifted once: major 3 adds the caller's environments to the envelope and
- * leaves `user` at major 2. This build parses major 3 and reads none of its
- * new fields.
+ * These majors describe the response envelope. Major 3 carries the caller's
+ * environments and acting scope while the nested `user` stays at major 2.
+ * Minor 3.1 adds the optional directory.
  */
 export const SUPPORTED_USER_RECORD_MAJORS: readonly AuthenticatedUserResponseMajor[] =
   [1, 2, 3];
@@ -293,13 +293,10 @@ async function validateAuthTokenIdentityFetch(
  * projection is shared by the retrying and single-attempt validators so the
  * clock-skew tracker sees the same sample whichever one ran.
  *
- * The body is parsed against the version the SERVER said it served and then
- * migrated to this build's latest through the registry's upgrade chain, so a
- * major-1 body from the frozen route and a major-2 or major-3 body from the
- * negotiated one reach `applySignedIn` as the same shape. A failure here is still a
- * terminal `rejected`, exactly as a bad body always was: the version was
- * resolved to an installed one before the request's body was even read, so
- * what is left is a 2xx that does not match the contract it claims.
+ * The registry upgrades the served major to a common identity shape for
+ * `applySignedIn`. If a major-3 directory cannot be read, the 3.0 schema
+ * must still validate the identity, acting scope and original environment
+ * pairs. Only the directory is discarded on that path.
  */
 function toIdentityValidationResult(
   result: UserFetchResult,
@@ -346,7 +343,13 @@ function toIdentityValidationResult(
   }
   if (user.actingAs?.environmentId === "")
     return { kind: "rejected", ...serverTime };
-  return { kind: "valid", user, ...serverTime };
+  const scopedMethods = parseScopedMethods(result.advertisement);
+  return {
+    kind: "valid",
+    user,
+    ...serverTime,
+    ...(scopedMethods.size > 0 ? { scopedMethods } : {}),
+  };
 }
 
 /**
@@ -399,14 +402,17 @@ export function credentialsIdentityFromAuthenticatedUser(
   };
 }
 
+type UserFetchSuccess = {
+  readonly kind: "ok";
+  readonly body: unknown;
+  /** The installed version `body` is to be parsed at. */
+  readonly recordVersion: SchemaVersion;
+  readonly advertisement: string | null;
+  readonly serverTime: AuthServerTimeObservation | null;
+};
+
 type UserFetchResult =
-  | {
-      readonly kind: "ok";
-      readonly body: unknown;
-      /** The installed version `body` is to be parsed at. */
-      readonly recordVersion: SchemaVersion;
-      readonly serverTime: AuthServerTimeObservation | null;
-    }
+  | UserFetchSuccess
   | {
       readonly kind: "failed";
       readonly result:
@@ -442,12 +448,7 @@ function isUserFetchTransient(result: UserFetchResult): boolean {
 
 /** One route's answer, before endpoint selection has had its say. */
 type UserRouteAttempt =
-  | {
-      readonly kind: "ok";
-      readonly body: unknown;
-      readonly recordVersion: SchemaVersion;
-      readonly serverTime: AuthServerTimeObservation | null;
-    }
+  | UserFetchSuccess
   // A 2xx this build cannot label: the served-version header was absent,
   // malformed, or named a major it does not have. Distinct from every failure
   // below, because nothing about the CREDENTIAL went wrong.
@@ -498,14 +499,7 @@ async function fetchIdentityOnce(
     path: NEGOTIATED_USER_PATH,
     pinnedRecordVersion: null,
   });
-  if (negotiated.kind === "ok") {
-    return {
-      kind: "ok",
-      body: negotiated.body,
-      recordVersion: negotiated.recordVersion,
-      serverTime: negotiated.serverTime,
-    };
-  }
+  if (negotiated.kind === "ok") return negotiated;
   if (negotiated.kind === "network-error") {
     return {
       kind: "failed",
@@ -527,12 +521,7 @@ async function fetchIdentityOnce(
   });
   switch (frozen.kind) {
     case "ok":
-      return {
-        kind: "ok",
-        body: frozen.body,
-        recordVersion: frozen.recordVersion,
-        serverTime: frozen.serverTime,
-      };
+      return frozen;
     case "rejected":
       return {
         kind: "failed",
@@ -640,7 +629,16 @@ async function fetchUserRouteOnce(
     }
     return { kind: "rejected", status: response.status, serverTime };
   }
-  return { kind: "ok", body, recordVersion, serverTime };
+  return {
+    kind: "ok",
+    body,
+    recordVersion,
+    serverTime,
+    advertisement:
+      route.pinnedRecordVersion === null
+        ? response.headers.get(SCOPED_METHODS_RESPONSE_HEADER)
+        : null,
+  };
 }
 
 /**

@@ -1,3 +1,5 @@
+import type { SchemaVersion } from "../framework/index";
+
 /**
  * Request header: the record majors the caller can parse, highest wins, e.g.
  * `1,2,3`. Absent, empty or malformed means major 1 - negotiation is an
@@ -18,4 +20,28 @@ export const USER_RECORD_VERSION_RESPONSE_HEADER =
 export function servedRecordMajor(header: string | null): number | null {
   const match = /^(\d{1,4})\.(\d{1,6})$/u.exec(header?.trim() ?? "");
   return match === null ? null : Number(match[1]);
+}
+
+export const SCOPED_METHODS_RESPONSE_HEADER = "x-traycer-scoped-methods";
+
+/** Replace the map on every authenticated negotiated identity response.
+ * An ambiguous advertisement must not authorize even a partial dispatch. */
+export function parseScopedMethods(
+  header: string | null,
+): ReadonlyMap<string, SchemaVersion> {
+  const methods = new Map<string, SchemaVersion>();
+  if (!header) return methods;
+  for (const part of header.split(",")) {
+    const match =
+      /^([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*)@(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,5})$/u.exec(
+        part.trim(),
+      );
+    if (!match) return new Map();
+    const [, name, major, minor] = match;
+    if (name !== "scoped.directory.list" && name !== "scoped.directory.lookup")
+      continue;
+    if (methods.has(name)) return new Map();
+    methods.set(name, { major: Number(major), minor: Number(minor) });
+  }
+  return methods;
 }
