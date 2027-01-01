@@ -763,6 +763,57 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     }
   });
 
+  it.each([
+    {
+      header: "scoped.directory.lookup@1.0, scoped.future.read@1.0",
+      frozen: false,
+      supported: true,
+    },
+    {
+      header: "scoped.directory.lookup@1.0,malformed",
+      frozen: false,
+      supported: false,
+    },
+    { header: null, frozen: false, supported: false },
+    { header: "", frozen: false, supported: false },
+    {
+      header: "scoped.directory.lookup@1.0,scoped.directory.lookup@2.0",
+      frozen: false,
+      supported: false,
+    },
+    { header: "scoped.directory.lookup@1.0", frozen: true, supported: false },
+  ])(
+    "keeps identity and reads scoped support from $header (frozen=$frozen)",
+    async ({ header, frozen, supported }) => {
+      const success: RouteSpec = {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          [USER_RECORD_VERSION_RESPONSE_HEADER]: "3.1",
+          ...(header === null ? {} : { "x-traycer-scoped-methods": header }),
+        },
+        body: frozen ? authenticatedUserRawBody("GITHUB") : user31Bytes,
+      };
+      installUrlKeyedMockFetch(
+        new Map<string, RouteSpec[]>([
+          [NEGOTIATED_URL, [frozen ? { status: 404 } : success]],
+          [FROZEN_URL, [success]],
+        ]),
+      );
+      const result = await validateAuthTokenIdentityAccessOnly(
+        AUTHN_BASE_URL,
+        "token",
+        null,
+      );
+      if (result.kind !== "valid") throw new Error("expected valid identity");
+      expect(result.scopedMethods).toEqual(
+        supported
+          ? new Map([["scoped.directory.lookup", { major: 1, minor: 0 }]])
+          : undefined,
+      );
+    },
+  );
+
   it("1b: a served major-2 body still validates and reads as no environments", async () => {
     installUrlKeyedMockFetch(
       new Map([
