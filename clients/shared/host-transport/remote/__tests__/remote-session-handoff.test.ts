@@ -319,7 +319,7 @@ describe("RemoteSession tells the caller when it takes a request", () => {
   );
 
   it(
-    "once, as the request's own seal starts, before the socket has any of it",
+    "once, after the request's own seal and before the host receives it",
     async () => {
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
@@ -342,7 +342,7 @@ describe("RemoteSession tells the caller when it takes a request", () => {
 
         seals.releaseNext();
         await vi.waitFor(() => expect(seals.reached()).toBe(2), WAIT);
-        expect(handedOff).toHaveBeenCalledTimes(1);
+        expect(handedOff).not.toHaveBeenCalled();
         await vi.waitFor(
           () => expect(relay.unaryRequests).toHaveLength(1),
           WAIT,

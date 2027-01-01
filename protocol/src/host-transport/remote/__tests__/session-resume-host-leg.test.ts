@@ -953,6 +953,7 @@ function hostAuth(): RemoteSessionAuth {
 }
 
 interface FixtureConfig {
+  readonly unaryResponseMs?: number;
   readonly advertiseResume: boolean;
   readonly advertiseCredentialUpdate: boolean;
   readonly advertiseBodyCompression: boolean;
@@ -1100,7 +1101,7 @@ async function openFixture(
       }
     },
     servedStreamMajors: config.servedStreamMajors ?? {},
-    unaryResponseMs: 30_000,
+    unaryResponseMs: config.unaryResponseMs ?? 30_000,
     clientIdentity: {
       kind: "desktop",
       compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
@@ -2391,7 +2392,7 @@ describe("RemoteSession host-leg resume", () => {
       return { calls, release: seal.release };
     }
 
-    it("delivers a call whose dispatch check is withdrawn while its frame is being sealed", async () => {
+    it("refuses a call whose dispatch check is withdrawn while its frame is being sealed", async () => {
       const { host, session } = await readyFixture(LIVE);
       const { signal } = new AbortController();
       let authorized = true;
@@ -2405,9 +2406,9 @@ describe("RemoteSession host-leg resume", () => {
       seal.release();
       await until(() => call.settled);
 
-      expect(call.error).toBeNull();
-      expect(call.value).toEqual({ ready: true });
-      expect(host.requestMethods).toEqual([STATUS_METHOD]);
+      expect(call.error).toBeInstanceOf(HostRequestAbortedError);
+      expect(mayHaveReachedHost(call.error)).toBe(true);
+      expect(host.requestMethods).toEqual([]);
     });
 
     it("rejects the calls queued behind a seal pre-send on a connection without resume, and the call being sealed as ever, when it drops", async () => {
@@ -2792,7 +2793,10 @@ describe("RemoteSession host-leg resume", () => {
       });
 
       it("measures the hold from the original detach when the replay is interrupted near its end", async () => {
-        const fixture = await readyFixture(LIVE);
+        const fixture = await readyFixture({
+          ...LIVE,
+          unaryResponseMs: RESUME_HOLD_MS + 20_000,
+        });
         const { host, session } = fixture;
         await loseCalls(fixture, LOST_CALLS);
         host.detach();
