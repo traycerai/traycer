@@ -119,17 +119,20 @@ function request(): TaskMove {
     expiresAt: null,
   });
 }
-function mountAccept(): void {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+function mountAccept() {
+  const client = new QueryClient();
+  const tree = () => (
+    <QueryClientProvider client={client}>
       <TaskMoveDialogHost />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
   useTaskMoveDialogStore.getState().openAccept({
     taskId: "task-1",
     moveId: MOVE_ID,
     taskTitle: "Checkout latency",
   });
+  return () => view.rerender(tree());
 }
 function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
   return harness.taskMove.mock.calls
@@ -314,5 +317,18 @@ describe("task move request acceptance", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
     );
+  });
+
+  it("keeps focus while Personal resolves", async () => {
+    harness.loading = true;
+    harness.personalAvailable = false;
+    const refresh = mountAccept();
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    decline.focus();
+    harness.loading = false;
+    harness.personalAvailable = true;
+    refresh();
+    await screen.findByRole("combobox", { name: "Computer" });
+    expect(document.activeElement).toBe(decline);
   });
 });

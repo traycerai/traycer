@@ -245,6 +245,19 @@ for (const state of boxStates) {
       expect(head.height).toBe(4.75 * rootFontSize);
       expect(foot.height).toBe(4 * rootFontSize);
       expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
+      if (state === "checking") {
+        const after = content.getByText(/^After/);
+        await expect(after).toHaveCount(1);
+        expect(
+          await after.evaluate((el) => el.getBoundingClientRect().height),
+        ).toBeLessThanOrEqual(rootFontSize * 2.5 + 1);
+      }
+      const strip = content.locator('[data-slot="task-move-strip"]');
+      if (await strip.count()) {
+        expect(
+          await strip.evaluate((el) => el.scrollHeight - el.clientHeight),
+        ).toBe(0);
+      }
       for (const region of [
         content,
         content.getByRole("group", { name: "Details", exact: true }),
@@ -307,4 +320,210 @@ test("the review can scroll from the keyboard and the margin arrow clears at the
       (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
     ),
   ).toBeLessThanOrEqual(1);
+});
+
+test("the phone progress footer clears the safe bottom inset", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const dialog = await open(page, "layout-people");
+  const footer = dialog.locator('[data-slot="dialog-footer"]');
+  const footerBox = await footer.boundingBox();
+  if (footerBox === null) throw new Error("missing phone progress footer");
+  expect(footerBox.y + footerBox.height).toBeCloseTo(740 - 28, 0);
+  await page.getByTestId("task-move-layer").evaluate((el) => {
+    el.style.height = "620px";
+  });
+  await expect
+    .poll(async () => {
+      const rect = await footer.boundingBox();
+      return rect && rect.y + rect.height;
+    })
+    .toBe(620);
+  const review = await open(page, "layout-overview");
+  const reviewFooterBox = await review
+    .locator('[data-slot="dialog-footer"]')
+    .boundingBox();
+  if (reviewFooterBox === null) throw new Error("missing phone review footer");
+  expect(footerBox.y + footerBox.height).toBeCloseTo(
+    reviewFooterBox.y + reviewFooterBox.height,
+    0,
+  );
+});
+
+test("caps a long request strip at forty percent and scrolls it from the keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const longDialog = await open(page, "layout-strip");
+  const source = longDialog
+    .locator('[data-slot="dialog-header"]')
+    .getByText("Acme Platform", { exact: true });
+  expect(await source.evaluate((el) => el.clientWidth)).toBeGreaterThan(30);
+  const longStrip = longDialog.locator('[aria-live="polite"]');
+  const longBox = await longDialog.boundingBox();
+  const stripBox = await longStrip.boundingBox();
+  if (longBox === null || stripBox === null)
+    throw new Error("missing request strip layout");
+  const header = await longDialog
+    .locator('[data-slot="dialog-header"]')
+    .boundingBox();
+  const footer = await longDialog
+    .locator('[data-slot="dialog-footer"]')
+    .boundingBox();
+  if (header === null || footer === null)
+    throw new Error("missing fixed bands");
+  expect(footer.y + footer.height).toBeCloseTo(longBox.y + longBox.height, 0);
+  expect(stripBox.height).toBeLessThanOrEqual(
+    (longBox.height - header.height - footer.height) * 0.4 + 1,
+  );
+  await expect(longStrip).toHaveAttribute("tabindex", "0");
+  expect(
+    await longStrip.evaluate((el) => el.scrollHeight > el.clientHeight),
+  ).toBe(true);
+  await longStrip.focus();
+  await longStrip.press("End");
+  await expect
+    .poll(() => longStrip.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  expect(
+    await longDialog.locator('[data-slot="dialog-footer"]').boundingBox(),
+  ).toEqual(footer);
+});
+
+test("keeps long person routes readable and leaves the unknown source out", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const people = await open(page, "layout-people");
+  const title = people.locator('[data-slot="dialog-title"]');
+  await expect(people.locator('[data-slot="dialog-header"]')).toContainText(
+    "Alexandria Extremely Long Familyname",
+  );
+  await expect(people.locator('[data-slot="dialog-header"]')).toContainText(
+    "Jordan Theodore Verylongname",
+  );
+  await expect(
+    people.locator('[data-slot="dialog-header"] span[aria-hidden="true"]'),
+  ).toHaveText(["A", "J"]);
+  expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  expect(await title.getAttribute("title")).toBe(await title.textContent());
+  const header = people.locator('[data-slot="dialog-header"]');
+  expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+    0,
+  );
+  const unknown = await open(page, "layout-unknown");
+  const headerText = await unknown
+    .locator('[data-slot="dialog-header"]')
+    .innerText();
+  expect(headerText).not.toContain("Personal");
+  expect(headerText).toContain("Acme Platform");
+  const loading = await open(page, "layout-loading");
+  await expect(
+    loading.locator('[data-slot="dialog-header"] [data-slot="skeleton"]'),
+  ).toHaveCount(2);
+});
+
+test("keeps breadcrumb step and footer controls fitted at large text size", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const dialog = await open(page, "layout-crumb");
+  const breadcrumb = dialog.getByTestId("task-move-crumb");
+  const step = dialog.getByText("Integrations & secrets", { exact: true });
+  expect(await step.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+    0,
+  );
+  const crumbText = breadcrumb.locator("span.truncate");
+  expect(
+    await crumbText.evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true);
+  const overview = await open(page, "layout-overview");
+  const overviewButtons = overview
+    .locator('[data-slot="dialog-footer"]')
+    .getByRole("button");
+  await expect(overviewButtons).toHaveCount(2);
+  const widths = await overviewButtons.evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().width),
+  );
+  expect(Math.abs((widths[0] ?? 0) - (widths[1] ?? 0))).toBeLessThanOrEqual(1);
+  await expect(overviewButtons.first()).toHaveText("Cancel");
+  const label = overviewButtons.last().locator("span").last();
+  await expect(label).toHaveCSS("text-overflow", "ellipsis");
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  expect(
+    await overviewButtons
+      .first()
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+});
+
+test("leaves task move header and footer as neutral slot containers", async ({
+  page,
+}) => {
+  const dialog = await open(page, "moving");
+  await expect(dialog.locator('[data-slot="dialog-header"]')).toHaveJSProperty(
+    "tagName",
+    "DIV",
+  );
+  await expect(dialog.locator('[data-slot="dialog-footer"]')).toHaveJSProperty(
+    "tagName",
+    "DIV",
+  );
+});
+
+test("keeps the finishing live strip mounted as progress changes", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(`${fixture("task-move-dialog")}?state=walk&theme=dark`);
+  const start = page.getByTestId("task-move-start");
+  await start.click();
+  await expect(page.getByTestId("task-move-cancel")).toBeVisible();
+  const strip = page
+    .getByRole("dialog")
+    .locator('[aria-live="polite"]:not([data-testid="task-move-moved-count"])');
+  expect(await strip.count()).toBe(1);
+  await strip.evaluate((el) => el.setAttribute("data-before-handover", ""));
+  for (let step = 0; step < 3; step += 1) await page.clock.runFor(1_100);
+  await expect(strip).toContainText("Finishing the move");
+  await expect(strip).toHaveAttribute("data-before-handover", "");
+});
+
+test("preserves deliberate middle scrolling and keeps a focused control visible after resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const dialog = await open(page, "layout-crumb");
+  const body = dialog.getByTestId("task-move-setup-details");
+  const control = dialog.getByTestId("task-move-already-configured-toggle");
+  await control.focus();
+  await expect(control).toBeInViewport();
+  await body.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await nextFrames(page, 3);
+  await expect(control).not.toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 520 });
+  await nextFrames(page, 3);
+  expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+  await expect(control).toBeFocused();
+  await expect(control).not.toBeInViewport();
+
+  await body.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(control).toBeInViewport({ ratio: 1 });
+  await nextFrames(page, 3);
+  await page.setViewportSize({ width: 390, height: 390 });
+  await nextFrames(page, 3);
+  await expect(control).toBeInViewport({ ratio: 1 });
+  expect(await dialog.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });

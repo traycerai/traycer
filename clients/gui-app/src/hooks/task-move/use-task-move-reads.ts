@@ -44,6 +44,8 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   namesOf,
+  personalMovePlace,
+  type MovePlaceLabel,
   type MoveChat,
   type MoveDirection,
   type MoveInputs,
@@ -120,21 +122,22 @@ export function useTaskMoveReads(
   toPerson: boolean,
 ): {
   readonly inputs: MoveInputs;
-  readonly fromTeamName: string | null;
+  readonly source: MovePlaceLabel | null;
   readonly loading: boolean;
   readonly recheckingSources: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
   readonly refreshDestinationSetup: () => void;
 } {
+  const enabled = target.environmentId.length > 0;
   const client = useHostClient();
   const chatList = useCloudChatList({
     client,
     taskId: target.taskId,
-    enabled: true,
+    enabled,
   });
   const viewerUserId = useCloudChatViewerId();
-  const owner = useTaskMoveOwner(target, toPerson);
+  const owner = useTaskMoveOwner(target, toPerson, viewerUserId, enabled);
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
   const directory = useHostDirectoryList().data ?? [];
   const listedChats = chatList.data?.chats ?? NO_CHATS;
@@ -165,13 +168,13 @@ export function useTaskMoveReads(
   );
   const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
   const local = useComputersNotInPersonal(
-    direction === "team-to-person" && targets.length === 0,
+    enabled && direction === "team-to-person" && targets.length === 0,
     directory,
   );
   const destinationSetup = useTaskMoveDestinationSetup({
-    environmentId: target.environmentId,
+    environmentId: enabled ? target.environmentId : null,
     destinationKind: toPerson ? "personal" : "team",
-    enabled: true,
+    enabled,
   });
   const activityTiers = useRegisteredEpicAgentActivityTiers(target.taskId);
   const activeTurnChatIds = useMemo(
@@ -203,7 +206,7 @@ export function useTaskMoveReads(
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
-    fromTeamName: owner.fromTeamName,
+    source: owner.source,
     failed,
     outsideOwner: owner.outsideOwner,
     loading: (!failed && waiting) || stillAskingSources(sources),
@@ -319,12 +322,29 @@ function resolveOwnerHostState(input: {
   };
 }
 
+function sourcePlace(
+  collaborators: EpicCollaboratorsView | undefined,
+  failed: boolean,
+  viewerId: string,
+  names: ReadonlyMap<string, string>,
+): MovePlaceLabel | null {
+  if (!collaborators) return failed ? null : { kind: "loading" };
+  const team = collaborators.ownerTeam;
+  if (team) return team.teamName ? { kind: "team", name: team.teamName } : null;
+  const person = collaborators.directUsers.find((row) => row.role === "owner");
+  return person?.userId
+    ? personalMovePlace(person.userId, viewerId, names)
+    : null;
+}
+
 function useTaskMoveOwner(
   target: TaskMoveDialogTarget,
   toPerson: boolean,
+  viewerId: string,
+  enabled: boolean,
 ): {
   readonly direction: MoveDirection;
-  readonly fromTeamName: string | null;
+  readonly source: MovePlaceLabel | null;
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
@@ -337,24 +357,23 @@ function useTaskMoveOwner(
   );
   const collaborators = useEpicCollaboratorsQuery(target.taskId, {
     client: useHostClient(),
-    enabled: cloudAuthorized,
+    enabled: enabled && cloudAuthorized,
     poll: false,
     staleTime: undefined,
   });
-  const environmentList = useEnvironmentListQuery(true).data;
+  const environmentList = useEnvironmentListQuery(enabled).data;
   const environments = environmentList?.environments ?? NO_ENVIRONMENTS;
   const { direction, sourceEnvironmentId, outsideOwner } = ownerOf(
     collaborators.data,
     environmentList?.environments,
     toPerson,
   );
-  const listedEnvironmentIds =
-    sourceEnvironmentId === null
-      ? [target.environmentId]
-      : [target.environmentId, sourceEnvironmentId];
+  const listedEnvironmentIds = enabled ? [target.environmentId] : [];
+  if (enabled && sourceEnvironmentId !== null)
+    listedEnvironmentIds.push(sourceEnvironmentId);
   const hostLists = useEnvironmentHostLists(
     listedEnvironmentIds,
-    true,
+    enabled,
     "listed",
   );
   const readSinceOpen = useHostListsReadSinceOpen(listedEnvironmentIds);
@@ -375,10 +394,12 @@ function useTaskMoveOwner(
   });
   return {
     direction,
-    fromTeamName:
-      direction === "personal-to-team"
-        ? null
-        : (collaborators.data?.ownerTeam?.teamName ?? "The team"),
+    source: sourcePlace(
+      collaborators.data,
+      collaborators.isError || !cloudAuthorized,
+      viewerId,
+      names,
+    ),
     names,
     teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,
@@ -397,6 +418,7 @@ function useHostListsReadSinceOpen(
   const [read, setRead] = useState<ReadonlySet<string>>(() => new Set());
   const idsKey = environmentIds.join("\n");
   useEffect(() => {
+    if (!idsKey) return;
     for (const environmentId of idsKey.split("\n")) {
       const askKey = `${viewerUserId}\n${environmentId}`;
       if (asked.current.has(askKey)) continue;

@@ -35,6 +35,28 @@ import {
  * and `start` payload is derived here so UI and wire state stay aligned.
  */
 
+export type MovePlaceLabel =
+  | { readonly kind: "team" | "personal" | "person"; readonly name: string }
+  | { readonly kind: "loading" };
+
+export function teamPlace(
+  name: string | null | undefined,
+): MovePlaceLabel | null {
+  if (name === undefined) return { kind: "loading" };
+  return name ? { kind: "team", name } : null;
+}
+
+export function personalMovePlace(
+  userId: string,
+  viewerId: string,
+  names: ReadonlyMap<string, string>,
+): MovePlaceLabel | null {
+  if (!userId) return null;
+  if (userId === viewerId) return { kind: "personal", name: "Personal" };
+  const name = displayPersonName(names.get(userId));
+  return name === null || name === userId ? null : { kind: "person", name };
+}
+
 /** People by user id (display names only, never emails) and teams by environment id. */
 export function namesOf(
   collaborators: EpicCollaboratorsView | undefined,

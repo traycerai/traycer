@@ -10,7 +10,10 @@ import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-m
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { displayPersonName } from "@/lib/identity/person-name";
-import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
+import {
+  teamPlace,
+  taskMoveRefusalSentence,
+} from "@/lib/task-move/task-move-overview";
 import {
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
@@ -65,7 +68,7 @@ export function TaskMoveRequestPickerView(props: {
     props.members?.find((member) => member.userId === props.picked) ?? null;
   return (
     <TaskMoveFrame
-      taskTitle={props.taskTitle}
+      title={`Move “${props.taskTitle}”`}
       subtitle={
         <MoveRoute
           from={{ kind: "team", name: props.teamName }}
@@ -96,7 +99,7 @@ export function TaskMoveRequestPickerView(props: {
                 variant={undefined}
               />
             ) : null}
-            Send request
+            <span className="truncate">Send request</span>
           </Button>
         </>
       }
@@ -254,11 +257,13 @@ export function TaskMoveRequestClosedView(props: {
 }): ReactNode {
   return (
     <TaskMoveFrame
-      key={props.closedLine === null ? "checking" : "closed"}
-      taskTitle={props.taskTitle}
+      step={props.closedLine === null ? "checking" : "closed"}
+      title={`Move “${props.taskTitle}”`}
       subtitle={
         <MoveRoute
-          from={{ kind: "team", name: props.teamName ?? "The team" }}
+          from={teamPlace(
+            props.teamName ?? (props.closedLine === null ? undefined : null),
+          )}
           to={{ kind: "personal", name: "Personal" }}
         />
       }

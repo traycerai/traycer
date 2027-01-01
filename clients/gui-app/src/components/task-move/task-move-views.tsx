@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   GitBranch,
+  Info,
   Laptop,
   LockKeyhole,
   Plug,
@@ -34,10 +35,11 @@ import {
   type SetupBotRef,
   type TaskMoveSetupModel,
 } from "@/lib/task-move/task-move-dependencies";
-import type {
-  MoveOverview,
-  OfflineChoiceItem,
-  TargetOption,
+import {
+  teamPlace,
+  type MoveOverview,
+  type OfflineChoiceItem,
+  type TargetOption,
 } from "@/lib/task-move/task-move-overview";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
 
@@ -55,11 +57,11 @@ export type TaskMoveReviewMode =
   | {
       readonly kind: "direct";
       readonly teamName: string;
-      readonly fromTeamName: string | null;
+      readonly source: TaskMoveRoute["from"];
     }
   | {
       readonly kind: "accept";
-      readonly fromTeamName: string | null;
+      readonly fromTeamName: string | null | undefined;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
       readonly retryPersonal: (() => void) | null;
@@ -102,7 +104,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       : directFooterNote(overview);
   return (
     <TaskMoveFrame
-      taskTitle={props.taskTitle}
+      title={`Move “${props.taskTitle}”`}
       subtitle={<MoveRoute {...route} />}
       bodyTestId="task-move-overview"
       strip={
@@ -112,12 +114,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
               className="flex items-center gap-2"
               data-testid="task-move-checking"
             >
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
+              <Info aria-hidden className="size-3.75 shrink-0" />
               Checking what would change…
             </span>
           ) : (
@@ -231,15 +228,12 @@ function reviewRoute(mode: TaskMoveReviewMode): TaskMoveRoute {
   const personal = { kind: "personal", name: "Personal" } as const;
   if (mode.kind === "accept") {
     return {
-      from: { kind: "team", name: mode.fromTeamName ?? "The team" },
+      from: teamPlace(mode.fromTeamName),
       to: personal,
     };
   }
   return {
-    from:
-      mode.fromTeamName === null
-        ? personal
-        : { kind: "team", name: mode.fromTeamName },
+    from: mode.source,
     to: { kind: "team", name: mode.teamName },
   };
 }
@@ -257,46 +251,54 @@ function reviewDescription(mode: TaskMoveReviewMode, now: number): string {
     return meta.length > 0 ? `${meta}. ${ownership}` : ownership;
   }
   const folderWhere =
-    mode.fromTeamName === null ? "your computer" : "their computers";
+    mode.source?.kind === "personal" ? "your computer" : "their computers";
   return `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`;
 }
+
+const pendingRows = [
+  ["Owns and pays", "w-[30%]", "w-[45%]"],
+  ["Can open it", "w-[55%]", "w-[70%]"],
+  ["Can move it", "w-[30%]", "w-[60%]"],
+  ["Bots run on", "w-1/2", "w-4/5"],
+] as const;
 
 function PendingOverview(route: TaskMoveRoute): ReactNode {
   return (
     <div aria-hidden className="flex flex-col gap-3">
-      <div className="divide-y overflow-hidden rounded-lg border">
-        <div className="grid grid-cols-2 @min-[31rem]:grid-cols-[8rem_1fr_1.25fr]">
-          <div className="hidden bg-foreground/3 @min-[31rem]:block" />
-          <div className="flex min-w-0 flex-wrap items-center gap-2 bg-foreground/3 px-3 py-2">
-            Now <MovePlace place={route.from} />
+      <div className="grid grid-cols-2 overflow-clip rounded-[0.625rem] border @min-[31rem]:grid-cols-[8.25rem_minmax(0,1fr)_minmax(0,1.25fr)]">
+        <div className="hidden bg-foreground/3 @min-[31rem]:block" />
+        {(["Now", "After"] as const).map((label) => (
+          <div
+            key={label}
+            className={cn(
+              "flex min-w-0 items-center gap-2 px-3.5 py-2.5 font-semibold whitespace-nowrap [&>span]:text-muted-foreground",
+              label === "Now"
+                ? "bg-foreground/3"
+                : "@max-[31rem]:bg-foreground/3 @min-[31rem]:border-l",
+            )}
+          >
+            {label}{" "}
+            <MovePlace place={label === "Now" ? route.from : route.to} />
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2 border-l px-3 py-2">
-            After <MovePlace place={route.to} />
-          </div>
-        </div>
-        {["Owns and pays", "Can open it", "Can move it", "Bots run on"].map(
-          (label) => (
-            <div
-              key={label}
-              className="grid grid-cols-2 items-stretch @min-[31rem]:grid-cols-[8rem_1fr_1.25fr]"
-            >
-              <div className="col-span-2 px-3 pt-2 text-ui-xs text-muted-foreground @min-[31rem]:col-span-1 @min-[31rem]:bg-foreground/3 @min-[31rem]:py-2">
-                {label}
-              </div>
-              <div className="flex items-center px-3 py-2 @min-[31rem]:bg-foreground/3">
-                <Skeleton className="h-2.5 w-2/5" />
-              </div>
-              <div className="flex items-center border-l px-3 py-2">
-                <Skeleton className="h-2.5 w-3/5" />
-              </div>
+        ))}
+        {pendingRows.map(([label, before, after]) => (
+          <div key={label} className="contents">
+            <div className="col-span-2 border-t px-3.5 pt-2.25 text-muted-foreground @max-[31rem]:text-[0.8125rem] @min-[31rem]:col-span-1 @min-[31rem]:bg-foreground/3 @min-[31rem]:py-2.25">
+              {label}
             </div>
-          ),
-        )}
+            <div className="px-3.5 pt-1 pb-2.25 @min-[31rem]:border-t @min-[31rem]:bg-foreground/3 @min-[31rem]:pt-2.25">
+              <Skeleton className={cn("my-1.25 h-2.5", before)} />
+            </div>
+            <div className="px-3.5 pt-1 pb-2.25 @min-[31rem]:border-t @min-[31rem]:border-l @min-[31rem]:pt-2.25">
+              <Skeleton className={cn("my-1.25 h-2.5", after)} />
+            </div>
+          </div>
+        ))}
       </div>
-      <div className="divide-y rounded-lg border">
-        {["w-3/5", "w-1/2", "w-7/12"].map((width) => (
-          <div key={width} className="p-4">
-            <Skeleton className={cn("h-2.5", width)} />
+      <div className="divide-y rounded-[0.625rem] border">
+        {["w-[62%]", "w-[48%]", "w-[54%]"].map((width) => (
+          <div key={width} className="px-3.5 py-3">
+            <Skeleton className={cn("my-1.25 h-2.5", width)} />
           </div>
         ))}
       </div>
@@ -754,21 +756,21 @@ export function TaskMoveSetupDetailsView(props: {
   const [configuredOpen, setConfiguredOpen] = useState(false);
   return (
     <TaskMoveFrame
-      taskTitle={props.taskTitle}
+      title={`Move “${props.taskTitle}”`}
       subtitle={
         <>
           <Button
             type="button"
             variant="plain-link"
             size="inline"
-            className="min-w-0"
+            className="min-w-0 shrink"
             onClick={props.onBack}
             data-testid="task-move-crumb"
           >
             <span className="truncate">{props.breadcrumbLabel}</span>
           </Button>
           <ChevronRight className="size-3.5 shrink-0" aria-hidden />
-          <span className="truncate">Integrations &amp; secrets</span>
+          <span className="shrink-0">Integrations &amp; secrets</span>
         </>
       }
       bodyTestId="task-move-setup-details"

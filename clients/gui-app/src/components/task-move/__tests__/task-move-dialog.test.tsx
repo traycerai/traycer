@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import type { MovePlaceLabel } from "@/lib/task-move/task-move-overview";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   moveDraftKey,
@@ -22,6 +23,7 @@ import { TaskMoveSetupDetailsView } from "../task-move-views";
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   inputs: null as MoveInputs | null,
+  source: { kind: "personal", name: "Personal" } as MovePlaceLabel | null,
   refreshDestinationSetup: vi.fn(),
   recheckingSources: false,
   pathname: "/",
@@ -57,7 +59,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
   useTaskMoveReads: () => ({
     inputs: harness.inputs,
-    fromTeamName: null,
+    source: harness.source,
     loading: false,
     recheckingSources: harness.recheckingSources,
     failed: false,
@@ -97,6 +99,7 @@ beforeEach(() => {
     ...INPUTS,
     sources: INPUTS.sources.filter((source) => source.state === "ok"),
   };
+  harness.source = { kind: "personal", name: "Personal" };
   harness.refreshDestinationSetup.mockReset();
   harness.recheckingSources = false;
   harness.pathname = "/";
@@ -161,6 +164,40 @@ describe("task move review", () => {
         (button) => button.textContent,
       ),
     ).toEqual(["Cancel", "Move to Acme Platform"]);
+  });
+
+  it("renders mapped person, missing-owner, and loading route labels", async () => {
+    harness.inputs = INPUTS;
+    harness.source = { kind: "person", name: "Alex Rivera" };
+    const view = mount();
+    await screen.findByRole("combobox", { name: "Computer" });
+    const header = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-header"]');
+    expect(header?.textContent).toContain("Alex Rivera");
+    expect(header?.textContent).toContain("Acme Platform");
+    expect(
+      Array.from(
+        header?.querySelectorAll("[aria-hidden=true]") ?? [],
+        (el) => el.textContent,
+      ),
+    ).toContain("A");
+
+    harness.source = null;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(header?.textContent).not.toContain("Personal");
+
+    harness.source = { kind: "loading" };
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(header?.querySelector('[data-slot="skeleton"]')).toBeTruthy();
   });
 
   it("focuses the title on opening, Details and Back but preserves focus within a step", async () => {
