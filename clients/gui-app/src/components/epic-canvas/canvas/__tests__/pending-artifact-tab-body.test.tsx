@@ -54,6 +54,15 @@ describe("PendingArtifactTabBody", () => {
     expect(shown()).toBe("Loading…");
   });
 
+  it("keeps loading while the computer only sends a change again, which the cloud may have answered", () => {
+    task.store.setState({
+      hasFreshCloudSyncStatus: true,
+      cloudSyncStatus: "reconnecting",
+    });
+    renderBody(true);
+    expect(shown()).toBe("Loading…");
+  });
+
   it("keeps loading while the computer has not said whether it is connected", () => {
     task.store.setState({
       hasFreshCloudSyncStatus: false,

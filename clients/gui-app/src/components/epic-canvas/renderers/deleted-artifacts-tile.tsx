@@ -15,8 +15,8 @@ import {
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { getClientAppVersion } from "@/lib/app-version";
 import {
-  isTaskCloudDown,
-  useTaskCloudDown,
+  isTaskCloudCutOff,
+  useTaskCloudCutOff,
 } from "@/hooks/epic/use-task-cloud-down";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
@@ -141,8 +141,8 @@ function useRemedyCopy(
   connectCopy: string,
 ): (error: HostRpcError | null) => string | null {
   const hostId = useTabHostId();
-  const cloudIsDown = useTaskCloudDown();
-  return (error) => remedyCopy(error, hostId, cloudIsDown ? connectCopy : null);
+  const isCutOff = useTaskCloudCutOff();
+  return (error) => remedyCopy(error, hostId, isCutOff ? connectCopy : null);
 }
 
 function remedyCopy(
@@ -1185,13 +1185,17 @@ function RecordsDeletedArtifactsTile(props: {
           );
         }
       },
-      onError: (error) => {
-        if (
-          error.code === "E_CLOUD_UNREACHABLE" &&
-          isTaskCloudDown(handle.store.getState())
-        )
-          toast.error(CONNECT_TO_RESTORE_COPY);
-        else toastFromHostError(error, RESTORE_FAILED_COPY);
+      onError: (error, { hostId }) => {
+        const connectCopy = isTaskCloudCutOff(handle.store.getState())
+          ? CONNECT_TO_RESTORE_COPY
+          : null;
+        // The shared toast has its own words for a method the computer lacks.
+        const remedy =
+          error.code === "E_HOST_UNSUPPORTED"
+            ? null
+            : remedyCopy(error, hostId, connectCopy);
+        if (remedy === null) toastFromHostError(error, RESTORE_FAILED_COPY);
+        else toast.error(remedy);
       },
       onSettled: (result, _error, target) => {
         if (
@@ -1531,18 +1535,16 @@ function usePreviewFailure(
   answer: DeletedArtifactsReadResponseV20 | undefined,
   error: HostRpcError | null,
 ): string | null {
-  const cloudIsDown = useTaskCloudDown();
+  const isCutOff = useTaskCloudCutOff();
   const remedy = useRemedyCopy(CONNECT_TO_PREVIEW_COPY);
-  if (
-    cloudIsDown &&
+  // The answer can be an earlier one that the failed request left in place.
+  if (error !== null) return remedy(error) ?? "Couldn't load this preview.";
+  return isCutOff &&
     answer?.source === "records" &&
     answer.kind === "unavailable" &&
     answer.reason === "notHeldOffline"
-  )
-    return CONNECT_TO_PREVIEW_COPY;
-  return error === null
-    ? null
-    : (remedy(error) ?? "Couldn't load this preview.");
+    ? CONNECT_TO_PREVIEW_COPY
+    : null;
 }
 
 function RecordsDeletedMarkdownPreview(props: {

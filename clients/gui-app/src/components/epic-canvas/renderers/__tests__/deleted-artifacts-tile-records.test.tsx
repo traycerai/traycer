@@ -43,6 +43,7 @@ import {
   HostRequestAbortedError,
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -2122,6 +2123,7 @@ describe("the Deleted tile when a read of the first page fails with nothing to k
 describe("the Deleted tile when the person can do something about a failed request", () => {
   const CONNECT_TO_LIST = "Connect to view or restore deleted artifacts.";
   const CONNECT_TO_PREVIEW = "Connect to preview this artifact.";
+  const APP_TOO_OLD = "Your app is too old. Update the app.";
   const plan = entry("Plan", 1, "spec");
   const planKey = `${plan.artifactId}:${plan.deleteId}`;
 
@@ -2144,11 +2146,27 @@ describe("the Deleted tile when the person can do something about a failed reque
   const unreachable = failure("E_CLOUD_UNREACHABLE", false);
 
   /** What the computer says of its own connection to the cloud. */
-  const cloudIs = (cloudSyncStatus: "connected" | "disconnected") =>
+  const CLOUD = {
+    connected: { cloudSyncStatus: "connected", liveUpdatesDelayed: false },
+    /** A change is sent again, also when the cloud answered it with an error. */
+    reconnecting: {
+      cloudSyncStatus: "reconnecting",
+      liveUpdatesDelayed: false,
+    },
+    disconnected: {
+      cloudSyncStatus: "disconnected",
+      liveUpdatesDelayed: false,
+    },
+    "cut off while the task is open": {
+      cloudSyncStatus: "connected",
+      liveUpdatesDelayed: true,
+    },
+  } as const;
+  const cloudIs = (cloud: keyof typeof CLOUD) =>
     act(() =>
       task.handle.store.setState({
         hasFreshCloudSyncStatus: true,
-        cloudSyncStatus,
+        ...CLOUD[cloud],
       }),
     );
 
@@ -2162,7 +2180,7 @@ describe("the Deleted tile when the person can do something about a failed reque
     {
       code: "INCOMPATIBLE",
       old: "app",
-      shown: "Your app is too old. Update the app.",
+      shown: APP_TOO_OLD,
     },
   ] as const)(
     "says that the $old has to be updated ($code)",
@@ -2176,24 +2194,29 @@ describe("the Deleted tile when the person can do something about a failed reque
     },
   );
 
-  it("asks for a connection to list only while the computer has none, and lists on Retry", async () => {
-    state.failingCursors.add(null);
-    state.readError = unreachable;
-    await renderTile([]);
-    cloudIs("connected");
-    await screen.findByText("Couldn't load deleted artifacts.");
-    expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
+  it.each(["disconnected", "cut off while the task is open"] as const)(
+    "asks for a connection to list only while the computer has none (%s), and lists on Retry",
+    async (lost) => {
+      state.failingCursors.add(null);
+      state.readError = unreachable;
+      await renderTile([]);
+      for (const cloud of ["connected", "reconnecting"] as const) {
+        cloudIs(cloud);
+        await screen.findByText("Couldn't load deleted artifacts.");
+        expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
+      }
 
-    cloudIs("disconnected");
-    expect(screen.getByText(CONNECT_TO_LIST)).toBeTruthy();
-    expect(screen.queryByText("No deleted artifacts")).toBeNull();
+      cloudIs(lost);
+      expect(screen.getByText(CONNECT_TO_LIST)).toBeTruthy();
+      expect(screen.queryByText("No deleted artifacts")).toBeNull();
 
-    state.failingCursors.clear();
-    state.pages.set(null, { entries: [plan], nextCursor: null });
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await find("Plan");
-    expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
-  });
+      state.failingCursors.clear();
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await find("Plan");
+      expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
+    },
+  );
 
   it("does not ask for a connection when the computer has none but the request failed otherwise", async () => {
     state.failingCursors.add(null);
@@ -2262,9 +2285,11 @@ describe("the Deleted tile when the person can do something about a failed reque
         reason: "notHeldOffline",
       });
       await renderTile([]);
-      cloudIs("connected");
-      await screen.findByText(today);
-      expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
+      for (const cloud of ["connected", "reconnecting"] as const) {
+        cloudIs(cloud);
+        await screen.findByText(today);
+        expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
+      }
 
       cloudIs("disconnected");
       // The preview is read again for the changed connection.
@@ -2283,9 +2308,67 @@ describe("the Deleted tile when the person can do something about a failed reque
     },
   );
 
+  it("says what a retry of the preview failed with, in place of the answer before it", async () => {
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.previews.set(planKey, {
+      source: "records",
+      kind: "unavailable",
+      reason: "notHeldOffline",
+    });
+    await renderTile([]);
+    cloudIs("disconnected");
+    await screen.findByText(CONNECT_TO_PREVIEW);
+
+    state.failPreview = true;
+    state.readError = failure("INCOMPATIBLE", true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(APP_TOO_OLD);
+    expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
+  });
+
+  it.each([
+    { code: "INCOMPATIBLE", old: "app", shown: APP_TOO_OLD },
+    { code: "INCOMPATIBLE", old: "host", shown: HOST_UNSUPPORTED_MESSAGE },
+    {
+      code: "DOWNGRADE_UNSUPPORTED",
+      old: "host",
+      shown: HOST_UNSUPPORTED_MESSAGE,
+    },
+  ] as const)(
+    "says that the $old has to be updated when a restore is refused while it waits ($code), for the computer it was pressed on",
+    async ({ code, old, shown }) => {
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const waits = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<unknown>();
+      state.answerRevive = async () => {
+        if (state.revives.length === 1) return answer(plan, "waiting-for-text");
+        waits.resolve();
+        return reply.promise;
+      };
+      const told = Promise.withResolvers<void>();
+      toast.error.mockImplementation(() => told.resolve());
+      const view = await renderTile([]);
+      fireEvent.click(restoreIn(await row("Plan")));
+      await act(() => waits.promise);
+
+      // No person can update the computer that the tab is on now.
+      host.current = POOL_HOST_ID;
+      view.rerender(tileElement());
+      reply.reject(failure(code, old === "app"));
+      await act(() => told.promise);
+
+      expect(toast.error.mock.calls).toEqual([[shown]]);
+    },
+  );
+
   it.each([
     { cloud: "connected", shown: "Couldn't restore this artifact" },
+    { cloud: "reconnecting", shown: "Couldn't restore this artifact" },
     { cloud: "disconnected", shown: "Connect to restore this artifact." },
+    {
+      cloud: "cut off while the task is open",
+      shown: "Connect to restore this artifact.",
+    },
   ] as const)(
     "says '$shown' when a restore can't reach the cloud and the computer is $cloud",
     async ({ cloud, shown }) => {
