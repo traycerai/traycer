@@ -1502,6 +1502,30 @@ describe("runHostStart - label-derived reclaim probe", () => {
 });
 
 describe("runHostStart - installed-record launch path", () => {
+  it("does not hand the app's mark to the host it starts", async () => {
+    const { child, recorded, deps } = makeRunStubs(
+      sampleRecord("/opt/traycer/host/install/traycer-host"),
+      null,
+    );
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            withChildExit(deps, child, 0, null),
+          ),
+        recorded,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(recorded.spawnCalls).toHaveLength(1);
+    expect(
+      recorded.spawnCalls[0]?.env.TRAYCER_HOST_UPDATE_INITIATOR,
+    ).toBeUndefined();
+  });
+
   it("spawns record.executablePath directly with no shell wrapping and the environment env exported", async () => {
     const exec = "/opt/traycer/host/install/traycer-host";
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);

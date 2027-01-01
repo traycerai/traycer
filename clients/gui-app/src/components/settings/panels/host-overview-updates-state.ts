@@ -36,6 +36,7 @@ import {
 } from "@traycer-clients/shared/host-version/compare-host-versions";
 import {
   HOST_CLIENT_FLOOR_REASON_PREFIX,
+  isHostAppFloorRefusedAsset,
   isHostClientFloorRefusedAsset,
 } from "@traycer-clients/shared/host-version/client-floor-reason";
 import {
@@ -1698,6 +1699,8 @@ interface CliFloor {
    * clears it, so the remedy is help only and the recheck does not run.
    */
   readonly repairable: boolean;
+  /** The Traycer app on that computer is too old, whatever its CLI. */
+  readonly needsNewerApp: boolean;
 }
 
 interface ForceUpdateRefusal {
@@ -1754,6 +1757,7 @@ function deriveCliFloorAndForceGate(input: {
             cliBinaryPath: input.cliManifest?.binaryPath ?? null,
             cliVersion: input.cliManifest?.version ?? null,
             requiredCliVersion: cliFloor.requiredCliVersion,
+            needsNewerApp: cliFloor.needsNewerApp,
             desktopUpdate: input.desktopUpdate,
             hostName: input.hostName,
           }),
@@ -1787,6 +1791,9 @@ function readCliFloor(
 ): CliFloor | null {
   if (entry === undefined) return null;
   const asset = platformAssetFor(entry.platforms, platformKey);
+  if (isHostAppFloorRefusedAsset(asset)) {
+    return { requiredCliVersion: null, repairable: true, needsNewerApp: true };
+  }
   if (!isHostClientFloorRefusedAsset(asset)) return null;
   // The version decorates the verdict; it never decides it. Older payloads
   // can omit the field while the authored refusal still names the requirement.
@@ -1798,6 +1805,7 @@ function readCliFloor(
     requiredCliVersion,
     repairable:
       requiredCliVersion === null || isValidHostVersion(requiredCliVersion),
+    needsNewerApp: false,
   };
 }
 
@@ -1823,11 +1831,11 @@ function describeForceUpdateRefusal(input: {
   // cannot RESOLVE (nothing about the floor can be read - a deliberate
   // narrowing for a host whose record carries no platform against a
   // multi-platform entry; the CLI's own `host update --force` still works
-  // there); and a CLI floor. The floor is a PRODUCT gate, not a CLI one:
-  // the CLI would install the staged bytes, and the resulting host would
-  // then refuse the client that installed it, which is not a state this
-  // page offers to enter. The staged version is normally also the best
-  // target, whose floor renders the remedy card.
+  // there); and a floor, the CLI's or the app's. A current CLI refuses
+  // the staged bytes for it too; an older one would install them, and the
+  // resulting host would then refuse the client that installed it. The staged
+  // version is normally also the best target, whose floor renders the remedy
+  // card.
   if (entry === undefined) {
     // An absent entry, failed check, or incomplete refusal cannot name a
     // floor.
@@ -1843,22 +1851,24 @@ function describeForceUpdateRefusal(input: {
     return `Traycer couldn't verify that v${input.version} can be installed on ${input.hostName}. Select Check now and try again.`;
   }
   // The catalog ENTRY's own floor, read apart from the asset's authored
-  // reason: staged bytes install whatever the asset's availability says
-  // (the CLI's already-staged short-circuit resolves no asset and applies no
-  // floor), so a floor that is not a version - one this page cannot
-  // establish compatibility for, the same rule the projector applies when
-  // it reads the manifest - is refused here whether or not the asset
-  // carries the repairable prefix. A READABLE floor is left to the asset's
-  // verdict below: `available` is the executing CLI's own comparison
-  // against its own version, and the stored CLI manifest is no substitute
-  // for it in either direction (the stored copy can be newer than the
-  // executing one - see the remedy's older-copy sentence - or stale behind
-  // an upgrade the record has not re-read yet).
+  // reason: staged bytes install whatever the asset's availability says (the
+  // CLI's already-staged short-circuit resolves no asset), so a floor that is
+  // not a version - one this page cannot establish compatibility for, the
+  // same rule the projector applies when it reads the manifest - is refused
+  // here whether or not the asset carries the repairable prefix. A READABLE
+  // floor is left to the asset's verdict below: `available` is the executing
+  // CLI's own comparison against its own version, and the stored CLI manifest
+  // is no substitute for it in either direction (the stored copy can be newer
+  // than the executing one - see the remedy's older-copy sentence - or stale
+  // behind an upgrade the record has not re-read yet).
   const declaredFloor = entry.requiredCliVersion;
   if (declaredFloor !== null && !isValidHostVersion(declaredFloor)) {
     return `Traycer couldn't verify the command-line tools version v${input.version} needs on ${input.hostName}: its catalog entry declares a requirement this page cannot read.`;
   }
   const floor = readCliFloor(entry, input.platformKey);
+  if (floor?.needsNewerApp) {
+    return `v${input.version} needs a newer version of the Traycer app on ${input.hostName}. Update Traycer first.`;
+  }
   if (floor !== null) {
     return floor.repairable && floor.requiredCliVersion !== null
       ? `v${input.version} needs Traycer CLI ${floor.requiredCliVersion} or newer on ${input.hostName}. Update the command-line tools first.`
