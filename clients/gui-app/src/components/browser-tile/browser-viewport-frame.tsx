@@ -213,6 +213,10 @@ export function BrowserViewportFrame({
         className={cn(
           "relative h-full w-full",
           clipped ? "overflow-clip" : "overflow-auto",
+          // A fitted page can pass this box by part of a pixel at a fractional
+          // display scale. A scrollbar shown for that would shorten the box,
+          // refit the page smaller, go away, and start again without end.
+          viewport.guestViewport?.autoFit === true && "no-scrollbar",
         )}
       >
         <span
