@@ -4,7 +4,7 @@
  * the same of both, so a worker nothing names may go unheld and no other may.
  */
 import type { ReactNode } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -13,7 +13,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentReference } from "@/components/chat/agent-reference-resolution";
 import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
@@ -92,6 +92,8 @@ import {
   cloudRow,
   failureRow,
 } from "@/lib/chats/__tests__/task-notice-support";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { poolChatSummaryOf } from "@/lib/chats/pool-chat-record-summary";
 import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import {
   commGraphMessageOf,
@@ -908,6 +910,87 @@ describe("a task read from a list without its workers", () => {
       expect(selectSoleEpicNodeHostId(state)).toBeNull();
     });
     expect(run.held()).toEqual(["bot"]);
+  });
+
+  it("lets the existing cloud list refresh with a short-list workspace open", async () => {
+    const key = cloudChatListQueryKey({
+      hostId: LOOKUP_HOST_ID,
+      viewerUserId: LOOKUP_VIEWER,
+      taskId: EPIC_ID,
+    });
+    const teamHost = "team-worker-computer";
+    const foreignHost = "teammate-worker-computer";
+    const queryFn = vi.fn(() =>
+      Promise.resolve({
+        chats: [
+          poolChatSummaryOf(
+            EPIC_ID,
+            {
+              ...worker("team-worker", "bot"),
+              originHostId: teamHost,
+              ownerUserId: "env_team",
+            },
+            true,
+          ),
+          poolChatSummaryOf(
+            EPIC_ID,
+            {
+              ...worker("teammate-worker", "bot"),
+              originHostId: foreignHost,
+              ownerUserId: "another-viewer",
+              origin: "foreign",
+            },
+            false,
+          ),
+        ],
+      }),
+    );
+    const observer = new QueryObserver(queryClient, {
+      queryKey: key,
+      queryFn,
+      initialData: { chats: [] },
+      staleTime: Infinity,
+      retry: false,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    const run = open(
+      {
+        ...QUIET,
+        chats: [bot()],
+        taskHosts: {
+          kind: "hosts",
+          hosts: [
+            {
+              hostId: teamHost,
+              principal: { kind: "team" as const, id: "team" },
+            },
+            {
+              hostId: foreignHost,
+              principal: { kind: "user" as const, id: "another-viewer" },
+            },
+          ].map((host) => ({
+            ...host,
+            label: null,
+            reach: "same_principal",
+            sandboxEnd: null,
+          })),
+        },
+      },
+      "short",
+    );
+    const countedHosts = () =>
+      selectEpicNodeHostIds(run.session.store.getState());
+    await waitFor(() => expect(run.held()).toEqual(["bot"]));
+    expect(countedHosts()).toEqual([LOOKUP_HOST_ID]);
+    expect(queryFn).not.toHaveBeenCalled();
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: key, exact: true }),
+    );
+    expect(queryFn).toHaveBeenCalledOnce();
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+    await waitFor(() =>
+      expect(countedHosts()).toEqual([LOOKUP_HOST_ID, teamHost].sort()),
+    );
   });
 
   it("uses the serving computer for a local-home task with no listed chats", async () => {

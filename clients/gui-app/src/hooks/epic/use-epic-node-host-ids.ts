@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react";
-import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createSelector } from "reselect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -47,12 +47,7 @@ export function useShortListTaskHostEvidence(epicId: string): void {
   );
   const viewerUserId = useCloudChatViewerId();
   const hostId = useEpicSessionHostId();
-  const { data: cloud } = useQuery(
-    queryOptions<CachedCloudChatList>({
-      queryKey: cloudChatListQueryKey({ hostId, viewerUserId, taskId: epicId }),
-      queryFn: skipToken,
-    }),
-  );
+  const cloud = useCachedCloudChatList(hostId, viewerUserId, epicId);
   const stamp = useMemo(() => {
     if (!withoutAgents) return null;
     if (locallyHomed) return stampHostIds([handle?.hostId ?? null]);
@@ -80,6 +75,32 @@ export function useShortListTaskHostEvidence(epicId: string): void {
     if (state.shortListTaskHostStamp !== stamp)
       handle.store.setState({ shortListTaskHostStamp: stamp });
   }, [handle, stamp, viewerGeneration]);
+}
+
+/** Observe the owner's cache without changing its query options or reads. */
+function useCachedCloudChatList(
+  hostId: string | null,
+  viewerUserId: string,
+  taskId: string,
+): CachedCloudChatList | undefined {
+  const client = useQueryClient();
+  const queryKey = useMemo(
+    () => cloudChatListQueryKey({ hostId, viewerUserId, taskId }),
+    [hostId, viewerUserId, taskId],
+  );
+  const { queryHash } = client.defaultQueryOptions({ queryKey });
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      client.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash === queryHash) notify();
+      }),
+    [client, queryHash],
+  );
+  const read = useCallback(
+    () => client.getQueryData<CachedCloudChatList>(queryKey),
+    [client, queryKey],
+  );
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** {@link useEpicNodeHostIds} of a task's state, for a caller outside React. */
