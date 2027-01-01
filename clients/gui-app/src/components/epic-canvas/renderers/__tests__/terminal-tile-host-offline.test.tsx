@@ -1,3 +1,6 @@
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { moveComputer } from "../../__tests__/computer-move-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +28,16 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
+
+vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
+  TabDraftMirrorMount: () => null,
+}));
+
+let boundDirectory: HostDirectoryService | null = null;
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => (boundDirectory ? { directory: boundDirectory } : null),
+}));
 
 // Exercise real reachability with a listed computer in the directory.
 
@@ -382,6 +395,72 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
     expect(screen.queryByText(/permanently closed/)).toBeNull();
     expect(testState.closedNotification).not.toHaveBeenCalled();
+  });
+
+  it("posts nothing on a cold partial listing and closes once on confirmed absence", async () => {
+    const { listing, directory } = await startColdDirectory(
+      "other-host",
+      HOST_ID,
+    );
+    boundDirectory = directory;
+    try {
+      expect(directory.snapshot().map((row) => row.hostId)).toEqual([
+        "other-host",
+      ]);
+      expect(directory.completeHostIds()).toBeNull();
+      renderTile(directory.snapshot());
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+      expect(screen.queryByText(/permanently closed/)).toBeNull();
+      listing.removeBlocked();
+      await act(async () => {
+        await directory.refresh();
+      });
+      expect(screen.getByText(/permanently closed/)).toBeTruthy();
+      expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      boundDirectory = null;
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("does not close a saved terminal when only a withheld label remains", async () => {
+    const { listing, directory } = await startColdDirectory(
+      "other-host",
+      "blocked",
+    );
+    boundDirectory = directory;
+    try {
+      listing.withholdOnlyLabel();
+      await directory.refresh();
+      expect(directory.snapshot()).toMatchObject([
+        { hostId: "other-host", withheld: true },
+      ]);
+      renderTile(directory.snapshot());
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+      expect(screen.queryByText(/permanently closed/)).toBeNull();
+    } finally {
+      cleanup();
+      boundDirectory = null;
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("posts once for an omitted computer even when another computer is blocked", async () => {
+    const { directory } = await startColdDirectory("other-host", "blocked");
+    boundDirectory = directory;
+    try {
+      renderTile(directory.snapshot());
+      expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/permanently closed/)).toBeTruthy();
+    } finally {
+      cleanup();
+      boundDirectory = null;
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
   });
 
   it("keeps 'permanently closed' and the notification for a computer that left the account", () => {

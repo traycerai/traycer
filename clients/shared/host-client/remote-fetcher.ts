@@ -730,10 +730,9 @@ export function isWithinRelayFuseGrace(
  * The reason an entry is not dialable, or `null` when it is.
  *
  * A `remote` entry carries the cloud's verdict on itself (`remoteStatus`).
- * Anything else — a local host, a mock, or the non-dialable twin the directory
- * substitutes for this machine while its process is down — has no relay
- * verdict to consult and reports `offline`, which is correct for it: locality
- * is decided by a direct read of the process, never by this.
+ * A withheld label carries no connectivity evidence. A local host, a mock
+ * or this machine's non-dialable twin has no relay verdict and reports
+ * `offline` from the local process observation.
  *
  * `local-only` is a retired wire value that no server emits: it once meant
  * "the owner's plan has no remote hosts" and carried no liveness evidence at
@@ -743,6 +742,7 @@ export function isWithinRelayFuseGrace(
 export function hostUnavailability(
   entry: HostDirectoryEntry,
 ): HostUnavailability | null {
+  if (entry.withheld) return "indeterminate";
   if (entry.transportDialability === "dialable") {
     return null;
   }
@@ -894,6 +894,7 @@ export type RemoteHostFetcher = (
 /**
  * `HostDirectoryService.refresh()` must distinguish an empty result from a
  * clear, a failed read or an unissued request.
+ *  - `directory`  — the caller's scoped answer and whether the fleet holds it.
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
  *  - `hosts-in-fleet` — the same as `hosts`, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
@@ -914,6 +915,11 @@ export type RemoteHostFetcher = (
  *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
+  | {
+      readonly kind: "directory";
+      readonly view: Extract<DirectoryResult, { kind: "partial" | "complete" }>;
+      readonly published: boolean;
+    }
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | {
       readonly kind: "hosts-in-fleet";

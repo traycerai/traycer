@@ -1111,6 +1111,28 @@ describe("runTraycerCliJson preserves successful envelopes on non-zero exit", ()
 });
 
 describe("runTraycerCliJson timeout must exceed the CLI's own lock wait (fixup A8)", () => {
+  it("allows both 30 second lock waits when withdrawing an automatic apply", async () => {
+    let timeout = 0;
+    execFileImpl = (_cmd, _args, opts, callback) => {
+      timeout = (opts as { readonly timeout: number }).timeout;
+      callback(
+        null,
+        JSON.stringify({
+          type: "result",
+          status: "ok",
+          data: { outcome: "cancelled" },
+        }) + "\n",
+        "",
+      );
+    };
+    const { runBundledTraycerCliJson } = await import("../traycer-cli");
+    await runBundledTraycerCliJson([
+      "host",
+      "activation-defer",
+      "--automatic-apply",
+    ]);
+    expect(timeout).toBeGreaterThan(60_000);
+  });
   it("passes execFile a timeout that exceeds the CLI's 30s cli-lock wait, not merely matches or falls short of it", async () => {
     // Every lock-taking CLI command this helper backs (`host service
     // install/uninstall`, `host stamp-runtime`, `host free-port`, `host

@@ -1,3 +1,5 @@
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
@@ -130,6 +132,19 @@ export function startPageStagedAhead(
   );
 }
 
+/** An outage is not evidence that the draft lost access to the computer. */
+export function heldLandingComputer(
+  hostId: string | undefined,
+  fleet: SurfacePinFleetView,
+  foreignHostId: string | null | undefined,
+): string | null {
+  return hostId === undefined ||
+    hostId === foreignHostId ||
+    surfacePinFleetMissing(fleet, hostId)
+    ? null
+    : hostId;
+}
+
 /**
  * Imperative counterpart of `useComposerSurfaceHostPin`: the host a new task
  * starts on from `draftId`, or from a draft about to be made (`null`).
@@ -150,14 +165,24 @@ export function readComposerPlacementSnapshot(draftId: string | null): {
 } {
   const picked = readHonoredPick();
   if (picked !== null) return { hostId: picked, byRule: false };
-  const { hostId, tier } = readInstalledNewTaskHost(
-    startPageStagedAhead(
-      readStagedSandbox(windowSurfaceKey()),
-      draftId === null
-        ? null
-        : readStagedSandbox(landingDraftOwnSurfaceKey(draftId)),
-    ),
+  const staged = startPageStagedAhead(
+    readStagedSandbox(windowSurfaceKey()),
+    draftId === null
+      ? null
+      : readStagedSandbox(landingDraftOwnSurfaceKey(draftId)),
   );
+  const { hostId, tier, foreignHostId } = readInstalledNewTaskHost(staged);
+  if (draftId !== null && !staged) {
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === draftId);
+    const held = heldLandingComputer(
+      draft?.heldComputerId,
+      readSurfacePinFleet(),
+      foreignHostId,
+    );
+    if (held !== null) return { hostId: held, byRule: false };
+  }
   return { hostId, byRule: tier !== null && tier !== "effective" };
 }
 

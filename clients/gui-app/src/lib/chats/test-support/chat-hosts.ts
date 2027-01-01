@@ -48,7 +48,7 @@ export function directoryOf(entry: HostDirectoryEntry): HostDirectoryService {
     findById: (hostId: string) => (hostId === entry.hostId ? entry : null),
     onChange: () => ({ dispose: () => undefined }),
     hasConcludedDiscovery: () => true,
-    awaitsFirstListing: () => false,
+    hasSettledOmission: () => true,
     hasFailedDiscovery: () => false,
     refreshAfterJoinedMiss: () => undefined,
   } satisfies Pick<
@@ -56,7 +56,7 @@ export function directoryOf(entry: HostDirectoryEntry): HostDirectoryService {
     | "findById"
     | "onChange"
     | "hasConcludedDiscovery"
-    | "awaitsFirstListing"
+    | "hasSettledOmission"
     | "hasFailedDiscovery"
     | "refreshAfterJoinedMiss"
   >);

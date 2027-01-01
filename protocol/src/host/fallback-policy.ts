@@ -177,12 +177,14 @@ function piecesMatchWhole(pieces: readonly string[], subject: string): boolean {
 
 /**
  * Every model of `catalog` that `pattern` matches, as ids, in the order they
- * are tried: an exact id first, then the rest in catalog order. `[]` when
- * nothing matches or the pattern is blank.
+ * are tried: an exact id first, then the rest in catalog order, with a
+ * `default` row last. `[]` when nothing matches or the pattern is blank.
  *
  * Exact first because a pattern that IS an id is the person naming one model,
  * and another model that only has that text as its display name must not go
- * ahead of it. The Model routing page numbers a pattern's matches with this,
+ * ahead of it. `default` last because it names no model: Claude lists it first
+ * and decides per account, and over time, what it runs. It still counts, for an
+ * account that offers the model through it alone. The Model routing page numbers a pattern's matches with this,
  * and the host tries them with this, so the two orders cannot differ.
  */
 export function resolveModelFamilyAgainstCatalog(
@@ -193,7 +195,11 @@ export function resolveModelFamilyAgainstCatalog(
   if (needle.length === 0) return [];
   const exact = catalog.find((model) => model.slug.toLowerCase() === needle);
   const ordered = exact === undefined ? [] : [exact.slug];
-  for (const model of catalog) {
+  const isDefault = (model: TierModelIdentity) => model.slug === "default";
+  for (const model of [
+    ...catalog.filter((entry) => !isDefault(entry)),
+    ...catalog.filter(isDefault),
+  ]) {
     if (ordered.includes(model.slug)) continue;
     if (modelMatchesPattern(pattern, model)) ordered.push(model.slug);
   }

@@ -470,6 +470,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // and a host can still have cached data without a live transport. Keep
       // the diff independently testable outside provider startup.
       const sweepRotatedHostScopes = buildHostKeyRotationSweep({
+        cache: queryClient,
         sweepHostScope: (hostId) => {
           if (runtime === null) {
             return;

@@ -78,25 +78,23 @@ export function useAwaitsFirstListing(): boolean {
 }
 
 /**
- * Whether `hostId` missing from a caller's ROWS says nothing: the first list
- * is still awaited, or the directory lists the computer and the rows, which
- * reach a caller through a query, are a beat behind it.
+ * A missing query row may still be on its way, withheld from display,
+ * or awaiting a decision from another reader.
  */
 export function useHostListingUnsettled(hostId: string): boolean {
   const binding = useHostBinding();
   const read = useCallback(
     (directory: HostDirectoryService) =>
-      directory.awaitsFirstListing() || directory.findById(hostId) !== null,
+      directory.findById(hostId) !== null ||
+      !directory.hasSettledOmission(hostId),
     [hostId],
   );
   return useDirectoryFlag(binding?.directory ?? null, read);
 }
 
 /**
- * Whether `rows`, which reach a caller through a query, may leave out one of
- * the account's computers: the first list is still awaited, or the directory
- * already lists a computer they do not hold yet. For a caller that acts on
- * having asked every computer.
+ * A destructive all-computer check needs a complete directory and query
+ * rows covering every current computer, including after an empty answer.
  */
 export function useHostRowsIncomplete(
   rows: readonly HostDirectoryEntry[] | undefined,
@@ -104,9 +102,10 @@ export function useHostRowsIncomplete(
   const binding = useHostBinding();
   const read = useCallback(
     (directory: HostDirectoryService) => {
-      if (directory.awaitsFirstListing() || rows === undefined) return true;
+      const ids = directory.completeHostIds();
+      if (ids === null || rows === undefined) return true;
       const heldIds = new Set(rows.map((row) => row.hostId));
-      return directory.snapshot().some((entry) => !heldIds.has(entry.hostId));
+      return ids.some((id) => !heldIds.has(id));
     },
     [rows],
   );

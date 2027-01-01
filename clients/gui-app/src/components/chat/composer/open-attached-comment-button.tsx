@@ -6,7 +6,10 @@ import { useTaskArtifactLookup } from "@/components/chat/use-task-artifact-looku
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { openAttachedComment } from "@/lib/comments/open-attached-comment";
 import { cn } from "@/lib/utils";
-import { attachedCommentRevision } from "@/stores/comments/attached-comment-revision-store";
+import {
+  attachedCommentRevision,
+  withElementTid,
+} from "@/stores/comments/attached-comment-revision-store";
 
 /** The open task an attached comment's artifact is in. */
 export interface AttachedCommentTask {
@@ -28,7 +31,7 @@ export function OpenAttachedCommentButton(props: {
   readonly children: ReactNode;
 }) {
   const { epicId, onOpen } = props.task;
-  const { annotationId, source, elements } = props.record;
+  const { annotationId, source } = props.record;
   const lookUp = useTaskArtifactLookup(epicId, source.artifactId);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const press = useClickNotDrag(() => {
@@ -42,7 +45,7 @@ export function OpenAttachedCommentButton(props: {
       { epicId, mobileTarget, ...found },
       {
         boardPath: source.boardPath,
-        element: elements.at(0) ?? null,
+        element: withElementTid(props.record).elements.at(0) ?? null,
         servedSha256: attachedCommentRevision(annotationId),
       },
     );

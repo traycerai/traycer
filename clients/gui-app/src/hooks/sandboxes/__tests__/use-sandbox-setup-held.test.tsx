@@ -8,7 +8,11 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import { sandboxListQueryOptions } from "../use-sandbox-list-query";
-import { useSandboxSetupHeld, useSetupAfter } from "../use-sandbox-setup-held";
+import {
+  readHostRegistrationEpoch,
+  useSandboxSetupHeld,
+  useSetupAfter,
+} from "../use-sandbox-setup-held";
 
 afterEach(() => {
   useSetupAfter.setState(new Map(), true);
@@ -197,3 +201,25 @@ it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
     view.unmount();
   },
 );
+
+it("advances only the returning guest when a registration changes between polls", () => {
+  const guest = {
+    ...sandboxHostEntry("returning-guest", null),
+    publicKey: "ab".repeat(32),
+    registrationRevision: "7",
+  };
+  const other = sandboxHostEntry("neighbor-guest", null);
+  const poll = (registrationRevision: string) =>
+    observeSandboxSetup([{ ...guest, registrationRevision }, other], new Set());
+  poll("7");
+  const initial = readHostRegistrationEpoch(guest.hostId);
+  const neighbor = readHostRegistrationEpoch(other.hostId);
+  observeSandboxSetup(
+    [{ ...guest, publicKey: guest.publicKey.toUpperCase() }, other],
+    new Set(),
+  );
+  expect(readHostRegistrationEpoch(guest.hostId)).toBe(initial);
+  poll("19");
+  expect(readHostRegistrationEpoch(guest.hostId)).toBe(initial + 1);
+  expect(readHostRegistrationEpoch(other.hostId)).toBe(neighbor);
+});

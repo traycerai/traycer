@@ -468,7 +468,8 @@ const rowMenuHostClient = vi.hoisted(() => {
     getLocalHostId: () => null,
     findById: () => null,
     knownHostIds: () => [],
-    awaitsFirstListing: () => false,
+    completeHostIds: () => [],
+    hasSettledOmission: () => true,
     hasConcludedDiscovery: () => true,
     hasFailedDiscovery: () => false,
     snapshot: () => [],
@@ -2970,7 +2971,10 @@ describe("MobileNavDrawer", () => {
     it("offers Sweep only when the row owns worktrees here or lists a chat elsewhere", async () => {
       prepareTaskMenuFixture(
         [
-          ownedTask("localWorktree", "Local worktree", false),
+          {
+            ...ownedTask("localWorktree", "Local worktree", false),
+            isLocalHome: true,
+          },
           {
             ...ownedTask("remoteChats", "Remote chats", false),
             chatHostIds: ["host-elsewhere"],

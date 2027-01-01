@@ -28,6 +28,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   POOL_HOST_ID,
@@ -636,6 +637,52 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     expect(own.asked).toEqual([]);
   });
+
+  it.each(["7", "19"])(
+    "uses the unavailable relay verdict for its own registration only (next %s)",
+    async (revision) => {
+      app.hasPool = false;
+      publishEnvironmentArmScope(armScope(new Map()), "ready", false);
+      const remote = {
+        ...sandboxHostEntry(TEAM.hostId, null),
+        owner: TEAM.owner,
+        sandbox: null,
+        registrationRevision: "7",
+      };
+      app.listed = [remote, OWN];
+      const requests: CommGraphCloudSubscriptionRequest[] = [];
+      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+        requests.push(request);
+        return (request.hostId === TEAM.hostId ? team : own).relay(request);
+      });
+      const graph = renderGraph(TEAM.hostId);
+      await waitFor(() =>
+        expect(graph.manager().getPublishedGraph().relayHostId).toBe(
+          TEAM.hostId,
+        ),
+      );
+      act(() => requests[0].handlers.onStatus("unreachable"));
+      await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
+      const attempts = () => requests.map((r) => r.hostId);
+      expect(attempts()).toEqual([TEAM.hostId, OWN.hostId]);
+      const refreshed = { ...remote, registrationRevision: revision };
+      graph.list([refreshed, OWN]);
+      act(() => void own.record(6_000));
+      await waitFor(() => expect(graph.shown()).toContain("a-own-501"));
+      expect(attempts()).toEqual([TEAM.hostId, OWN.hostId]);
+      act(() => requests[1].handlers.onStatus("unreachable"));
+      await waitFor(() =>
+        expect(graph.manager().getPublishedGraph()).toMatchObject(
+          revision === "7" ? { exhausted: true } : { relayHostId: TEAM.hostId },
+        ),
+      );
+      expect(attempts()).toEqual(
+        revision === "7"
+          ? [TEAM.hostId, OWN.hostId]
+          : [TEAM.hostId, OWN.hostId, TEAM.hostId],
+      );
+    },
+  );
 
   it("opens a second tile on the same picture while Home is loading", async () => {
     own = new CloudFeed("own", 4_000);

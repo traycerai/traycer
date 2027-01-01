@@ -1,51 +1,78 @@
 import { useDroppable } from "@dnd-kit/core";
 import { useLayoutEffect, type ReactNode } from "react";
-import { useTaskBotOrderLineEdge } from "@/components/epic-canvas/dnd/dnd-store";
+import { TASK_BOT_ORDER_DROP_TARGET_TYPE } from "@/components/epic-canvas/dnd/dnd";
+import {
+  botOrderTargets,
+  useEpicDndStore,
+} from "@/components/epic-canvas/dnd/dnd-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { DropLine } from "@/components/ui/drop-line";
 import { cn } from "@/lib/utils";
-import type {
-  BotOrderDropZoneProps,
-  BotOrderSaid,
+import {
+  BotLiftContext,
+  type BotOrderDropZoneProps,
+  type BotOrderSaid,
 } from "./task-bots-order-target";
 
-/**
- * The reorder line on one edge of the row `rowKey`, while a drop there is
- * where a bot dragged in the list would land. Drawn as a stacked section's
- * drop line is.
- */
-export function BotOrderDropLine(props: {
-  /** The mounted list the row is drawn in (`useBotOrderDropTarget`). */
+export function BotOrderRow(props: {
   readonly listId: string;
   readonly rowKey: string;
+  readonly head: boolean;
+  readonly children: ReactNode;
 }): ReactNode {
-  const edge = useTaskBotOrderLineEdge(props.listId, props.rowKey);
-  if (edge === null) return null;
-  if (edge === "inside") {
-    return (
-      <div
-        aria-hidden
-        data-testid="thread-parent-highlight"
-        className="pointer-events-none absolute inset-0 z-20 rounded-md bg-primary/10 ring-2 ring-inset ring-primary"
-      />
-    );
-  }
+  const state = useEpicDndStore((store) => {
+    const drop = store.dropPreview;
+    if (
+      drop?.kind !== TASK_BOT_ORDER_DROP_TARGET_TYPE ||
+      drop.rowKey !== props.rowKey
+    )
+      return null;
+    const here = drop.listId === props.listId;
+    if (drop.type === "thread") return here ? "parent" : null;
+    return here ? "lift" : "dim";
+  });
+  const lifted = state === "lift";
   return (
-    <div
-      aria-hidden
-      data-bot-order-drop-edge={edge}
-      className={cn(
-        "pointer-events-none absolute inset-x-3 z-20",
-        edge === "top" ? "top-0" : "bottom-0",
+    <>
+      {props.head ? (
+        <BotLiftContext value={state === "parent" ? null : state}>
+          {lifted ? (
+            <div
+              aria-hidden
+              data-testid="task-panel-bot-order-slot"
+              className="pointer-events-none absolute inset-0 rounded-lg bg-primary/14 ring-1 ring-inset ring-primary/45"
+            />
+          ) : null}
+          <div
+            data-testid={lifted ? "task-panel-bot-lift" : undefined}
+            className={cn(
+              "flow-root",
+              lifted && [
+                "pointer-events-none relative rounded-lg",
+                "bg-[color-mix(in_srgb,var(--background)_92%,var(--foreground))]",
+                "ring-1 ring-inset ring-foreground/16",
+                "shadow-[0_10px_24px_rgb(0_0_0/0.34),0_2px_6px_rgb(0_0_0/0.2)]",
+              ],
+            )}
+            style={
+              lifted
+                ? { transform: "translateY(var(--bot-lift-y))" }
+                : undefined
+            }
+          >
+            {props.children}
+          </div>
+        </BotLiftContext>
+      ) : (
+        props.children
       )}
-    >
-      <DropLine
-        orientation="horizontal"
-        glow
-        className="w-full"
-        testId="task-panel-bot-order-drop-line"
-      />
-    </div>
+      {state === "parent" && (
+        <div
+          aria-hidden
+          data-testid="thread-parent-highlight"
+          className="pointer-events-none absolute inset-0 z-20 rounded-md bg-primary/10 ring-2 ring-inset ring-primary"
+        />
+      )}
+    </>
   );
 }
 
@@ -71,10 +98,15 @@ export function BotOrderDropZone(props: BotOrderDropZoneProps): ReactNode {
     disabled: props.disabled,
     data: props.data,
   });
-  const { element } = props;
+  const { element, data } = props;
   useLayoutEffect(() => {
     setNodeRef(element);
-  }, [element, setNodeRef]);
+    if (!element) return;
+    botOrderTargets.set(element, data);
+    return () => {
+      botOrderTargets.delete(element);
+    };
+  }, [data, element, setNodeRef]);
   return null;
 }
 

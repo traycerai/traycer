@@ -1,18 +1,20 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useHostBinding } from "@/lib/host";
 
-/**
- * Every host the account is known to have, or `null` until its list has been
- * read (`HostDirectoryService.knownHostIds()`). Only with this answer does a
- * host's absence mean the account no longer has it.
- *
- * The directory is SUBSCRIBED like `useHostDiscoveryConcluded` next door, and
- * its answer is flattened to one string so `useSyncExternalStore`'s
- * `Object.is` check is exact with no snapshot cache. No binding - a shell
- * before its runtime resolves, or a test that mounts none - is a list nobody
- * has read.
- */
-export function useKnownHostIds(): ReadonlyArray<string> | null {
+/** Includes computers known to the directory even while their rows are unavailable. */
+export function useKnownHostIds(): readonly string[] | null {
+  return useHostIds("knownHostIds");
+}
+
+export function useCompleteHostIds(): readonly string[] | null {
+  return useHostIds("completeHostIds");
+}
+
+// A stable key lets a coverage change notify subscribers even when the
+// same rows are visible before and after the directory settles.
+function useHostIds(
+  read: "knownHostIds" | "completeHostIds",
+): readonly string[] | null {
   const directory = useHostBinding()?.directory ?? null;
   const subscribe = useCallback(
     (callback: () => void) => {
@@ -27,8 +29,8 @@ export function useKnownHostIds(): ReadonlyArray<string> | null {
     [directory],
   );
   const getSnapshot = useCallback(
-    () => directory?.knownHostIds()?.join("\n") ?? null,
-    [directory],
+    () => directory?.[read]()?.join("\n") ?? null,
+    [directory, read],
   );
   const key = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo(
