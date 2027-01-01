@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotAllPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
@@ -25,10 +26,11 @@ export function usePlaceLevelLines(
   bot: ConnectorBotKey,
   provider: "github" | "gitlab" | "jira" | "linear",
   locked: boolean,
-  /** Null until the panel has read its own rows. */
-  shown: ReadonlySet<string> | null,
+  /** Places already shown (null while loading), or which places to include. */
+  selection: ReadonlySet<string> | null | ((row: ConnectorPlaceRow) => boolean),
 ) {
-  const enabled = shown !== null;
+  const enabled = selection !== null;
+  const shown = typeof selection === "function" ? null : selection;
   const read = useBotAllPlacesQuery(bot, provider, null, enabled);
   useRefetchOnWindowFocus(() => (enabled ? read.refetch() : Promise.resolve()));
   const page = enabled ? read.data?.pages[0] : undefined;
@@ -37,7 +39,12 @@ export function usePlaceLevelLines(
     offered.length > 1 || offered.includes("off") ? (page?.places ?? []) : [];
   const lines: PlaceLevelLines = new Map(
     rows
-      .filter((row) => row.thread === null && row.kind !== "direct")
+      .filter(
+        (row) =>
+          row.thread === null &&
+          row.kind !== "direct" &&
+          (typeof selection !== "function" || selection(row)),
+      )
       .map((row) => [
         row.place,
         {

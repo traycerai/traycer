@@ -15,6 +15,9 @@ import {
   ACME,
   ADDRESS,
   githubServer,
+  installKeyOf,
+  LABS,
+  onGithub,
   openPanel,
   openRepositories,
   setupGithubWorld,
@@ -23,6 +26,115 @@ import {
 const world = setupGithubWorld();
 
 describe("conversations the bot follows", () => {
+  it.each([false, true])(
+    "limits repository controls at the press and keeps followed issues when phone is %s",
+    async (phone) => {
+      world.state.phone = phone;
+      const gate = Promise.withResolvers<void>();
+      const selected = placeRow({
+        place: "repo:1",
+        name: "renamed",
+        kind: "project",
+      });
+      const other = placeRow({
+        place: "repo:2",
+        name: "docs",
+        kind: "project",
+      });
+      const issue = placeRow({
+        place: other.place,
+        name: "Update examples",
+        thread: "#7",
+        kind: "issue",
+        inPlace: other.name,
+      });
+      const server = githubServer([ACME], {
+        mentionsUpdateGate: gate.promise,
+        options: [
+          { key: selected.place, label: "api" },
+          { key: other.place, label: other.name },
+        ],
+        allPlaces: {
+          root: placesPage({
+            places: [selected, other],
+            threads: [issue],
+            counts: { places: 2, threads: 1 },
+          }),
+        },
+      });
+      const user = userEvent.setup();
+      const panel = await openPanel(world, user, server, ADDRESS);
+      const controls = within(panel);
+      await controls.findByRole("combobox", { name: "What it hears in docs" });
+      const menu = await openRepositories(user, panel, "All repositories");
+      try {
+        await user.click(
+          await within(menu).findByRole("menuitemcheckbox", { name: "api" }),
+        );
+        await user.keyboard("{Escape}");
+        await controls.findByRole("button", { name: "api" });
+        controls.getByRole("combobox", { name: "What it hears in renamed" });
+        expect(
+          controls.queryByRole("combobox", { name: "What it hears in docs" }),
+        ).toBeNull();
+        controls.getByText("“Update examples”");
+        controls.getByRole("button", { name: "1 conversation" });
+      } finally {
+        gate.resolve();
+        await world.writesSettled();
+      }
+    },
+  );
+
+  it("matches a whole account by owner and keeps rows without an owner", async () => {
+    const accounts = [ACME, LABS];
+    world.state.accounts = accounts;
+    const places = [
+      placeRow({
+        place: "repo:1",
+        name: `${ACME.accountLogin?.toUpperCase()}/api`,
+        kind: "project",
+      }),
+      placeRow({
+        place: "repo:2",
+        name: `${LABS.accountLogin}/api`,
+        kind: "project",
+      }),
+      placeRow({ place: "repo:3", name: "web", kind: "project" }),
+    ];
+    const server = githubServer(accounts, {
+      mentions: [
+        {
+          ...onGithub(accounts),
+          state: "narrowed",
+          scopes: [
+            {
+              installKey: installKeyOf(ACME),
+              scopeKey: "all",
+              label: "Repositories",
+            },
+          ],
+        },
+      ],
+      options: [{ key: "all", label: "Repositories" }],
+      allPlaces: {
+        root: placesPage({
+          places,
+          counts: { places: places.length, threads: 0 },
+        }),
+      },
+    });
+    const panel = await openPanel(
+      world,
+      userEvent.setup(),
+      server,
+      `${ADDRESS} · only in Repositories`,
+    );
+    await within(panel).findByText(places[0].name);
+    within(panel).getByText("web");
+    expect(within(panel).queryByText(places[1].name)).toBeNull();
+  });
+
   it.each([
     {
       phone: false,
