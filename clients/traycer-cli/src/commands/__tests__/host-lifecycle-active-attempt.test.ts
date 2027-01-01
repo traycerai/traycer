@@ -100,6 +100,7 @@ const state = vi.hoisted(() =>
     macosTeardownSettled: vi.fn(
       async (_label: unknown, _operation: unknown, _runner: unknown) => true,
     ),
+    macRemovalSlotEmpty: vi.fn(async () => false),
   })),
 );
 
@@ -311,6 +312,7 @@ vi.mock("../../service/platforms/linux", async (importOriginal) => {
     await importOriginal<typeof import("../../service/platforms/linux")>();
   return {
     ...actual,
+    linuxRemovalState: () => Promise.resolve("absent" as const),
     linuxServiceTeardownSettled: (
       ...args: Parameters<typeof actual.linuxServiceTeardownSettled>
     ) => state.linuxTeardownSettled(...args),
@@ -322,6 +324,7 @@ vi.mock("../../service/platforms/macos", async (importOriginal) => {
     await importOriginal<typeof import("../../service/platforms/macos")>();
   return {
     ...actual,
+    macRemovalSlotEmpty: () => state.macRemovalSlotEmpty(),
     macosServiceTeardownSettled: (
       ...args: Parameters<typeof actual.macosServiceTeardownSettled>
     ) => state.macosTeardownSettled(...args),
@@ -670,6 +673,8 @@ beforeEach(async () => {
   state.linuxTeardownSettled.mockResolvedValue(true);
   state.macosTeardownSettled.mockReset();
   state.macosTeardownSettled.mockResolvedValue(true);
+  state.macRemovalSlotEmpty.mockReset();
+  state.macRemovalSlotEmpty.mockResolvedValue(false);
   const { hostHomeDir: resolveHome } = await import("../../store/paths");
   expect(resolveHome("production").startsWith(osHome.current)).toBe(true);
   rmSync(resolveHome("production"), { recursive: true, force: true });
@@ -1085,7 +1090,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     },
   );
 
-  it("keeps the released Remove refusal for a surviving host without a waiting update", async () => {
+  it("keeps the install without offering force when a host appears during removal", async () => {
     useLinuxPlatform();
     const install = await seedInstall();
     const retained = writeTeardownProcesses([RETAINED_PROCESS]);
@@ -1099,7 +1104,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     await expect(runFullHostRemove()).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
       message:
-        "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+        "host uninstall: the host did not stop, so its install was kept. Try again from a terminal on this computer.",
       exitCode: 1,
     });
     expect(existsSync(install.executablePath)).toBe(true);
@@ -1364,11 +1369,11 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       await expect(runFullHostRemove()).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
         message:
-          "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+          "host uninstall: the host did not stop, so its install was kept. Try again from a terminal on this computer.",
         exitCode: 1,
       });
 
-      expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+      expect(state.actuatorCalls).toEqual(["uninstall"]);
       expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(1);
       expect(state.linuxTeardownSettled).toHaveBeenCalledWith(
         serviceLabelFor("production"),
@@ -1423,12 +1428,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
         exitCode: 0,
         data: { removedInstallDir: true },
       });
-      expect(state.actuatorCalls).toEqual([
-        "uninstall",
-        "stop",
-        "uninstall",
-        "stop",
-      ]);
+      expect(state.actuatorCalls).toEqual(["uninstall", "uninstall"]);
       expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(2);
       expect(state.linuxTeardownSettled).toHaveBeenNthCalledWith(
         1,
@@ -1470,7 +1470,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       exitCode: 0,
       data: { removedInstallDir: true },
     });
-    expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
     expect(existsSync(hostInstallDir("production"))).toBe(false);
     expect(teardownProcessesBytes()).toBe(unreadableBytes);
     expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
@@ -1488,6 +1488,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       const unstamped = outcome === "start stamp unavailable";
       if (unstamped) useMacPlatform();
       else useLinuxPlatform();
+      if (unstamped) state.macRemovalSlotEmpty.mockResolvedValue(true);
       const install = await seedInstall();
       const parkBytes = await seedAttempt("waiting-for-work", install);
       const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);

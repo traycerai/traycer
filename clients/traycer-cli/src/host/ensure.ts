@@ -70,6 +70,8 @@ export interface EnsureHostOptions {
   // from the archive only when nothing is installed. Desktop uses "preserve"
   // without update permission so even withdrawal cannot change the version.
   readonly keepInstalled: boolean | "preserve";
+  // Retry and Doctor bypass the download limit, never the version or busy checks.
+  readonly retryRepair?: boolean;
   readonly onProgress: ((info: ProgressInfo) => void) | null;
   // Forwarded to `provisionHost`: runs only once this call has committed to
   // installing, registering or starting a host, never on the no-op fast
@@ -153,6 +155,7 @@ export async function ensureHost(
         ? {
             kind: "viability",
             ...(preserve ? { preserveWithdrawn: true } : {}),
+            ...(opts.retryRepair ? { explicitRepair: true } : {}),
           }
         : isOwnBuild
           ? { kind: "own-build-minimum", version: config.version }

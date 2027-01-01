@@ -198,6 +198,10 @@ import {
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
+  getArtifactTitlesRequestSchema,
+  getArtifactTitlesResponseSchema,
+} from "@traycer/protocol/host/epic/artifact-titles";
+import {
   listCloudChatsResponseV13Schema,
   listCloudChatsResponseV14Schema,
   listCloudChatsResponseV15Schema,
@@ -2002,6 +2006,16 @@ export const epicGetChatTitleV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: getChatTitleRequestSchema,
   responseSchema: getChatTitleResponseSchema,
+});
+
+// The titles of artifacts in any of the caller's tasks, for a list that holds
+// only their ids. Its own optional method: a peer without it answers
+// `E_HOST_UNSUPPORTED` and the list shows no titles.
+export const epicGetArtifactTitlesV10 = defineRpcContract({
+  method: "epic.getArtifactTitles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getArtifactTitlesRequestSchema,
+  responseSchema: getArtifactTitlesResponseSchema,
 });
 
 export const epicReadCloudChatPartV10 = defineRpcContract({

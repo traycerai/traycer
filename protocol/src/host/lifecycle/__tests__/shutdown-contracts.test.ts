@@ -4,6 +4,7 @@ import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
+  claimShutdownRequestSchemaV14,
   releaseShutdownRequestSchema,
   SHUTDOWN_CLAIM_MAX_TTL_MS,
 } from "../schemas";
@@ -11,10 +12,12 @@ import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownUpgradeV12ToV13,
+  lifecycleClaimShutdownUpgradeV13ToV14,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
   lifecycleClaimShutdownV13,
+  lifecycleClaimShutdownV14,
 } from "../contracts";
 import { hostRpcRegistry } from "../../registry";
 
@@ -107,9 +110,9 @@ describe("shutdown lifecycle contracts", () => {
       });
     });
 
-    it("registers 1.3 as the canonical minor, gating its response growth, while retaining the older upgrade paths", () => {
+    it("registers 1.4 as the canonical minor, gating response growth at 1.3, while retaining older upgrade paths", () => {
       const entry = hostRpcRegistry["lifecycle.claimShutdown"];
-      expect(entry[1].latestMinor).toBe(3);
+      expect(entry[1].latestMinor).toBe(4);
       expect(entry[1].versions[0]?.contract).toBe(lifecycleClaimShutdownV10);
       expect(entry[1].versions[0]?.upgradeFromPreviousVersion).toBeNull();
       expect(entry[1].versions[1]?.contract).toBe(lifecycleClaimShutdownV11);
@@ -125,6 +128,10 @@ describe("shutdown lifecycle contracts", () => {
         lifecycleClaimShutdownUpgradeV12ToV13,
       );
       expect(entry[1].versions[3]?.responseGrowthProjectionGated).toBe(true);
+      expect(entry[1].versions[4]?.contract).toBe(lifecycleClaimShutdownV14);
+      expect(entry[1].versions[4]?.upgradeFromPreviousVersion).toBe(
+        lifecycleClaimShutdownUpgradeV13ToV14,
+      );
     });
   });
 
@@ -210,6 +217,29 @@ describe("shutdown lifecycle contracts", () => {
           withoutCause,
         ),
       ).toStrictEqual(withoutCause);
+    });
+  });
+});
+
+describe("claimShutdown@1.4 removal purpose", () => {
+  it("accepts removal only with shutdown intent, and a 1.3 host reads it as an ordinary shutdown", () => {
+    const removal = {
+      transitionId: "transition-remove",
+      ttl: 30_000,
+      intent: "shutdown",
+      purpose: "removal",
+    } as const;
+    expect(claimShutdownRequestSchemaV14.parse(removal)).toEqual(removal);
+    expect(
+      claimShutdownRequestSchemaV14.safeParse({ ...removal, intent: "restart" })
+        .success,
+    ).toBe(false);
+    expect(
+      lifecycleClaimShutdownV13.requestSchema.parse(removal),
+    ).toStrictEqual({
+      transitionId: "transition-remove",
+      ttl: 30_000,
+      intent: "shutdown",
     });
   });
 });

@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 export function AttachmentList(props: {
   readonly title: string;
   readonly onRemoveAll: () => void;
+  /** Whether the message is being sent, so nothing in it can change. */
+  readonly locked: boolean;
   readonly onDone: () => void;
   /** What was just taken off, while that can be undone. */
   readonly removed: {
@@ -35,7 +37,7 @@ export function AttachmentList(props: {
   // that fell to the page, and one in the message box stays there.
   useLayoutEffect(() => {
     if (document.activeElement === document.body) listRef.current?.focus();
-  }, [props.title, removed]);
+  }, [props.title, removed, props.locked]);
   // Its Escape closes it, before that of the surface behind.
   useLayoutEffect(() => listRef.current?.focus({ preventScroll: true }), []);
   const closeOnEscape = useEffectEvent((event: KeyboardEvent) => {
@@ -70,6 +72,7 @@ export function AttachmentList(props: {
             type="button"
             variant="muted-destructive"
             size="xs"
+            disabled={props.locked}
             onMouseDown={(event) => event.preventDefault()}
             onClick={props.onRemoveAll}
           >
@@ -111,6 +114,7 @@ export function AttachmentList(props: {
             type="button"
             variant="ghost"
             size="xs"
+            disabled={props.locked}
             onMouseDown={(event) => event.preventDefault()}
             onClick={removed.onUndo}
           >

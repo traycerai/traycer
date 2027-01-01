@@ -91,6 +91,7 @@ import type {
   NotificationForegroundDisplay,
   NotificationShowOutcome,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
@@ -651,6 +652,7 @@ export interface DesktopHostManagementBridge extends Pick<
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
   uninstallHost(input: { readonly all: boolean }): Promise<HostUninstallResult>;
+  checkTraycerRemoval(): Promise<TraycerRemovalCheck>;
   uninstallTraycer(): Promise<TraycerUninstallResult>;
   getRemovalState(): Promise<HostRemovalState>;
   clearRemoval(): Promise<void>;
@@ -2072,6 +2074,7 @@ function buildDesktopHostManagement(
         }),
     installVersion: (pin, force) => managementBridge.installVersion(pin, force),
     uninstallHost: (input) => managementBridge.uninstallHost(input),
+    checkTraycerRemoval: () => managementBridge.checkTraycerRemoval(),
     uninstallTraycer: () => managementBridge.uninstallTraycer(),
     getRemovalState: () => managementBridge.getRemovalState(),
     clearRemoval: () => managementBridge.clearRemoval(),

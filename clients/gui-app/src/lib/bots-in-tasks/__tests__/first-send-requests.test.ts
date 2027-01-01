@@ -537,6 +537,77 @@ describe("Retry", () => {
     expect(retry.submission?.request).toEqual(request);
     expect(retry.issue?.retryable).toBe(true);
   });
+  it("notes the model of the frozen request, not the one shown at Retry", async () => {
+    const r = await rig();
+    const { useModelStandInStore } =
+      await import("@/stores/composer/model-stand-in-store");
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const press = {
+      showsAnotherPick: true,
+      threadIsAway: false,
+      workspaceMode: deriveWorkspaceMode(1, null),
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+    };
+    await r.send.sendChatDraft(draft, {
+      ...press,
+      settings: SETTINGS,
+      run: { sent: SETTINGS, picked: { ...SETTINGS, model: "claude-opus" } },
+      dispatch: () => Promise.reject(rpcError(r, "RPC_ERROR")),
+    });
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
+
+    await r.send.sendChatDraft(await stored(r, draft), {
+      ...press,
+      settings: { ...SETTINGS, model: "claude-haiku" },
+      run: {
+        sent: { ...SETTINGS, model: "claude-haiku" },
+        picked: { ...SETTINGS, model: "claude-fable" },
+      },
+      dispatch: created(draft),
+    });
+    expect(
+      useModelStandInStore.getState().byChatId[draft.chatId],
+    ).toMatchObject({ chosenModel: "claude-opus", usedModel: SETTINGS.model });
+  });
+
+  it("ends an older note on the thread its message reached, sent on another model", async () => {
+    const r = await rig();
+    const { recordModelStandIn, useModelStandInStore } =
+      await import("@/stores/composer/model-stand-in-store");
+    recordModelStandIn("older-thread", SETTINGS, {
+      ...SETTINGS,
+      model: "claude-opus",
+    });
+    const anchored = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 1 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(anchored, { content: doc("hello") });
+    const draft = await stored(r, anchored);
+    const haiku = { ...SETTINGS, model: "claude-haiku" };
+
+    await r.send.sendChatDraft(draft, {
+      settings: haiku,
+      run: { sent: haiku, picked: undefined },
+      showsAnotherPick: false,
+      threadIsAway: false,
+      workspaceMode: null,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+      dispatch: () =>
+        Promise.resolve({ chatId: "older-thread", resolution: "appended" }),
+    });
+
+    expect((await stored(r, draft)).destination).toBe("older-thread");
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
+  });
+
   it("sends the same frozen request: same chat, message and action ids", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "hello");

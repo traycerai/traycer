@@ -431,6 +431,7 @@ export const RunnerHostInvoke = {
   // In-app "Remove Traycer" (Settings → General → Danger Zone). Orchestrates
   // the full background-component teardown (sentinel + login item + `host
   // uninstall --all`); distinct from the host-only `traycerHostUninstall`.
+  traycerRemovalCheck: "runnerHost:traycer:removal:check",
   traycerAppUninstall: "runnerHost:traycer:app:uninstall",
   // Read / clear the persisted "removed by user" sentinel that gates
   // auto-provisioning after an in-app removal.

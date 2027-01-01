@@ -220,6 +220,16 @@ export function parseLaunchdRunState(raw: string): LaunchdRunState {
   };
 }
 
+/** A plist path proves registration only. Removal needs positive evidence
+ * that launchd has no process to interrupt, including during a respawn. */
+export function launchdJobIsIdle(fields: ReadonlyMap<string, string>): boolean {
+  const pid = fields.get("pid");
+  if (pid !== undefined && pid !== "0") return false;
+  const state = fields.get("state") ?? fields.get("job state");
+  if (state === undefined) return pid === "0";
+  return ["waiting", "not running", "exited"].includes(state.toLowerCase());
+}
+
 function evidenceString(
   fields: ReadonlyMap<string, string>,
   keys: readonly string[],
