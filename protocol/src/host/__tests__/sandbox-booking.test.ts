@@ -29,6 +29,8 @@ import {
   REUSE_OFFER,
   REUSE_REQUEST,
   TERM_OFFER,
+  VOIDED_BOOKING,
+  VOIDED_PURCHASE,
 } from "./__fixtures__/sandbox-booking";
 
 const BOOKING = BOOKED_MAC_ROW.booking;
@@ -47,14 +49,18 @@ const RETURNED = {
   targetMc: 80,
   restoredMc: 50,
   newCreditsMc: 20,
+  voidedMc: 0,
   outstandingMc: 10,
 };
-// Each is wrong in one way only: the owed amount still adds up in the last two.
 const BAD_RETURNS = [
+  { ...RETURNED, voidedMc: undefined },
   { ...RETURNED, outstandingMc: undefined },
   { ...RETURNED, outstandingMc: 9 },
   { ...RETURNED, outstandingMc: 11 },
+  // These add up to the target, so only the named amount or bound is wrong.
   { ...RETURNED, newCreditsMc: 31, outstandingMc: -1 },
+  { ...RETURNED, restoredMc: 61, voidedMc: -1 },
+  { ...RETURNED, voidedMc: 5, outstandingMc: 5 },
   { ...RETURNED, targetMc: 101, outstandingMc: 31 },
 ];
 
@@ -124,6 +130,11 @@ describe("booking reads", () => {
     expect(
       sandboxBookingSchema.parse(withReturns(RETURNED)).returns,
     ).toStrictEqual([RETURNED]);
+    expect(
+      sandboxBookingSchema.safeParse(
+        withReturns({ ...RETURNED, voidedMc: 10, outstandingMc: 0 }),
+      ).success,
+    ).toBe(true);
     for (const returned of BAD_RETURNS) {
       expect(
         sandboxBookingSchema.safeParse(withReturns(returned)).success,
@@ -137,6 +148,15 @@ describe("booking reads", () => {
     expect(
       sandboxBookingSchema.safeParse(withReturns(RETURNED, RETURNED)).success,
     ).toBe(false);
+  });
+
+  it("keeps a voided return on the retained booking", () => {
+    const list = sandboxListResponseSchema.parse({
+      ...BOOKING_LIST,
+      bookings: [VOIDED_BOOKING],
+    });
+
+    expect(list.bookings).toStrictEqual([VOIDED_BOOKING]);
   });
 
   it("refuses an empty booking that does not say it has no sandbox", () => {
@@ -174,8 +194,6 @@ describe("booking reads", () => {
     const { termOffers } = sandboxCatalogueSchema.parse(BOOKING_CATALOGUE);
 
     expect(termOffers).toStrictEqual(BOOKING_CATALOGUE.termOffers);
-    expect(termOffers).toContainEqual(TERM_OFFER);
-    expect(termOffers).toContainEqual(REUSE_OFFER);
     for (const offer of [
       { ...TERM_OFFER, priceMcPerHour: HOURLY },
       { ...TERM_OFFER, quoteId: undefined },
@@ -208,13 +226,68 @@ describe("booking requests", () => {
     }
   });
 
-  it("reads a purchase paid by a team", () => {
-    const request = {
+  it("reads a purchase paid personally, by a team or through a seat", () => {
+    const payingWith = (payer: object) => ({
       ...PURCHASE_REQUEST,
-      quote: { ...TERM_OFFER, payer: { kind: "team", id: "team-1" } },
-    };
+      quote: { ...TERM_OFFER, payer },
+    });
+    const userId = OTHER_KEY;
+    const teamId = OTHER_KEY;
 
-    expect(sandboxBookingRequestSchema.parse(request)).toStrictEqual(request);
+    for (const payer of [
+      { kind: "personal", userId },
+      { kind: "team", teamId },
+      { kind: "member", userId, teamId },
+    ]) {
+      expect(
+        sandboxBookingRequestSchema.parse(payingWith(payer)),
+      ).toStrictEqual(payingWith(payer));
+    }
+    for (const payer of [
+      { kind: "user", id: userId },
+      { kind: "personal", userId: userId.toUpperCase() },
+      { kind: "personal", userId, teamId },
+      { kind: "team", teamId: "team-1" },
+      { kind: "member", userId },
+      { kind: "member", teamId },
+    ]) {
+      expect(
+        sandboxBookingRequestSchema.safeParse(payingWith(payer)).success,
+      ).toBe(false);
+    }
+  });
+
+  it("binds a purchase to the task its quote was made for", () => {
+    const forTasks = (
+      quoted: string | null | undefined,
+      asked: string | null | undefined,
+    ) => ({
+      ...PURCHASE_REQUEST,
+      createdByTaskId: asked,
+      quote: {
+        ...TERM_OFFER,
+        intent: { ...TERM_OFFER.intent, createdByTaskId: quoted },
+      },
+    });
+
+    for (const task of [null, "Task_3-".padEnd(64, "a")]) {
+      expect(
+        sandboxBookingRequestSchema.parse(forTasks(task, task)),
+      ).toStrictEqual(forTasks(task, task));
+    }
+    for (const request of [
+      forTasks("task-3", "task-4"),
+      forTasks("task-3", null),
+      forTasks(undefined, "task-3"),
+      forTasks("task-3", undefined),
+      ...["", "task 3", "task.3", "a".repeat(65)].map((task) =>
+        forTasks(task, task),
+      ),
+    ]) {
+      expect(sandboxBookingRequestSchema.safeParse(request).success).toBe(
+        false,
+      );
+    }
   });
 
   it("keeps a purchase's auto-renew unsaid or off", () => {
@@ -305,6 +378,7 @@ describe("booking answers", () => {
     COMPLETED_BOOKING,
     LOST_REUSE,
     FAILED_PURCHASE,
+    VOIDED_PURCHASE,
   ];
   const parsesWith = (answer: object, change: object) =>
     sandboxBookingResponseSchema.safeParse({
@@ -355,15 +429,25 @@ describe("booking answers", () => {
     expect(parsesWith(PENDING_BOOKING, { sandboxId: null })).toBe(false);
   });
 
-  it("checks what a failed purchase still owes", () => {
-    const owing = (returned: object) =>
+  it("owes the one whole capture after a failed reservation", () => {
+    const [owed] = FAILED_PURCHASE.operation.returns;
+    const returning = (code: string, returns: object[]) =>
       parsesWith(FAILED_PURCHASE, {
-        operation: { ...FAILED_PURCHASE.operation, returns: [returned] },
+        operation: { ...FAILED_PURCHASE.operation, code, returns },
       });
 
-    expect(owing(RETURNED)).toBe(true);
-    for (const returned of BAD_RETURNS) {
-      expect(owing(returned)).toBe(false);
+    for (const returns of [
+      [],
+      [owed, { ...owed, termId: "term-4" }],
+      // 983 short of the capture, with the amounts adjusted to match.
+      [{ ...owed, targetMc: 31_000, outstandingMc: 1_000 }],
+      [{ ...owed, outstandingMc: 0 }],
+    ]) {
+      expect(returning("reservation_failed", returns)).toBe(false);
+    }
+    for (const code of ["payment_failed", "create_failed"]) {
+      expect(returning(code, [])).toBe(true);
+      expect(returning(code, [owed])).toBe(false);
     }
   });
 

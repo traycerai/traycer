@@ -220,7 +220,7 @@ describe("host.usage.sandboxSummary@2.2", () => {
 
   const [capture, returned] = BOOKING_USAGE.bookings[0].events;
 
-  // A one-event line's total follows its event, so only the sign is wrong.
+  // Keep one-event totals consistent to isolate the movement kind and sign.
   it.each([
     [
       "a capture that gives money back",
@@ -229,6 +229,13 @@ describe("host.usage.sandboxSummary@2.2", () => {
     [
       "a return that takes money",
       { settledAmountMc: 1, events: [{ ...returned, amountMc: 1 }] },
+    ],
+    [
+      "a void as a movement, which moves no credits",
+      {
+        settledAmountMc: -1,
+        events: [{ ...returned, kind: "void", amountMc: -1 }],
+      },
     ],
     [
       "a line total its events do not add up to",
@@ -258,21 +265,34 @@ describe("host.usage.sandboxSummary@2.2", () => {
     expect(reader.responseSchema.parse(BOOKING_USAGE)).toEqual(LEGACY_USAGE);
   });
 
-  it("downgrades to 1.0 with the signed totals and no bookings", () => {
-    const downgraded = entry[2].downgradePathsFromLatest[1].downgradeResponse(
-      booked.contract.responseSchema.parse(BOOKING_USAGE),
-    );
-
-    expect(downgraded).toStrictEqual({
-      ok: true,
-      value: {
-        window: LEGACY_USAGE.window,
-        coverage: "complete",
-        nextCursor: null,
-        totals: { settledAmountMc: 0, sandboxCount: 0 },
-        sandboxes: [],
+  it("downgrades a return-only day to 1.0 with its negative total and no bookings", () => {
+    const returnDay = {
+      ...BOOKING_USAGE,
+      window: { fromAtMs: 1_800_057_600_000, toAtMs: 1_800_144_000_000 },
+      totals: {
+        sandboxCount: 0,
+        settledAmountMc: -31_983,
+        days: [{ date: "2027-01-16", settledAmountMc: -31_983 }],
       },
-    });
+      bookings: RETURN_DAY_COST.bookings,
+    };
+
+    const downgraded = entry[2].downgradePathsFromLatest[1].downgradeResponse(
+      booked.contract.responseSchema.parse(returnDay),
+    );
+    if (!downgraded.ok) throw new Error("expected a 1.0 answer");
+
+    const expected = {
+      window: returnDay.window,
+      coverage: "complete",
+      nextCursor: null,
+      totals: { settledAmountMc: -31_983, sandboxCount: 0 },
+      sandboxes: [],
+    };
+    expect(downgraded.value).toStrictEqual(expected);
+    expect(
+      entry[1].versions[0].contract.responseSchema.parse(downgraded.value),
+    ).toStrictEqual(expected);
   });
 });
 

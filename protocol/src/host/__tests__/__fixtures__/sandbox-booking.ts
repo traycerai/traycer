@@ -1,7 +1,7 @@
 import { SANDBOX_MAC_ROW_WIRE } from "./sandbox-macos-routes";
 
 // Literal wire examples, independent of the parsers and of live prices.
-const payer = { kind: "user", id: "person-1" } as const;
+const payer = { kind: "user", id: "3ee17821-f17f-4002-81ce-139b3acb0130" } as const;
 const model = "m6-12c-32g";
 const region = "eu-central-prg-1";
 const priceRevision = "2027-01-01";
@@ -62,10 +62,15 @@ export const TERM_OFFER = {
     action: "create",
     clientRequestId: "7ea4b56b-321e-4a48-9d13-2b9503a41dc2",
     environmentId: null,
+    createdByTaskId: "task-3",
   },
   imageRevision: "image-prg-1",
   diskMb: 120_832,
-  payer,
+  payer: {
+    kind: "member",
+    userId: payer.id,
+    teamId: "b225807a-0ce2-4723-bb60-d81fcc092fb6",
+  },
   model,
   region,
   termDays: 1,
@@ -80,6 +85,7 @@ export const PURCHASE_REQUEST = {
   clientRequestId: TERM_OFFER.intent.clientRequestId,
   displayName: "build-mac",
   environmentId: null,
+  createdByTaskId: "task-3",
   quote: TERM_OFFER,
   autoRenew: true,
 } as const;
@@ -169,6 +175,7 @@ export const FAILED_PURCHASE = {
       targetMc: 31_983,
       restoredMc: 20_000,
       newCreditsMc: 10_000,
+      voidedMc: 0,
       outstandingMc: 1_983,
     }],
   },
@@ -186,6 +193,23 @@ const failedBooking = {
   autoRenewChangeUntil: null,
   returns: FAILED_PURCHASE.operation.returns,
 } as const;
+
+// Deleting the funding team closes the remaining obligation to its wallet.
+export const VOIDED_PURCHASE = {
+  operation: {
+    ...FAILED_PURCHASE.operation,
+    returns: [{
+      ...FAILED_PURCHASE.operation.returns[0],
+      voidedMc: 1_983,
+      outstandingMc: 0,
+    }],
+  },
+} as const;
+export const VOIDED_BOOKING = {
+  ...failedBooking,
+  returns: VOIDED_PURCHASE.operation.returns,
+} as const;
+
 const endingBooking = {
   ...EMPTY_BOOKING,
   bookingId: "booking-5",

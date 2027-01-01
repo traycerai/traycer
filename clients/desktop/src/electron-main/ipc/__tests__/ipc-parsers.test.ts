@@ -204,9 +204,9 @@ describe("parseSandboxCreateRequest", () => {
   });
 
   // A booking is its own request: dropping the quote would create without one.
-  it("refuses a booking payload rather than dropping its quote", () => {
+  it("refuses a renewal preference or quote on an ordinary create", () => {
     for (const booking of [
-      PURCHASE_REQUEST,
+      { ...VALID, os: "macos", autoRenew: false },
       { ...VALID, os: "macos", quote: TERM_OFFER },
     ]) {
       expect(() => parseSandboxCreateRequest(booking)).toThrow();

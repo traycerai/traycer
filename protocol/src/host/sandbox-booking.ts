@@ -7,13 +7,29 @@ const timestamp = lazySchema(() =>
   z.int().min(1_000_000_000_000).max(9_999_999_999_999),
 );
 const identifier = lazySchema(() => z.string().min(1).max(191).regex(/^\S+$/));
+// A member's personal booking remains theirs after the funding team is gone.
+// Free reuse and recovery identify the owner, without selecting a wallet.
 const payer = lazySchema(() =>
   z.strictObject({ kind: z.enum(["user", "team"]), id: identifier }),
 );
 
 // Booking keys are 36-character, hyphenated lowercase UUIDs. Reject aliases
 // instead of normalizing differently on each side of the replay lookup.
-const requestKey = lazySchema(() => z.uuid().lowercase());
+const uuid = lazySchema(() => z.uuid().lowercase());
+
+const purchasePayer = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("personal"), userId: uuid }),
+    z.strictObject({ kind: z.literal("team"), teamId: uuid }),
+    z.strictObject({ kind: z.literal("member"), userId: uuid, teamId: uuid }),
+  ]),
+);
+const createdByTaskId = lazySchema(() =>
+  z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u)
+    .nullable(),
+);
 
 // The disk is included. No rate or provider default participates in this price.
 const term = lazySchema(() =>
@@ -33,12 +49,13 @@ const purchaseQuote = lazySchema(() =>
     quoteId: identifier,
     intent: z.strictObject({
       action: z.literal("create"),
-      clientRequestId: requestKey,
+      clientRequestId: uuid,
       environmentId: identifier.nullable(),
+      createdByTaskId,
     }),
     imageRevision: identifier,
     diskMb: z.int().positive(),
-    payer,
+    payer: purchasePayer,
     ...term.shape,
     prepaid: z.literal(true),
     expiresAt: timestamp,
@@ -60,7 +77,8 @@ export const sandboxTermOfferSchema = lazySchema(() =>
 export type SandboxTermOffer = z.infer<typeof sandboxTermOfferSchema>;
 
 // One cumulative target per term. A gap is still owed. An expired source
-// can be made whole with new credits, including after a partial restoration.
+// can be made whole with new credits (grantedMc in the credit service).
+// A deleted wallet voids the unpaid remainder without a credit movement.
 const termReturn = lazySchema(() =>
   z
     .strictObject({
@@ -69,11 +87,14 @@ const termReturn = lazySchema(() =>
       targetMc: z.int().positive(),
       restoredMc: z.int().nonnegative(),
       newCreditsMc: z.int().nonnegative(),
+      voidedMc: z.int().nonnegative(),
       outstandingMc: z.int().nonnegative(),
     })
     .refine(
       (r) =>
-        r.restoredMc + r.newCreditsMc + r.outstandingMc === r.targetMc &&
+        r.restoredMc + r.newCreditsMc + r.voidedMc + r.outstandingMc ===
+          r.targetMc &&
+        (r.voidedMc === 0 || r.outstandingMc === 0) &&
         r.targetMc <= r.capturedMc,
     ),
 );
@@ -133,7 +154,8 @@ export const sandboxBookingReadSchema = lazySchema(() =>
 );
 
 /**
- * Replay the unchanged request under (quote.payer, clientRequestId). Expiry
+ * Replay under the booking owner and clientRequestId. On first acceptance
+ * the server checks the task and wallet against the issued quote. Expiry
  * applies at first acceptance. A reuse is free, names the generation being
  * claimed and never changes renewal. Reject any extra price or preference,
  * even zero or false, instead of silently stripping it.
@@ -141,7 +163,7 @@ export const sandboxBookingReadSchema = lazySchema(() =>
 export const sandboxBookingRequestSchema = lazySchema(() => {
   const fields = {
     os: z.literal("macos"),
-    clientRequestId: requestKey,
+    clientRequestId: uuid,
     displayName: z.string().min(1).max(191),
     environmentId: identifier.nullable(),
   };
@@ -149,13 +171,15 @@ export const sandboxBookingRequestSchema = lazySchema(() => {
     z
       .strictObject({
         ...fields,
+        createdByTaskId,
         quote: purchaseQuote,
         autoRenew: z.boolean().optional(),
       })
       .refine(
-        ({ quote, clientRequestId, environmentId }) =>
+        ({ quote, clientRequestId, environmentId, createdByTaskId: taskId }) =>
           quote.intent.clientRequestId === clientRequestId &&
-          quote.intent.environmentId === environmentId,
+          quote.intent.environmentId === environmentId &&
+          quote.intent.createdByTaskId === taskId,
       ),
     z.strictObject({ ...fields, quote: reuseClaim }),
   ]);
@@ -168,7 +192,7 @@ export const sandboxBookingPollSchema = lazySchema(() =>
   z.strictObject({ operationId: identifier }),
 );
 export const sandboxBookingRecoverySchema = lazySchema(() =>
-  z.strictObject({ payer, clientRequestId: requestKey }),
+  z.strictObject({ payer, clientRequestId: uuid }),
 );
 
 /**
@@ -179,7 +203,7 @@ export const sandboxBookingResponseSchema = lazySchema(() => {
   const identity = {
     operationId: identifier,
     payer,
-    clientRequestId: requestKey,
+    clientRequestId: uuid,
     bookingId: identifier,
   };
   const kind = z.enum(["purchase", "reuse"]);
@@ -218,8 +242,17 @@ export const sandboxBookingResponseSchema = lazySchema(() => {
       z.strictObject({
         ...failed,
         kind: z.literal("purchase"),
-        code: z.enum(["payment_failed", "reservation_failed", "create_failed"]),
-        returns: termReturns,
+        code: z.literal("reservation_failed"),
+        returns: z.tuple([
+          termReturn.refine((r) => r.targetMc === r.capturedMc),
+        ]),
+      }),
+      z.strictObject({
+        ...failed,
+        kind: z.literal("purchase"),
+        // Payment drew nothing, or the paid reservation survived a boot failure.
+        code: z.enum(["payment_failed", "create_failed"]),
+        returns: z.tuple([]),
       }),
       z.strictObject({
         ...failed,
