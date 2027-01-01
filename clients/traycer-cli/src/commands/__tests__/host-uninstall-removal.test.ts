@@ -22,6 +22,7 @@ const world = vi.hoisted(() => ({
   verdicts: new Map<number, PublishedProcessIdentityVerdict>(),
   onProbe: null as ((pid: number) => void) | null,
   onDeregister: null as (() => void) | null,
+  failDuringDeregister: false,
   insideHostUnit: false,
   claim: vi.fn(),
   commit: vi.fn(),
@@ -60,9 +61,13 @@ vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
 vi.mock("../../service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service")>()),
   createServiceController: () => ({
-    uninstall: async () => {
+    uninstall: async (options: { readonly onRemovalStarted?: () => void }) => {
+      options.onRemovalStarted?.();
       world.events.push("deregister");
       world.onDeregister?.();
+      if (world.failDuringDeregister) {
+        throw new Error("service manager failed after disabling the unit");
+      }
     },
     stop: async () => {
       world.events.push("service stop");
@@ -92,6 +97,7 @@ vi.mock("../../installer", async (importOriginal) => ({
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { writeSupervisorRecordsFixture } from "../../host/__tests__/fixtures/parked-attempt-and-supervisor";
 import { HOST_EXIT_WAIT_MS } from "../../host/published-process-exit";
+import { supervisorRunStatePath } from "../../host/lifecycle-files";
 import {
   hostHomeDir,
   hostPidMetadataPath,
@@ -158,6 +164,7 @@ beforeEach(() => {
   world.verdicts.clear();
   world.onProbe = null;
   world.onDeregister = null;
+  world.failDuringDeregister = false;
   world.insideHostUnit = false;
   world.claim.mockReset();
   world.claim.mockResolvedValue({ granted: { token: "removal-token" } });
@@ -254,6 +261,17 @@ describe("host uninstall over a running host", () => {
 
   it("does not ask the host to stop when its supervisor record cannot be read", async () => {
     writeFileSync(supervisorRecordPath(hostHomeDir("production")), "{");
+
+    await expect(uninstall(REMOVE_ALL)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      details: { serviceDeregistrationRequested: false },
+    });
+
+    expect(world.events).toEqual([]);
+  });
+
+  it("does not ask the host to stop when its supervisor run record cannot be read", async () => {
+    writeFileSync(supervisorRunStatePath("production"), "{");
 
     await expect(uninstall(REMOVE_ALL)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -377,6 +395,21 @@ describe("the in-app removal's own steps", () => {
 
     expect(world.events).toEqual([]);
   });
+});
+
+it("reports a manager failure after its first change as incomplete removal", async () => {
+  world.failDuringDeregister = true;
+
+  await expect(uninstall(REMOVE_ALL)).rejects.toMatchObject({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message: "Traycer removal incomplete. Try again.",
+    details: {
+      serviceDeregistrationRequested: true,
+      removalStarted: true,
+    },
+  });
+
+  expect(world.events).toEqual([CLAIM, COMMIT, "deregister"]);
 });
 
 describe("host uninstall --all --force when another host replaces the one it identified", () => {

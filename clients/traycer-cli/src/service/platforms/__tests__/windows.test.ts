@@ -9938,6 +9938,25 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
+  it("keeps the separate service-only uninstall on its existing stop path", async () => {
+    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+      kind: "busy",
+    });
+    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await expect(
+      controller.uninstall({ label, leaveForegroundRun: null }),
+    ).resolves.toBeUndefined();
+
+    expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalled();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     {
       name: "a transferred forced uninstall",
@@ -9964,22 +9983,69 @@ describe("Windows cooperative stop", () => {
           removalStopped: true,
         }),
     },
-  ])("$name proceeds without asking the host", async ({ uninstall }) => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+  ])(
+    "$name refuses a live slot before ending its task or cleaning processes",
+    async ({ uninstall }) => {
+      mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+        kind: "busy",
+      });
+      const { runner, calls } = convergingTableRunner([
+        SLOT_HOST,
+        {
+          processId: process.pid,
+          parentProcessId: fixturePid(1),
+          slot: false,
+        },
+      ]);
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await expect(uninstall(controller)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        ),
+      ).toBe(false);
+      expect(killedPids(calls)).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a transferred removal refuses an unreadable slot scan before ending the task", async () => {
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isScanCall(command, args) ? success("not-json") : success("");
+    };
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await expect(uninstall(controller)).resolves.toBeUndefined();
+    await expect(
+      asWindowsHostStopWorker(() =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
 
-    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
     expect(
       calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
   it.each(["stop", "restart"] as const)(

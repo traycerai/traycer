@@ -11,12 +11,27 @@ import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { REMOVAL_REQUIREMENT } from "../service/platforms/desktop-agent-shutdown";
 
+import { serviceLabelFor } from "../service/label";
+import { windowsRemovalSlotEmpty } from "../service/platforms/windows";
+import { macRemovalSlotEmpty } from "../service/platforms/macos";
+
+export async function removalSlotEmpty(
+  environment: Environment,
+): Promise<boolean> {
+  if (!recordedHostSlotIsEmpty(environment)) return false;
+  if (process.platform === "win32")
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment));
+  if (process.platform === "darwin")
+    return macRemovalSlotEmpty(serviceLabelFor(environment));
+  return true;
+}
+
 async function checkLocalWork(
   environment: Environment,
 ): Promise<TraycerRemovalCheck> {
   const evidence = await readHostPidMetadataEvidence(environment);
   if (evidence.kind === "unreadable") return { kind: "unknown" };
-  if (recordedHostSlotIsEmpty(environment)) return { kind: "stopped" };
+  if (await removalSlotEmpty(environment)) return { kind: "stopped" };
   if (evidence.kind !== "read") return { kind: "unknown" };
   const host = evidence.metadata;
   const { pid, processStartIdentity, hostId, websocketUrl } = host;
@@ -61,7 +76,7 @@ async function checkLocalWork(
     busy: status.busy,
     sessions: {
       terminals,
-      agents: agents.filter((agent) => agent.working || status.busy),
+      agents: agents.filter((agent) => agent.working),
     },
   };
 }

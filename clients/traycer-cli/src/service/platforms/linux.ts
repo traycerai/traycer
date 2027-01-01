@@ -394,6 +394,8 @@ async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
 ): Promise<void> {
+  await verifyServiceMutationAuthority();
+  options.onRemovalStarted?.();
   await run(
     "systemctl",
     ["--user", "disable", "--now", unitName(options.label)],

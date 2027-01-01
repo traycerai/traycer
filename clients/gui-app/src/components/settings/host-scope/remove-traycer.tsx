@@ -51,6 +51,7 @@ function OpenRemovalDialog(props: {
 }): ReactNode {
   const { uninstall, blockedReason, canEditNow } = props.removal;
   const { hostManagement } = useRunnerHost();
+  const openLink = useOpenLink();
   const queryClient = useQueryClient();
   const query = removalCheckQuery(hostManagement, useId());
   const check = useQuery({ ...query, enabled: !uninstall.isPending });
@@ -74,6 +75,25 @@ function OpenRemovalDialog(props: {
       title="Remove Traycer from this computer?"
       description="This stops and removes Traycer's background host and services and won't reinstall them automatically. Your agents, history and credentials stay on this computer - you can reinstall anytime from Settings."
       cascadeSummary={null}
+      beforeCancel={
+        failed !== null || stillWorking ? (
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            className="mr-auto shrink whitespace-normal underline"
+            onClick={() =>
+              void openLink(
+                "https://docs.traycer.ai/install#removal-help",
+                "docs",
+                null,
+              )
+            }
+          >
+            Removal help
+          </Button>
+        ) : null
+      }
       actionLabel="Remove Traycer"
       isPending={uninstall.isPending}
       onConfirm={() => {
@@ -82,7 +102,7 @@ function OpenRemovalDialog(props: {
         void queryClient.cancelQueries({ queryKey: query.queryKey });
         uninstall.mutate(undefined, {
           onSuccess: (result) => {
-            if (result.kind === "removed") props.onOpenChange(false);
+            if (result.kind !== "declined") props.onOpenChange(false);
             else refresh();
           },
           onError: refresh,
@@ -92,7 +112,6 @@ function OpenRemovalDialog(props: {
       <RemovalNotice
         work={work}
         failed={failed}
-        help={failed !== null || stillWorking}
         retryDisabled={check.isFetching || uninstall.isPending}
         onRetry={refresh}
         onNavigate={() => props.onOpenChange(false)}
@@ -115,13 +134,11 @@ function useStillWorking(working: boolean, checkedAt: number): boolean {
 function RemovalNotice(props: {
   readonly work: RemovalWork | null;
   readonly failed: "unknown" | "older" | null;
-  readonly help: boolean;
   readonly retryDisabled: boolean;
   readonly onRetry: () => void;
   readonly onNavigate: () => void;
 }): ReactNode {
   const { work, failed } = props;
-  const openLink = useOpenLink();
   if (work === null && failed === null) return null;
   return (
     <div
@@ -148,24 +165,6 @@ function RemovalNotice(props: {
           </Button>
         </div>
       )}
-      {props.help ? (
-        <Button
-          type="button"
-          variant="link"
-          size="inline"
-          // Past its own border, so it starts where the lines above do.
-          className="-mx-px"
-          onClick={() =>
-            void openLink(
-              "https://docs.traycer.ai/install#removal-help",
-              "docs",
-              null,
-            )
-          }
-        >
-          Removal help
-        </Button>
-      ) : null}
     </div>
   );
 }
@@ -215,7 +214,7 @@ export function RemovedTraycerStatus(props: {
   // or one whose owner could not be confirmed - main's copy says which): the
   // removal left it alone on purpose and removed everything of this
   // account's, so there is nothing to try again. Say so on the finished row.
-  if (removed.serviceWarning !== null) {
+  if (removed.removedHost && removed.serviceWarning !== null) {
     return (
       <SettingsRow
         row={HOST_OVERVIEW.definitions.removed}
@@ -228,11 +227,19 @@ export function RemovedTraycerStatus(props: {
       />
     );
   }
-  if (removed.serviceRegistrationRetained === true) {
+  if (!removed.removedHost || removed.serviceRegistrationRetained === true) {
     return (
       <>
         <SettingsRow
-          row={HOST_OVERVIEW.definitions.removalIncomplete}
+          row={
+            removed.serviceRegistrationRetained === true
+              ? HOST_OVERVIEW.definitions.removalIncomplete
+              : {
+                  ...HOST_OVERVIEW.definitions.removalIncomplete,
+                  description:
+                    "Some files or services may remain. Try again before quitting Traycer.",
+                }
+          }
           hint={
             blockedReason === null ? undefined : (
               <span id={reasonId}>{blockedReason}</span>

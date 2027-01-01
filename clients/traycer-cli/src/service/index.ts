@@ -116,7 +116,9 @@ export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
   /** The removal claim already stopped the host. A second stop could hit a successor. */
   readonly removalStopped?: true;
-  /** Full host uninstall can explicitly force the Windows teardown. */
+  /** Called immediately before the first change to the registration. */
+  readonly onRemovalStarted?: () => void;
+  /** An explicit forced uninstall must still refuse an unrelated successor. */
   readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
@@ -126,9 +128,8 @@ export interface UninstallServiceOptions {
    * live beside it in one slot (a start declines to a live incumbent), so
    * there is nothing of the service's left to take down.
    *
-   * `null` when the caller read none, or when it takes the host down itself
-   * (`host uninstall --all`): the uninstall then also ends whatever the
-   * service runs, as it always has.
+   * `null` when the caller read none. Host removal first stops the
+   * identified host, then refuses a successor before deregistration.
    */
   readonly leaveForegroundRun: ForegroundHostRun | null;
 }
@@ -470,7 +471,7 @@ async function announceStop(
   // only thing telling it the death was asked for. Proceeding without it
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
-  mode: "ordinary" | "force" | "cooperative-restart",
+  mode: "ordinary" | "force" | "cooperative-restart" | "removal",
 ): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
   if (persisted) return persisted;
@@ -482,6 +483,15 @@ async function announceStop(
       code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
       message:
         "Could not record the host restart request. Check that the Traycer host directory is writable, then try again.",
+      details: { environment, reason },
+      exitCode: 1,
+    });
+  }
+  if (mode === "removal") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+      message:
+        "Could not record the removal request. Check that the Traycer host directory is writable, then try again.",
       details: { environment, reason },
       exitCode: 1,
     });
@@ -503,7 +513,7 @@ export async function announceRemoval(
 ): Promise<(() => Promise<void>) | undefined> {
   return undoUncommittedStop(
     environment,
-    await announceStop(environment, "uninstall", "force"),
+    await announceStop(environment, "uninstall", "removal"),
   );
 }
 
@@ -595,6 +605,40 @@ export function withCliInvocationRecord(
       // it is `withStopIntent`'s own contract for any composition that lacks
       // this decorator, and a second cgroup read costs nothing.
       await assertNotInsideHostUnit();
+      if (options.onRemovalStarted !== undefined) {
+        // An idle check can refuse inside the transaction. Preserve the
+        // invocation record until the platform actually begins teardown.
+        const begin = options.onRemovalStarted;
+        let started = false;
+        const result = await runServiceRemovalWithInvocationRecord<
+          { kind: "removed" } | { kind: "refused"; cause: unknown }
+        >({
+          environment: options.label.environment,
+          hostHomeDir: hostHomeDir(options.label.environment),
+          serviceLabel: options.label.id,
+          operation: "uninstalled",
+          remove: async () => {
+            try {
+              await controller.uninstall({
+                ...options,
+                onRemovalStarted: () => {
+                  started = true;
+                  begin();
+                },
+              });
+              return { kind: "removed" };
+            } catch (cause) {
+              if (started) throw cause;
+              return { kind: "refused", cause };
+            }
+          },
+          removed: (outcome) => outcome.kind === "removed",
+          waitMs: CLI_INVOCATION_TXN_WAIT_MS,
+          pollIntervalMs: CLI_INVOCATION_TXN_POLL_MS,
+        });
+        if (result.kind === "refused") throw result.cause;
+        return;
+      }
       return runServiceUninstallWithInvocationRecord({
         environment: options.label.environment,
         hostHomeDir: hostHomeDir(options.label.environment),
@@ -754,7 +798,7 @@ export function withStopIntent(
       // behind would tell that host's own supervisor its child's next exit
       // was asked for. Nor is any existing intent retired on a failure: it
       // is not this uninstall's.
-      if (options.leaveForegroundRun !== null) {
+      if (options.leaveForegroundRun !== null || options.removalStopped) {
         return controller.uninstall(options);
       }
       await announceStop(options.label.environment, "uninstall", "ordinary");

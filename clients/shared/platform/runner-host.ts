@@ -2727,6 +2727,7 @@ export interface HostEnsureResult {
 // reinstall.
 export interface HostRemovalState {
   readonly removedByUser: boolean;
+  readonly removalIncomplete?: true;
 }
 
 /**
@@ -2752,15 +2753,12 @@ export type TraycerRemovalCheck =
       readonly busy: boolean;
     };
 
-// Result of the in-app "Remove Traycer" action: `removed`, or `declined` with
-// nothing removed and the removed-by-user mark left as it was.
+// A declined removal leaves the previous startup choice alone.
 export type TraycerUninstallResult = TraycerRemoved | HostMutationDeclined;
 
-// A completed "Remove Traycer". The desktop stops + removes the host service,
-// the host install, and (on macOS) the SMAppService login item, while
-// preserving all `~/.traycer` user data.
+// Once teardown starts, an incomplete outcome offers a checked retry.
 export interface TraycerRemoved {
-  readonly kind: "removed";
+  readonly kind: "removed" | "incomplete";
   readonly removedHost: boolean;
   /**
    * The deregistration was PERFORMED and nothing contradicted it - NOT that

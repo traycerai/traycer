@@ -11,6 +11,7 @@ await vi.hoisted(async () => {
 import { createMacosController, type ProcessRunner } from "../macos";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../../label";
 import { hostPidMetadataPath } from "../../../store/paths";
+import { CLI_ERROR_CODES } from "../../../runner/errors";
 
 // macOS uninstall controls jobs through launchd and never signals a foreground
 // host directly. It must ignore leaveForegroundRun, complete uninstall and
@@ -99,5 +100,126 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
 
     const afterBytes = await readFile(pidMetadataPath, "utf8");
     expect(afterBytes).toBe(pidMetadataBytes);
+  });
+
+  it("refuses removal when either launchd job cannot be checked, before the first bootout", async () => {
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return {
+        stdout: "",
+        stderr: "permission denied",
+        exitCode: args[0] === "print" ? 1 : 0,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+    expect(
+      new Set(
+        calls
+          .filter((call) => call.args[0] === "print")
+          .map((call) => call.args[1]),
+      ),
+    ).toEqual(new Set([agentTarget, serviceTarget]));
+  });
+
+  it("refuses a running legacy CLI job with no published pid before either bootout", async () => {
+    await rm(pidMetadataPath, { force: true });
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "print" && args[1] === serviceTarget) {
+        return {
+          stdout: "state = running\npid = 55555\n",
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: "",
+        stderr: 'Could not find service "x" in domain for user gui: 501\n',
+        exitCode: 113,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+    expect(
+      calls.some(
+        (call) => call.args[0] === "print" && call.args[1] === serviceTarget,
+      ),
+    ).toBe(true);
+  });
+
+  it("rechecks both jobs after the first bootout and refuses a live successor", async () => {
+    await rm(pidMetadataPath, { force: true });
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    let agentBootedOut = false;
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "bootout" && args[1] === agentTarget) {
+        agentBootedOut = true;
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "print" && args[1] === serviceTarget && agentBootedOut) {
+        return {
+          stdout: "state = running\npid = 55556\n",
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: "",
+        stderr: 'Could not find service "x" in domain for user gui: 501\n',
+        exitCode: 113,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(
+      calls
+        .filter((call) => call.args[0] === "bootout")
+        .map((call) => call.args[1]),
+    ).toEqual([agentTarget]);
   });
 });

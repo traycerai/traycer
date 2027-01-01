@@ -43,12 +43,18 @@ import {
   type HostTeardownProcess,
 } from "@traycer-clients/shared/host-lifecycle";
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
-import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
+import {
+  readSupervisorRecordProvingAbsence,
+  readSupervisorRunStateProvingAbsence,
+} from "../host/lifecycle-files";
 import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalSlotEmpty } from "./host-removal-check";
+import { forceWindowsRemovalTarget } from "../service/platforms/windows";
+import { forceStopExactTeardownProcess } from "../service/platforms/desktop-agent-shutdown";
 import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
@@ -93,9 +99,9 @@ import {
 // User data under ~/.traycer/ (chats, sqlite, downloaded models, credentials)
 // is never removed - there is no destructive "purge" path.
 export interface HostUninstallArgs {
-  /** Packaged Mac Desktop removes its login item between this stop and the full uninstall. */
+  /** Desktop records removal only after the host accepts this stop. */
   readonly prepareRemoval?: boolean;
-  /** A Mac removal that already asked one host must never stop a successor. */
+  /** An earlier stop must never authorize stopping a successor. */
   readonly requireStopped?: boolean;
   readonly all: boolean;
   /**
@@ -385,7 +391,57 @@ async function runHostUninstallWithActuators(
   actuators: HostUninstallActuators,
   receiptAuthority: UninstallTeardownReceiptAuthority | null,
 ): Promise<CommandResult> {
+  let started = false;
+  try {
+    return await removeCheckedHost(
+      args,
+      ctx,
+      deps,
+      actuators,
+      receiptAuthority,
+      () => {
+        if (started) return;
+        started = true;
+        // A killed child has no final error envelope. Tell Desktop when a
+        // refusal can no longer mean the installation was left alone.
+        ctx.progress({
+          stage: "removal-started",
+          message: "Removing Traycer",
+          percent: null,
+          bytes: null,
+          totalBytes: null,
+          workUnits: null,
+        });
+      },
+    );
+  } catch (error) {
+    if (!started) throw error;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      message: "Traycer removal incomplete. Try again.",
+      details: {
+        ...(error instanceof CliError ? error.details : null),
+        environment: ctx.environment,
+        serviceDeregistrationRequested: args.all,
+        removalStarted: true,
+      },
+      exitCode: 1,
+    });
+  }
+}
+
+async function removeCheckedHost(
+  args: HostUninstallArgs,
+  ctx: RunHostUninstallContext,
+  deps: RunHostUninstallDeps,
+  actuators: HostUninstallActuators,
+  receiptAuthority: UninstallTeardownReceiptAuthority | null,
+  onRemovalStarted: () => void,
+): Promise<CommandResult> {
   let serviceUninstalled = false;
+  const forceExact =
+    args.force &&
+    (process.platform === "win32" || process.platform === "darwin");
   let purgeChannelRuntime = false;
   let retainedAfterAll: ServiceStatus | null = null;
   let registrationClear = false;
@@ -428,6 +484,41 @@ async function runHostUninstallWithActuators(
     )
       throw unconfirmedStop("unknown");
     if (
+      forceExact &&
+      state === "live" &&
+      isProcessStartIdentity(published.startIdentity)
+    ) {
+      await actuators.verifyMutationCapability();
+      const undo = await announceRemoval(ctx.environment);
+      try {
+        const target = {
+          pid: published.pid,
+          startIdentity: published.startIdentity,
+        };
+        if (process.platform === "win32") {
+          await forceWindowsRemovalTarget(
+            serviceLabelFor(ctx.environment),
+            target.pid,
+            target.startIdentity,
+            actuators.verifyMutationCapability,
+          );
+        } else if (
+          !(await forceStopExactTeardownProcess(
+            target,
+            actuators.verifyMutationCapability,
+          ))
+        ) {
+          throw unconfirmedStop("unknown");
+        }
+        if ((await observeLivenessUntilExit(deps, ctx, published)) !== "gone")
+          throw unconfirmedStop("unknown");
+      } catch (cause) {
+        if ((await observeLiveness(deps, ctx, published)) === "live")
+          await undo?.();
+        throw cause;
+      }
+    }
+    if (
       !args.requireStopped &&
       !args.force &&
       state === "live" &&
@@ -437,6 +528,17 @@ async function runHostUninstallWithActuators(
         receiptHome ?? hostHomeDir(ctx.environment),
       );
       if (supervisor.kind === "invalid" || supervisor.kind === "unreadable")
+        throw unconfirmedStop("unknown");
+      const run = await readSupervisorRunStateProvingAbsence(ctx.environment);
+      if (run.kind === "invalid" || run.kind === "unreadable")
+        throw unconfirmedStop("unknown");
+      if (
+        run.kind === "valid" &&
+        supervisor.kind === "valid" &&
+        (supervisor.record.pid !== run.record.supervisorPid ||
+          supervisor.record.startIdentity !==
+            run.record.supervisorStartIdentity)
+      )
         throw unconfirmedStop("unknown");
       const target = {
         pid: published.pid,
@@ -473,7 +575,7 @@ async function runHostUninstallWithActuators(
   // Force is consent to stop the identified process only. If it disappeared,
   // no manager call may transfer this consent to a different publisher.
   const verifyServiceTarget = async (): Promise<void> => {
-    if (args.force && published !== null) {
+    if (args.force && !forceExact && published !== null) {
       const current = await readPublishedHostReadOutcome(deps, ctx);
       if (!current.answered) throw unconfirmedStop("unknown");
       if (
@@ -487,6 +589,8 @@ async function runHostUninstallWithActuators(
     await ensureStopped();
   };
   await verifyServiceTarget();
+  if ((!args.force || forceExact) && !(await removalSlotEmpty(ctx.environment)))
+    throw unconfirmedStop("unknown");
   if (args.prepareRemoval)
     return { data: { stopped: true }, human: null, exitCode: 0 };
   let retirement: {
@@ -579,7 +683,8 @@ async function runHostUninstallWithActuators(
         actuators.uninstall(controller, {
           label,
           leaveForegroundRun: null,
-          ...(args.force
+          onRemovalStarted,
+          ...(args.force && !forceExact
             ? { force: true as const }
             : { removalStopped: true as const }),
         });
@@ -592,6 +697,7 @@ async function runHostUninstallWithActuators(
       });
     }
     const stopResolved =
+      forceExact ||
       !args.force ||
       (await stopServiceBeforeRuntimePurge(
         { environment: ctx.environment, label, logger: ctx.logger },
@@ -757,7 +863,7 @@ async function runHostUninstallWithActuators(
     workUnits: null,
   });
   if (retirement !== null) {
-    if (args.all && args.force && receiptAuthority !== null) {
+    if (args.all && args.force && !forceExact && receiptAuthority !== null) {
       await receiptAuthority.forceRecordedProcesses(retirement.processes);
     }
     await requireRecordedTeardownExit(
@@ -772,14 +878,19 @@ async function runHostUninstallWithActuators(
     // exit probes. Re-read last, at each destructive installer edge.
     if (verifyRemovalPublication !== null) await verifyRemovalPublication();
     await ensureStopped();
+    if (!(await removalSlotEmpty(ctx.environment)))
+      throw unconfirmedStop("unknown");
   };
   await verifyRemoval();
+  onRemovalStarted();
   const result = await deps.uninstallHost({
     environment: ctx.environment,
     purgeChannelRuntime,
     verifyMutationCapability: verifyRemoval,
     discardAttemptRecord: actuators.discardAttemptRecord,
   });
+  if (!result.removedInstallDir || !result.removedStagedDir)
+    throw unconfirmedStop("unknown");
   if (retirement !== null) {
     await clearHostTeardownProcesses(
       retirement.home,

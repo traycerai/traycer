@@ -34,6 +34,7 @@ import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
+import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -2106,6 +2107,41 @@ async function bootoutAndWait(
   return notDrained("the job was still loaded when the wait ran out");
 }
 
+async function idleMacJobs(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<{
+  agent: LaunchdOwnership;
+  service: LaunchdOwnership;
+} | null> {
+  const [agent, service] = await Promise.all([
+    probeLabelForTakeover(
+      `${guiDomain()}/${smAppServiceAgentLabelId(label)}`,
+      run,
+    ),
+    probeLabelForTakeover(`${guiDomain()}/${label.id}`, run),
+  ]);
+  if (
+    agent.kind === "indeterminate" ||
+    service.kind === "indeterminate" ||
+    (agent.kind === "loaded" && agent.running) ||
+    (service.kind === "loaded" && service.running) ||
+    !recordedHostSlotIsEmpty(label.environment)
+  )
+    return null;
+  return {
+    agent: agent.kind === "absent" ? { kind: "not-loaded" } : agent.ownership,
+    service:
+      service.kind === "absent" ? { kind: "not-loaded" } : service.ownership,
+  };
+}
+
+export async function macRemovalSlotEmpty(
+  label: ServiceLabel,
+): Promise<boolean> {
+  return (await idleMacJobs(label, runCommand)) !== null;
+}
+
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
@@ -2122,11 +2158,30 @@ async function uninstallService(
   // SMAppService *record* on macOS <= 25 - warn so the leftover login item
   // (which can respawn the host at next login) is not a silent surprise.
   //
-  // The probe is advisory only: a launchctl that hangs or cannot spawn must
-  // never block a removal, so probe failures read as "not loaded".
-  const ownership = await inspectLaunchdOwnership(serviceTarget, run).catch(
-    (): LaunchdOwnership => ({ kind: "not-loaded" }),
-  );
+  // A service-only disable uses ownership for the warning. Host removal
+  // must also prove both jobs idle before every destructive step.
+  const confirmIdle = async () => {
+    if (!options.removalStopped && !options.force) return null;
+    const jobs = await idleMacJobs(options.label, run);
+    if (jobs === null) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message: "Could not confirm that both host jobs stopped. Try again.",
+        details: null,
+        exitCode: 1,
+      });
+    }
+    return jobs;
+  };
+  const jobs = await confirmIdle();
+  const ownership =
+    jobs?.service ??
+    (await inspectLaunchdOwnership(serviceTarget, run).catch(
+      (cause: unknown): LaunchdOwnership => {
+        if (isServiceMutationAuthorityError(cause)) throw cause;
+        return { kind: "not-loaded" };
+      },
+    ));
   if (ownership.kind === "smappservice") {
     createCliLogger(options.label.environment).warn(
       "Service uninstall: label is registered by Traycer Desktop's login item (SMAppService); booting it out now, but macOS may keep the login-item record. If the host reappears at next login, remove Traycer in the Desktop app or System Settings -> Login Items.",
@@ -2142,7 +2197,8 @@ async function uninstallService(
   const agentTarget = `${guiDomain()}/${agentLabelId}`;
   let agentOwnership: LaunchdOwnership;
   try {
-    agentOwnership = await inspectLaunchdOwnership(agentTarget, run);
+    agentOwnership =
+      jobs?.agent ?? (await inspectLaunchdOwnership(agentTarget, run));
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     agentOwnership = { kind: "not-loaded" };
@@ -2166,6 +2222,8 @@ async function uninstallService(
     [agentLabelId, agentTarget],
     [options.label.id, serviceTarget],
   ] as const) {
+    await confirmIdle();
+    options.onRemovalStarted?.();
     try {
       // The wait returns once the job has exited, at worst after its whole
       // `ExitTimeOut`: a host that takes its full forced shutdown watchdog is
@@ -2178,6 +2236,7 @@ async function uninstallService(
       }
     }
   }
+  await confirmIdle();
   if (bootoutFailures.length > 0) {
     const [{ labelId, cause }] = bootoutFailures;
     throw cliError({
@@ -2191,6 +2250,7 @@ async function uninstallService(
   await rm(serviceManifestPath(options.label), { force: true });
   // The launcher directory is per-label and exists solely for the plist
   // that was just removed.
+  await confirmIdle();
   await verifyServiceMutationAuthority();
   await rm(dirname(serviceLauncherScriptPath(options.label)), {
     recursive: true,

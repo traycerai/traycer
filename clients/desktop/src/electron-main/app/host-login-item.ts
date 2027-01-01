@@ -371,7 +371,15 @@ async function readLaunchdJobProcess(
  * teardown keeps no false proof that nothing runs.
  */
 export async function readHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
-  const job = await readLaunchdJobProcess(HOST_AGENT_LABEL);
+  return readJobTarget(HOST_AGENT_LABEL);
+}
+
+export async function readLegacyHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
+  return readJobTarget(CLI_HOST_LABEL);
+}
+
+async function readJobTarget(label: string): Promise<RestartTargetPublished> {
+  const job = await readLaunchdJobProcess(label);
   if (job.kind !== "running") {
     return job.kind === "none" ? { kind: "absent" } : { kind: "unreadable" };
   }

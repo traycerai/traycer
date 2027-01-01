@@ -131,9 +131,9 @@ describe("host status --removal-check", () => {
 
   it.each([
     { state: "an otherwise idle host", busy: false, agents: [] },
-    { state: "a busy host", busy: true, agents: [WAITING_AGENT] },
+    { state: "a busy host", busy: true, agents: [] },
   ])(
-    "lists an agent that is only waiting for its next wake on $state: $agents.length",
+    "does not label an agent waiting for its next wake as running on $state",
     async ({ busy, agents }) => {
       publishHost({});
       readStatus.mockResolvedValue({
@@ -149,6 +149,40 @@ describe("host status --removal-check", () => {
       });
     },
   );
+
+  it("lists confirmed work while omitting an agent waiting for its next wake", async () => {
+    publishHost({});
+    readStatus.mockResolvedValue({
+      ...IDLE,
+      busy: true,
+      sessions: {
+        agents: [
+          WAITING_AGENT,
+          {
+            ...WAITING_AGENT,
+            sessionId: "chat-2",
+            name: "Fix release notes",
+            working: true,
+          },
+        ],
+        terminals: [],
+      },
+    });
+
+    await expect(check()).resolves.toMatchObject({
+      kind: "running",
+      busy: true,
+      sessions: {
+        agents: [
+          expect.objectContaining({
+            sessionId: "chat-2",
+            name: "Fix release notes",
+            working: true,
+          }),
+        ],
+      },
+    });
+  });
 
   it.each<{ missing: string; report: StatusCounts }>([
     { missing: "sessions", report: { ...IDLE, sessions: null } },

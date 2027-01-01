@@ -213,6 +213,7 @@ const {
   canRefreshHostLoginItem,
   registerHostLoginItem,
   readHostLaunchdJobTarget,
+  readLegacyHostLaunchdJobTarget,
   readHostLaunchdJobs,
   readHostLoginItemStatus,
   readHostStartLoginItemStatus,
@@ -3201,5 +3202,21 @@ describe("readHostLaunchdJobTarget", () => {
       pid: process.pid,
       startIdentity: expect.any(String),
     });
+  });
+
+  it("reads the legacy CLI job target independently from the primary agent label", async () => {
+    const cliTarget = `gui/501/ai.traycer.host`;
+    const targets: string[] = [];
+    overrideAgentPrintRunnerForTests(async (target) => {
+      targets.push(target);
+      return jobPrint(["state = running", `pid = ${process.pid}`]);
+    });
+
+    await expect(readLegacyHostLaunchdJobTarget()).resolves.toMatchObject({
+      kind: "published",
+      pid: process.pid,
+      startIdentity: expect.any(String),
+    });
+    expect(targets).toEqual([cliTarget]);
   });
 });

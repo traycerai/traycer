@@ -1,6 +1,15 @@
 import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readRecordProvingAbsence } from "@traycer/protocol/config/record-claim";
+import {
+  parseSupervisorRecordText,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
+import {
+  parseSupervisorRunStateText,
+  SUPERVISOR_RUN_STATE_FILENAME,
+} from "@traycer-clients/shared/host-lifecycle/supervisor-run";
 import {
   advanceParkSequenceWithCapability,
   attemptIdentityOf,
@@ -11,6 +20,7 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import {
+  readLegacyHostLaunchdJobTarget,
   registerHostLoginItem,
   retireCompetingCliRegistrationAtLaunchGuarded,
   unregisterHostLoginItemGuarded,
@@ -125,6 +135,42 @@ async function publishedHostHasExited(
   return verdict === "dead" || verdict === "mismatch";
 }
 
+async function removalSupervisorsGone(hostHome: string): Promise<boolean> {
+  const supervisorGone = async (text: string): Promise<boolean> => {
+    const record = parseSupervisorRecordText(text);
+    return (
+      record !== null &&
+      publishedHostHasExited(record.pid, record.startIdentity)
+    );
+  };
+  const runGone = async (text: string): Promise<boolean> => {
+    const record = parseSupervisorRunStateText(text);
+    return (
+      record !== null &&
+      publishedHostHasExited(
+        record.supervisorPid,
+        record.supervisorStartIdentity,
+      )
+    );
+  };
+  const supervisor = await readRecordProvingAbsence(
+    supervisorRecordPath(hostHome),
+    supervisorGone,
+  );
+  if (
+    supervisor.kind !== "absent" &&
+    (supervisor.kind !== "text" || !(await supervisorGone(supervisor.text)))
+  )
+    return false;
+  const run = await readRecordProvingAbsence(
+    join(hostHome, SUPERVISOR_RUN_STATE_FILENAME),
+    runGone,
+  );
+  return (
+    run.kind === "absent" || (run.kind === "text" && (await runGone(run.text)))
+  );
+}
+
 async function readNativeTeardownTarget(
   pidMetadataFile: string,
 ): Promise<RestartTargetPublished> {
@@ -226,7 +272,12 @@ export async function unregisterHostLoginItemWithAttempt(
   const stillStopped = async (): Promise<boolean> => {
     if (removal === undefined) return true;
     const job = await removal.readJob();
-    if (job.kind !== "absent") return false;
+    if (
+      job.kind !== "absent" ||
+      (await readLegacyHostLaunchdJobTarget()).kind !== "absent" ||
+      !(await removalSupervisorsGone(hostHomeDir))
+    )
+      return false;
     const target = await readTarget();
     if (target.kind === "absent") return true;
     if (

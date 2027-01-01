@@ -18,6 +18,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,7 +58,7 @@ const uninstallTraycer = vi.fn<() => Promise<TraycerUninstallResult>>();
 const openExternalLink = vi.fn<(url: string) => Promise<void>>();
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   checkTraycerRemoval.mockReset();
   uninstallTraycer.mockReset();
   openExternalLink.mockReset();
@@ -69,16 +70,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Runs what is due within `ms`, and what it renders. */
+/** Runs only the explicit polling interval and its render. */
 async function advance(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
-}
-
-/** Long enough for an answer to land and draw, far short of a refresh. */
-function settle(): Promise<void> {
-  return advance(10);
 }
 
 async function openDialog(): Promise<void> {
@@ -108,7 +104,7 @@ async function openDialog(): Promise<void> {
     </QueryClientProvider>,
   );
   fireEvent.click(screen.getByTestId("settings-remove-traycer"));
-  await settle();
+  await waitFor(() => expect(checkTraycerRemoval).toHaveBeenCalledOnce());
 }
 
 function dialog(): HTMLElement {
@@ -135,8 +131,7 @@ describe("what the removal check allows", () => {
       expect(removeAction().disabled).toBe(true);
 
       first.resolve(answer);
-      await settle();
-      expect(removeAction().disabled).toBe(false);
+      await waitFor(() => expect(removeAction().disabled).toBe(false));
       expect(dialog().textContent).not.toContain("Running sessions");
     },
   );
@@ -145,6 +140,9 @@ describe("what the removal check allows", () => {
     checkTraycerRemoval.mockResolvedValue(TERMINAL_OPEN);
     await openDialog();
 
+    await waitFor(() =>
+      expect(dialog().textContent).toContain("Running sessions"),
+    );
     const text = dialog().textContent;
     expect(text).toContain("Running sessions");
     expect(text).toContain("1 terminal");
@@ -159,6 +157,9 @@ describe("what the removal check allows", () => {
     checkTraycerRemoval.mockResolvedValue({ ...IDLE, busy: true });
     await openDialog();
 
+    await waitFor(() =>
+      expect(dialog().textContent).toContain("Work in progress"),
+    );
     expect(dialog().textContent).toContain("Work in progress");
     expect(screen.queryByTestId("known-host-sessions")).toBeNull();
     expect(removeAction().disabled).toBe(true);
@@ -188,13 +189,18 @@ describe("what the removal check allows", () => {
       checkTraycerRemoval.mockResolvedValue(STOPPED);
       await openDialog();
 
+      await waitFor(() => expect(dialog().textContent).toContain(message));
       expect(dialog().textContent).toContain(message);
-      expect(screen.getByRole("button", { name: "Removal help" })).toBeTruthy();
+      const help = screen.getByRole("button", { name: "Removal help" });
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(help.className).toContain("underline");
+      expect(
+        help.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
       expect(removeAction().disabled).toBe(true);
 
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await settle();
-      expect(checkTraycerRemoval).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(checkTraycerRemoval).toHaveBeenCalledTimes(2));
       expect(uninstallTraycer).not.toHaveBeenCalled();
       expect(dialog().textContent).not.toContain(message);
       expect(removeAction().disabled).toBe(false);
@@ -207,12 +213,20 @@ describe("what the removal check allows", () => {
     expect(screen.queryByRole("button", { name: "Removal help" })).toBeNull();
 
     await advance(REFRESH_MS);
-    expect(checkTraycerRemoval).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("button", { name: "Removal help" }));
-    await settle();
+    await waitFor(() => expect(checkTraycerRemoval).toHaveBeenCalledTimes(2));
+    const help = await screen.findByRole("button", { name: "Removal help" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(help.className.split(/\s+/)).toContain("underline");
+    expect(help.parentElement).toBe(cancel.parentElement);
+    expect(
+      help.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(help);
 
-    expect(openExternalLink).toHaveBeenCalledExactlyOnceWith(
-      "https://docs.traycer.ai/install#removal-help",
+    await waitFor(() =>
+      expect(openExternalLink).toHaveBeenCalledExactlyOnceWith(
+        "https://docs.traycer.ai/install#removal-help",
+      ),
     );
   });
 
@@ -252,20 +266,21 @@ describe("after a removal attempt", () => {
       uninstallTraycer.mockReturnValue(attempt.promise);
       await openDialog();
 
+      await waitFor(() => expect(removeAction().disabled).toBe(false));
       fireEvent.click(removeAction());
+      await waitFor(() => expect(uninstallTraycer).toHaveBeenCalledOnce());
       await advance(REFRESH_MS);
-      expect(uninstallTraycer).toHaveBeenCalledOnce();
       expect(checkTraycerRemoval).toHaveBeenCalledOnce();
 
       settleAttempt(attempt);
-      await settle();
-      expect(dialog()).toBeTruthy();
-      expect(checkTraycerRemoval.mock.calls.length).toBeGreaterThan(1);
-      expect(removeAction().disabled).toBe(true);
+      await waitFor(() => {
+        expect(dialog()).toBeTruthy();
+        expect(checkTraycerRemoval.mock.calls.length).toBeGreaterThan(1);
+        expect(removeAction().disabled).toBe(true);
+      });
 
       newer.resolve(STOPPED);
-      await settle();
-      expect(removeAction().disabled).toBe(false);
+      await waitFor(() => expect(removeAction().disabled).toBe(false));
     },
   );
 
@@ -277,18 +292,18 @@ describe("after a removal attempt", () => {
     checkTraycerRemoval.mockReturnValue(new Promise(() => undefined));
     uninstallTraycer.mockReturnValue(attempt.promise);
     await openDialog();
+    await waitFor(() => expect(removeAction().disabled).toBe(false));
     await advance(REFRESH_MS);
-    expect(checkTraycerRemoval).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(checkTraycerRemoval).toHaveBeenCalledTimes(2));
 
     fireEvent.click(removeAction());
-    await settle();
     earlier.resolve(STOPPED);
-    await settle();
     attempt.resolve({
       kind: "declined",
       message: "Finish work and close terminals first.",
     });
-    await settle();
+    await waitFor(() => expect(checkTraycerRemoval).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(removeAction().disabled).toBe(true));
 
     expect(checkTraycerRemoval).toHaveBeenCalledTimes(3);
     expect(removeAction().disabled).toBe(true);
@@ -306,10 +321,29 @@ describe("after a removal attempt", () => {
     });
     await openDialog();
 
+    await waitFor(() => expect(removeAction().disabled).toBe(false));
     fireEvent.click(removeAction());
-    await settle();
-
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByTestId("settings-quit-after-uninstall")).toBeTruthy();
+  });
+
+  it("keeps a checked retry available when cleanup reports a partial removal", async () => {
+    checkTraycerRemoval.mockResolvedValue(STOPPED);
+    uninstallTraycer.mockResolvedValue({
+      kind: "incomplete",
+      removedHost: false,
+      deregisteredService: false,
+      serviceRegistrationRetained: null,
+      serviceWarning: null,
+      removedLoginItem: true,
+    });
+    await openDialog();
+
+    await waitFor(() => expect(removeAction().disabled).toBe(false));
+    fireEvent.click(removeAction());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    expect(screen.getByText("Traycer removal incomplete")).toBeTruthy();
+    expect(screen.getByTestId("settings-retry-uninstall")).toBeTruthy();
   });
 });
