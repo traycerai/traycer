@@ -11,11 +11,8 @@ class FakeOpener extends EventEmitter {
       this.emit("before-mouse-event", {}, { type, button: "left" });
     }
     if (type === "keyDown" || type === "rawKeyDown") {
-      this.emit(
-        "before-input-event",
-        {},
-        { type: "keyDown", key: "Enter", isAutoRepeat: false },
-      );
+      this.emit("input-event", {}, { type, key: "Enter", isAutoRepeat: false });
+      return;
     }
     this.emit("input-event", {}, { type });
   }
@@ -158,7 +155,11 @@ describe("trackBrowserViewPopupGesture", () => {
     expect(gesture.peek()).toBe(false);
     expect(gesture.consume()).toBe(true);
     opener.emit("before-input-event", {}, { ...down, isAutoRepeat: true });
-    opener.emit("input-event", {}, { type: "rawKeyDown" });
+    opener.emit(
+      "input-event",
+      {},
+      { ...down, type: "rawKeyDown", isAutoRepeat: true },
+    );
     opener.emit("before-input-event", {}, { ...down, type: "keyUp" });
     expect(gesture.consume()).toBe(false);
   });
@@ -173,6 +174,49 @@ describe("trackBrowserViewPopupGesture", () => {
       { defaultPrevented: true },
       { ...down, key: "l", control: true },
     );
+    opener.emit("input-event", {}, { ...down, type: "rawKeyDown", key: "l" });
+    expect(gesture.consume()).toBe(false);
+  });
+
+  it.each(["keyDown", "rawKeyDown"])(
+    "counts CDP %s without a before event, even after a frame key",
+    (type) => {
+      for (const key of ["Enter", " "]) {
+        const opener = new FakeOpener();
+        const gesture = trackBrowserViewPopupGesture(opener, () => 1000);
+        const event = (type: string, isAutoRepeat: boolean) =>
+          opener.emit("input-event", {}, { type, key, isAutoRepeat });
+        for (const afterFrame of [false, true]) {
+          if (afterFrame) {
+            // A frame has only the before events. Its pair cannot leak to CDP.
+            opener.emit("before-input-event", {}, { type: "keyDown", key });
+            expect(gesture.consume()).toBe(true);
+            opener.emit("before-input-event", {}, { type: "keyUp", key });
+          }
+          event(type, false);
+          expect(gesture.peek()).toBe(true);
+          if (key === "Enter") expect(gesture.consume()).toBe(true);
+          if (type === "rawKeyDown") event("char", false);
+          event(type, true);
+          event("keyUp", false);
+          if (key === " ") expect(gesture.consume()).toBe(true);
+          expect(gesture.consume()).toBe(false);
+        }
+      }
+    },
+  );
+
+  it("does not rearm on a page key’s paired input-event", () => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1000);
+    opener.emit("before-input-event", {}, { type: "keyDown", key: "Enter" });
+    expect(gesture.consume()).toBe(true);
+    opener.emit("input-event", {}, { type: "rawKeyDown", key: "Enter" });
+    expect(gesture.consume()).toBe(false);
+    opener.emit("before-input-event", {}, { type: "keyDown", key: "Enter" });
+    opener.emit("input-event", {}, { type: "rawKeyDown", key: "Enter" });
+    expect(gesture.peek()).toBe(true);
+    expect(gesture.consume()).toBe(true);
     expect(gesture.consume()).toBe(false);
   });
 

@@ -74,7 +74,7 @@ export function isBareModifierKey(key: string): boolean {
   return BARE_MODIFIER_KEYS.has(key.toLowerCase());
 }
 
-export function isActivationKey(input: Input): boolean {
+export function isActivationKey(input: Pick<Input, "type" | "key">): boolean {
   return (
     input.type === "keyDown" &&
     input.key !== "Escape" &&

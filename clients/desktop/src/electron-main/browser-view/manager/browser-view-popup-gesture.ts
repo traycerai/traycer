@@ -45,12 +45,14 @@ export function trackBrowserViewPopupGesture(
     at: number;
     canHandOff: boolean;
     button?: string;
-    keyboard?: boolean;
+    keyboard?: Input;
     live?: () => boolean;
   } | null = null;
+  let pendingKey: Input | undefined;
   let touching = false;
   let tapping = false;
   const clear = (): void => {
+    pendingKey = undefined;
     touching = tapping = false;
     gesture = null;
   };
@@ -79,7 +81,12 @@ export function trackBrowserViewPopupGesture(
   };
   const onInput = (
     _event: unknown,
-    input: { readonly type: string; readonly button?: string },
+    input: {
+      readonly type: string;
+      readonly button?: string;
+      readonly key?: string;
+      readonly isAutoRepeat?: boolean;
+    },
   ): void => {
     if (input.type === "mouseDown" && input.button !== "none") {
       // Only a press also seen on the original input stream may skip the
@@ -101,7 +108,21 @@ export function trackBrowserViewPopupGesture(
         gesture = { at: now(), canHandOff: true };
       touching = tapping = false;
     } else if (input.type === "keyDown" || input.type === "rawKeyDown") {
-      if (gesture?.keyboard) gesture.canHandOff = true;
+      // CDP can send just this event. A paired page event must not rearm
+      // a key that already opened a window on before-input-event.
+      const { key } = input;
+      if (pendingKey && key === pendingKey.key) {
+        if (gesture?.keyboard === pendingKey) gesture.canHandOff = true;
+      } else if (
+        key &&
+        !input.isAutoRepeat &&
+        isActivationKey({ type: "keyDown", key })
+      ) {
+        gesture = { at: now(), canHandOff: true };
+      }
+      pendingKey = undefined;
+    } else if (input.type === "keyUp") {
+      pendingKey = undefined;
     }
   };
   const listeners = {
@@ -110,12 +131,13 @@ export function trackBrowserViewPopupGesture(
       event: { readonly defaultPrevented: boolean },
       input: Input,
     ) => {
+      pendingKey = input.type === "keyDown" ? input : undefined;
       if (
         !event.defaultPrevented &&
         !input.isAutoRepeat &&
         isActivationKey(input)
       )
-        gesture = { at: now(), keyboard: true, canHandOff: false };
+        gesture = { at: now(), keyboard: input, canHandOff: false };
     },
     "input-event": onInput,
     "before-mouse-event": onMouse,
