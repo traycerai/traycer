@@ -16,6 +16,7 @@ const APP_WEB_CONTENTS_ID = 17;
 
 interface GoneWebContents {
   readonly id: number;
+  isDestroyed(): boolean;
   getURL(): string;
   once(event: string, listener: () => void): void;
 }
@@ -34,6 +35,7 @@ type AppListener = (
 const harness = vi.hoisted(() => ({
   listeners: new Map<string, AppListener>(),
   reload: vi.fn(),
+  error: vi.fn(),
   captureMessage: vi.fn(),
 }));
 
@@ -47,15 +49,21 @@ vi.mock("electron", () => ({
   BrowserWindow: {
     // The app window answers for its own renderer and for every contents it
     // embeds, as Electron's does: a `<webview>` guest resolves to it too.
-    fromWebContents: (): {
+    fromWebContents: (
+      contents: GoneWebContents,
+    ): {
       readonly webContents: { readonly id: number };
       isDestroyed(): boolean;
       reload(): void;
-    } => ({
-      webContents: { id: APP_WEB_CONTENTS_ID },
-      isDestroyed: (): boolean => false,
-      reload: harness.reload,
-    }),
+    } => {
+      if (contents.isDestroyed())
+        throw new TypeError("Object has been destroyed");
+      return {
+        webContents: { id: APP_WEB_CONTENTS_ID },
+        isDestroyed: (): boolean => false,
+        reload: harness.reload,
+      };
+    },
   },
   crashReporter: {
     start: (): void => undefined,
@@ -66,7 +74,7 @@ vi.mock("../logger", () => ({
   log: {
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: harness.error,
     debug: vi.fn(),
   },
 }));
@@ -87,6 +95,7 @@ interface LoadedCrashReporter {
 
 const crashedWebContents: GoneWebContents = {
   id: APP_WEB_CONTENTS_ID,
+  isDestroyed: () => false,
   getURL(): string {
     return "app://traycer/";
   },
@@ -98,6 +107,7 @@ const crashedWebContents: GoneWebContents = {
 /** A real tab's `<webview>` guest, drawn inside the app window. */
 const guestWebContents: GoneWebContents = {
   id: 20,
+  isDestroyed: () => false,
   getURL(): string {
     return "http://localhost:5173/";
   },
@@ -110,6 +120,7 @@ async function loadCrashReporter(): Promise<LoadedCrashReporter> {
   vi.resetModules();
   harness.listeners.clear();
   harness.reload.mockClear();
+  harness.error.mockClear();
   harness.captureMessage.mockClear();
   const reporter = await import("../crash-reporter");
   const state = await import("../crash-reporter-state");
@@ -144,6 +155,53 @@ afterEach(() => {
 });
 
 describe("installProcessGoneListeners", () => {
+  it("logs a destroyed guest without consulting its native owner", async () => {
+    const { installProcessGoneListeners } = await loadCrashReporter();
+    installProcessGoneListeners();
+    const getURL = vi.fn(() => {
+      throw new TypeError("Object has been destroyed");
+    });
+    emitCrashOf({ ...guestWebContents, isDestroyed: () => true, getURL });
+
+    expect(getURL).not.toHaveBeenCalled();
+    expect(harness.error).toHaveBeenCalledWith(
+      "[crash-reporter] render-process-gone",
+      { reason: EXIT_REASON, exitCode: EXIT_CODE },
+    );
+    expect(harness.reload).not.toHaveBeenCalled();
+  });
+
+  it("still reloads a live window when Electron rejects the address read", async () => {
+    const { installProcessGoneListeners } = await loadCrashReporter();
+    installProcessGoneListeners();
+    emitCrashOf({
+      ...crashedWebContents,
+      getURL() {
+        throw new TypeError("Object has been destroyed");
+      },
+    });
+
+    expect(harness.error).toHaveBeenCalledWith(
+      "[crash-reporter] render-process-gone",
+      { reason: EXIT_REASON, exitCode: EXIT_CODE },
+    );
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates unrelated address errors", async () => {
+    const { installProcessGoneListeners } = await loadCrashReporter();
+    installProcessGoneListeners();
+    const failure = new TypeError("unexpected URL error");
+    expect(() =>
+      emitCrashOf({
+        ...crashedWebContents,
+        getURL() {
+          throw failure;
+        },
+      }),
+    ).toThrow(failure);
+  });
+
   it("never reloads the app window for a crash of a guest drawn in it, and still reloads it for its own renderer's", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();

@@ -211,10 +211,23 @@ export function installProcessGoneListeners(): void {
     appIsQuitting = true;
   });
   app.on("render-process-gone", (_event, webContents, details) => {
+    let url: string | undefined;
+    if (!webContents.isDestroyed()) {
+      try {
+        url = webContents.getURL();
+      } catch (error) {
+        if (
+          !(error instanceof TypeError) ||
+          error.message !== "Object has been destroyed"
+        ) {
+          throw error;
+        }
+      }
+    }
     log.error("[crash-reporter] render-process-gone", {
       reason: details.reason,
       exitCode: details.exitCode,
-      url: webContents.getURL(),
+      ...(url === undefined ? {} : { url }),
     });
     recoverCrashedRenderer(webContents, details);
   });
@@ -253,7 +266,8 @@ function recoverCrashedRenderer(
   // Never resurrect a renderer during app shutdown: a normal `app.quit()`
   // tears renderers down with reasons like "killed"/"abnormal-exit", and a
   // reload here would spawn a fresh renderer mid-quit.
-  if (appIsQuitting) return;
+  // fromWebContents calls getOwnerBrowserWindow on the native contents.
+  if (appIsQuitting || webContents.isDestroyed()) return;
   const window = BrowserWindow.fromWebContents(webContents);
   if (window === null || window.isDestroyed()) return;
   // Only a window's own renderer - the app shell - is reloaded here.
