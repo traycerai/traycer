@@ -1,6 +1,5 @@
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSingleRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { askListing } from "@/lib/perf/remote-connect-marks";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 export type RowTrigger =
@@ -80,10 +79,7 @@ export class NewSandboxStart {
     this.lastGate = gate;
     if (this.checkedDirectory) return;
     this.checkedDirectory = true;
-    if (!refreshed)
-      void askListing(gate === "proof" ? "stamp" : gate, () =>
-        directory.refresh(),
-      );
+    if (!refreshed) void directory.refresh();
   }
 
   waitingForStamp(): void {

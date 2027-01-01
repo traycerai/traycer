@@ -9,11 +9,7 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import {
-  markSandboxCreate,
-  watchSandboxFlush,
-  dropSandboxCreateTiming,
-} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -3639,10 +3635,7 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) {
-        dropSandboxCreateTiming(handed.sendId);
-        return null;
-      }
+      if (!placeTask()) return null;
       showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
@@ -3727,7 +3720,6 @@ export function useLandingComposerActions(
         }
       };
       const refused = (): void => {
-        dropSandboxCreateTiming(handed.sendId);
         if (!sameAccount()) return;
         forgetCreate();
         giveBack();
@@ -3774,7 +3766,6 @@ export function useLandingComposerActions(
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
       const returnUnissued = async (): Promise<void> => {
-        dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3869,7 +3860,6 @@ export function useLandingComposerActions(
             )
               return;
             step = "flush";
-            watchSandboxFlush(handed.sendId);
             await flushLandingDraftProjection();
             markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
@@ -3889,7 +3879,6 @@ export function useLandingComposerActions(
             // A missing receipt can follow a successful save. Leave the
             // pending operation and its tab in place for reconciliation.
             if (!ready) {
-              dropSandboxCreateTiming(handed.sendId);
               logLandingSendStop("launch-gate", launchChecks(step));
               reportHeld("launch-not-ready");
             }

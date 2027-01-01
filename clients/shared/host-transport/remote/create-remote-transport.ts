@@ -4,7 +4,6 @@ import type {
 } from "@traycer/protocol/framework/index";
 import type {
   AttachGrant,
-  AttachGrantAttempt,
   AttachGrantWithheld,
 } from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -66,7 +65,6 @@ import {
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
-import { noteRemoteDial } from "@traycer/protocol/host-transport/remote/dial-timing";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
 import type { RemoteDialInterest } from "./remote-dial-demand";
@@ -431,7 +429,6 @@ export function createRemoteHostTransport<
           era: number,
           stillAsked: () => boolean,
           sequence: DialSequence,
-          attempt: AttachGrantAttempt,
         ): Promise<RelayPassMintOutcome | null> => {
           let attemptEra = era;
           const current = (): boolean =>
@@ -449,10 +446,8 @@ export function createRemoteHostTransport<
               canProvideBearer(source)
             );
           };
-          const send = (bearer: string): Promise<RelayPassMintOutcome> => {
-            if (attempt.leg === "dial")
-              noteRemoteDial(created, options.hostId, "grant-post");
-            return options.mintSignal === undefined
+          const send = (bearer: string): Promise<RelayPassMintOutcome> =>
+            options.mintSignal === undefined
               ? mintRelayPassWithHostTokenViaHttp(
                   options.authnBaseUrl,
                   options.hostId,
@@ -464,7 +459,6 @@ export function createRemoteHostTransport<
                   bearer,
                   options.mintSignal,
                 );
-          };
           const outcome = await (options.sendGrant === undefined
             ? send(token)
             : options.sendGrant(
@@ -491,9 +485,6 @@ export function createRemoteHostTransport<
                 sequence,
                 () => stillAsked() && (current() || canRetryInNewEra()),
               ));
-          // Includes any work the grant sender does before returning its answer.
-          if (attempt.leg === "dial" && attempt.current())
-            noteRemoteDial(created, options.hostId, "grant-answer");
           if (!current()) return null;
           if (outcome.kind !== "ok" || !stillAsked()) return outcome;
           const own: Held = { token: outcome.hostToken, era: attemptEra };
@@ -509,8 +500,6 @@ export function createRemoteHostTransport<
               ) === null,
           });
           created.notifyBearerRotated();
-          if (attempt.leg === "dial")
-            noteRemoteDial(created, options.hostId, "adopt");
           const adoption =
             options.mintSignal === undefined
               ? options.hostTokens.adopt(
@@ -529,8 +518,6 @@ export function createRemoteHostTransport<
                   options.mintSignal,
                 );
           await adoption?.catch(() => undefined);
-          if (attempt.leg === "dial" && attempt.current())
-            noteRemoteDial(created, options.hostId, "adopted");
           if (!current()) return null;
           // A save that settles with no announce for this host is pushed here,
           // as an announce is: the push at the mint may have carried a sign-in
@@ -547,7 +534,6 @@ export function createRemoteHostTransport<
           era: number,
           sequence: DialSequence,
           stillAsked: () => boolean,
-          attempt: AttachGrantAttempt,
         ): Promise<RelayPassMintOutcome | null> => {
           const recovery = options.auth;
           if (recovery === null || !stillAsked()) return refused;
@@ -561,7 +547,7 @@ export function createRemoteHostTransport<
           const signIn = signInNow();
           return signIn === null
             ? null
-            : mintInEra(signIn, era, stillAsked, sequence, attempt);
+            : mintInEra(signIn, era, stillAsked, sequence);
         };
         // The row this session was built for must still be current, and its
         // keys still admitted: a superseded entry lingers only for its holder.
@@ -660,25 +646,15 @@ export function createRemoteHostTransport<
             options.sendGrant === undefined &&
             outcome?.kind === "sign-in-rejected" &&
             stillAsked()
-              ? mintAfterSignInRefresh(
-                  outcome,
-                  era,
-                  sequence,
-                  stillAsked,
-                  attempt,
-                )
+              ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
               : outcome;
           const heldWhenAsked = options.hostTokens.current(
             options.userId,
             options.hostId,
           );
-          let minted = await mintInEra(
-            signIn,
-            era,
-            stillAsked,
-            sequence,
-            attempt,
-          ).then(recoverRefusal);
+          let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
+            recoverRefusal,
+          );
           if (
             attempt.leg === "dial" &&
             minted?.kind === "ok" &&
@@ -697,7 +673,6 @@ export function createRemoteHostTransport<
                     era,
                     stillAsked,
                     sequence,
-                    attempt,
                   ).then(recoverRefusal);
           }
           if (!stillAsked()) return withhold();
