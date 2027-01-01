@@ -3,6 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   bindingSchema,
   capabilitiesSchema,
+  ownerSchema,
   counterSchema,
   environmentKeySchema as environmentId,
   environmentVersionSchema as target,
@@ -117,6 +118,110 @@ export const profileDeliverySchema = lazySchema(() =>
     }),
   ]),
 ) satisfies z.ZodType<Wire.ProfileDelivery>;
+const destination = lazySchema(() =>
+  z.strictObject({ environmentId, name: id, capabilities: capabilitiesSchema }),
+);
+const installation = lazySchema(() =>
+  z.strictObject({
+    installationId: id,
+    installationGeneration: revision,
+    scopeGeneration: revision,
+  }),
+);
+export const connectorInventorySchema = lazySchema(() =>
+  z
+    .strictObject({
+      owner: ownerSchema,
+      directoryRevision: revision,
+      environmentId: environmentId.nullable(),
+      capabilities: capabilitiesSchema,
+      destinations: z.array(destination),
+      installations: z.array(
+        installation.extend({
+          provider: id,
+          name: id,
+          accountLabel: id.nullable(),
+          originEnvironmentId: environmentId.nullable(),
+          capabilities: capabilitiesSchema,
+          scope: z.enum(["fixed", "includingFuture"]),
+          usedIn: z.array(destination),
+          excluded: z.array(destination),
+          available: z.boolean().nullable(),
+        }),
+      ),
+    })
+    .refine(
+      ({ environmentId: filter, installations }) =>
+        new Set(installations.map((row) => row.installationId)).size ===
+          installations.length &&
+        installations.every((row) => {
+          const all = [...row.usedIn, ...row.excluded];
+          return (
+            new Set(all.map((place) => place.environmentId)).size ===
+              all.length &&
+            (row.scope === "includingFuture" || row.excluded.length === 0) &&
+            row.available ===
+              (filter === null
+                ? null
+                : row.usedIn.some((place) => place.environmentId === filter))
+          );
+        }),
+    ),
+) satisfies z.ZodType<Wire.ConnectorInventory>;
+const ownerAction = lazySchema(() =>
+  operation
+    .omit({ target: true })
+    .extend({ owner: ownerSchema, expectedDirectoryRevision: revision }),
+);
+const scopeAction = lazySchema(() => ownerAction.extend(installation.shape));
+export const connectorScopeChangeSchema = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      scopeAction.extend({ kind: z.enum(["exclude", "restore"]), target }),
+      scopeAction.extend({ kind: z.literal("includingFuture") }),
+      scopeAction.extend({
+        kind: z.literal("fixed"),
+        add: z.array(environmentId),
+        remove: z.array(environmentId),
+      }),
+    ])
+    .refine(
+      (change) =>
+        change.kind !== "fixed" ||
+        new Set([...change.add, ...change.remove]).size ===
+          change.add.length + change.remove.length,
+    ),
+) satisfies z.ZodType<Wire.ConnectorScopeChange>;
+export const connectorSetupSchema = lazySchema(() =>
+  ownerAction.extend({
+    provider: id,
+    originEnvironmentId: environmentId.nullable(),
+    scope: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("fixed"),
+        environmentIds: z
+          .array(environmentId)
+          .min(1)
+          .refine((values) => new Set(values).size === values.length),
+      }),
+      z.strictObject({ kind: z.literal("includingFuture") }),
+    ]),
+  }),
+) satisfies z.ZodType<Wire.ConnectorSetup>;
+const setupResult = lazySchema(() =>
+  ownerAction.pick({ operationId: true, owner: true }),
+);
+export const connectorSetupReturnSchema = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    setupResult.extend({
+      status: z.enum(["cancelled", "failed", "expired", "lostAccess"]),
+    }),
+    setupResult.extend({
+      status: z.enum(["available", "duplicate"]),
+      installation,
+    }),
+  ]),
+) satisfies z.ZodType<Wire.ConnectorSetupReturn>;
 export const connectorAttachmentSchema = lazySchema(() =>
   z.strictObject({
     installationId: id,
@@ -215,3 +320,50 @@ export const workStatusSchema = lazySchema(() =>
     work.extend({ state: z.literal("active"), workerIncarnation: id }),
   ]),
 ) satisfies z.ZodType<Wire.WorkStatus>;
+
+const settingKey = lazySchema(() =>
+  z.strictObject({ kind: id, key: id, os: z.string(), itemRevision: revision }),
+);
+export const settingListSchema = lazySchema(() =>
+  z.strictObject({
+    items: z.array(
+      settingKey.extend({
+        source: settingSourceSchema.nullable(),
+        state: z.enum(["following", "exception", "absent"]),
+      }),
+    ),
+  }),
+) satisfies z.ZodType<Wire.SettingList>;
+export const settingPreviewRequestSchema = lazySchema(() =>
+  settingKey.extend({
+    operation,
+    scope: shareScopeSchema,
+    action: z.enum(["share", "onlyHere", "remove", "follow"]),
+  }),
+) satisfies z.ZodType<Wire.SettingPreviewRequest>;
+export const settingPreviewResultSchema = lazySchema(() =>
+  z.strictObject({ preview: scopePreviewSchema, previewRef: id }),
+) satisfies z.ZodType<Wire.SettingPreviewResult>;
+export const settingCommitRequestSchema = lazySchema(() =>
+  z.discriminatedUnion("action", [
+    settingPreviewRequestSchema.extend({
+      action: z.literal("onlyHere"),
+      previewRef: id,
+      value: z.string().optional(),
+    }),
+    settingPreviewRequestSchema.extend({
+      action: z.enum(["share", "remove", "follow"]),
+      previewRef: id,
+    }),
+  ]),
+) satisfies z.ZodType<Wire.SettingCommitRequest>;
+export const settingStatusRequestSchema = lazySchema(() =>
+  operation.pick({ operationId: true }),
+) satisfies z.ZodType<Wire.SettingStatusRequest>;
+export const connectorRetireSchema =
+  scopeAction satisfies z.ZodType<Wire.ConnectorRetire>;
+export const connectorSetupStartSchema = lazySchema(() =>
+  z.strictObject({ operationId: id, environmentId }),
+) satisfies z.ZodType<Wire.ConnectorSetupStart>;
+export const connectorCallbackSchema =
+  setupResult satisfies z.ZodType<Wire.ConnectorCallback>;
