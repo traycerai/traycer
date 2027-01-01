@@ -97,7 +97,7 @@ export function buildLinuxUpdateGuidance(
       ? null
       : packageType === "deb"
         ? `sudo dpkg -i "${path}"`
-        : `sudo rpm -U "${path}"`;
+        : `sudo rpm --define '_pkgverify_level all' -U "${path}"`;
   return {
     summary: `Traycer downloaded ${versionLabel}, but this install can't apply it automatically - one manual step finishes it.`,
     steps: [

@@ -180,7 +180,7 @@ describe("buildLinuxUpdateGuidance", () => {
     );
 
     expect(result.command).toBe(
-      'sudo rpm -U "/home/user/.cache/traycer-updater/pending/traycer.rpm"',
+      "sudo rpm --define '_pkgverify_level all' -U \"/home/user/.cache/traycer-updater/pending/traycer.rpm\"",
     );
   });
 

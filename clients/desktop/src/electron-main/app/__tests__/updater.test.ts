@@ -2233,7 +2233,7 @@ describe("Linux deb/rpm silent-install gating", () => {
     return { ...loaded, app, execFileSync, spawn, unref, file };
   }
 
-  it.each(["deb", "rpm"] as const)(
+  it.each(["deb"] as const)(
     "restarts a successful %s after releasing the single-instance lock",
     async (type) => {
       const { updater, autoUpdater, nativeAutoUpdater, app, spawn, unref } =
@@ -2282,6 +2282,7 @@ describe("Linux deb/rpm silent-install gating", () => {
           "/usr/bin/pkexec",
           "--disable-internal-agent",
           `/usr/bin/${manager}`,
+          ...(type === "rpm" ? ["--define", "_pkgverify_level all"] : []),
           action,
           file,
         ],
@@ -2312,6 +2313,47 @@ describe("Linux deb/rpm silent-install gating", () => {
     },
   );
 
+  it("requires a signature even for an unrestricted RPM installation", async () => {
+    const { updater, autoUpdater, app, execFileSync, file } =
+      await readyPackage("rpm", false);
+    updater.installDownloadedUpdate();
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(execFileSync.mock.calls[0]?.[0]).toBe("/usr/bin/pkexec");
+    expect(execFileSync.mock.calls[0]?.[1]).toEqual([
+      "--disable-internal-agent",
+      "/usr/bin/rpm",
+      "--define",
+      "_pkgverify_level all",
+      "-U",
+      file,
+    ]);
+    expect(app.quit).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the app open when RPM refuses an untrusted upgrade", async () => {
+    const { updater, autoUpdater, app, execFileSync } = await readyPackage(
+      "rpm",
+      false,
+    );
+    execFileSync.mockImplementation(() => {
+      throw Object.assign(new Error("Signature verification failed"), {
+        status: 1,
+      });
+    });
+    expect(updater.installDownloadedUpdate()).toMatchObject({
+      status: "error",
+      installInFlight: false,
+      installGuidance: {
+        command: expect.stringContaining(
+          "sudo rpm --define '_pkgverify_level all' -U",
+        ),
+      },
+    });
+    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(app.quit).not.toHaveBeenCalled();
+  });
+
   it("asks the user to reopen if the session fails to start the installed app", async () => {
     const { updater, app, execFileSync } = await readyPackage("rpm", true);
     const { dialog } = await import("electron");
@@ -2328,9 +2370,9 @@ describe("Linux deb/rpm silent-install gating", () => {
 
   it.each([
     ["deb", { status: 126 }, "sudo dpkg -i"],
-    ["rpm", { status: 127 }, "sudo rpm -U"],
+    ["rpm", { status: 127 }, "sudo rpm --define '_pkgverify_level all' -U"],
     ["deb", { status: 1 }, "sudo dpkg -i"],
-    ["rpm", { code: "ENOENT" }, "sudo rpm -U"],
+    ["rpm", { code: "ENOENT" }, "sudo rpm --define '_pkgverify_level all' -U"],
   ] as const)(
     "keeps manual %s instructions if the restricted install fails (%j)",
     async (type, failure, command) => {

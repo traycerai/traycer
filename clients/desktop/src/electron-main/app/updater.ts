@@ -22,7 +22,7 @@ import {
 } from "./linux-update-guidance";
 import {
   hasNoNewPrivileges,
-  installThroughUserManager,
+  installLinuxPackage,
   reopenAfterLinuxUpdate,
 } from "./linux-package-update";
 import { UPDATE_BLOCKED_LOCATION_REASON } from "./relocate-to-applications";
@@ -1781,7 +1781,10 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
   // an install started (a successful install emits nothing further - it ends
   // the process), and it's what disarms the restart affordances in every window.
   emitSnapshot({});
-  if (linuxPackageType !== null && hasNoNewPrivileges()) {
+  // Older electron-updater versions disable RPM signature checks. Both
+  // launch modes use the native, strict installation path for RPMs.
+  const restricted = linuxPackageType !== null && hasNoNewPrivileges();
+  if (linuxPackageType !== null && (restricted || linuxPackageType === "rpm")) {
     const file =
       typeof linuxDownloadedFile === "string" &&
       isAbsolute(linuxDownloadedFile) &&
@@ -1790,7 +1793,7 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
         : null;
     try {
       if (file === null) throw new Error("Missing downloaded Linux package");
-      installThroughUserManager(linuxPackageType, file);
+      installLinuxPackage(linuxPackageType, file, restricted);
     } catch (err) {
       log.warn(
         "[updater] Linux package install failed",
@@ -1816,7 +1819,7 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
       });
       return currentSnapshot;
     }
-    reopenAfterLinuxUpdate(true);
+    reopenAfterLinuxUpdate(restricted);
     app.quit();
     return currentSnapshot;
   }
