@@ -9,7 +9,6 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
@@ -132,8 +131,9 @@ describe("self-delete subtree marking", () => {
   let opened: OpenedStoreForTest | null = null;
   let queryClient: QueryClient;
   let driver: LaneSessionDriver;
+  let initialDeleteView: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     deleteState.mutate.mockReset();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     queryClient = new QueryClient({
@@ -191,6 +191,10 @@ describe("self-delete subtree marking", () => {
         ],
       }),
     );
+    await opened.flush();
+    const view = opened.store.getState().artifactDeleteView;
+    if (view === null) throw new Error("expected a whole-list view");
+    initialDeleteView = view.id;
     const artifacts = buildFolderArtifacts();
     const chats = { allIds: [] as string[], byId: {} };
     opened.store.setState({
@@ -234,7 +238,11 @@ describe("self-delete subtree marking", () => {
 
   function settleDelete(outcome: "acknowledged" | "refused") {
     expect(deleteState.mutate).toHaveBeenCalledExactlyOnceWith(
-      { epicId: EPIC_ID, artifactId: "folder-1" },
+      {
+        epicId: EPIC_ID,
+        artifactId: "folder-1",
+        artifactDeleteView: initialDeleteView,
+      },
       expect.any(Object),
     );
     const [, callbacks] = deleteState.mutate.mock.calls[0];
@@ -543,7 +551,7 @@ describe("self-delete subtree marking", () => {
 
   it.each(["acknowledged", "refused"] as const)(
     "settles the open child's card when mobile Delete is %s",
-    async (outcome) => {
+    (outcome) => {
       const { child } = openChildTab();
       render(
         <SwitcherRowActions
@@ -564,9 +572,6 @@ describe("self-delete subtree marking", () => {
       fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
       expect(screen.queryByRole("dialog")).toBeNull();
 
-      await waitFor(() => {
-        expect(deleteState.mutate).toHaveBeenCalledTimes(1);
-      });
       expect(
         useEpicCanvasStore
           .getState()
