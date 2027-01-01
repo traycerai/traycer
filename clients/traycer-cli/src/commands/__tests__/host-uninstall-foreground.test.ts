@@ -305,7 +305,7 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run", () =
 
   // The live supervisor owns the run even before a child publishes, and a
   // stale predecessor publication does not make it safe to remove.
-  it.each([
+  it.skipIf(process.platform !== "linux").each([
     { child: "not published", force: false },
     { child: "not published", force: true },
     { child: "published predecessor is dead", force: false },
@@ -332,8 +332,8 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run", () =
             layer0Slot: null,
           }),
         );
-        mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
       }
+      mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
 
       const { buildHostUninstallCommand } = await import("../host-uninstall");
       const caught: unknown = await buildHostUninstallCommand({

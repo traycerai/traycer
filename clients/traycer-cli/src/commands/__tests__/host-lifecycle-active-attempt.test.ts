@@ -1090,7 +1090,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     },
   );
 
-  it("keeps the released Remove refusal for a surviving host without a waiting update", async () => {
+  it("keeps the install without offering force when a host appears during removal", async () => {
     useLinuxPlatform();
     const install = await seedInstall();
     const retained = writeTeardownProcesses([RETAINED_PROCESS]);
@@ -1104,7 +1104,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     await expect(runFullHostRemove()).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
       message:
-        "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+        "host uninstall: the host did not stop, so its install was kept. Try again from a terminal on this computer.",
       exitCode: 1,
     });
     expect(existsSync(install.executablePath)).toBe(true);
@@ -1369,7 +1369,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       await expect(runFullHostRemove()).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
         message:
-          "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+          "host uninstall: the host did not stop, so its install was kept. Try again from a terminal on this computer.",
         exitCode: 1,
       });
 

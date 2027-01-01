@@ -270,7 +270,7 @@ describe("host uninstall over a running host", () => {
     },
   );
 
-  it("waits for the supervisor of a terminal run to exit before it changes anything", async () => {
+  it("leaves a terminal run untouched until its supervisor exits", async () => {
     await writeSupervisorRecordsFixture(
       "production",
       SUPERVISOR_PID,
@@ -278,6 +278,16 @@ describe("host uninstall over a running host", () => {
       SUPERVISOR_IDENTITY,
     );
     world.verdicts.set(SUPERVISOR_PID, "current");
+    if (process.platform === "linux") {
+      await expect(uninstall(REMOVE_ALL)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+        message:
+          "The host was started in a terminal. Please stop it there with Ctrl-C, then try again.",
+      });
+      expect(world.events).toEqual([]);
+      expect(existsSync(hostStopIntentPath("production"))).toBe(false);
+      return;
+    }
     let eventsAtSupervisorExit: readonly string[] | null = null;
     world.onProbe = (pid) => {
       if (pid !== SUPERVISOR_PID) return;
