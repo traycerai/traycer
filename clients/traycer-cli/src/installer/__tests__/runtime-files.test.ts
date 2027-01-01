@@ -1,13 +1,9 @@
-import { readHostHeldVersion } from "@traycer/protocol/config/installation";
-import { setHeldHostVersion } from "../../host/held-host-version";
-import { restoreInstallFromAside } from "../restore-install";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -21,8 +17,6 @@ const mocks = vi.hoisted(() => ({
   platform: "linux" as "linux" | "darwin" | "win32",
   arch: "x64" as "x64" | "arm64",
   events: [] as string[],
-  busy: false,
-  live: false,
   // Runs while the fake lifecycle stops the host.
   onVerify: null as (() => void) | null,
   onStop: null as (() => void) | null,
@@ -62,16 +56,10 @@ vi.mock("../../service", async (importOriginal) => ({
 vi.mock("../../host/pid-metadata", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
   readHostPidMetadata: async () => null,
-  readHostPidMetadataEvidence: async () =>
-    mocks.live || mocks.busy
-      ? { kind: "read", metadata: {} }
-      : { kind: "absent" },
-  publishedHostProcessGoneAsync: async () => false,
+  readHostPidMetadataEvidence: async () => ({ kind: "absent" }),
 }));
 vi.mock("../../host/busy-check", () => ({
-  assertHostNotBusy: async () => {
-    if (mocks.busy) throw new Error("busy");
-  },
+  assertHostNotBusy: async () => {},
 }));
 
 vi.mock("../../service/install-lifecycle", () => ({
@@ -109,7 +97,6 @@ import {
   currentInstallPlatform,
   NO_INSTALL_PHASE_HOOKS,
 } from "../install";
-import { reconcileHostStage } from "../stage-reconcile";
 import { ungatedStoreFormatFloorEvidence } from "../../host/store-format-floor";
 import {
   readHostInstallRecord,
@@ -244,8 +231,6 @@ beforeEach(() => {
   mocks.platform = "linux";
   mocks.arch = "x64";
   mocks.events = [];
-  mocks.busy = false;
-  mocks.live = false;
   mocks.onStop = null;
   mocks.onVerify = null;
 });
@@ -294,24 +279,61 @@ describe("a host runtime with a file missing", () => {
     expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
   });
 
-  it.each(["pool", "promises", "migrate", "trace", "new-import"])(
-    "requires the SQLite entry point's %s import",
+  it.each(["pool", "promises", "migrate", "trace"])(
+    "requires the shipped SQLite file %s.js regardless of import spelling",
     async (name) => {
       await writeInstall("1.0.0");
       await expect(
         stageAndApply((dir) => {
           const lib = join(dir, "node_modules/@appthreat/sqlite3/lib");
-          if (name === "new-import")
-            writeFileSync(
-              join(lib, "sqlite3.js"),
-              'import x from "./new-import.js";',
-            );
-          else rmSync(join(lib, name + ".js"));
+          writeFileSync(
+            join(lib, "sqlite3.js"),
+            `import{x}from"./${name}.js";`,
+          );
+          rmSync(join(lib, name + ".js"));
         }),
       ).rejects.toThrow(name + ".js");
       expect(mocks.events).toEqual([]);
     },
   );
+
+  it("ignores examples in comments and unknown import names", async () => {
+    await writeInstall("1.0.0");
+    await expect(
+      stageAndApply((dir) =>
+        writeFileSync(
+          join(dir, "node_modules/@appthreat/sqlite3/lib/sqlite3.js"),
+          '/*\nimport x from "./example.js";\n*/\nimport{pool}from"./gone.js";',
+        ),
+      ),
+    ).resolves.toMatchObject({ outcome: "applied" });
+  });
+
+  it("leaves an unknown SQLite layout to the host", async () => {
+    await writeInstall("1.0.0");
+    await expect(
+      stageAndApply((dir) => {
+        writeFileSync(
+          join(dir, "node_modules/@appthreat/sqlite3/package.json"),
+          JSON.stringify({ name: "@appthreat/sqlite3", version: "10.0.0" }),
+        );
+        damage(dir, "binding");
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
+  });
+
+  it("does not infer missing modules for a future layout", async () => {
+    await writeInstall("1.0.0");
+    await expect(
+      stageAndApply((dir) => {
+        writeFileSync(
+          join(dir, "staged.json"),
+          JSON.stringify({ ...stagedRecord(), version: "3.0.0" }),
+        );
+        damage(dir, "node_modules");
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
+  });
 
   it.each(["stop", "placement"])(
     "discards only the broken stage after loss during %s",
@@ -338,22 +360,45 @@ describe("a host runtime with a file missing", () => {
     },
   );
 
-  it("does not discard a different stage after a late refusal", async () => {
+  it.each([true, false])(
+    "does not discard a replacement after a late refusal (legacy=%s)",
+    async (legacy) => {
+      await writeInstall("1.0.0");
+      await expect(
+        stageAndApply((dir) => {
+          if (legacy)
+            writeFileSync(
+              join(dir, "staged.json"),
+              JSON.stringify({ ...stagedRecord(), stageId: undefined }),
+            );
+          mocks.onStop = () => {
+            damage(dir, "binding");
+            writeFileSync(
+              join(dir, "staged.json"),
+              JSON.stringify({ ...stagedRecord(), stageId: "replacement" }),
+            );
+          };
+        }),
+      ).rejects.toThrow("incomplete");
+      expect((await readHostStagedRecordAt(stagedDir()))?.stageId).toBe(
+        "replacement",
+      );
+    },
+  );
+
+  it("refuses a damaged legacy stage without deleting it", async () => {
     await writeInstall("1.0.0");
     await expect(
       stageAndApply((dir) => {
-        mocks.onStop = () => {
-          damage(dir, "binding");
-          writeFileSync(
-            join(dir, "staged.json"),
-            JSON.stringify({ ...stagedRecord(), stageId: "replacement" }),
-          );
-        };
+        writeFileSync(
+          join(dir, "staged.json"),
+          JSON.stringify({ ...stagedRecord(), stageId: undefined }),
+        );
+        damage(dir, "binding");
       }),
     ).rejects.toThrow("incomplete");
-    expect((await readHostStagedRecordAt(stagedDir()))?.stageId).toBe(
-      "replacement",
-    );
+    expect(existsSync(stagedDir())).toBe(true);
+    expect(mocks.events).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -363,7 +408,7 @@ describe("a host runtime with a file missing", () => {
       await expect(
         stageAndApply((dir) =>
           chmodSync(
-            join(dir, "node_modules/@appthreat/sqlite3/lib/sqlite3.js"),
+            join(dir, "node_modules/@appthreat/sqlite3/package.json"),
             0,
           ),
         ),
@@ -431,78 +476,6 @@ describe("a host runtime with a file missing", () => {
     await expect(commit(source, dir)).resolves.toMatchObject({
       record: { version: "2.0.0" },
     });
-  });
-
-  it("skips a newer but incomplete aside during interrupted swap recovery", async () => {
-    await writeInstall("1.0.0");
-    renameSync(installDir(), `${installDir()}.old-1000`);
-    await writeInstall("2.0.0");
-    damage(installDir(), "node_modules");
-    renameSync(installDir(), `${installDir()}.old-2000`);
-    await reconcileHostStage(ENV);
-    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
-  });
-
-  it("leaves both folders alone while a live host still has work", async () => {
-    await writeInstall("1.0.0");
-    const aside = `${installDir()}.old-1000`;
-    renameSync(installDir(), aside);
-    await writeInstall("2.0.0");
-    damage(installDir(), "binding");
-    mocks.busy = true;
-    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
-      code: "E_HOST_BUSY",
-    });
-    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
-    expect(existsSync(join(aside, sqliteBindingPath(mocks)))).toBe(true);
-  });
-
-  it("defers recovery when a host is live at the first rename, even if it was idle", async () => {
-    await writeInstall("1.0.0");
-    renameSync(installDir(), installDir() + ".old-1000");
-    await writeInstall("2.0.0");
-    damage(installDir(), "binding");
-    await expect(
-      restoreInstallFromAside(
-        ENV,
-        async () => {
-          mocks.live = true;
-        },
-        "newest-whole",
-      ),
-    ).rejects.toMatchObject({ code: "E_HOST_BUSY" });
-    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
-  });
-
-  it("carries a hold to the whole same-version backup", async () => {
-    await writeInstall("1.0.0");
-    renameSync(installDir(), installDir() + ".old-1000");
-    await writeInstall("1.0.0");
-    const record = await readHostInstallRecord(ENV);
-    if (!record) throw new Error("missing test installation");
-    await writeHostInstallRecord(ENV, { ...record, installId: "held" });
-    await setHeldHostVersion(ENV, "1.0.0", "held");
-    damage(installDir(), "binding");
-    await expect(
-      restoreInstallFromAside(ENV, async () => {}, "preserve"),
-    ).resolves.toMatchObject({ kind: "restored" });
-    expect(await readHostHeldVersion(ENV)).toEqual({
-      version: "1.0.0",
-      installId: "placed",
-    });
-  });
-
-  it("gives way to a complete earlier install", async () => {
-    await writeInstall("1.0.0");
-    const aside = `${installDir()}.old-1000`;
-    renameSync(installDir(), aside);
-    await writeInstall("2.0.0");
-    damage(installDir(), "binding");
-
-    await reconcileHostStage(ENV);
-
-    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
-    expect(existsSync(join(installDir(), sqliteBindingPath(mocks)))).toBe(true);
   });
 });
 

@@ -497,13 +497,7 @@ export async function applyHost(
     freshWindowsSlot: false,
     environment: opts.environment,
     sourceDir: stagedDir,
-    onMissingRuntime: async () => {
-      await purgeHostStage(
-        opts.environment,
-        staged.stageId,
-        opts.verifyMutationCapability,
-      );
-    },
+    onMissingRuntime: () => discardIdentifiedStage(opts, staged),
     executablePath: join(stagedDir, staged.executablePath),
     executableSha256: staged.executableSha256,
     version: staged.version,
@@ -586,9 +580,23 @@ export async function applyHost(
   };
 }
 
+async function discardIdentifiedStage(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  // A null fingerprint is an unconditional purge. A legacy stage cannot
+  // prove that the download still on disk is the one we checked.
+  if (!staged.stageId) return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+}
+
 /**
  * Refuses, with the host still running, a switch its disk has no room for.
- * The refused stage goes: kept, it would hold the room a new try needs. The
+ * Discard an identified stage to free room for the next download. The
  * refusal names what that try needs, because it starts from the download.
  */
 async function requireRoomToSwitch(
@@ -599,11 +607,7 @@ async function requireRoomToSwitch(
   const freeBytes = await volumeFreeBytes(hostHome);
   if (freeBytes === null || freeBytes >= hostSwitchRoomBytes(staged.sizeBytes))
     return;
-  await purgeHostStage(
-    opts.environment,
-    staged.stageId,
-    opts.verifyMutationCapability,
-  );
+  await discardIdentifiedStage(opts, staged);
   throw await diskFullRefusal(
     hostHome,
     hostPackageRoomBytes(staged.sizeBytes, 0),
@@ -612,8 +616,8 @@ async function requireRoomToSwitch(
 
 /**
  * Refuses, with the host still running, a stage whose program is no longer the
- * one its record attests to. The stage goes, or every new try would find it
- * again instead of downloading.
+ * one its record attests to. Discard an identified stage so the next try
+ * can download it again.
  */
 async function requireStagedProgram(
   opts: ApplyHostOptions,
@@ -626,10 +630,6 @@ async function requireStagedProgram(
   } catch (error) {
     if (!isNoFileError(error)) throw error;
   }
-  await purgeHostStage(
-    opts.environment,
-    staged.stageId,
-    opts.verifyMutationCapability,
-  );
+  await discardIdentifiedStage(opts, staged);
   throw damagedProgramError(path);
 }

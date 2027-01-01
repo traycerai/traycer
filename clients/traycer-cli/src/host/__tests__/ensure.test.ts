@@ -2197,12 +2197,12 @@ describe("ensureHost - missing runtime files", () => {
     writeRuntimeFixture(dir, { platform, arch });
     const record: HostInstallRecord = {
       installId: randomUUID(),
-      version: "1.6.0",
+      version: "1.5.5",
       runtimeVersion: null,
       platform,
       arch,
       installedAt: "2026-01-01T00:00:00.000Z",
-      source: { kind: "registry", value: "1.6.0" },
+      source: { kind: "registry", value: "1.5.5" },
       archiveSha256: null,
       signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
       signatureKeyId: "test-key",
@@ -2230,7 +2230,12 @@ describe("ensureHost - missing runtime files", () => {
 
   beforeEach(() => {
     rmSync(hostHomeDir("production"), { recursive: true, force: true });
-    config.supportedHostVersion = "1.6.0";
+    config.supportedHostVersion = "1.5.5";
+    stageHostInstallSourceMock.mockResolvedValue({
+      stagingDir: "/tmp/staged",
+      version: "1.5.5",
+      source: { kind: "registry", value: "1.5.5" },
+    });
     createServiceControllerMock.mockReturnValue(makeController("running"));
     commitHostInstallSourceMock.mockImplementation(async () => {
       const { record } = installRuntime("linux", "x64");
@@ -2247,6 +2252,7 @@ describe("ensureHost - missing runtime files", () => {
     ["linux", "x64"],
     ["win32", "x64"],
     ["darwin", "arm64"],
+    ["darwin", "x64"],
   ] as const)(
     "keeps an unloadable %s native file and repairs a missing one",
     async (platform, arch) => {
@@ -2275,7 +2281,7 @@ describe("ensureHost - missing runtime files", () => {
       expect((await ensureHost(automatic())).action).toBe("installed");
       expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          source: { kind: "registry", versionRequest: "1.6.0" },
+          source: { kind: "registry", versionRequest: "1.5.5" },
         }),
       );
       expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
@@ -2320,10 +2326,10 @@ describe("ensureHost - missing runtime files", () => {
       makeOpts({ lifecycleOrigin: "desktop", keepInstalled: "preserve" }),
     );
 
-    expect(result).toMatchObject({ action: "installed", version: "1.6.0" });
+    expect(result).toMatchObject({ action: "installed", version: "1.5.5" });
     expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        source: { kind: "registry", versionRequest: "1.6.0" },
+        source: { kind: "registry", versionRequest: "1.5.5" },
       }),
     );
   });

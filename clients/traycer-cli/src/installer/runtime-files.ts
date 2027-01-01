@@ -4,7 +4,10 @@ import { basename, dirname, join } from "node:path";
 import type { HostInstallRecord } from "../manifest/host-install";
 import { isNoFileError } from "@traycer-clients/shared/host-version/file-sha256";
 
-type Target = Pick<HostInstallRecord, "platform" | "arch">;
+type Target = Pick<
+  HostInstallRecord,
+  "platform" | "arch" | "version" | "runtimeVersion"
+>;
 
 async function present(
   path: string,
@@ -25,61 +28,67 @@ export interface RuntimeFiles {
   readonly names: readonly string[];
 }
 
-// Windows archives are flat and tarballs can have a wrapper directory.
-// Snapshot the requirements once, so losing a layout marker during a service
-// stop or a Windows rename retry cannot silently relax the next check.
-export async function requiredRuntimeFiles(
-  executable: string,
-  { platform, arch }: Target,
-): Promise<RuntimeFiles> {
-  const root = dirname(executable);
-  const sqlite = "node_modules/@appthreat/sqlite3";
-  const bridge = "traycer-cxx.dylib";
-  const [main, automation, mainNotice, packageDir, loaderDir, bridgeNotice] =
-    await Promise.all([
-      present(join(root, "host-main.cjs"), "file"),
-      present(join(root, "host-automation.cjs"), "file"),
-      present(join(root, "host-main.cjs.LEGAL.txt"), "file"),
-      present(join(root, sqlite), "directory"),
-      present(join(root, "node_modules/node-gyp-build"), "directory"),
-      platform === "darwin" &&
-        present(join(root, bridge + ".LEGAL.txt"), "file"),
-    ]);
-  // The original executable embedded the entry point. The next layout
-  // split it out but still used better-sqlite3. Automation shipped after
-  // the switch to @appthreat, so it survives a missing node_modules tree.
-  const names = [basename(executable)];
-  const needsSqlite = automation || packageDir || loaderDir || bridgeNotice;
-  if (main || mainNotice || needsSqlite)
-    names.push("host-main.cjs", "node_modules");
-  if (needsSqlite) {
-    const target = hostPlatformKeyFor(platform, arch);
-    const entry = `${sqlite}/lib/sqlite3.js`;
-    // The released packages list only lib/*.js. Their startup imports are
-    // flat, relative ESM siblings of this entry point. Read the declarations
-    // without evaluating package code or following arbitrary paths.
-    const source = await readFile(join(root, entry), "utf8").catch(
-      (error: unknown) => {
-        if (isNoFileError(error)) return ""; // The entry itself is required below.
-        throw error;
-      },
+const sqlite = "node_modules/@appthreat/sqlite3";
+
+async function knownLayout(root: string, record: Target): Promise<boolean> {
+  if (!(await present(join(root, "host-automation.cjs"), "file"))) return false;
+  try {
+    const pkg: unknown = JSON.parse(
+      await readFile(join(root, sqlite, "package.json"), "utf8"),
     );
-    const imports = source.matchAll(
-      /(?:^|\n)[ \t]*import\s+(?:[^;'"\x60]*?\sfrom\s*)?['"]\.\/([\w.-]+\.js)['"]/g,
+    return (
+      typeof pkg === "object" &&
+      pkg !== null &&
+      "name" in pkg &&
+      pkg.name === "@appthreat/sqlite3" &&
+      "version" in pkg &&
+      pkg.version === "9.1.0"
     );
-    names.push(
-      `${sqlite}/package.json`,
-      entry,
-      ...Array.from(imports, (match) => `${sqlite}/lib/${match[1]}`),
-      `${sqlite}/lib/sqlite3-binding.js`,
-      "node_modules/node-gyp-build/package.json",
-      "node_modules/node-gyp-build/index.js",
-      "node_modules/node-gyp-build/node-gyp-build.js",
-      `${sqlite}/prebuilds/${target}/@appthreat+sqlite3${platform === "linux" ? ".glibc" : ""}.node`,
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    if (!isNoFileError(error)) throw error;
+    // A missing package (even the entire modules tree) has no metadata.
+    // Only infer it for host releases known to ship this layout.
+    return /^(?:1\.5\.[1-5]|2\.0\.[0-2])(?:-|$)/.test(
+      record.runtimeVersion ?? record.version,
     );
   }
-  if (bridgeNotice) names.push(bridge);
-  return { root, names: [...new Set(names)] };
+}
+
+// Snapshot before stopping the service. Losing a marker during the swap
+// must not relax the checks on the next rename attempt.
+export async function requiredRuntimeFiles(
+  executable: string,
+  record: Target,
+): Promise<RuntimeFiles> {
+  const root = dirname(executable);
+  const program = basename(executable);
+  const { platform, arch } = record;
+  const target = hostPlatformKeyFor(platform, arch);
+  if (!target || !(await knownLayout(root, record)))
+    return { root, names: [program] };
+  const names = [
+    program,
+    "host-main.cjs",
+    "node_modules",
+    `${sqlite}/package.json`,
+    `${sqlite}/lib/sqlite3.js`,
+    `${sqlite}/lib/sqlite3-binding.js`,
+    `${sqlite}/lib/pool.js`,
+    `${sqlite}/lib/promises.js`,
+    `${sqlite}/lib/migrate.js`,
+    `${sqlite}/lib/trace.js`,
+    "node_modules/node-gyp-build/package.json",
+    "node_modules/node-gyp-build/index.js",
+    "node_modules/node-gyp-build/node-gyp-build.js",
+    `${sqlite}/prebuilds/${target}/@appthreat+sqlite3${platform === "linux" ? ".glibc" : ""}.node`,
+  ];
+  if (
+    platform === "darwin" &&
+    (await present(join(root, "traycer-cxx.dylib.LEGAL.txt"), "file"))
+  )
+    names.push("traycer-cxx.dylib");
+  return { root, names };
 }
 
 // Don't load native code or hash the tree at login.

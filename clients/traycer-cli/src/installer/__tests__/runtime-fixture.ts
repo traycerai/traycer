@@ -22,16 +22,10 @@ export function writeRuntimeFixture(dir: string, target: Target): void {
     "host-automation.cjs": "",
     "node_modules/@appthreat/sqlite3/package.json": JSON.stringify({
       name: "@appthreat/sqlite3",
+      version: "9.1.0",
       main: "lib/sqlite3.js",
     }),
-    "node_modules/@appthreat/sqlite3/lib/sqlite3.js": `
-      import { pool } from './pool.js';
-      import {
-        installPromiseApi
-      } from './promises.js';
-      import { migrate } from './migrate.js';
-      import { extendTrace } from './trace.js';
-    `,
+    "node_modules/@appthreat/sqlite3/lib/sqlite3.js": "",
     "node_modules/@appthreat/sqlite3/lib/pool.js": "",
     "node_modules/@appthreat/sqlite3/lib/promises.js": "",
     "node_modules/@appthreat/sqlite3/lib/migrate.js": "",
