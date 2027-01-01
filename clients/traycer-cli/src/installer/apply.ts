@@ -201,6 +201,7 @@ export interface ApplyHostOptions {
 // `postSwapError` stays a sibling on `ApplyHostOutcome` itself, not
 // nested here, matching this function's existing no-rollback contract.
 export interface ApplyServiceLifecycleFacts {
+  readonly macSwapAction?: "start-installed" | "leave-running";
   readonly priorServiceState: ServiceState;
   readonly stoppedBeforeSwap: boolean;
   readonly postSwapAction: "restart" | "start" | "install" | "none";
@@ -543,6 +544,9 @@ export async function applyHost(
       ? null
       : {
           priorServiceState: lifecycleHandle.state.priorState,
+          ...(lifecycleHandle.state.macSwapAction
+            ? { macSwapAction: lifecycleHandle.state.macSwapAction }
+            : {}),
           stoppedBeforeSwap: lifecycleHandle.state.stoppedBeforeSwap,
           postSwapAction: lifecycleHandle.state.postSwapAction,
         };

@@ -1039,6 +1039,7 @@ interface ManualMacStart {
 type MacActivationTarget = RestartTargetHost | "down" | ManualMacStart | null;
 
 type DownOnlyMacStart =
+  | { readonly kind: "after-swap"; readonly installGeneration: string }
   | ManualMacStart
   // Once the registration step returns, the bytes check overlaps readiness.
   | {
@@ -1427,7 +1428,10 @@ function decodeVerificationReport(value: unknown): DesktopVerificationOutcome {
   }
 }
 
-type LaunchApply = { readonly installed: DesktopHostInstallRecord | null };
+type LaunchApply = {
+  readonly installed: DesktopHostInstallRecord | null;
+  readonly stage: EligibleStage;
+};
 
 // The CLI may already have written the apply or activation diagnostic.
 type StagedApplyCommandOutcome =
@@ -2398,17 +2402,41 @@ export class HostController {
         launch.installed === null
           ? null
           : attestedInstallGenerationFromDisk(launch.installed);
+      let applyCommand = command;
       if (!(await this.mayUpdateAutomatically(generation))) {
-        return {
-          outcome: "no-op",
-          installedVersion: launch.installed?.version ?? null,
-        };
+        // No automatic authority. Only the matching parked request may run,
+        // and the CLI must still see it under both locks before applying.
+        const read =
+          generation !== null &&
+          command.includes("--no-service") &&
+          command.includes("--desktop-staged-target")
+            ? await readUpdateAttemptRecord(this.layout.rootDir)
+            : null;
+        if (
+          read?.kind === "valid" &&
+          read.value.phase === "waiting-for-work" &&
+          read.value.trigger === "manual" &&
+          read.value.continuation === "resume-apply" &&
+          read.value.targetVersion === launch.stage.version &&
+          read.value.claim?.stageFingerprint === launch.stage.fingerprint &&
+          read.value.claim.installGeneration === generation
+        ) {
+          applyCommand = [
+            ...command,
+            "--resume-manual-attempt",
+            read.value.attemptId,
+          ];
+        } else
+          return {
+            outcome: "no-op",
+            installedVersion: launch.installed?.version ?? null,
+          };
       }
       if (this.checkingLaunchPermission) {
         this.checkingLaunchPermission = false;
         this.publishMutationStatus();
       }
-      return this.streamResolved<unknown>(command, invocation);
+      return this.streamResolved<unknown>(applyCommand, invocation);
     };
     if (option === null) return dispatch(args);
     try {
@@ -3002,6 +3030,16 @@ export class HostController {
         ? START_REFUSED
         : HOST_NO_LONGER_DOWN;
     const stillDown = async (): Promise<boolean> => {
+      if (downOnlyStart?.kind === "after-swap") {
+        // The CLI already waited for an unpublished child. Re-check every
+        // destructive edge in case a host published while the locks changed.
+        return (
+          attestedInstallGenerationFromDisk(record) ===
+            downOnlyStart.installGeneration &&
+          !(await isHostRemovedByUser()) &&
+          !(await this.publishedHostMayBeRunning())
+        );
+      }
       if (downOnlyStart?.kind !== "manual-start")
         return this.isInstalledHostDown();
       const current = await this.getHostStartStatus();
@@ -3310,6 +3348,7 @@ export class HostController {
       !force &&
       target === null &&
       downOnlyStart?.kind !== "recover-down" &&
+      downOnlyStart?.kind !== "after-swap" &&
       (await this.hasPublishedBelowFloorHost())
     ) {
       const installed = await readDesktopHostInstallRecord(this.layout, null);
@@ -3360,8 +3399,8 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
-      downOnlyStart === null
-        ? null
+      downOnlyStart === null || downOnlyStart.kind === "after-swap"
+        ? downOnlyStart
         : { kind: "start-installed", afterRegister: null },
     );
     if (second.kind !== "retryable-readiness-timeout") return second;
@@ -6202,7 +6241,9 @@ export class HostController {
               return this.applyEligibleStage(
                 force,
                 eligibleStage,
-                trigger === "launch" ? { installed } : null,
+                trigger === "launch"
+                  ? { installed, stage: eligibleStage }
+                  : null,
               );
             },
           );
@@ -6568,6 +6609,44 @@ export class HostController {
         }
       }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
+    }
+    if (
+      isPlainObject(raw) &&
+      raw.desktopActivationHandoff === "start-installed" &&
+      result.installGeneration !== null
+    ) {
+      const activation = await this.runLockedMacActivationCycle(
+        false,
+        "activate",
+        false,
+        false,
+        null,
+        { kind: "after-swap", installGeneration: result.installGeneration },
+      );
+      if (activation.kind !== "ok")
+        return { kind: "activation-unconfirmed", outcome: activation };
+      return {
+        kind: "ok",
+        value: {
+          applied: true,
+          appliedVersion: result.version ?? "",
+          runningActivated: activation.value.activated,
+        },
+      };
+    }
+    if (
+      isPlainObject(raw) &&
+      isPlainObject(raw.serviceLifecycle) &&
+      raw.serviceLifecycle.macSwapAction === "leave-running"
+    ) {
+      return {
+        kind: "ok",
+        value: {
+          applied: true,
+          appliedVersion: result.version ?? "",
+          runningActivated: false,
+        },
+      };
     }
     if (isPlainObject(raw) && "desktopActivationHandoff" in raw) {
       return this.finishApplyHandoff(raw, result, respectHold);

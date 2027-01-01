@@ -943,6 +943,7 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly waitingApply?: "automatic" | "manual";
   readonly installedVersion?: string;
   readonly installGeneration?: string;
 }): void {
@@ -955,11 +956,13 @@ function writeActivationPark(fields: {
       attemptId: fields.attemptId,
       generation: fields.generation,
       sequence: fields.sequence,
-      trigger: "manual",
-      targetVersion: fields.installedVersion ?? "1.7.0",
-      phase: "waiting-to-activate",
+      trigger: fields.waitingApply ?? "manual",
+      targetVersion: fields.waitingApply
+        ? "1.8.0"
+        : (fields.installedVersion ?? "1.7.0"),
+      phase: fields.waitingApply ? "waiting-for-work" : "waiting-to-activate",
       execution: "parked",
-      continuation: "activate",
+      continuation: fields.waitingApply ? "resume-apply" : "activate",
       progress: null,
       startedAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -969,7 +972,7 @@ function writeActivationPark(fields: {
         installedVersion: fields.installedVersion ?? "1.7.0",
         installGeneration:
           fields.installGeneration ?? activationInstallGeneration,
-        stageFingerprint: null,
+        stageFingerprint: fields.waitingApply ? "stage-1.8.0" : null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
       },
@@ -6650,7 +6653,7 @@ describe("platform matrix", () => {
         readonly desktopActivationHandoff: "activated";
         readonly desktopActivationPreviousPid?: number;
       }
-    | { readonly desktopActivationHandoff: "not-activated" }
+    | { readonly desktopActivationHandoff: "not-activated" | "start-installed" }
     | { readonly desktopActivationHandoff: "unsupported" }
     | {
         readonly desktopActivationHandoff: "failed";
@@ -7143,6 +7146,51 @@ describe("platform matrix", () => {
       }),
     );
     expectNoNativeActivation(lifecycle);
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "asks the login item to start after an unpublished host repair on %s",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "start-installed" },
+        "1.8.0",
+      );
+      removePidMetadata("production");
+      await newController("production").applyStaged(trigger, false);
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(waitForHostReady).toHaveBeenCalled();
+    },
+  );
+
+  it("launch with automatic updates off can only resume the selected manual wait", async () => {
+    stagePackagedMacApply(
+      "launch",
+      { desktopActivationHandoff: "not-activated" },
+      "1.8.0",
+    );
+    writeActivationPark({
+      attemptId: "manual-choice",
+      generation: 1,
+      sequence: 2,
+      waitingApply: "manual",
+    });
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await controller.applyStaged("launch", false);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "apply",
+          "--respect-hold",
+          "--resume-manual-attempt",
+          "manual-choice",
+        ]),
+      }),
+    );
   });
 
   it("refuses a Mac swap before invoking apply when the login item needs approval", async () => {

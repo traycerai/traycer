@@ -1,4 +1,4 @@
-import { HOST_START_STAMP_FLOOR } from "@traycer-clients/shared/host-update";
+import { HOST_START_STAMP_WRITER_FLOOR } from "@traycer-clients/shared/host-update";
 import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
 import { updateShutdownDeferred } from "../service/platforms/required-cooperative-stop";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
@@ -42,13 +42,15 @@ class HostStillStartingError extends Error {
  */
 export interface MacSwapAdmission {
   /**
-   * The idle host to stop for the swap, or `null` when none runs. Also `null`
-   * for an idle host without a start identity, version 1.1.8 or older: it
+   * Stop the identified idle host, or request a start when none runs.
+   * Leave an idle host without a start identity on 1.1.8 or older running. It
    * can't be stopped safely and doesn't count terminals as work, so it runs on
    * until the computer restarts. Throws `E_HOST_BUSY` for a host that works or
    * doesn't answer.
    */
-  readonly admit: () => Promise<RestartTargetHost | null>;
+  readonly admit: () => Promise<
+    RestartTargetHost | "leave-running" | "start-installed"
+  >;
   /**
    * Runs `attempt` again once a host that `admit` found starting has
    * published, ended or used up its time. The locks of `attempt` are released
@@ -92,7 +94,9 @@ function createMacSwapAdmission(
 ): MacSwapAdmission {
   const deadlines = new Map<string, number>();
 
-  const admit = async (): Promise<RestartTargetHost | null> => {
+  const admit = async (): Promise<
+    RestartTargetHost | "leave-running" | "start-installed"
+  > => {
     await refuseForegroundHostRun(command, environment, "desktop");
     const published = await readHostPidMetadataEvidence(environment);
     if (
@@ -103,17 +107,21 @@ function createMacSwapAdmission(
       const { pid, processStartIdentity: startIdentity } = published.metadata;
       if (startIdentity !== null) return { pid, startIdentity };
       if (
-        isHostVersionBelow(published.metadata.version, HOST_START_STAMP_FLOOR)
+        isHostVersionBelow(
+          published.metadata.version,
+          HOST_START_STAMP_WRITER_FLOOR,
+        )
       )
-        return null;
+        return "leave-running";
       throw updateShutdownDeferred();
     }
     // A record that can't be read may be a working host's.
     if (published.kind === "unreadable") await assertHostNotBusy(environment);
     const starting = await findUnpublishedHost(environment);
-    if (starting === null) return null;
+    if (starting === null) return "start-installed";
     const deadline = deadlines.get(starting);
-    if (deadline !== undefined && performance.now() >= deadline) return null;
+    if (deadline !== undefined && performance.now() >= deadline)
+      return "start-installed";
     throw new HostStillStartingError(starting);
   };
 

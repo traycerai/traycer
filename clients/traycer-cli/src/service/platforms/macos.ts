@@ -3516,6 +3516,7 @@ async function stopServiceForRestart(
           run,
         )
       : null;
+    if (supervisor === "unknown") throw updateShutdownDeferred();
     const stopped = await requireCooperativeShutdown(
       label.environment,
       "restart",
@@ -3618,10 +3619,9 @@ async function waitForSupervisorToLeave(
   run: ProcessRunner,
 ): Promise<void> {
   const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
-  while (
-    performance.now() < deadline &&
-    (await readLaunchdJobPid(serviceTarget, run)) === supervisorPid
-  ) {
+  while (performance.now() < deadline) {
+    const current = await readLaunchdJobPid(serviceTarget, run);
+    if (current !== "unknown" && current !== supervisorPid) return;
     await sleep(BOOTOUT_JOB_POLL_MS);
   }
 }
@@ -3631,14 +3631,24 @@ async function relaunchServiceAfterRestart(
   stop: RestartStop,
   run: ProcessRunner,
 ): Promise<void> {
-  // ONE ownership probe. This used to go on through `restartService` /
+  // The ordinary restart uses one ownership probe. This used to go through `restartService` /
   // `startService`, each of which probed again with nothing in between that
   // could change the answer - a second `launchctl print` on every `host
   // restart`. While the grant was published before the controller call, that
   // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
   // window.
-  const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  let desktopAgent = await probeDesktopAgentOwnership(label, run);
   if (stop.shutdownMode === "require-cooperative") {
+    if (
+      stop.macosSupervisorPid !== undefined &&
+      stop.macosRawCooperativeStop !== true &&
+      desktopAgent === null
+    ) {
+      // An inconclusive ownership probe must not redirect the restart to
+      // the CLI job after we stopped the login item's child.
+      desktopAgent = await probeDesktopAgentOwnership(label, run);
+      if (desktopAgent === null) throw updateShutdownDeferred();
+    }
     if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
       throw updateShutdownDeferred();
     }

@@ -109,6 +109,7 @@ export interface HostApplyArgs {
    * instance whose id no longer matches the held one.
    */
   readonly respectHold: boolean;
+  readonly resumeManualAttempt?: string;
   /**
    * Nonce naming a parent executor's live-lock proof, when this invocation was
    * spawned from inside a held segment. `null` for every ordinary invocation,
@@ -150,6 +151,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       let handoff: {
         readonly desktopActivationHandoff:
           | Exclude<DesktopActivationHandoffOutcome["outcome"], "nothing-to-do">
+          | "start-installed"
           | "not-activated"
           | "failed";
         readonly desktopActivationHandoffError?: string;
@@ -161,7 +163,16 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           { readonly outcome: "armed" }
         >["target"];
       } | null = null;
-      if (
+      const macAction =
+        reported.outcome === "applied"
+          ? reported.serviceLifecycle?.macSwapAction
+          : undefined;
+      if (macAction !== undefined && args.desktopStagedTarget !== undefined) {
+        handoff = {
+          desktopActivationHandoff:
+            macAction === "leave-running" ? "not-activated" : macAction,
+        };
+      } else if (
         reported.outcome === "applied" &&
         args.desktopStagedTarget !== undefined &&
         ((args.noService &&
@@ -321,13 +332,18 @@ async function runHostApply(
   const desktopTarget = args.desktopStagedTarget;
   const fingerprint = args.expectedStageFingerprint;
   if (
-    desktopTarget !== undefined &&
-    (desktopTarget === "" ||
-      fingerprint === null ||
-      fingerprint === "" ||
-      args.attemptAdoption !== null ||
-      args.lifecycleOrigin !== "desktop" ||
-      (args.noService && process.platform !== "darwin"))
+    (args.resumeManualAttempt !== undefined &&
+      (!args.respectHold ||
+        !args.noService ||
+        args.force ||
+        desktopTarget === undefined)) ||
+    (desktopTarget !== undefined &&
+      (desktopTarget === "" ||
+        fingerprint === null ||
+        fingerprint === "" ||
+        args.attemptAdoption !== null ||
+        args.lifecycleOrigin !== "desktop" ||
+        (args.noService && process.platform !== "darwin")))
   ) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -384,6 +400,7 @@ async function runHostApply(
   const apply = async (
     capability: UpdateMutationCapability,
     cooperativeResume: boolean,
+    manualWait: boolean,
   ): Promise<ApplyHostOutcome> => {
     progress.resumedWithoutService = cooperativeResume && args.noService;
     // The authoritative hold check for an IMPLICIT apply, made
@@ -393,7 +410,7 @@ async function runHostApply(
     // so by the time we read the install record it reflects that downgrade
     // - and we no-op instead of reverting it. An explicit apply
     // (`respectHold: false`) skips this and always applies.
-    if (args.respectHold) {
+    if (args.respectHold && !manualWait) {
       const held = await readHostHeldVersion(ctx.runtime.environment);
       if (held !== null) {
         const installed = await readHostInstallRecord(ctx.runtime.environment);
@@ -480,6 +497,9 @@ async function runHostApply(
           noService: args.noService,
           force: args.force,
           respectHold: args.respectHold,
+          ...(args.resumeManualAttempt === undefined
+            ? {}
+            : { resumeManualAttempt: args.resumeManualAttempt }),
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };
   const outcome = await retryWhileHostStarts(macSwap, () =>

@@ -225,12 +225,14 @@ export interface DesktopStagedApply {
   readonly noService: boolean;
   readonly force: boolean;
   readonly respectHold: boolean;
+  readonly resumeManualAttempt?: string;
   readonly acceptStoreFormatLoss: boolean;
 }
 
 export type RunStagedHostApply = (
   capability: UpdateMutationCapability,
   cooperativeResume: boolean,
+  manualWait: boolean,
 ) => Promise<ApplyHostOutcome>;
 
 /**
@@ -253,6 +255,16 @@ export function runDesktopStagedApply(
         const installGeneration =
           installed === null ? null : encodeInstallGeneration(installed);
         const previous = context.activeAttempt;
+        const manualWait = previous?.trigger === "manual";
+        if (
+          staged.resumeManualAttempt !== undefined &&
+          (!manualWait || previous.attemptId !== staged.resumeManualAttempt)
+        ) {
+          return {
+            outcome: "no-op" as const,
+            installedVersion: installed?.version ?? "",
+          };
+        }
         if (
           previous !== null &&
           ((staged.respectHold &&
@@ -280,14 +292,37 @@ export function runDesktopStagedApply(
           previous !== null && process.platform === "darwin" && !staged.force;
         let outcome: ApplyHostOutcome;
         try {
-          outcome = await apply(capability, cooperativeResume);
+          outcome = await apply(capability, cooperativeResume, manualWait);
         } catch (err) {
           if (
             !(err instanceof CliError) ||
             err.code !== CLI_ERROR_CODES.HOST_BUSY
           )
             throw err;
-          if (cooperativeResume) {
+          if (
+            !staged.respectHold &&
+            previous?.trigger === "automatic" &&
+            installGeneration !== null
+          ) {
+            const confirmation = await commitCliExecutorAttemptMutation(
+              capability,
+              options,
+              {
+                kind: "confirm-park",
+                expected: attemptIdentityOf(previous),
+                continuation: "resume-apply",
+                installGeneration,
+                nowIso: new Date().toISOString(),
+              },
+            );
+            if (confirmation.kind !== "committed")
+              throw nonterminalCliAttemptError(
+                options.reason,
+                "yield",
+                previous,
+              );
+          }
+          if (cooperativeResume && staged.respectHold) {
             throw nonterminalCliAttemptError(options.reason, "yield", previous);
           }
           if (

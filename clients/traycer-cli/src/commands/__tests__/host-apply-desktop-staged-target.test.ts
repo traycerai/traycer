@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,6 +42,11 @@ vi.mock("node:os", async (importOriginal) => {
     platform: () => process.platform,
   };
 });
+
+vi.mock("../../registry/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../registry/client")>()),
+  createRegistryYankLookup: () => ({ isVersionYanked: async () => false }),
+}));
 
 vi.mock("../../host/live-supervisor-run", async (importOriginal) => {
   const actual =
@@ -109,7 +121,10 @@ vi.mock("../../host/update-mutation", async (importOriginal) => {
   };
 });
 
-import { readUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
+import {
+  readUpdateAttemptRecord,
+  updateAttemptRecordPath,
+} from "@traycer-clients/shared/host-update";
 import { __setBeforeRecordRenameHookForTest } from "@traycer-clients/shared/host-update/store";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -144,6 +159,7 @@ import { requestStrictCooperativeShutdown } from "../../service/platforms/deskto
 import { buildHostInstallCommand } from "../host-install";
 import { provisionHost } from "../../host/provision";
 import { stageHostInstallSource } from "../../installer";
+import { hostHeldVersionRecordPath } from "@traycer/protocol/config/installation";
 
 vi.mock("../../service/home-binding", async (original) => ({
   ...(await original<typeof import("../../service/home-binding")>()),
@@ -309,7 +325,7 @@ describe("Desktop's selected staged apply", () => {
     const oldPid = 4242;
     let child = 0;
     let supervisor = oldPid;
-    let draining: number[];
+    let draining: Array<number | "unknown">;
     let afterStop: () => Promise<void>;
     let events: string[];
     let observeChild: () => Promise<number>;
@@ -357,7 +373,10 @@ describe("Desktop's selected staged apply", () => {
         } else if (program === "launchctl" && args[0] === "print") {
           if (!args[1]?.endsWith(".agent"))
             return { stdout, stderr: "Could not find service", exitCode: 113 };
-          supervisor = draining.shift() ?? supervisor;
+          const answer = draining.shift() ?? supervisor;
+          if (answer === "unknown")
+            return { stdout, stderr: "launchctl timed out", exitCode: -1 };
+          supervisor = answer;
           stdout =
             "managed_by = com.apple.xpc.ServiceManagement\nstate = " +
             (supervisor ? "running" : "waiting") +
@@ -398,11 +417,9 @@ describe("Desktop's selected staged apply", () => {
       vi.restoreAllMocks();
     });
 
-    async function replace(
-      verb: "apply" | "install" | "ensure",
-    ): Promise<void> {
+    async function replace(verb: "apply" | "install" | "ensure") {
       if (verb === "apply") {
-        await buildHostApplyCommand({
+        return buildHostApplyCommand({
           force: false,
           noService: true,
           expectedStageFingerprint: STAGE_FINGERPRINT,
@@ -413,7 +430,7 @@ describe("Desktop's selected staged apply", () => {
           lifecycleOrigin: "desktop",
         })(context());
       } else if (verb === "install") {
-        await buildHostInstallCommand({
+        return buildHostInstallCommand({
           team: null,
           versionRequest: TARGET_VERSION,
           fromPath: null,
@@ -516,7 +533,7 @@ describe("Desktop's selected staged apply", () => {
       child = 30;
       const now = performance.now();
       const clock = vi.spyOn(performance, "now").mockReturnValue(now);
-      await withBoundedWaitProgress(
+      const result = await withBoundedWaitProgress(
         () => {
           events.push("waiting");
           clock.mockReturnValue(now + 300_000);
@@ -524,6 +541,11 @@ describe("Desktop's selected staged apply", () => {
         () => replace("apply"),
       );
       expect(events).toEqual(["waiting"]);
+      if (result === undefined) throw new Error("expected an apply result");
+      expect(result.data).toMatchObject({
+        outcome: "applied",
+        desktopActivationHandoff: "start-installed",
+      });
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "staged host",
       );
@@ -545,20 +567,39 @@ describe("Desktop's selected staged apply", () => {
       },
     );
 
-    it("restarts the original host when the swap fails after the stop", async () => {
+    it("defers before stopping if the supervisor cannot be identified", async () => {
       await publish(INSTALLED_VERSION);
-      afterStop = async () => {
-        supervisor = 0;
-        await rm(hostStagedDir(ENVIRONMENT), { recursive: true });
-      };
+      draining = [oldPid, oldPid, "unknown"];
       await expect(replace("apply")).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+        code: CLI_ERROR_CODES.HOST_BUSY,
       });
-      expect(events).toEqual([
-        "restart installed host",
-        "start installed host",
-      ]);
+      expect(events).toEqual([]);
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
     });
+
+    it.each(["ownership", "drain"])(
+      "waits through an unclear %s probe before restarting after a failed swap",
+      async (probe) => {
+        await publish(INSTALLED_VERSION);
+        afterStop = async () => {
+          draining = [
+            oldPid,
+            ...(probe === "ownership" ? [] : [oldPid]),
+            "unknown",
+            oldPid,
+            0,
+          ];
+          await rm(hostStagedDir(ENVIRONMENT), { recursive: true });
+        };
+        await expect(replace("apply")).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+        });
+        expect(events).toEqual([
+          "restart installed host",
+          "start installed host",
+        ]);
+      },
+    );
 
     it.each(["busy", "hung", "unreachable"] as const)(
       "keeps both trees if the final restart claim reports %s",
@@ -627,17 +668,12 @@ describe("Desktop's selected staged apply", () => {
       );
     }
 
-    it("keeps the automatic resume while busy, then applies when idle without an available handoff", async () => {
+    it("finishes a confirmed wait when the old process has gone", async () => {
       const home = hostHomeDir(ENVIRONMENT);
-      const parked = await readUpdateAttemptRecord(home);
       await publishHost("1.1.8");
       await expect(packagedApply(false)).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-        details: { phase: "waiting-for-work" },
+        code: CLI_ERROR_CODES.HOST_BUSY,
       });
-      expect(await readUpdateAttemptRecord(home)).toEqual(parked);
-      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
-
       fixture.busyError = null;
       await rm(hostPidMetadataPath(ENVIRONMENT));
       const result = await packagedApply(false);
@@ -645,7 +681,7 @@ describe("Desktop's selected staged apply", () => {
         outcome: "applied",
         record: { version: TARGET_VERSION },
         runningActivated: false,
-        desktopActivationHandoff: "not-activated",
+        desktopActivationHandoff: "start-installed",
       });
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "staged host",
@@ -725,7 +761,10 @@ describe("Desktop's selected staged apply", () => {
         value: { phase: "waiting-for-work", trigger: "automatic" },
       });
       const result = await packagedApply(true);
-      expect(result.data).toMatchObject({ outcome: "applied" });
+      expect(result.data).toMatchObject({
+        outcome: "applied",
+        desktopActivationHandoff: "start-installed",
+      });
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "staged host",
       );
@@ -741,7 +780,13 @@ describe("Desktop's selected staged apply", () => {
       const result = await packagedApply(true);
       expect(result.data).toMatchObject({
         outcome: "applied",
-        serviceLifecycle: { stoppedBeforeSwap: false, postSwapAction: "none" },
+        runningActivated: false,
+        desktopActivationHandoff: "not-activated",
+        serviceLifecycle: {
+          stoppedBeforeSwap: false,
+          postSwapAction: "none",
+          macSwapAction: "leave-running",
+        },
       });
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "staged host",
@@ -751,15 +796,99 @@ describe("Desktop's selected staged apply", () => {
       ).toContain("1.1.8");
     });
 
-    it("preserves a modern host whose start identity is missing even if it answers idle", async () => {
-      fixture.busyError = null;
-      await publishHost("1.7.0");
-      await expect(packagedApply(false)).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    it.each(["1.1.9", "1.1.10", "1.7.0"])(
+      "preserves a %s host whose start identity is missing even if it answers idle",
+      async (version) => {
+        fixture.busyError = null;
+        await publishHost(version);
+        await expect(packagedApply(false)).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+        });
+        expect(await readFile(installRecord().executablePath, "utf8")).toBe(
+          "installed host",
+        );
+      },
+    );
+
+    it("turns a busy automatic wait into a manual wait and keeps its selected target", async () => {
+      const home = hostHomeDir(ENVIRONMENT);
+      await publishHost("1.2.0");
+      expect(await readUpdateAttemptRecord(home)).toMatchObject({
+        kind: "valid",
+        value: { targetVersion: TARGET_VERSION, trigger: "automatic" },
       });
+      await expect(packagedApply(false)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      expect(await readUpdateAttemptRecord(home)).toMatchObject({
+        kind: "valid",
+        value: {
+          targetVersion: TARGET_VERSION,
+          trigger: "manual",
+          phase: "waiting-for-work",
+          execution: "parked",
+        },
+      });
+      expect(await prepareHostDownload(ENVIRONMENT)).toBeNull();
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "installed host",
       );
+    });
+
+    it("lets a manual waiting start proceed through the matching 1.2 hold without changing its stage claim", async () => {
+      await unlink(updateAttemptRecordPath(hostHomeDir(ENVIRONMENT)));
+      const installed = {
+        ...installRecord(),
+        version: "1.2.0",
+        installId: "held-1.2.0",
+        source: { kind: "registry" as const, value: "1.2.0" },
+      };
+      await writeHostInstallRecord(ENVIRONMENT, installed);
+      await writeFile(installed.executablePath, "installed host");
+      const heldPath = hostHeldVersionRecordPath(ENVIRONMENT);
+      await mkdir(join(heldPath, ".."), { recursive: true });
+      await writeFile(
+        heldPath,
+        JSON.stringify({
+          version: installed.version,
+          installId: installed.installId,
+        }),
+      );
+      const generation = encodeInstallGeneration(installed);
+      await publishHost("1.2.0");
+      await expect(packagedApply(false)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      expect(
+        await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+      ).toMatchObject({
+        kind: "valid",
+        value: { trigger: "manual", targetVersion: TARGET_VERSION },
+      });
+      fixture.busyError = null;
+      await rm(hostPidMetadataPath(ENVIRONMENT));
+      const result = await packagedApply(true);
+      expect(result.data).toMatchObject({
+        outcome: "applied",
+        desktopActivationHandoff: "start-installed",
+      });
+      expect(await readHostInstallRecord(ENVIRONMENT)).toMatchObject({
+        version: TARGET_VERSION,
+      });
+      expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+      expect(
+        await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+      ).toMatchObject({
+        kind: "valid",
+        value: {
+          phase: "superseded",
+          claim: {
+            installGeneration: generation,
+            stageFingerprint: STAGE_FINGERPRINT,
+          },
+        },
+      });
     });
 
     it("leaves an automatic waiting update for a running 1.3.0-or-newer host", async () => {
