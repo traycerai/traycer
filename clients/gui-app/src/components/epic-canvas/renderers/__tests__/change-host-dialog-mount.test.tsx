@@ -1,5 +1,13 @@
 import { useState, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  onTestFinished,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -529,4 +537,74 @@ describe("the Change host dialog of a task tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(useChangeHostDialogStore.getState().byTabId["tab-2"]).toBeDefined();
   });
+});
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+it("keeps the group move after the source tab closes", async () => {
+  const task = openStoreForTest({
+    epicId: CHAT.epicId,
+    userId: VIEWER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  onTestFinished(() => task.dispose());
+  const bot: ChatProjection = {
+    id: CHAT_ID,
+    title: "Bot",
+    chatKind: "bot",
+    userId: VIEWER_ID,
+    hostId: SOURCE_HOST_ID,
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    ownedByViewer: true,
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+  };
+  const thread: ChatProjection = {
+    ...bot,
+    id: "child",
+    title: "Notes",
+    parentId: CHAT_ID,
+    threadOf: CHAT_ID,
+    chatKind: "thread",
+  };
+  task.store.setState({
+    chats: {
+      allIds: [CHAT_ID, thread.id],
+      byId: { [CHAT_ID]: bot, [thread.id]: thread },
+    },
+  });
+  const reached = Promise.withResolvers<boolean>();
+  harness.reach.mockReturnValue(reached.promise);
+  openChatTab(TAB_ID);
+  requestDialog(CHAT);
+  render(
+    <EpicSessionContext value={task}>
+      <QueryClientProvider client={queryClient}>
+        <ChangeHostDialogMount tabId={TAB_ID} />
+      </QueryClientProvider>
+    </EpicSessionContext>,
+  );
+  pickHost(/Box/);
+  fireEvent.click(button("Move bot only"));
+  const pane = collectPanes(
+    useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root ?? null,
+  ).at(0);
+  if (!pane) throw new Error("missing pane");
+  act(() => {
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(TAB_ID, pane.id, `tile-${CHAT_ID}`);
+  });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await answer(reached);
+  expect(await screen.findByText("Still checking")).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
 });

@@ -4,6 +4,7 @@ import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-opt
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { BotMoveDialog } from "./bot-move-dialog";
 import { MoveDialog } from "./move-dialog";
 import { useMoveWorkspace } from "./use-move-workspace";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
@@ -37,6 +38,7 @@ import {
 const DISCOVERY_WAIT_MS = 5_000;
 
 interface ChangeHostDialogProps {
+  readonly onBatchStart?: () => void;
   readonly chat: ChatOfferSource;
   readonly name: string;
   /** A host already picked in another control; `null` opens on the list. */
@@ -64,6 +66,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const { chat, onClose } = props;
   useRegisteredHostsPollLiveness();
   const noun = chatNoun(useChatTitleKind(chat.chatId));
+  const [batch, setBatch] = useState(false);
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
     epicId: chat.epicId,
@@ -128,8 +131,16 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     wakeSandboxOnPick(host, null);
   };
 
+  const Dialog = noun === "bot" || batch ? BotMoveDialog : MoveDialog;
   return (
-    <MoveDialog
+    <Dialog
+      botSource={chat}
+      botName={props.name}
+      allowFolders={clones}
+      onBatchStart={() => {
+        setBatch(true);
+        props.onBatchStart?.();
+      }}
       title={`Move ${noun}`}
       description={
         step.description +

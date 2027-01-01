@@ -462,3 +462,81 @@ export function MoveFolderPairs(props: MoveFolderProps) {
     </>
   );
 }
+export function ChatMoveFolders({
+  name,
+  target,
+  workspace,
+  boundary,
+}: {
+  name: string;
+  target: { hostId: string; name: string };
+  workspace: MoveWorkspace;
+  boundary: HTMLElement | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const pairs = workspace.pairs ?? [];
+  const first = pairs.at(0);
+  const intent = first?.intent;
+  const branch = folderBranch(first);
+  return (
+    <div className="py-1.5 wrap-anywhere">
+      <div className="flex items-center gap-2.5 px-2.5">
+        <div className="grid min-w-0 flex-1 items-center gap-1 @min-[34rem]:grid-cols-[36%_1fr]">
+          <span className="font-medium">{name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground">
+            <Folder className={ICON} />
+            {pairs.length > 1
+              ? pairs.length + " folders"
+              : (intent?.workspacePath ?? "No folder")}
+            {pairs.length === 1 && intent ? (
+              <>
+                <span>·</span>
+                {intent.kind === "local" ? "Local" : "Worktree"}
+                {branch ? (
+                  <>
+                    <GitBranch className={ICON} />
+                    {branch}
+                  </>
+                ) : null}
+              </>
+            ) : null}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Done" : "Change"}
+        </Button>
+      </div>
+      {pairs.some((pair) => !pair.intent) ? (
+        <p className="px-2.5 text-ui-xs">
+          Folders without a match won’t be used.
+        </p>
+      ) : null}
+      {open ? (
+        <fieldset disabled={workspace.preparing} className="min-w-0 p-2">
+          <MoveFolderPairs
+            workspace={workspace}
+            pairs={pairs}
+            hostId={target.hostId}
+            name={target.name}
+            boundary={boundary}
+          />
+        </fieldset>
+      ) : null}
+    </div>
+  );
+}
+
+function folderBranch(first: MovePair | undefined) {
+  if (!first?.summary) return null;
+  const { intent, summary } = first;
+  if (intent?.kind === "worktree") return intent.branch.name;
+  return checkedOutBranch(
+    summary,
+    intent?.kind === "import" ? intent.worktreePath : null,
+  );
+}
