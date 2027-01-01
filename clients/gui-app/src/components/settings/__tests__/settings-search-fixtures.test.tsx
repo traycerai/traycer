@@ -28,7 +28,7 @@ import { SandboxesSettingsPanel } from "@/components/settings/environment/sandbo
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
-import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly, setWebApp } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -209,6 +209,7 @@ afterEach(() => {
   hostScopeState.current = null;
   useSettingsEnvironmentPickStore.getState().setPick(null);
   setMobileApp(false);
+  setWebApp(false);
   setPhoneLayoutOnly(false);
   (globalThis as { runnerHost?: unknown }).runnerHost = undefined;
   vi.unstubAllEnvs();
@@ -316,6 +317,7 @@ function mountInShell(
   needsHostRuntime: boolean,
 ): HTMLElement {
   setMobileApp(context.mobileApp);
+  setWebApp(context.webApp);
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
   useSettingsStore.setState({

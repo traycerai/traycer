@@ -23,7 +23,12 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import {
+  addCreditsUrl,
+  billingPathFor,
+  dashboardUrl,
+} from "@/lib/auth/platform-base-url";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
@@ -2144,12 +2149,10 @@ export function sandboxPeriodRefusal(
 /** The credits top-up page: the team's billing for a team row, never Personal's. */
 export function sandboxAddCreditsUrl(
   signInUrl: string,
-  configuration: SandboxPageConfiguration,
+  configuration: StageConfiguration,
 ): string {
-  const base = resolvePlatformBaseUrl(signInUrl);
-  return configuration.kind === "team"
-    ? `${base}/team/${encodeURIComponent(configuration.teamName)}/billing`
-    : `${base}/billing`;
+  const slug = configuration.kind === "team" ? configuration.teamName : null;
+  return addCreditsUrl(dashboardUrl(signInUrl, billingPathFor(slug)));
 }
 
 /** `Team usage and credits ↗`: the dashboard's team usage page, under the team's environment. */
@@ -2157,7 +2160,10 @@ export function sandboxTeamUsageUrl(
   signInUrl: string,
   teamName: string,
 ): string {
-  return `${resolvePlatformBaseUrl(signInUrl)}/team/${encodeURIComponent(teamName)}/environment/usage`;
+  return dashboardUrl(
+    signInUrl,
+    `/team/${encodeURIComponent(teamName)}/environment/usage`,
+  );
 }
 
 /**

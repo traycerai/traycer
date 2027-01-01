@@ -180,7 +180,7 @@
       "clients/gui-app/src/stores/tabs/store.ts": 1,
       "clients/mobile/src/push-registration.ts": 1,
       "clients/mobile/src/web/native-http-token.ts": 1,
-      "clients/shared/auth/auth-validation.ts": 1,
+      "clients/shared/auth/refresh-request.ts": 1,
       "clients/shared/host-lifecycle/actuators/conditional-mutation.ts": 1,
       "clients/shared/host-selection/selection-authority-contract.ts": 1,
       "clients/shared/host-transport/__tests__/chat-stream-client.test.ts": 1,

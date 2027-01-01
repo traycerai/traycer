@@ -338,7 +338,7 @@ function renderCoordinatorWithContent(
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic" />,
   });
   const router = createRouter({
@@ -693,9 +693,9 @@ describe("EpicAccessCoordinator", () => {
       .getState()
       .setEpicRunSettings("epic-1", TEST_HOST_ID, TEST_SETTINGS, 1);
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({
@@ -864,9 +864,7 @@ describe("EpicAccessCoordinator", () => {
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
       );
-      const { queryClient, router } = renderCoordinatorAt(
-        "/epics/epic-1/tab-1",
-      );
+      const { queryClient, router } = renderCoordinatorAt("/task/epic-1/tab-1");
 
       const localKey = cloudEpicTasksQueryKey(
         "host-local",
@@ -911,7 +909,7 @@ describe("EpicAccessCoordinator", () => {
         return generation;
       });
       await act(async () => router.load());
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
 
       const closed = observeCoordinatorClose(router);
 
@@ -1164,13 +1162,13 @@ describe("EpicAccessCoordinator", () => {
     }
 
     const { queryClient, router } = renderCoordinatorWithContent(
-      "/epics/epic-1/tab-1",
+      "/task/epic-1/tab-1",
       <MountedSiblingHistory />,
       (currentQueryClient) =>
         currentQueryClient.setQueryData(siblingKey, cachedPage),
     );
     await act(async () => router.load());
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     await viewReplicaStore.warm("user-1");
     const replicaAddress = historyReplicaAddress(
       "user-1",
@@ -1488,7 +1486,7 @@ describe("EpicAccessCoordinator", () => {
     }
 
     const { queryClient, router } = renderCoordinatorWithContent(
-      "/epics/epic-1/tab-1",
+      "/task/epic-1/tab-1",
       <HistoryMountHarness />,
       (currentQueryClient) =>
         currentQueryClient.setQueryData(queryKey, cachedPage),
@@ -1703,7 +1701,7 @@ describe("EpicAccessCoordinator", () => {
     }
 
     const { queryClient, router } = renderCoordinatorWithContent(
-      "/epics/epic-1/tab-1",
+      "/task/epic-1/tab-1",
       <MountedHistory />,
       (currentQueryClient) => currentQueryClient.setQueryData(queryKey, page),
     );
@@ -1910,7 +1908,7 @@ describe("EpicAccessCoordinator", () => {
 
     try {
       const { queryClient, router } = renderCoordinatorWithContent(
-        "/epics/epic-1/tab-1",
+        "/task/epic-1/tab-1",
         <MountedTaskContexts />,
         (currentQueryClient) =>
           currentQueryClient.setQueryData(taskContextsKey, cachedTaskContexts),
@@ -2069,15 +2067,14 @@ describe("EpicAccessCoordinator", () => {
     async ({ signal }) => {
       signInTestUser();
       const handle = registerSession("epic-1");
+      handle.store.setState({ snapshotLoaded: true });
       handleHostIds.set(handle, "host-local");
       handle.store.setState({ durabilityStatus: "cloud" });
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
       );
-      const { queryClient, router } = renderCoordinatorAt(
-        "/epics/epic-1/tab-1",
-      );
+      const { queryClient, router } = renderCoordinatorAt("/task/epic-1/tab-1");
       const queryKey = cloudEpicTasksQueryKey(
         "host-local",
         "user-1",
@@ -2089,7 +2086,7 @@ describe("EpicAccessCoordinator", () => {
       });
 
       await act(async () => router.load());
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
       const closed = observeCoordinatorClose(router);
       act(() => signal(handle));
       await closed.completed;
@@ -2133,6 +2130,9 @@ describe("EpicAccessCoordinator", () => {
         },
         taskHost,
       );
+      // A task that was open here: one refused on its first open is looked for
+      // instead of closed.
+      task.store.setState({ snapshotLoaded: true });
       __getOpenEpicRegistryForTests().acquire(epicId, () => task);
       seedTabs([{ tabId: "tab-1", epicId, name: "Test" }], "tab-1");
       useEpicCanvasStore.getState().openTileInTab("tab-1", {
@@ -2142,9 +2142,9 @@ describe("EpicAccessCoordinator", () => {
         hostId: "saved-host",
         name: "Saved",
       });
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+        expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
       );
       const registry = getChatSessionRegistry();
       function pending(chatId: string, hostId: string, userId: string) {
@@ -2264,14 +2264,15 @@ describe("EpicAccessCoordinator", () => {
 
   it("force-closes the active tab and redirects to landing on a full revoke", async () => {
     const handle = registerSession("epic-1");
+    handle.store.setState({ snapshotLoaded: true });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     useComposerRunSettingsStore
       .getState()
       .setEpicRunSettings("epic-1", TEST_HOST_ID, TEST_SETTINGS, 1);
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({ accessLost: true });
@@ -2293,10 +2294,11 @@ describe("EpicAccessCoordinator", () => {
 
   it("closes the tab on a revoke published by the session that replaced the one it opened with", async () => {
     const opened = registerSession("epic-1");
+    opened.store.setState({ snapshotLoaded: true });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
     const successor = replaceSession("epic-1", opened);
 
@@ -2324,9 +2326,9 @@ describe("EpicAccessCoordinator", () => {
       ],
       "tab-1",
     );
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
     replaceSession("epic-1", opened);
 
@@ -2342,7 +2344,7 @@ describe("EpicAccessCoordinator", () => {
       expect(useEpicCanvasStore.getState().openTabOrder).not.toContain("tab-2"),
     );
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("no longer have access"),
       { id: "epic-access:epic-2", cancel: null },
@@ -2361,8 +2363,9 @@ describe("EpicAccessCoordinator", () => {
       [],
     );
     const handle = registerSession("epic-1");
+    handle.store.setState({ snapshotLoaded: true });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
-    const { queryClient } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { queryClient } = renderCoordinatorAt("/task/epic-1/tab-1");
     const lookupKey = taskReferenceLookupKey(TEST_HOST_ID, "user-1", "epic-1");
     queryClient.setQueryData<GetTaskContextsResponse>(lookupKey, {
       tasks: {
@@ -2396,10 +2399,10 @@ describe("EpicAccessCoordinator", () => {
       "tab-active",
     );
 
-    const { router } = renderCoordinatorAt("/epics/epic-active/tab-active");
+    const { router } = renderCoordinatorAt("/task/epic-active/tab-active");
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(
-        "/epics/epic-active/tab-active",
+        "/task/epic-active/tab-active",
       ),
     );
 
@@ -2414,9 +2417,7 @@ describe("EpicAccessCoordinator", () => {
     );
     // The background close must NOT navigate the user away from what they are
     // viewing.
-    expect(router.state.location.pathname).toBe(
-      "/epics/epic-active/tab-active",
-    );
+    expect(router.state.location.pathname).toBe("/task/epic-active/tab-active");
     expect(toastInfo).toHaveBeenCalledWith('Task "Background" was deleted', {
       id: "epic-access:epic-bg",
       cancel: null,
@@ -2453,7 +2454,7 @@ describe("EpicAccessCoordinator", () => {
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
       );
-      renderCoordinatorAt("/epics/epic-1/tab-1");
+      renderCoordinatorAt("/task/epic-1/tab-1");
       await act(async () => {
         lanes.serve(laneTask({ permissionRole: "editor" }));
         await handle.flush();
@@ -2528,19 +2529,20 @@ describe("EpicAccessCoordinator", () => {
     },
   );
 
-  it("closes an active tab with a neutral toast when the room is unavailable on open", async () => {
+  it("closes an active tab with a neutral toast when an open task's room becomes unavailable", async () => {
     const handle = registerSession("epic-1");
+    handle.store.setState({ snapshotLoaded: true });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     useComposerRunSettingsStore
       .getState()
       .setEpicRunSettings("epic-1", TEST_HOST_ID, TEST_SETTINGS, 1);
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
-    // A revoke or delete discovered on (re)open surfaces indistinguishably as
+    // A revoke or delete discovered on a reopen surfaces indistinguishably as
     // an unreadable room; the toast must not claim either cause.
     handle.store.setState({
       snapshotFetchError: {
@@ -2569,9 +2571,9 @@ describe("EpicAccessCoordinator", () => {
     const handle = registerSession("epic-1");
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({ permissionRole: "editor" });
@@ -2579,7 +2581,7 @@ describe("EpicAccessCoordinator", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     expect(toastInfo).not.toHaveBeenCalled();
   });
 
@@ -2600,7 +2602,7 @@ describe("EpicAccessCoordinator", () => {
       .getState()
       .setEpicRunSettings("epic-1", TEST_HOST_ID, TEST_SETTINGS, 1);
 
-    const { queryClient, router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { queryClient, router } = renderCoordinatorAt("/task/epic-1/tab-1");
     const queryKey = cloudEpicTasksQueryKey(
       "host-other",
       "user-1",
@@ -2625,7 +2627,7 @@ describe("EpicAccessCoordinator", () => {
       },
     });
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     dispatchDeletedEpicStorageEvent(
@@ -2683,9 +2685,9 @@ describe("EpicAccessCoordinator", () => {
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
       );
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+        expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
       );
 
       dispatchDeletedEpicStorageEvent(
@@ -2739,9 +2741,9 @@ describe("EpicAccessCoordinator", () => {
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
       );
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+        expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
       );
 
       dispatchDeletedEpicStorageEvent(
@@ -2789,11 +2791,9 @@ describe("EpicAccessCoordinator", () => {
     settings.setEpicRunSettings("epic-local", "test-host", TEST_SETTINGS, 1);
     settings.setEpicRunSettings("epic-local", "host-source", TEST_SETTINGS, 1);
     settings.setEpicRunSettings("epic-cloud", "test-host", TEST_SETTINGS, 1);
-    const { router } = renderCoordinatorAt("/epics/epic-local/tab-local");
+    const { router } = renderCoordinatorAt("/task/epic-local/tab-local");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe(
-        "/epics/epic-local/tab-local",
-      ),
+      expect(router.state.location.pathname).toBe("/task/epic-local/tab-local"),
     );
 
     dispatchScopedDeletedEpicStorageEvent({
@@ -2821,7 +2821,7 @@ describe("EpicAccessCoordinator", () => {
     );
     // This window's copy is on "test-host", which did not delete it.
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-local"]);
-    expect(router.state.location.pathname).toBe("/epics/epic-local/tab-local");
+    expect(router.state.location.pathname).toBe("/task/epic-local/tab-local");
     expect(toastInfo).not.toHaveBeenCalledWith(
       expect.stringContaining("was deleted"),
       { id: "epic-access:epic-local", cancel: null },
@@ -3037,11 +3037,11 @@ describe("EpicAccessCoordinator", () => {
       );
       const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
 
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await act(async () => {
         await Promise.resolve();
       });
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
 
       act(() => {
         handle.store.setState({
@@ -3059,7 +3059,7 @@ describe("EpicAccessCoordinator", () => {
 
       // Neither ejected nor toasted while the grace's first retry is pending.
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
       expect(toastInfo).not.toHaveBeenCalled();
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
 
@@ -3090,6 +3090,7 @@ describe("EpicAccessCoordinator", () => {
       );
       markEpicCreatedThisSession("epic-1", "host-x");
       const handle = registerSession("epic-1");
+      handle.store.setState({ snapshotLoaded: true });
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
@@ -3101,9 +3102,7 @@ describe("EpicAccessCoordinator", () => {
         upgradeGuidance: null,
       };
 
-      const { router, queryClient } = renderCoordinatorAt(
-        "/epics/epic-1/tab-1",
-      );
+      const { router, queryClient } = renderCoordinatorAt("/task/epic-1/tab-1");
       const lookupKey = taskReferenceLookupKey(
         TEST_HOST_ID,
         "user-1",
@@ -3201,9 +3200,9 @@ describe("EpicAccessCoordinator", () => {
     const handle = registerSession("epic-1");
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({
@@ -3225,6 +3224,7 @@ describe("EpicAccessCoordinator", () => {
     try {
       markEpicCreatedThisSession("epic-1", "host-x");
       const handle = registerSession("epic-1");
+      handle.store.setState({ snapshotLoaded: true });
       // Freshly built, so this cannot be mistaken for the dirty-replica guard
       // below - the eject here must be explained purely by the window having
       // elapsed.
@@ -3235,11 +3235,11 @@ describe("EpicAccessCoordinator", () => {
       );
       const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
 
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await act(async () => {
         await Promise.resolve();
       });
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
 
       // Past the 2-minute create-race window - a NOT_FOUND now means what it
       // says, so this must NOT get the silent-retry grace the tests above
@@ -3284,9 +3284,9 @@ describe("EpicAccessCoordinator", () => {
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({
@@ -3315,9 +3315,9 @@ describe("EpicAccessCoordinator", () => {
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
 
-    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
     );
 
     handle.store.setState({
@@ -3351,11 +3351,11 @@ describe("EpicAccessCoordinator", () => {
       );
       const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
 
-      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const { router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await act(async () => {
         await Promise.resolve();
       });
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
 
       // Schedules the first grace retry (clean handle, inside the window).
       act(() => {
@@ -3432,11 +3432,9 @@ describe("EpicAccessCoordinator", () => {
         "tab-1",
       );
       const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
-      const { queryClient, router } = renderCoordinatorAt(
-        "/epics/epic-1/tab-1",
-      );
+      const { queryClient, router } = renderCoordinatorAt("/task/epic-1/tab-1");
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+        expect(router.state.location.pathname).toBe("/task/epic-1/tab-1"),
       );
       act(() => {
         handle.store.setState({ snapshotFetchError: FORBIDDEN_ERROR });

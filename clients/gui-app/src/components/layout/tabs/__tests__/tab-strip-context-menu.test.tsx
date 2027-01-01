@@ -23,7 +23,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -119,6 +119,22 @@ function QueryClientWrapper(props: { readonly children: ReactNode }) {
 function renderWithQueryClient(ui: ReactElement) {
   return render(ui, { wrapper: QueryClientWrapper });
 }
+
+/** The web app's address the shell gives, for the "Copy link" case. */
+const copyLink = vi.hoisted(() => ({ webAppBaseUrl: null as string | null }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...original,
+    useRunnerHostOrNull: () => {
+      const real = original.useRunnerHostOrNull();
+      return copyLink.webAppBaseUrl === null
+        ? real
+        : { webAppBaseUrl: copyLink.webAppBaseUrl };
+    },
+  };
+});
 
 const EPIC_TAB: Extract<HeaderTab, { kind: "epic" }> = {
   kind: "epic",
@@ -693,6 +709,68 @@ describe("the Close Tab item", () => {
     expect(close.getAttribute("data-disabled")).not.toBeNull();
     fireEvent.click(close);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Copy link item", () => {
+  afterEach(() => {
+    cleanup();
+    copyLink.webAppBaseUrl = null;
+    setWebApp(false);
+    vi.unstubAllEnvs();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["desktop RC", false, "2.0.0-rc.1", "?release=rc"],
+    ["web RC", true, "2.0.0-rc.2", "?release=rc"],
+    ["stable", false, "2.0.0", ""],
+    ["staging", true, "2.0.1-staging.42.gabcdef0", ""],
+    ["unknown version", false, undefined, ""],
+  ] as const)(
+    "copies just the task and its release choice on %s",
+    async (_build, web, version, suffix) => {
+      setWebApp(web);
+      vi.stubEnv("VITE_APP_VERSION", version);
+      copyLink.webAppBaseUrl = "https://app.test/other?ignore=me#section";
+      const writeText = vi.fn(() => Promise.resolve());
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        `https://app.test/task/${EPIC_TAB.epicId}${suffix}`,
+      );
+    },
+  );
+
+  it("is absent when the shell gives no web address", async () => {
+    renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+    await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(screen.queryByRole("menuitem", { name: "Copy link" })).toBeNull();
+  });
+
+  it("is absent while the tab is converting an old phase", async () => {
+    copyLink.webAppBaseUrl = "https://app.test";
+    useEpicCanvasStore.setState({
+      tabsById: {
+        [EPIC_TAB.id]: {
+          tabId: EPIC_TAB.id,
+          epicId: EPIC_TAB.epicId,
+          name: EPIC_TAB.name,
+          surfaceMode: { kind: "phase-migration", phaseId: EPIC_TAB.epicId },
+        },
+      },
+    });
+    renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+    await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(screen.queryByRole("menuitem", { name: "Copy link" })).toBeNull();
   });
 });
 

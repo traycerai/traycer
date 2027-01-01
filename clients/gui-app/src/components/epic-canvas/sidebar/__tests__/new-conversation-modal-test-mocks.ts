@@ -47,6 +47,10 @@ export const testState = {
     .mockResolvedValue({ chatId: "chat-created", initialTurnStarted: false }),
 };
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");

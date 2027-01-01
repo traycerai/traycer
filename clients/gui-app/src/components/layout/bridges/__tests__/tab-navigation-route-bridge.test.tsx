@@ -63,6 +63,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import * as landingDrafts from "@/stores/home/landing-draft-store";
+import { setWebApp } from "@/lib/mobile-app";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -1705,3 +1706,83 @@ async function verifyHistoryReturn(
     await main.close();
   }
 }
+
+describe("a draft another browser tab ended", () => {
+  afterEach(() => {
+    setWebApp(false);
+    useAuthStore.getState().setSignedOut();
+    window.localStorage.clear();
+  });
+
+  /** The bridge on draft "here", with the other tab's end of a draft to hand. */
+  function onDraft(web: boolean): () => void {
+    setWebApp(web);
+    seedRestoredRoute(null);
+    // Signed in, so this browser tab has a screen to open drafts on.
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "viewer", userName: "viewer", email: "v@example.test" },
+        { userId: "viewer", username: "viewer" },
+        [],
+      );
+    let ended = (): void => undefined;
+    vi.spyOn(landingDrafts, "subscribeDraftEndedElsewhere").mockImplementation(
+      (listener) => {
+        ended = listener;
+        return () => undefined;
+      },
+    );
+    // The last one made is the one on screen.
+    for (const id of ["other", "here"]) {
+      useLandingDraftStore.getState().createDraftWithId(id, null);
+      useLandingDraftStore.getState().setDraftContent(
+        id,
+        {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: id }] },
+          ],
+        },
+        null,
+      );
+    }
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
+    testState.routerLocation = {
+      pathname: draftPathname("here"),
+      search: {},
+      searchStr: "",
+      state: {},
+    };
+    render(<TabNavigationRouteBridge />);
+    return () => ended();
+  }
+
+  const drop = (id: string): void => {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((draft) => draft.id !== id),
+    }));
+  };
+
+  it.each([
+    ["moves off the address of that draft", true, "here", 1],
+    ["stays for another draft", true, "other", 0],
+    ["does nothing off the website", false, "here", 0],
+  ])("%s", (_name, web, id, moves) => {
+    const ended = onDraft(web);
+    act(() => {
+      drop(id);
+    });
+    // Only what hearing of it does counts.
+    const synchronize = vi.spyOn(
+      tabNavigationController,
+      "synchronizeInitialLocation",
+    );
+
+    act(() => {
+      ended();
+    });
+
+    expect(synchronize).toHaveBeenCalledTimes(moves);
+  });
+});

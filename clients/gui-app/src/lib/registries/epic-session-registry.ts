@@ -68,20 +68,32 @@ export type EpicSessionPresentationState =
       readonly successorPending?: boolean;
       /** Both pool attempts are still live and either can finish. */
       readonly retryAtCapacity?: boolean;
-      /**
-       * Traycer cloud cannot open the task and Retry cannot help: what will.
-       * Such a failure is never shown with Retry, and clears by itself.
-       */
+      /** The server in use will not open the task: what will, or why not. */
       readonly unserved?: EpicSessionUnserved;
+      /** The computers `unserved` names, by the names the person gave them. */
+      readonly unservedComputers?: ReadonlyArray<string>;
       /** The replacement computer's refusal, while the previous task stays mounted. */
       readonly clientUpdate?: ClientCompatibilityRequirement | "no-floor";
     };
 
 /**
- * What opens a task Traycer cloud cannot: an update to this app, or the task's
- * computer coming back.
+ * `update-app` and `computer` are what opens a task Traycer cloud cannot: an
+ * update to this app, or the task's computer coming back. They clear by
+ * themselves. The others are of a task refused on its first open here: it is
+ * being looked for, the person has no access to it, or nobody asked has it.
  */
-export type EpicSessionUnserved = "update-app" | "computer";
+export type EpicSessionUnserved =
+  | "update-app"
+  | "computer"
+  | "looking"
+  | "no-access"
+  | "not-found";
+
+/** What the page of a task refused on its first open says. */
+export interface EpicSessionRefusal {
+  readonly unserved: EpicSessionUnserved;
+  readonly computers: ReadonlyArray<string>;
+}
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
   readonly desktopOwnershipClaimed?: boolean;

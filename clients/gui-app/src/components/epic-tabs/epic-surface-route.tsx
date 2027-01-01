@@ -29,7 +29,7 @@ export function EpicSurfaceRoute(props: {
   const { focused } = useTabSurfaceActivity();
   const address =
     useMatch({
-      from: "/epics/$epicId/$tabId",
+      from: "/task/$epicId/$tabId",
       shouldThrow: false,
       select: (match) =>
         match.params.epicId === epicId && match.params.tabId === tabId

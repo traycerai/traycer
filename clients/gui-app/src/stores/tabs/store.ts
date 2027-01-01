@@ -4,6 +4,7 @@ import {
   persist,
   type StateStorage,
 } from "zustand/middleware";
+import { isWebApp } from "@/lib/mobile-app";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   isRegisteredTabKind,
@@ -106,16 +107,31 @@ export interface TabsStoreState extends PersistedTabsStoreState {
 
 const TABS_PERSIST_KEY = persistKey(STORE_KEYS.tabs);
 let tabsLocalPersistenceEnabled = true;
+/** Where the website keeps this browser tab's strip, once the account is known. */
+let tabsWindowStorage: StateStorage | null = null;
 let pendingLegacySourceActiveSelection = false;
 
+/**
+ * On the website the `localStorage` strip is never read or written: it is one
+ * for the whole site and does not say whose it is.
+ */
 const tabsStorage: StateStorage = {
-  getItem: (name) => window.localStorage.getItem(name),
+  getItem: (name) => {
+    if (tabsWindowStorage !== null) return tabsWindowStorage.getItem(name);
+    return isWebApp() ? null : window.localStorage.getItem(name);
+  },
   setItem: (name, value) => {
     if (!tabsLocalPersistenceEnabled) return;
-    window.localStorage.setItem(name, value);
+    if (tabsWindowStorage !== null)
+      return tabsWindowStorage.setItem(name, value);
+    if (!isWebApp()) window.localStorage.setItem(name, value);
   },
   removeItem: (name) => window.localStorage.removeItem(name),
 };
+
+export function setTabsWindowStorage(storage: StateStorage | null): void {
+  tabsWindowStorage = storage;
+}
 
 /** Desktop enables this only after its capability + acknowledgement handshake. */
 export function setTabsLocalPersistenceEnabled(enabled: boolean): void {

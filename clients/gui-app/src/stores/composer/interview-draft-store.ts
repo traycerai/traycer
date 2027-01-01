@@ -30,6 +30,8 @@ import {
   syncDraftOwnerFromAuth,
 } from "@/lib/persist/draft-owner";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { setRefusedKeys } from "@/lib/persist/phone-draft-commits";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   draftsServedByMainProcess,
   draftRecordKnown,
@@ -479,17 +481,30 @@ function writeStoredDraft(
     ]);
     return;
   }
+  const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
-    window.localStorage.setItem(
-      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
-      JSON.stringify(draft),
-    );
+    window.localStorage.setItem(key, JSON.stringify(draft));
+    noteAnswer(key, "saved");
   } catch (error) {
+    noteAnswer(
+      key,
+      draft.generation > draft.syncedGeneration ? "refused" : "saved",
+    );
     appLogger.warn("[interview-draft] persist write failed", {
       error: describeLogError(error),
     });
   }
+}
+
+/** The answers that are only in this page: refused, and on no computer. */
+const refusedAnswers = new Set<string>();
+
+function noteAnswer(key: string, state: "saved" | "refused"): void {
+  if (!isWebApp()) return;
+  if (state === "refused") refusedAnswers.add(key);
+  else refusedAnswers.delete(key);
+  setRefusedKeys(INTERVIEW_RECORD_KEY, refusedAnswers);
 }
 
 function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
@@ -506,10 +521,10 @@ function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
     ]);
     return;
   }
+  const key = `${interviewDraftKeyPrefix()}${stampedSuffix}`;
+  noteAnswer(key, "saved");
   try {
-    window.localStorage.removeItem(
-      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
-    );
+    window.localStorage.removeItem(key);
   } catch (error) {
     appLogger.warn("[interview-draft] persist clear failed", {
       error: describeLogError(error),
@@ -613,9 +628,15 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
   },
 }));
 
+function forgetRefusedAnswers(): void {
+  refusedAnswers.clear();
+  setRefusedKeys(INTERVIEW_RECORD_KEY, refusedAnswers);
+}
+
 // Rebuild the in-memory map from the per-draft keys. Runs at construction (cold
 // start) and again whenever another window mutates the shared storage.
 export function rehydrateInterviewDraftsFromStorage(): void {
+  forgetRefusedAnswers();
   useInterviewDraftStore.setState({ draftsByAddress: readAllStoredDrafts() });
 }
 
@@ -633,6 +654,7 @@ function handleInterviewDraftStorageEvent(event: StorageEvent): void {
 
 registerDraftOwnerParticipant(INTERVIEW_RECORD_KEY, {
   resetMemory: () => {
+    forgetRefusedAnswers();
     useInterviewDraftStore.setState({ draftsByAddress: {} });
   },
   rehydrate: () => {

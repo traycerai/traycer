@@ -1,9 +1,12 @@
 import {
   PhoneDraftJournal,
   type PhoneDeleteSettlement,
+  type UnsavedBox,
   phoneDraftLifetimeKey,
   availablePhoneDraftLifetime,
   phoneDraftChange,
+  phoneComposerWriteIntent,
+  withPhoneComposerWrite,
   phoneDraftRowKey,
   visibleComposerRow,
   listedReceiptId,
@@ -14,6 +17,13 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import {
+  onUnsavedDraftsChange,
+  retryUnsavedDrafts,
+  tellUnsavedDraftsChange,
+} from "@/lib/persist/phone-draft-commits";
+import { thisPage } from "@/lib/persist/draft-author";
+import { isWebApp } from "@/lib/mobile-app";
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { StateStorage } from "zustand/middleware";
 import {
@@ -61,6 +71,8 @@ export interface DraftOwnerLifetime {
 const participants = new Map<ClaimableDraftRecordKey, DraftOwnerParticipant>();
 const lifetimeListeners = new Set<() => void>();
 let activeOwner: string | null = readAuthOwner();
+/** Whose sign-in ended in this page last, `null` while somebody is in. */
+let leavingOwner: string | null = null;
 let ownerTransitionEpoch = 0;
 let cachedLifetimeSnapshot: DraftOwnerLifetime | null = null;
 let transitioning = false;
@@ -84,6 +96,20 @@ function notifyLifetimeListeners(): void {
   for (const listener of [...lifetimeListeners]) listener();
 }
 
+/** Ends every journal, but one with work left when it `finishes` that alone. */
+function letJournalsGo(finishes: boolean): void {
+  for (const journal of journals) {
+    if (finishes && journal.goOnAlone()) continue;
+    journal.cancel();
+    journals.delete(journal);
+  }
+}
+
+/** Whose text the page would leave with once `next` is in, or nobody. */
+function leavingAfter(next: string | null): string | null {
+  return next === null ? (activeOwner ?? leavingOwner) : null;
+}
+
 /**
  * Synchronize the task-draft stores' owner with `useAuthStore`.
  *
@@ -103,10 +129,12 @@ export function syncDraftOwnerFromAuth(): string | null {
         phoneLifetime === undefined ? undefined : availablePhoneDraftLifetime();
       const next = token === null ? null : readAuthOwner();
       if (token === phoneLifetime && next === activeOwner) break;
+      // Another tab can end the sign-in at any moment, so on the website what
+      // was typed until then is still saved, for that account only.
+      const finishes = isWebApp() && token !== null && token === phoneLifetime;
       phoneLifetime = token;
       changed = true;
-      for (const journal of journals) journal.cancel();
-      journals.clear();
+      letJournalsGo(finishes);
       resetting = true;
       try {
         for (const participant of participants.values()) {
@@ -115,6 +143,7 @@ export function syncDraftOwnerFromAuth(): string | null {
       } finally {
         resetting = false;
       }
+      leavingOwner = leavingAfter(next);
       activeOwner = next;
       ownerTransitionEpoch += 1;
       if (next !== null) {
@@ -126,8 +155,92 @@ export function syncDraftOwnerFromAuth(): string | null {
     return activeOwner;
   } finally {
     transitioning = false;
-    if (changed) notifyLifetimeListeners();
+    if (changed) {
+      notifyLifetimeListeners();
+      tellUnsavedDraftsChange();
+    }
   }
+}
+
+/** What the page a person leaves through says and offers. */
+export interface LeavingDrafts {
+  /** Of the text of the person whose sign-in ended here last. */
+  readonly state: "none" | "saving" | "refused";
+  readonly boxes: readonly UnsavedBox[];
+  /** Whether something of an earlier person is not saved either. Never what. */
+  readonly othersUnsaved: boolean;
+}
+
+function leavingJournals(): readonly PhoneDraftJournal[] {
+  return [...journals].filter(({ owner }) => owner === leavingOwner);
+}
+
+let leavingDrafts: LeavingDrafts = {
+  state: "none",
+  boxes: [],
+  othersUnsaved: false,
+};
+
+/** The same object until something in it changes. */
+export function readLeavingDrafts(): LeavingDrafts {
+  const typed = leavingJournals().filter(
+    (journal) => journal.unsavedBoxes().length > 0,
+  );
+  const waits = typed.some(({ refused }) => refused) ? "refused" : "saving";
+  const next: LeavingDrafts = {
+    state: typed.length === 0 ? "none" : waits,
+    boxes: typed.flatMap((journal) => journal.unsavedBoxes()),
+    othersUnsaved:
+      leavingOwner !== null &&
+      [...journals].some(
+        ({ owner, unsaved }) => unsaved && owner !== leavingOwner,
+      ),
+  };
+  if (JSON.stringify(next) !== JSON.stringify(leavingDrafts))
+    leavingDrafts = next;
+  return leavingDrafts;
+}
+
+/** The person who leaves chose to go on without what they typed. */
+export function discardLeavingDrafts(): void {
+  for (const journal of leavingJournals()) journal.dropTypedEdits();
+  tellUnsavedDraftsChange();
+}
+
+function untilDrafts(done: () => boolean): Promise<void> {
+  if (done()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = onUnsavedDraftsChange(() => {
+      if (!done()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+/** How long the page tries to save the clear of a message that was sent. */
+const CLEARS_SAVED_WITHIN_MS = 1_000;
+
+/**
+ * Resolves once this page may go. It stays for typed text until that is saved
+ * or its writer discards it, and for anything of an earlier person. A clear of
+ * a sent message gets a short time: unsaved, the message shows again as a
+ * draft, and is not sent again by itself.
+ */
+export async function leavingDraftsSettled(): Promise<void> {
+  retryUnsavedDrafts();
+  await untilDrafts(() => readLeavingDrafts().state === "none");
+  retryUnsavedDrafts();
+  await Promise.race([
+    untilDrafts(() => !leavingJournals().some(({ unsaved }) => unsaved)),
+    new Promise((resolve) => setTimeout(resolve, CLEARS_SAVED_WITHIN_MS)),
+  ]);
+  for (const journal of leavingJournals()) {
+    if (journal.unsavedBoxes().length > 0) continue;
+    journal.cancel();
+    journals.delete(journal);
+  }
+  await untilDrafts(() => ![...journals].some(({ unsaved }) => unsaved));
 }
 
 /** The currently bound draft owner (`contextMetadata.userId`), or `null`. */
@@ -533,12 +646,21 @@ export interface PhoneDraftStorage extends StateStorage {
     receipts: Record<string, object>,
   ) => false | { completion: Promise<boolean> };
   readonly keepUnsaved: () => boolean;
+  /**
+   * `read` only looks at what another browser tab saved. That tab finishes its
+   * own save, and asking for the turn to help would make its next one wait for
+   * this tab. What a crash left waits for the next save or the next page.
+   */
+  readonly onlyLooking: <T>(read: () => T) => T;
   readonly projectionOwner: () => string | null;
   readonly hydrated: (
     state: object,
     recovery: ComposerRecovery | null,
     pending: ReadonlySet<string>,
   ) => void;
+  /** The rows whose version of the computer's is not saved yet ({@link holdBack}). */
+  readonly heldBack: () => ReadonlySet<string>;
+  readonly saveHeldBack: (save: () => void) => void;
   readonly blocked: (id: string) => boolean;
   readonly replacementIfRetired: (id: string) => string | null;
   readonly settle: (
@@ -546,6 +668,115 @@ export interface PhoneDraftStorage extends StateStorage {
     settlement: PhoneDeleteSettlement,
     done: () => void,
   ) => void;
+}
+
+/**
+ * Whether saving `entry` would write a text for the sake of a caret, a title
+ * or an older version of the computer's, with nothing typed in this browser tab
+ * since the row was `saved`. What it holds of the row can be old by then. The
+ * person's own acts save: a send, a clear, a new draft. So do the computer's
+ * delete, its later version of a row that holds nothing unsent, its word that
+ * it has an unsent text, which this tab then sent itself, and the revision it
+ * gave an earlier text of this page while the person typed on.
+ */
+function savesNoEditOfThisTab(
+  { field, key, bytes }: SavedEntry,
+  saved: string | null,
+): boolean {
+  const row = savedDraftRow(bytes, field, key);
+  if (row === null) return false;
+  const before = savedDraftRow(saved, field, key);
+  if (editsHere(row) > editsHere(before)) return false;
+  const sameDraft = before !== null && before.draftId === row.draftId;
+  if (phoneComposerWriteIntent() !== "host")
+    return sameDraft && !namesOwnRow(row, before);
+  if (isLaterFromComputer(row, before) || countsOwnText(row, before))
+    return false;
+  if (before === null) return true;
+  if (!sameDraft) return row.draftId !== null;
+  return !(
+    before.generation !== before.syncedGeneration &&
+    row.generation === row.syncedGeneration &&
+    JSON.stringify(before.content) === JSON.stringify(row.content)
+  );
+}
+
+/**
+ * Whether `row` gives a name to the text this browser tab typed and saved. The
+ * box learns its chat's name only once that text made the row.
+ */
+function namesOwnRow(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord,
+): boolean {
+  return (
+    before.editedBy === thisPage() &&
+    JSON.stringify(row.content) === JSON.stringify(before.content) &&
+    ["chatTitle", "epicTitle"].some(
+      (title) => before[title] === null && row[title] !== null,
+    )
+  );
+}
+
+/**
+ * Whether `row` only counts on from a later revision of the computer's. Another
+ * tab reads there what an unsent text was typed on top of.
+ */
+function countsOwnText(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord | null,
+): boolean {
+  return (
+    before !== null &&
+    before.draftId === row.draftId &&
+    before.editedBy === thisPage() &&
+    row.editedBy === thisPage() &&
+    JSON.stringify(before.edits) === JSON.stringify(row.edits) &&
+    hostRevisionOf(row) > hostRevisionOf(before)
+  );
+}
+
+/** Whether `row` is the computer's, and later than all that `before` holds. */
+function isLaterFromComputer(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord | null,
+): boolean {
+  if (hostRevisionOf(row) === 0 || row.generation !== row.syncedGeneration)
+    return false;
+  // A box never used here, or emptied by a send, holds nothing to compare.
+  if (before === null || before.draftId === null) return true;
+  return (
+    before.generation === before.syncedGeneration &&
+    JSON.stringify(before.edits) === JSON.stringify(row.edits) &&
+    // Another draft is the one the computer made of this one. It has revisions
+    // of its own, as the cloud's count has.
+    (before.draftId !== row.draftId ||
+      before.numberedBy !== row.numberedBy ||
+      hostRevisionOf(row) > hostRevisionOf(before))
+  );
+}
+
+function hostRevisionOf(row: PreferenceFieldRecord): number {
+  return typeof row.hostRevision === "number" ? row.hostRevision : 0;
+}
+
+function editsHere(row: PreferenceFieldRecord | null): number {
+  const edits = row?.edits;
+  const count = isFieldRecord(edits) ? edits[thisPage()] : 0;
+  return typeof count === "number" ? count : 0;
+}
+
+/** A row of the boxes on the website, and null for any other record. */
+function savedDraftRow(
+  bytes: string | null,
+  field: string,
+  key: string,
+): PreferenceFieldRecord | null {
+  if (!isWebApp() || field !== "drafts") return null;
+  const map = parsePhoneRecord(bytes)?.state;
+  const rows = isFieldRecord(map) ? map[field] : null;
+  const row = isFieldRecord(rows) ? rows[key] : null;
+  return isFieldRecord(row) ? row : null;
 }
 
 interface SavedEntry {
@@ -570,18 +801,23 @@ export function phoneDraftStorage(
   const detached = new Set<string>();
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
+  // By row, what the storage held when the computer's version came.
+  const heldBack = new Map<string, { key: string; before: string | null }>();
+  let savingHeldBack = false;
   let heldAtRead = false;
+  let looking = false;
   let projectionCount = 0;
   let projectionEpoch = ownerTransitionEpoch;
 
   function bind(lifetime: DraftOwnerLifetime): PhoneDraftJournal {
     if (active === lifetime && journal !== null) return journal;
-    journal?.cancel();
+    if (journal?.goesOnAlone === false) journal.cancel();
     active = lifetime;
     observed = new Map();
     projected = new Map();
     aliases.clear();
     detached.clear();
+    heldBack.clear();
     journal = new PhoneDraftJournal({
       local,
       name: recordKey,
@@ -589,7 +825,9 @@ export function phoneDraftStorage(
       fields,
       admitted: () => readDraftOwnerLifetimeSnapshot() === lifetime,
       refresh: () => {
-        if (readDraftOwnerLifetimeSnapshot() !== lifetime) return;
+        const now = readDraftOwnerLifetimeSnapshot();
+        // Edits that outlived their sign-in are shown if the person is back.
+        if (now?.owner !== lifetime.owner) return;
         const prior = claimingPhoneDrafts;
         claimingPhoneDrafts = true;
         try {
@@ -599,7 +837,7 @@ export function phoneDraftStorage(
           // A returned call alone does not prove that it merged the rows.
           if (
             projectionCount === before &&
-            readDraftOwnerLifetimeSnapshot() === lifetime
+            readDraftOwnerLifetimeSnapshot() === now
           )
             throw new Error("Draft recovery could not refresh the editor");
         } finally {
@@ -699,6 +937,44 @@ export function phoneDraftStorage(
     return maps;
   }
 
+  /**
+   * The computer's version of a row that this page did not type is saved only
+   * once the box is quiet. It can be what another page types there now, which
+   * the browser does not show this page yet, and that page's saves would have
+   * to wait for this one.
+   */
+  function holdBack(id: string, { field, key, bytes }: SavedEntry): boolean {
+    if (savingHeldBack) return false;
+    if (phoneComposerWriteIntent() !== "host" && !heldBack.has(id))
+      return false;
+    const saved = observed.get(id) ?? null;
+    const row = savedDraftRow(bytes, field, key);
+    const before = savedDraftRow(saved, field, key);
+    if (
+      row === null ||
+      editsHere(row) > editsHere(before) ||
+      before?.editedBy === thisPage() ||
+      !isLaterFromComputer(row, before)
+    )
+      return false;
+    heldBack.set(id, { key, before: saved });
+    return true;
+  }
+
+  /** The next edit is made on top of what this tab saved or read last. */
+  function keepRowsNotTypedHere(current: Map<string, SavedEntry>): void {
+    for (const [id, entry] of current) {
+      if (
+        !holdBack(id, entry) &&
+        !savesNoEditOfThisTab(entry, observed.get(id) ?? null)
+      )
+        continue;
+      const prior = projected.get(id);
+      if (prior === undefined) current.delete(id);
+      else current.set(id, prior);
+    }
+  }
+
   function changedEntries(current: Map<string, SavedEntry>) {
     const changes = [];
     for (const [id, entry] of current) {
@@ -738,6 +1014,7 @@ export function phoneDraftStorage(
     const { owner } = lifetime;
     const storage = bind(lifetime);
     const current = entries(owner, incoming);
+    keepRowsNotTypedHere(current);
     const changes = changedEntries(current);
     if (!changes.length) return;
     storage.stage(changes);
@@ -746,6 +1023,7 @@ export function phoneDraftStorage(
       if (change.value === null) observed.delete(key);
       else observed.set(key, change.value);
       detached.delete(key);
+      heldBack.delete(key);
     }
     projected = current;
     storage.flush();
@@ -786,6 +1064,14 @@ export function phoneDraftStorage(
       projectionEpoch = epoch;
       return epoch === ownerTransitionEpoch ? owner : null;
     },
+    onlyLooking: (read) => {
+      looking = true;
+      try {
+        return read();
+      } finally {
+        looking = false;
+      }
+    },
     // An ungranted read must not replace an in-memory edit with older bytes.
     keepUnsaved: () =>
       heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
@@ -800,7 +1086,7 @@ export function phoneDraftStorage(
       const queued = storage.unsaved;
       heldAtRead = queued && !claimingPhoneDrafts;
       if (
-        storage.recover(rows, claimingPhoneDrafts) ||
+        storage.recover(rows, claimingPhoneDrafts, looking) ||
         (queued && claimingPhoneDrafts)
       )
         rows = readRows(owner);
@@ -811,6 +1097,27 @@ export function phoneDraftStorage(
       );
       return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
+    heldBack: () => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      const keys = new Set<string>();
+      if (lifetime === null || lifetime !== active) return keys;
+      for (const [id, { key, before }] of heldBack) {
+        const parsed = parseStampedDraftKey(key);
+        if ((lastRead.get(id) ?? null) === before && parsed !== null)
+          keys.add(parsed.key);
+        else heldBack.delete(id);
+      }
+      return keys;
+    },
+    saveHeldBack: (save) => {
+      savingHeldBack = true;
+      try {
+        withPhoneComposerWrite("host", save);
+      } finally {
+        savingHeldBack = false;
+        heldBack.clear();
+      }
+    },
     hydrated: (state, recovery, pending) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (lifetime === null) return;
@@ -818,7 +1125,14 @@ export function phoneDraftStorage(
       bind(lifetime).projectionInstalled(pending);
       projectionCount++;
       observed = lastRead;
+      const prior = projected;
       projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
+      // The storage does not have what the box shows of these.
+      for (const id of heldBack.keys()) {
+        const row = prior.get(id);
+        if (row === undefined) projected.delete(id);
+        else projected.set(id, row);
+      }
       // Hash settlement edits the still-visible document, even when the
       // durable row advanced under it while the image was being prepared.
       for (const key of pending) {

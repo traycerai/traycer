@@ -1,3 +1,4 @@
+import { authnFetch } from "../auth/authn-fetch";
 import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
@@ -45,7 +46,7 @@ export async function mintTeamComputerInstallTokenViaHttp(
   let body: unknown;
   try {
     const response = await untilAborted(
-      fetch(url, {
+      authnFetch(url, {
         method: "POST",
         headers: {
           authorization: `Bearer ${bearerToken}`,

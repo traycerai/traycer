@@ -27,7 +27,8 @@ import {
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { queryKeys } from "@/lib/query-keys";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import * as lastPick from "@/stores/composer/account-last-pick-store";
+import { describe, expect, it, vi } from "vitest";
 import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -385,6 +386,7 @@ describe("ChatDraftTile New bot draft", () => {
   });
 
   it("sends to the last computer chosen when Send is pressed before the switches are saved", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
     const { draft, messenger, queryClient } = await mountDraftTileRig({
       thread: null,
       remoteHosts: [remoteHost(HOST_B), remoteHost(HOST_C)],
@@ -426,6 +428,9 @@ describe("ChatDraftTile New bot draft", () => {
       settings: { model: "model-c" },
       workspaceMode: "folderless",
     });
+    expect(record.mock.calls.map(([settings]) => settings.model)).toContain(
+      "model-c",
+    );
   });
 
   it.each([

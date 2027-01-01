@@ -13,6 +13,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   collectNewChatDirtyWrites,
+  fillNewChatBox,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -93,5 +94,19 @@ describe("collectNewChatDirtyWrites: pending inline image node race rule", () =>
     const dirty = collectNewChatDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.epicId).toBe("epic-pending");
+  });
+});
+
+describe("collectNewChatDirtyWrites: a draft restored from the cloud", () => {
+  it("offers it to a computer that appears", () => {
+    fillNewChatBox("epic-restored", null, "restored-id", {
+      content: WITH_HASH_ONLY_IMAGE,
+      selection: null,
+      settings: null,
+    });
+
+    expect(collectNewChatDirtyWrites()).toMatchObject([
+      { epicId: "epic-restored", patch: { draftId: "restored-id" } },
+    ]);
   });
 });

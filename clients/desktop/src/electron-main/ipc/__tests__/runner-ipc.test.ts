@@ -4430,7 +4430,7 @@ exit 1
       Promise.resolve(openHandler(sender(101), "epic-a", "Ignored", "tab-a")),
     ).resolves.toEqual({ result: "moved", windowId: "created-1" });
 
-    expect(registry.initialRoutes).toEqual(["/epics/epic-a/tab-a"]);
+    expect(registry.initialRoutes).toEqual(["/task/epic-a/tab-a"]);
     expect(registry.mostRecentlyFocusedId()).toBe("created-1");
     expect(ownership.snapshot()).toEqual([
       { tabId: "tab-a", epicId: "epic-a", windowId: "created-1" },

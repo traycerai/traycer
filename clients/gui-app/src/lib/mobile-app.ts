@@ -21,6 +21,22 @@ export function isMobileApp(): boolean {
   return mobileApp;
 }
 
+let webApp = false;
+
+/**
+ * PRODUCT signal: "is this the Traycer website?" (the `clients/web` bundle in
+ * a browser tab, on a phone as much as on a computer). Set once by that
+ * bundle's entry before the first render, and false in every other shell. Read
+ * this, never the user agent.
+ */
+export function setWebApp(value: boolean): void {
+  webApp = value;
+}
+
+export function isWebApp(): boolean {
+  return webApp;
+}
+
 let phoneLayoutOnly = false;
 
 /**
@@ -33,14 +49,9 @@ let phoneLayoutOnly = false;
  * with that CSS, so `useIsMobileViewport()` reads it and `isMobileApp()`
  * keeps deciding no layout at all.
  *
- * The mobile entry sets both from `Capacitor.isNativePlatform()`, because it
- * is served to TWO runtimes: the installed Capacitor app, and a plain browser
- * tab, which the internal launcher serves as its `gui-app` dev stream. That
- * tab gets neither flag - it is not the product, and it loads the stylesheet
- * with the real breakpoints, so width decides its layout like any other
- * window. Keep the two flags apart all the same: a surface that is phone-only
- * without being the installed app, or the reverse, must not have to lie to one
- * to get the other.
+ * The mobile entry sets both. Keep them apart all the same: a surface that is
+ * phone-only without being the installed app, or the reverse, must not have to
+ * lie to one to get the other.
  */
 export function setPhoneLayoutOnly(value: boolean): void {
   phoneLayoutOnly = value;
@@ -57,8 +68,7 @@ let mobileAppPlatform: MobileAppPlatform | null = null;
 
 /**
  * WHICH native shell this installed app is, set alongside `setMobileApp` by
- * the Capacitor entry and `null` everywhere else - including the mobile
- * stream's dev browser tab, which is native to neither store.
+ * the Capacitor entry and `null` everywhere else.
  *
  * Use the platform for store-specific update copy and keep null store-neutral.
  */

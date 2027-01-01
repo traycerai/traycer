@@ -46,6 +46,7 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { useOpenLink } from "@/lib/links/open-link";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   closeSystemOverlay,
@@ -112,18 +113,15 @@ function isSettingsActiveInLayout(state: TabsStoreState): boolean {
   );
 }
 
-function epicIdFromPathname(pathname: string): string | null {
-  const match = /^\/epics\/([^/]+)/.exec(pathname);
-  return match?.[1] ?? null;
-}
-
 function matchesReturnPathname(
   pathname: string,
   returnPathname: string,
 ): boolean {
   if (pathname === returnPathname) return true;
-  const returnEpic = epicIdFromPathname(returnPathname);
-  return returnEpic !== null && epicIdFromPathname(pathname) === returnEpic;
+  const returnEpic = readActiveEpicIdFromPath(returnPathname);
+  return (
+    returnEpic !== null && readActiveEpicIdFromPath(pathname) === returnEpic
+  );
 }
 
 /**
@@ -1075,7 +1073,7 @@ function useOpenMovingTask(taskId: string, title: string | null): () => void {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const showing = pathname.startsWith(`/epics/${taskId}/`);
+  const showing = readActiveEpicIdFromPath(pathname) === taskId;
   return useCallback(() => {
     closeSystemOverlay();
     if (showing) return;

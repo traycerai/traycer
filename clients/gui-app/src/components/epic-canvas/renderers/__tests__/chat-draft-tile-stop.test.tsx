@@ -9,9 +9,9 @@ import {
   composerContent,
   answerCreated,
   draftRemoved,
+  sendLocksFree,
 } from "./chat-draft-tile-after-send-support";
 import {
-  locks,
   doc,
   EPIC,
   HOST,
@@ -82,7 +82,7 @@ describe("ChatDraftTile after Send", () => {
           chatId,
           resolution: answer === "appended" ? "appended" : "created",
         });
-        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+        await untilClockless(sendLocksFree);
       });
       const stop = stops().at(0)?.stop;
       if (!stop) throw new Error("Expected the opening Stop");
@@ -132,7 +132,7 @@ describe("ChatDraftTile after Send", () => {
             destination: { epicId: EPIC, chatId: draft.chatId },
           },
         });
-        await untilClockless(() => locks?.heldNames().length === 0);
+        await untilClockless(sendLocksFree);
       });
       if (arrival === "after") {
         const editor = screen.getByRole("textbox");

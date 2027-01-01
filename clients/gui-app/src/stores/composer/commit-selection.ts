@@ -3,7 +3,13 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
+import {
+  settingsFromDerived,
   showsAnotherPick,
+  withoutDefaultAccount,
   pickMemoryHost,
   type ComposerToolbarState,
   type ComposerToolbarStore,
@@ -69,7 +75,8 @@ export function commitSelection(
     reasoning: resolved.reasoningEffort ?? "",
     serviceTier: resolved.serviceTier ?? "",
   });
-  if (!state.onExplicitPick) return;
+  if (!state.onExplicitPick && !state.onModelPick) return;
+  const lifetime = captureAccountWriteLifetime();
   // A model pick also restores the pair's effort and tier. Compare the
   // committed tuple, not the clicked row or a later catalog refresh.
   const before = settingsBeforePick(state);
@@ -81,6 +88,12 @@ export function commitSelection(
       ...changedSettings(before, after),
       ...(modelSlug === null ? { harnessId } : { model: modelSlug }),
     });
+    if (committed.pendingSettingsEmit) return;
+    applyAccountWrite(lifetime, () =>
+      committed.onModelPick?.(
+        withoutDefaultAccount(settingsFromDerived(committed), committed),
+      ),
+    );
   };
   record();
   // A provider with no remembered model gets its concrete slug only when
@@ -91,7 +104,7 @@ export function commitSelection(
       if (
         next.pendingSettingsEmit &&
         next.values.selection === pending.values.selection &&
-        next.onExplicitPick
+        (next.onExplicitPick ?? next.onModelPick)
       )
         return;
       unsubscribe();

@@ -1698,6 +1698,10 @@ import {
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
 import {
+  userSettingsGetV10,
+  userSettingsMergeV10,
+} from "@traycer/protocol/host/user-settings/contracts";
+import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
   permissionAllowsListV10,
@@ -7863,6 +7867,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: autoPolicySetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The settings that follow the account, answered by the server pool alone.
+  // Optional capabilities, never floor methods - see
+  // `user-settings/contracts.ts`.
+  "userSettings.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "userSettings.merge": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsMergeV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -34,13 +34,17 @@ import {
   type TabActivationIntent,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation/intents";
-import { parseNestedFocusTargetFromSearch } from "@/lib/epic-nested-focus-route";
+import {
+  buildNestedFocusSearchPatch,
+  parseNestedFocusTargetFromSearch,
+} from "@/lib/epic-nested-focus-route";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
@@ -1189,6 +1193,7 @@ export class TabNavigationController {
       };
       return;
     }
+    if (this.takeFrontTabAddress(location, navigate)) return;
     const envelope = envelopeFromState(location.state);
     if (
       synchronizationOnly &&
@@ -1198,6 +1203,27 @@ export class TabNavigationController {
       return;
     }
     this.classifySynchronizedLocation(location, preserveStartupFocus, navigate);
+  }
+
+  /**
+   * The website arriving at its bare address, by opening there or by a sign-in
+   * there, shows its saved tabs: the address bar takes the address of the one
+   * in front. With none, the route itself moves on. The desktop app replays its
+   * own route, and the phone app draws no address.
+   */
+  private takeFrontTabAddress(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): boolean {
+    if (
+      !isWebApp() ||
+      location.pathname !== "/" ||
+      backingRefOfLayout(currentLayout()) === null
+    ) {
+      return false;
+    }
+    this.issueLandingCorrection(location, navigate);
+    return true;
   }
 
   setHydrationReady(
@@ -1211,7 +1237,12 @@ export class TabNavigationController {
     const current = this.readCurrentLocation();
     const queuedExternal = this.queuedExternal;
     this.queuedExternal = null;
-    if (current !== null && queuedExternal !== null && !deferCurrentLocation) {
+    if (
+      current !== null &&
+      queuedExternal !== null &&
+      !deferCurrentLocation &&
+      !this.takeFrontTabAddress(current, navigate)
+    ) {
       if (sameQueuedLocation(queuedExternal, current)) {
         this.resolveExternalLocation(
           current,
@@ -2237,7 +2268,12 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    const search = normalizeEpicFocusSearch(location.search ?? {});
+    // The address names a tab of another window, whose panes are not here.
+    const routeSearch = {
+      ...location.search,
+      ...buildNestedFocusSearchPatch(null),
+    };
+    const search = normalizeEpicFocusSearch(routeSearch);
     const intent = existingEpicTabIntent({
       epicId: routed.epicId,
       tabId: activation.ref.id,
@@ -2250,7 +2286,7 @@ export class TabNavigationController {
       },
     });
     if (activation.ref.id === ref.id) {
-      this.rememberRoute(activation.ref, intent, location.search, {
+      this.rememberRoute(activation.ref, intent, routeSearch, {
         state: location.state,
       });
       return;
@@ -2262,7 +2298,7 @@ export class TabNavigationController {
         ref: activation.ref,
         options: {
           ...tabRouteOptions(intent),
-          search: location.search,
+          search: routeSearch,
           replace: true,
         },
       },

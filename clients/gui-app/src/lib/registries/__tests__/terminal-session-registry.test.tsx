@@ -1,7 +1,9 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useState, type ReactNode } from "react";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -20,6 +22,9 @@ import type {
   TerminalSubscribeClientFrameV17,
   TerminalSubscribeViewer,
 } from "@traycer/protocol/host/terminal/subscribe";
+import type { TerminalStreamCallbacks } from "@traycer-clients/shared/host-transport/terminal-stream-client";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
+import { setWebApp } from "@/lib/mobile-app";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 
 // `useTerminalSessionHandle`'s own module state (the process-wide registry) is
@@ -194,6 +199,7 @@ interface RecordedTerminalStream {
   /** Every client frame the store handed this stream, in order. */
   readonly frames: TerminalSubscribeClientFrameV17[];
   closeCount: number;
+  readonly callbacks: TerminalStreamCallbacks;
 }
 
 /**
@@ -213,10 +219,11 @@ function installRecordingStreamFactory(): {
       viewer: args.viewer,
       frames: [],
       closeCount: 0,
+      callbacks: args.callbacks,
     };
     streams.push(record);
     return {
-      supportsViewerFrames: () => false,
+      supportsViewerFrames: () => true,
       sendAction: (frame) => {
         record.frames.push(frame);
       },
@@ -228,13 +235,23 @@ function installRecordingStreamFactory(): {
   return { streams: () => streams };
 }
 
-function wrapper(props: { readonly children: ReactNode }): ReactNode {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+/** Where the tile under test is: a change is seen on the next render. */
+const tile = { selected: true, paneVisible: true };
+
+function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      }),
+  );
   return (
     <QueryClientProvider client={queryClient}>
-      {props.children}
+      <PaneVisibilityContext.Provider value={tile.paneVisible}>
+        <TabBodySelectedContext.Provider value={tile.selected}>
+          {props.children}
+        </TabBodySelectedContext.Provider>
+      </PaneVisibilityContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -269,7 +286,7 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
           enabled: true,
           viewer: "presentation",
         }),
-      { wrapper },
+      { wrapper: Wrapper },
     );
 
     await waitFor(() => {
@@ -337,7 +354,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           enabled,
           viewer: "presentation",
         }),
-      { wrapper, initialProps: true },
+      { wrapper: Wrapper, initialProps: true },
     );
 
     await waitFor(() => {
@@ -396,7 +413,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
             enabled: true,
             viewer: "presentation",
           }),
-        { wrapper },
+        { wrapper: Wrapper },
       );
       await waitFor(() => {
         expect(result.current).not.toBeNull();
@@ -439,7 +456,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     };
 
     const first = renderHook(() => useTerminalSessionHandle(sharedArgs), {
-      wrapper,
+      wrapper: Wrapper,
     });
     await waitFor(() => {
       expect(first.result.current).not.toBeNull();
@@ -459,7 +476,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     // remount against the still-mounted first consumer) must not adopt the
     // confirmed-dead handle - it force-releases and builds fresh instead.
     const second = renderHook(() => useTerminalSessionHandle(sharedArgs), {
-      wrapper,
+      wrapper: Wrapper,
     });
     await waitFor(() => {
       expect(second.result.current).not.toBeNull();
@@ -490,7 +507,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           enabled,
           viewer: "presentation",
         }),
-      { wrapper, initialProps: true },
+      { wrapper: Wrapper, initialProps: true },
     );
 
     await waitFor(() => {
@@ -526,7 +543,11 @@ describe("useTerminalSessionHandle transport-loss release", () => {
   });
 
   function strictWrapper(props: { readonly children: ReactNode }): ReactNode {
-    return <StrictMode>{wrapper(props)}</StrictMode>;
+    return (
+      <StrictMode>
+        <Wrapper {...props} />
+      </StrictMode>
+    );
   }
 
   function throwingWhenHostGoneOpenTransport(): {
@@ -634,6 +655,10 @@ describe("useTerminalSessionHandle viewer intent", () => {
     globalClientRef.value = null;
     openTransportRef.fn = null;
     __setTerminalStreamClientFactoryForTests(null);
+    setWebApp(false);
+    __setBrowserDocumentHiddenForTests(false);
+    tile.selected = true;
+    tile.paneVisible = true;
   });
 
   function openStreams(
@@ -664,7 +689,7 @@ describe("useTerminalSessionHandle viewer intent", () => {
           enabled: true,
           viewer,
         }),
-      { wrapper, initialProps: initialViewer },
+      { wrapper: Wrapper, initialProps: initialViewer },
     );
   }
 
@@ -753,5 +778,168 @@ describe("useTerminalSessionHandle viewer intent", () => {
     expect(streams[0].closeCount).toBe(0);
     expect(streams[0].frames).toEqual([]);
     expect(result.current?.store.getState().viewer).toBe("presentation");
+  });
+
+  function hidePage(hidden: boolean): void {
+    act(() => {
+      __setBrowserDocumentHiddenForTests(hidden);
+    });
+  }
+
+  async function openedViewerStream(initialViewer: TerminalSubscribeViewer) {
+    globalClientRef.value = buildGlobalClient();
+    const recorded = installRecordingStreamFactory();
+    const { result, rerender } = renderViewerHook(initialViewer);
+    await waitFor(() => {
+      expect(result.current).not.toBeNull();
+    });
+    const handle = result.current;
+    if (handle === null) throw new Error("expected initial handle");
+    const stream = lastStream(recorded.streams());
+    act(() => {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+      stream.callbacks.onSnapshot(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          sessionId: "terminal-viewer-1",
+          session: {
+            sessionId: "terminal-viewer-1",
+            epicId: "epic-1",
+            sessionKind: "terminal",
+            cwd: "/repo",
+            shellCommand: "zsh",
+            shellArgs: [],
+            cols: 80,
+            rows: 24,
+            status: "running",
+            exitCode: null,
+            createdAt: 1,
+            title: null,
+          },
+          scrollback: "",
+        },
+        "",
+      );
+    });
+    const redraw = (): void => {
+      rerender(initialViewer);
+    };
+    return { recorded, handle, stream, redraw };
+  }
+
+  it("on the web, a hidden page counts as cache until it is shown, on the same stream", async () => {
+    setWebApp(true);
+    const { recorded, stream } = await openedViewerStream("presentation");
+
+    hidePage(true);
+    expect(stream.frames).toEqual([viewerFrame("cache")]);
+
+    hidePage(false);
+    expect(stream.frames).toEqual([
+      viewerFrame("cache"),
+      viewerFrame("presentation"),
+    ]);
+    expect(recorded.streams()).toEqual([stream]);
+    expect(stream.closeCount).toBe(0);
+  });
+
+  it("on the web, sends the size measured while hidden before counting as a viewer again", async () => {
+    setWebApp(true);
+    const { handle, stream } = await openedViewerStream("presentation");
+    hidePage(true);
+    act(() => {
+      handle.store.getState().requestResize(120, 40);
+    });
+    expect(stream.frames).toEqual([
+      viewerFrame("cache"),
+      expect.objectContaining({ kind: "resize", cols: 120, rows: 40 }),
+    ]);
+    const beforeShow = stream.frames.length;
+
+    hidePage(false);
+
+    expect(stream.frames.slice(beforeShow)).toEqual([
+      expect.objectContaining({ kind: "resize", cols: 120, rows: 40 }),
+      viewerFrame("presentation"),
+    ]);
+  });
+
+  it("on the web, a terminal first opened in a hidden page subscribes as cache", async () => {
+    setWebApp(true);
+    hidePage(true);
+    const { recorded, stream } = await openedViewerStream("presentation");
+    expect(stream.viewer).toBe("cache");
+    expect(stream.frames).toEqual([]);
+
+    hidePage(false);
+
+    expect(stream.frames).toEqual([viewerFrame("presentation")]);
+    expect(recorded.streams()).toEqual([stream]);
+  });
+
+  it("on the web, an off-screen terminal stays cache when the page is shown", async () => {
+    setWebApp(true);
+    const { stream } = await openedViewerStream("cache");
+
+    hidePage(true);
+    hidePage(false);
+
+    expect(stream.frames).toEqual([]);
+  });
+
+  it("on the web, a terminal behind another tile stays cache and resends its size before presentation", async () => {
+    setWebApp(true);
+    tile.selected = false;
+    const { recorded, handle, stream, redraw } =
+      await openedViewerStream("presentation");
+    expect(stream.viewer).toBe("cache");
+    act(() => {
+      handle.store.getState().requestResize(120, 40);
+    });
+    expect(stream.frames).toEqual([
+      expect.objectContaining({ kind: "resize", cols: 120, rows: 40 }),
+    ]);
+    const beforeFront = stream.frames.length;
+
+    tile.selected = true;
+    redraw();
+
+    expect(stream.frames.slice(beforeFront)).toEqual([
+      expect.objectContaining({ kind: "resize", cols: 120, rows: 40 }),
+      viewerFrame("presentation"),
+    ]);
+    expect(recorded.streams()).toEqual([stream]);
+  });
+
+  it("on the web, a terminal whose task goes behind another page counts as cache", async () => {
+    setWebApp(true);
+    const { recorded, stream, redraw } =
+      await openedViewerStream("presentation");
+
+    tile.paneVisible = false;
+    redraw();
+
+    expect(stream.frames).toEqual([viewerFrame("cache")]);
+    expect(recorded.streams()).toEqual([stream]);
+  });
+
+  it("outside the web app, concealing the terminal sends nothing", async () => {
+    const { stream, redraw } = await openedViewerStream("presentation");
+
+    tile.selected = false;
+    redraw();
+    tile.paneVisible = false;
+    redraw();
+
+    expect(stream.frames).toEqual([]);
+  });
+
+  it("outside the web app, hiding the page sends nothing", async () => {
+    const { stream } = await openedViewerStream("presentation");
+
+    hidePage(true);
+
+    expect(stream.frames).toEqual([]);
   });
 });

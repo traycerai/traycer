@@ -1,4 +1,6 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import {
@@ -337,13 +339,16 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
 function mountTile(node: EpicArtifactRef): {
   readonly show: (next: EpicArtifactRef) => void;
 } {
+  const host = createFakeRunnerHost({});
   const tree = (shown: EpicArtifactRef) => (
     <rig.Wrapper>
-      <WhenSessionOpen>
-        <TabHostContext.Provider value="host-tile">
-          <ObjectArtifactTile node={shown} epicId={EPIC_ID} />
-        </TabHostContext.Provider>
-      </WhenSessionOpen>
+      <RunnerHostContext value={host}>
+        <WhenSessionOpen>
+          <TabHostContext.Provider value="host-tile">
+            <ObjectArtifactTile node={shown} epicId={EPIC_ID} />
+          </TabHostContext.Provider>
+        </WhenSessionOpen>
+      </RunnerHostContext>
     </rig.Wrapper>
   );
   const view = render(tree(node));

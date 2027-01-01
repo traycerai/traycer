@@ -22,9 +22,16 @@ import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { isPhoneOrTabletBrowser } from "@/hooks/ui/use-coarse-pointer";
+import { downloadPageUrl } from "@/lib/auth/platform-base-url";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
+import { useOpenLink } from "@/lib/links/open-link";
+import { isWebApp } from "@/lib/mobile-app";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { toast } from "sonner";
 
 // `traycer login` can authorize a running host. Follow it with
@@ -35,9 +42,9 @@ import { toast } from "sonner";
 // installed, and it no-ops when the host is already installed, registered and
 // running instead of stopping a live host to re-swap it.
 //
-// This is the terminal path only. A machine someone installs the desktop app on
-// registers its own host at sign-in and never needs these instructions — and
-// the download page it would point at is on THAT screen, not this one.
+// A machine someone installs the desktop app on registers its own host at
+// sign-in and never needs these commands, so on the web the download stands
+// above them.
 const CLI_NPM_COMMAND = `npm install -g ${CLI_NPM_PACKAGE_NAME}`;
 const CLI_HOMEBREW_COMMAND = "brew install traycerai/traycer/traycer";
 const LOGIN_COMMAND = "traycer login";
@@ -80,6 +87,8 @@ function AddHostDialogBody(): ReactNode {
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const knownHostIds = useAddHostDialogStore((s) => s.knownHostIds);
   const closeDialog = useAddHostDialogStore((s) => s.closeDialog);
+  // The tour covers Settings, where "Set up host" goes.
+  const tourOpen = useOnboardingTourOpenStore((s) => s.open);
 
   // Reset the baseline on each open. Use the known hosts if both lists
   // succeeded, or wait for the first complete read so a retry includes
@@ -189,18 +198,20 @@ function AddHostDialogBody(): ReactNode {
           >
             Close
           </Button>
-          <Button
-            type="button"
-            className="w-full sm:w-auto"
-            onClick={() => {
-              carryViewedHostIntoSettingsScope(arrived.hostId);
-              closeDialog();
-              navigateToSettingsSection("host");
-            }}
-            data-testid="add-host-manage-arrived"
-          >
-            Set up host
-          </Button>
+          {tourOpen ? null : (
+            <Button
+              type="button"
+              className="w-full sm:w-auto"
+              onClick={() => {
+                carryViewedHostIntoSettingsScope(arrived.hostId);
+                closeDialog();
+                navigateToSettingsSection("host");
+              }}
+              data-testid="add-host-manage-arrived"
+            >
+              Set up host
+            </Button>
+          )}
         </DialogFooter>
       </>
     );
@@ -211,12 +222,14 @@ function AddHostDialogBody(): ReactNode {
       <DialogHeader>
         <DialogTitle>Add host</DialogTitle>
         <DialogDescription className="text-pretty">
-          Run these commands on the computer you want to reach. This window
-          detects it when it connects.
+          {isWebApp()
+            ? "Install the desktop app on the computer you want to use and sign in with this account. This window shows it when it connects."
+            : "Run these commands on the computer you want to reach. This window detects it when it connects."}
         </DialogDescription>
       </DialogHeader>
 
       <div className="min-h-0 min-w-0 overflow-y-auto">
+        {isWebApp() ? <DesktopAppDownload /> : null}
         <ol className="flex min-w-0 flex-col" data-testid="add-host-steps">
           <Step index={1} title="Install the Traycer CLI">
             <Tabs defaultValue="npm" className="gap-1.5">
@@ -258,6 +271,37 @@ function AddHostDialogBody(): ReactNode {
         </ol>
       </div>
     </>
+  );
+}
+
+function DesktopAppDownload(): ReactNode {
+  const openLink = useOpenLink();
+  const url = downloadPageUrl(useRunnerHostOrNull()?.signInUrl);
+  // The hardware, not the window: a phone on its side and a tablet are wide,
+  // and neither runs the download. A touch laptop does.
+  const handheld = isPhoneOrTabletBrowser();
+  return (
+    <div className="mb-3 flex min-w-0 flex-col gap-4">
+      {handheld ? (
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-ui-sm font-medium">On your computer, open</span>
+          <CommandBlock command={url} />
+        </div>
+      ) : (
+        <Button
+          type="button"
+          className="w-full"
+          onClick={(event) => {
+            void openLink(url, "app", event).catch(ignoreError);
+          }}
+        >
+          Download the desktop app
+        </Button>
+      )}
+      <h3 className="text-ui-sm font-medium text-muted-foreground">
+        Or use the terminal
+      </h3>
+    </div>
   );
 }
 

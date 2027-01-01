@@ -34,7 +34,10 @@ import {
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
 import { useCreditsWithOffers } from "@/hooks/auth/use-credits-with-offers";
-import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
+import {
+  addCreditsUrl,
+  resolvePlatformBillingUrl,
+} from "@/lib/auth/platform-base-url";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { useAuthStore, accountUserId } from "@/stores/auth/auth-store";
@@ -544,11 +547,13 @@ function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
   const { payer, name, canBuy } = props.figure;
   const { signInUrl } = useRunnerHost();
   const openLink = useOpenLink();
-  const billingUrl = resolvePlatformBillingUrl(
+  const billingPage = resolvePlatformBillingUrl(
     signInUrl,
     payer,
     payer.type === "TEAM" ? [{ teamId: payer.teamId, slug: name }] : [],
   );
+  // Only a top-up offers the way back to the waiting composer.
+  const billingUrl = canBuy ? addCreditsUrl(billingPage) : billingPage;
   return (
     <button
       type="button"

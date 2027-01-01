@@ -409,7 +409,7 @@ function mountApp(): App {
       </QueryClientProvider>
     ),
   });
-  const routes = ["/", "/epics/$epicId/$tabId", "/draft/$draftId"].map((path) =>
+  const routes = ["/", "/task/$epicId/$tabId", "/draft/$draftId"].map((path) =>
     createRoute({
       getParentRoute: () => rootRoute,
       path,
@@ -461,7 +461,7 @@ async function openTask(
       ref: { kind: "epic", id: task.tabId },
     });
     await app.router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: task.epicId, tabId: task.tabId },
     });
   });

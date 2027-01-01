@@ -4,6 +4,7 @@ import {
   MINIMUM_HOST_VERSION,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
+import { isPersonalComputer } from "@/lib/host/host-repair-version";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   HOST_SANDBOX_STATES,
@@ -100,6 +101,7 @@ export interface HostListRowItem {
   /** Plain text label (`<name>` or `<name> · <shortId>` when duplicated). */
   readonly displayLabel: string;
   readonly kind: "computer" | "sandbox";
+  readonly isPersonalComputer: boolean;
   readonly isStillLocal: boolean;
   readonly localLabel: string | null;
   readonly platformLabel: string | null;
@@ -785,6 +787,16 @@ function resolveRowPlatformLabel(
   return formatPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null);
 }
 
+function isPersonalRow(
+  ctx: RowBuildContext,
+  scopeHost: HostScopeOption | undefined,
+  isSandbox: boolean,
+): boolean {
+  const owner = scopeHost?.item?.owner ?? scopeHost?.entry?.owner;
+  const team = ctx.input.isTeamEnvironment || scopeHost?.kind === "machine";
+  return isPersonalComputer(isSandbox, owner?.kind ?? (team ? "team" : "user"));
+}
+
 function buildSingleHostRow(
   ctx: RowBuildContext,
   hostId: string,
@@ -883,6 +895,7 @@ function buildSingleHostRow(
     hostId,
     ...identity,
     kind,
+    isPersonalComputer: isPersonalRow(ctx, scopeHost, isSandbox),
     isStillLocal,
     platformLabel: resolveRowPlatformLabel(scopeHost, record),
     dotTone: displayStatus.dotTone,

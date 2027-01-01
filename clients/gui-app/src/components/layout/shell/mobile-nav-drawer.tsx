@@ -1,6 +1,8 @@
+import { webAppSiteUrl } from "@traycer-clients/shared/auth/web-session/web-app-hint";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
+  Globe,
   LayersPlus,
   LogOut,
   PanelLeft,
@@ -18,7 +20,9 @@ import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-histo
 import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useStatusColumn } from "@/lib/layout/status-column";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
@@ -39,8 +43,9 @@ const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
  * header's place for the one that opens it, and the bell. Under it, in the phone
  * sidebar's order: Tracy, New task, then the task history
  * (`SidebarTaskHistory`). The foot holds
- * Drafts, Settings and the identity row, which carries Sign out as an icon,
- * joined by Manage subscription on every shell EXCEPT the installed mobile app
+ * Drafts, Settings, on the website the way to traycer.ai, and the identity row,
+ * which carries Sign out as an icon, joined by Manage subscription on every
+ * shell EXCEPT the installed mobile app
  * (see the identity row below). Every action reuses the same helper the desktop
  * surfaces call. Mounted in the installed mobile app upright and in the narrow
  * browser shell, so desktop is untouched.
@@ -48,10 +53,12 @@ const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
 export function MobileNavDrawer(): ReactNode {
   const open = useMobileNavStore((state) => state.open);
   const setOpen = useMobileNavStore((state) => state.setOpen);
+  const openedFromText = useRef(false);
   const profile = useAuthStore((state) => state.profile);
   const { openSettings } = useSystemTabModalActions();
   const billingUrl = usePlatformBillingUrl();
   const openLink = useOpenLink();
+  const siteUrl = webAppSiteUrl();
   // Latched on the first open: closing before the first task paint must not
   // unmount the list (and its query) out from under the closing panel.
   const [drawerRequested, setDrawerRequested] = useState(open);
@@ -186,8 +193,23 @@ export function MobileNavDrawer(): ReactNode {
           <Settings className="size-4" />
           <span className="flex-1 text-left">Settings</span>
         </Button>
-        {/* Identity plus the account actions as icons beside the name - the same
-            pair the desktop `UserMenu` offers behind the avatar, both one tap
+        {siteUrl === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            className={ROW_CLASS}
+            data-testid="mobile-nav-website"
+            onClick={() => {
+              close();
+              void openLink(siteUrl, "app", null);
+            }}
+          >
+            <Globe className="size-4" />
+            <span className="flex-1 text-left">Traycer website</span>
+          </Button>
+        )}
+        {/* Identity plus the account actions as icons beside the name - the ones
+            the desktop `UserMenu` offers behind the avatar, each one tap
             here. Manage subscription is WITHHELD from the
             installed app: App Store review guideline 3.1.1 forbids linking out
             to a subscription that cannot be bought through Apple, and this
@@ -276,6 +298,18 @@ export function MobileNavDrawer(): ReactNode {
         className="gap-0 pb-safe-bottom"
         data-testid="mobile-nav-drawer"
         data-mobile-shell-touch-scope=""
+        // With a finger, focus given back to a text box on closing brings the
+        // keyboard up with it. A button gets its focus back.
+        onOpenAutoFocus={() => {
+          openedFromText.current = isEditableEventTarget(
+            document.activeElement,
+          );
+        }}
+        onCloseAutoFocus={(event) => {
+          if (isWebApp() && isCoarsePointer() && openedFromText.current) {
+            event.preventDefault();
+          }
+        }}
       >
         <SheetTitle className="sr-only">Menu</SheetTitle>
         {panel}

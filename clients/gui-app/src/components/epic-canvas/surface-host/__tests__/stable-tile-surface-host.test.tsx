@@ -2,6 +2,7 @@ import { useFirstChatCover } from "../../first-chat-pending";
 import { StrictMode, use, type ReactNode } from "react";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -9,6 +10,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { hostedChatSurfaces } from "@/stores/tabs/kinds/surface-code";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -48,6 +50,8 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { setMobileApp } from "@/lib/mobile-app";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   buildSyntheticTileSurfaceEnvironment,
   createSyntheticTileSurfaceBodyRenderer,
@@ -1451,6 +1455,11 @@ function fakeDomRect(rect: {
   };
 }
 
+// The app's idle warm-up has loaded the chat layer.
+beforeAll(async () => {
+  await hostedChatSurfaces.preload();
+});
+
 describe("default-on proof (slice 6)", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -1605,5 +1614,217 @@ describe("StableTileSurfaceHost paint hold", () => {
     expect(record.hasAttribute("inert")).toBe(false);
     expect(record.getAttribute("aria-hidden")).toBe("false");
     expect(renders).toEqual(rendersBefore);
+  });
+});
+
+describe("StableTileSurfaceHost focus after a read-only freeze", () => {
+  beforeEach(() => {
+    resetAll();
+    signIn("user-1");
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: { "tab-1": canvasWithChats("p1", ["chat-1"]) },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+    setMobileApp(false);
+    setNativeKeyboardState({ open: false, transitioning: false });
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    resetAll();
+  });
+
+  function signIn(userId: string): void {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: "User", email: "u@example.com" },
+      contextMetadata: { userId, username: "User" },
+    });
+  }
+
+  async function mountFocusedEditor() {
+    const base = buildSyntheticTileSurfaceEnvironment("chat-1", {
+      canvasActivity: { tabSelected: true, canvasPaneActive: true },
+    });
+    // Async, so a restore queued behind the commit has run on return.
+    const publish = async (
+      readOnly: boolean,
+      topLevelVisible: boolean,
+      tabSelected: boolean,
+    ): Promise<void> => {
+      await act(async () => {
+        publishTileSurfaceEnvironment({
+          ...base,
+          presentation: {
+            topLevelVisible,
+            topLevelFocused: topLevelVisible,
+            readOnly,
+          },
+          canvasActivity: { tabSelected, canvasPaneActive: true },
+        });
+        await Promise.resolve();
+      });
+    };
+    const body = (editorKey: string): ReactNode => (
+      <StableTileSurfaceHost
+        renderRecordBody={() => (
+          <div data-chat-composer="">
+            {/* jsdom focuses a contenteditable only with a tabindex. */}
+            <div
+              key={editorKey}
+              data-testid="composer-editor"
+              contentEditable
+              suppressContentEditableWarning
+              tabIndex={0}
+              role="textbox"
+            >
+              hello world
+            </div>
+          </div>
+        )}
+      />
+    );
+    const view = render(body("first"));
+    await publish(false, true, true);
+    const editor = screen.getByTestId("composer-editor");
+    act(() => editor.focus());
+    expect(document.activeElement).toBe(editor);
+    return {
+      editor,
+      publish,
+      thaw: () => publish(false, true, true),
+      replaceEditor: () => view.rerender(body("second")),
+      /** jsdom ignores `inert`: blur by hand, as the browser does. */
+      freeze: async (): Promise<void> => {
+        await publish(true, true, true);
+        expect(
+          screen
+            .getByTestId("stable-tile-surface-record-chat-1")
+            .hasAttribute("inert"),
+        ).toBe(true);
+        act(() => editor.blur());
+        expect(document.activeElement).toBe(document.body);
+      },
+    };
+  }
+
+  function appendOutside<K extends "div" | "input">(
+    tag: K,
+  ): HTMLElementTagNameMap[K] {
+    const element = document.createElement(tag);
+    document.body.appendChild(element);
+    return element;
+  }
+
+  it("returns focus to the same editor when the freeze ends", async () => {
+    const { editor, freeze, thaw } = await mountFocusedEditor();
+    await freeze();
+    await thaw();
+    expect(document.activeElement).toBe(editor);
+    // Selection is a browser check. jsdom collapses it on contenteditable focus.
+  });
+
+  it("restores in the phone app when the keyboard was open as the freeze began", async () => {
+    setMobileApp(true);
+    const { editor, freeze, thaw } = await mountFocusedEditor();
+    act(() => setNativeKeyboardState({ open: true, transitioning: false }));
+    await freeze();
+    // The blur takes the keyboard down during the freeze.
+    act(() => setNativeKeyboardState({ open: false, transitioning: false }));
+    await thaw();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it("does not raise the phone keyboard if it was closed as the freeze began", async () => {
+    setMobileApp(true);
+    const { freeze, thaw } = await mountFocusedEditor();
+    await freeze();
+    act(() => setNativeKeyboardState({ open: true, transitioning: false }));
+    await thaw();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not restore after a press elsewhere on nothing focusable", async () => {
+    const { freeze, thaw } = await mountFocusedEditor();
+    const elsewhere = appendOutside("div");
+    await freeze();
+    act(() => {
+      elsewhere.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    await thaw();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not take focus from where the user put it", async () => {
+    const { freeze, thaw } = await mountFocusedEditor();
+    const outside = appendOutside("input");
+    await freeze();
+    act(() => outside.focus());
+    await thaw();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("does not restore after focus went elsewhere and was dropped", async () => {
+    const { freeze, thaw } = await mountFocusedEditor();
+    const outside = appendOutside("input");
+    await freeze();
+    act(() => outside.focus());
+    act(() => outside.blur());
+    await thaw();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    { away: "its top-level tab is hidden", visible: false, selected: true },
+    { away: "another tab takes its pane", visible: true, selected: false },
+  ])(
+    "does not restore after $away during the freeze",
+    async ({ visible, selected }) => {
+      const { freeze, publish, thaw } = await mountFocusedEditor();
+      await freeze();
+      await publish(true, visible, selected);
+      await publish(true, true, true);
+      await thaw();
+      expect(document.activeElement).toBe(document.body);
+    },
+  );
+
+  it.each([
+    { account: "changed", users: ["user-2"] },
+    { account: "changed and came back", users: ["user-2", "user-1"] },
+  ])(
+    "does not restore after the account $account during the freeze",
+    async ({ users }) => {
+      const { freeze, thaw } = await mountFocusedEditor();
+      await freeze();
+      for (const user of users) act(() => signIn(user));
+      await thaw();
+      expect(document.activeElement).toBe(document.body);
+    },
+  );
+
+  it("does not focus a replacement for a removed editor", async () => {
+    const { editor, freeze, thaw, replaceEditor } = await mountFocusedEditor();
+    await freeze();
+    replaceEditor();
+    expect(editor.isConnected).toBe(false);
+    await thaw();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not restore while the record stays read-only", async () => {
+    const { freeze, publish } = await mountFocusedEditor();
+    await freeze();
+    await publish(true, true, true);
+    expect(document.activeElement).toBe(document.body);
   });
 });

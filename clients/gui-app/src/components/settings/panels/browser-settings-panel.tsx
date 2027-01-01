@@ -36,8 +36,6 @@ const AGENT_TAB_SURFACING_LABELS: Record<AgentTabSurfacing, string> = {
 const SINGLE_TILE_VIEWPORT_NOTE =
   "Narrow windows show one tile at a time, so everything opens in this pane.";
 
-const MODIFIER_LEGEND = `${shiftLabel()}-click opens a tile in a split · middle-click opens it in the background`;
-
 function trackBrowserSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("browser", setting);
 }
@@ -116,7 +114,7 @@ export function BrowserSettingsPanel(): ReactNode {
 
         {/* Under the placement row it is about, not at the foot of the page. */}
         <p className="px-1 text-ui-sm text-muted-foreground">
-          {MODIFIER_LEGEND}
+          {`${shiftLabel()}-click opens a tile in a split · middle-click opens it in the background`}
         </p>
 
         <BrowserSettingsSection

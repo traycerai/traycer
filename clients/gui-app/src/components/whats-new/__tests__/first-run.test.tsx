@@ -232,11 +232,12 @@ vi.mock(
   }),
 );
 
+const address = vi.hoisted(() => ({ pathname: "/" }));
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateMock,
-  useRouter: () => ({ state: { location: { pathname: "/" } } }),
+  useRouter: () => ({ state: { location: address } }),
 }));
 
 function setupScope(selection: HostScopeSelection): HostScope {
@@ -332,6 +333,7 @@ beforeEach(() => {
     unsupportedImportFor: null,
   });
   scenes.length = 0;
+  address.pathname = "/";
   navigateMock.mockReset();
   setMobileApp(false);
   useOnboardingStore.setState({ completedAt: null });
@@ -357,6 +359,15 @@ afterEach(() => {
 });
 
 describe("FirstRun on a computer", () => {
+  it("keeps the linked task underneath when setup ends", () => {
+    address.pathname = "/task/epic-1/tab-1";
+    openFirstRun("closed");
+    press("Come in");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(isSetUp()).toBe(true);
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
   it("sets up agents and earlier work, then goes on as the tour", () => {
     openFirstRun("launch");
     expect(announced("login-import")).toBe(true);
