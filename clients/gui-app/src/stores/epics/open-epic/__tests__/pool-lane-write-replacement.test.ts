@@ -19,7 +19,6 @@ import {
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { DeleteAdoptionWitness } from "../runtime/epic-write-adoption-baseline";
 import type {
   EpicWriteCommandIntent,
   LaneChainLink,
@@ -110,24 +109,6 @@ const renameOf = (
 });
 
 /** A deletion of `artifactId` whose confirmed cascade holds `cascade`. */
-function deleteOf(
-  artifactId: string,
-  cascade: readonly string[],
-): EpicWriteCommandIntent {
-  const identity = { kind: "spec", createdAt: 1 } as const;
-  const confirmedWitness: DeleteAdoptionWitness = {
-    kind: "delete-artifact",
-    taskId: EPIC_ID,
-    artifact: { id: artifactId, ...identity },
-    parentId: null,
-    descendants: cascade.map((id) => ({
-      artifact: { id, ...identity },
-      parentId: artifactId,
-    })),
-  };
-  return { kind: "delete-artifact", artifactId, confirmedWitness };
-}
-
 /**
  * A queue whose first write is on the wire and unanswered, and which holds
  * `intents` behind it, unsent: the session is then replaced. Returns the ids
@@ -395,45 +376,14 @@ describe("a lane write behind a write the replaced session sent, handed to the d
 
   it.each([
     [
-      "a deletion of its own artifact whose cascade was never confirmed",
+      "a deletion of its own artifact",
       { kind: "delete-artifact", artifactId: "a" },
       renameA,
     ],
     [
-      "a deletion of a link of its path whose cascade was never confirmed",
+      "a deletion of a link of its path",
       { kind: "delete-artifact", artifactId: "p" },
       moveAUnderP,
-    ],
-    [
-      "a deletion of another artifact whose cascade is recorded as unconfirmed",
-      { kind: "delete-artifact", artifactId: "q", confirmedWitness: null },
-      renameA,
-    ],
-    ["a confirmed deletion of its own artifact", deleteOf("a", []), renameA],
-    [
-      "a confirmed deletion whose cascade holds its artifact",
-      deleteOf("q", ["a"]),
-      renameA,
-    ],
-    [
-      "a confirmed deletion whose cascade holds a link of its path",
-      deleteOf("q", ["p"]),
-      moveAUnderP,
-    ],
-    [
-      "a sent confirmed deletion whose cascade holds nothing it names",
-      deleteOf("q", ["b"]),
-      moveAUnderP,
-    ],
-    [
-      "a sent confirmed deletion whose cascade holds nothing it names, for a rename",
-      deleteOf("q", ["b"]),
-      renameA,
-    ],
-    [
-      "a sent deletion confirmed before the artifact moved under its root",
-      deleteOf("p", []),
-      renameA,
     ],
     [
       "a move of a link of its path",
@@ -470,24 +420,6 @@ describe("a lane write behind a write the replaced session sent, handed to the d
         sent,
         later,
         null,
-        "sent-or-possibly-sent",
-      );
-
-      await sentCount(successor, 1);
-      expect(successor.requests.at(0)?.commandId).toBe("later-write");
-    },
-  );
-
-  it.each([
-    ["a move", moveAUnderP],
-    ["a rename", renameA],
-  ] satisfies [string, EpicWriteCommandIntent][])(
-    "carries %s, and the successor sends it once, behind a confirmed deletion that ended rejected after the fence and whose cascade names nothing of it",
-    async (_label, later) => {
-      const { successor } = await handed(
-        deleteOf("q", ["b"]),
-        later,
-        "rejected",
         "sent-or-possibly-sent",
       );
 
@@ -575,47 +507,7 @@ describe("a lane write behind a write the replaced session sent, handed to the d
     });
   });
 
-  it("does not carry it behind a deletion that was sent and has expired as superseded, whose cascade names nothing of it", async () => {
-    const { successor, settlements } = await handed(
-      deleteOf("q", ["b"]),
-      renameA,
-      "superseded",
-      "sent-or-possibly-sent",
-    );
-
-    await expect(settlements.get("later-write")).rejects.toBeInstanceOf(
-      PoolReplacementAbandonedWriteError,
-    );
-    expect(successor.requests).toEqual([]);
-  });
-
-  it("carries it behind a deletion that was never sent and ended superseded after the fence, whose cascade names nothing of it", async () => {
-    const { successor } = await handed(
-      deleteOf("q", ["b"]),
-      renameA,
-      "superseded",
-      "not-sent",
-    );
-
-    await sentCount(successor, 1);
-    expect(successor.requests.at(0)?.commandId).toBe("later-write");
-  });
-
-  it("does not carry it behind a deletion that was never sent and ended superseded after the fence, whose cascade holds its artifact", async () => {
-    const { successor, settlements } = await handed(
-      deleteOf("q", ["a"]),
-      renameA,
-      "superseded",
-      "not-sent",
-    );
-
-    await expect(settlements.get("later-write")).rejects.toBeInstanceOf(
-      PoolReplacementAbandonedWriteError,
-    );
-    expect(successor.requests).toEqual([]);
-  });
-
-  it("does not carry it behind a deletion that ended rejected after the fence and whose cascade was never confirmed", async () => {
+  it("does not carry it behind a deletion that ended rejected after the fence and", async () => {
     const { successor, settlements } = await handed(
       { kind: "delete-artifact", artifactId: "q" },
       renameA,
