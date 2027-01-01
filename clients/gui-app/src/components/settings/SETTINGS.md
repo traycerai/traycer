@@ -6852,7 +6852,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       existing `Show installation help` rather than restating it, the same
       shape as "Update status unavailable — see Diagnostics". The WORK park
       only: `waiting-to-activate` names a restart into bytes already placed,
-      which no CLI upgrade unblocks. The landing banner passes `false` and
+      which no CLI upgrade unblocks. An app that is too old doesn't
+      substitute either: a stage that waits for work resumes without asking the
+      release list. The landing banner passes `false` and
       keeps the count, because it has no floor lane and so no affordance for
       the substituted sentence to point at.
       **THREE conditions, and the first shipped version had none of them
@@ -7146,10 +7148,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       A stored CLI version that already satisfies the requirement does not
       clear it: the host can still be executing an older copy. A retained hash
       on a withdrawn platform build is not evidence of a CLI requirement.
+      An app requirement is the second authored reason
+      (`HOST_APP_FLOOR_REASON`): the release would refuse the Traycer app on
+      that machine, whatever its CLI, so the remedy is always the app's own
+      update. It is decided before every row below.
       `describeCliFloorRemedy` owns the sentence and actions together:
 
       | Installation and update state                                                                               | Card action                                                                                                                                                                                                                               |
       | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+      | App requirement; local Desktop, no update that raises its epoch                                             | "…there is none for you yet. Your current host keeps working." Check again, unless the updater already holds a build                                                                                                                      |
+      | App requirement; local Desktop, any other update state                                                      | The Desktop rows below: download, progress, restart, check                                                                                                                                                                                |
+      | App requirement; another machine, or no Desktop bridge                                                      | "Update Traycer first." and where to do it; no command                                                                                                                                                                                    |
       | Any source, floor that is not a version                                                                     | Show installation help; no command, no recheck                                                                                                                                                                                            |
       | Local Desktop, feed's latest (or the installed build, when up to date) below or incomparable with the floor | The Desktop floor fallback, decided before the available, downloading, ready and up-to-date rows below (never for a missing floor): a sentence naming the shortfall plus the copy-command route for the bundled CLI and installation help |
       | Local Desktop, update available                                                                             | Download update, respecting the Desktop block reason                                                                                                                                                                                      |

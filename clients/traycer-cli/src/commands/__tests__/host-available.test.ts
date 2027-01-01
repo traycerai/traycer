@@ -51,7 +51,11 @@ import { isPreReleaseVersion } from "@traycer-clients/shared/host-version/releas
 import type { HostIncludePreReleasesSource } from "@traycer/protocol/host/maintenance/schemas";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { CommandContext } from "../../runner/runner";
-import { HOST_CLIENT_FLOOR_REASON_PREFIX } from "@traycer-clients/shared/host-version/client-floor-reason";
+import {
+  HOST_APP_FLOOR_REASON,
+  HOST_CLIENT_FLOOR_REASON_PREFIX,
+} from "@traycer-clients/shared/host-version/client-floor-reason";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 
 const AVAILABLE_ASSET: HostPlatformAsset = {
   available: true,
@@ -114,6 +118,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     const asset = listing.manifest.versions[0].platforms["darwin-arm64"];
@@ -144,11 +149,42 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
     const reason =
       listing.manifest.versions[0].platforms["darwin-arm64"]?.unavailableReason;
     expect(reason?.startsWith(HOST_CLIENT_FLOOR_REASON_PREFIX)).toBe(true);
     expect(HOST_CLIENT_FLOOR_REASON_PREFIX).toBe("Needs Traycer CLI ");
+  });
+
+  it("marks a version that refuses the app on this computer unavailable", () => {
+    const listing = buildHostAvailableListing({
+      manifest: {
+        ...createManifest([]),
+        versions: [
+          { ...createEntry("1.2.0"), minimumEpoch: 5 },
+          { ...createEntry("1.1.0"), minimumEpoch: 4 },
+        ],
+      },
+      manifestUrl: "https://example.com/versions.json",
+      platformKey: "darwin-arm64",
+      includePreReleases: false,
+      includePreReleasesSource: "explicit-exclude",
+      cliVersion: "9.9.9",
+      appEpoch: 4,
+    });
+    const assets = listing.manifest.versions.map(
+      (entry) => entry.platforms["darwin-arm64"],
+    );
+    expect(assets[0]).toMatchObject({
+      available: false,
+      unavailableReason: HOST_APP_FLOOR_REASON,
+    });
+    expect(assets[1]?.available).toBe(true);
+    // Not the CLI's reason: its remedy is a CLI upgrade, which repairs nothing.
+    expect(
+      HOST_APP_FLOOR_REASON.startsWith(HOST_CLIENT_FLOOR_REASON_PREFIX),
+    ).toBe(false);
   });
 
   it("keeps a malformed required CLI floor unavailable without the repair prefix", () => {
@@ -171,6 +207,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "1.2.0",
+      appEpoch: null,
     });
     const asset = listing.manifest.versions[0].platforms["darwin-arm64"];
     const reason = asset?.unavailableReason;
@@ -203,6 +240,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "1.2.0",
+      appEpoch: null,
     });
     const reason =
       listing.manifest.versions[0].platforms["darwin-arm64"]?.unavailableReason;
@@ -227,6 +265,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions.map((entry) => entry.version)).toEqual([
@@ -252,6 +291,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: true,
       includePreReleasesSource: "explicit-include",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions.map((entry) => entry.version)).toEqual([
@@ -284,6 +324,7 @@ describe("buildHostAvailableListing per includePreReleasesSource (staging exempt
       includePreReleases,
       includePreReleasesSource: source,
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
   }
 
@@ -513,6 +554,35 @@ describe("buildHostAvailableCommand's derived catalog default", () => {
     );
   });
 
+  // What Desktop reads to decide whether there is anything to download.
+  it("offers the app that runs it no version that would refuse it", async () => {
+    mocks.fetchManifestMock.mockResolvedValue({
+      ...createManifest([]),
+      versions: [
+        {
+          ...createEntry("1.2.0"),
+          minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+        },
+        {
+          ...createEntry("1.1.0"),
+          minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+        },
+      ],
+    });
+    mocks.readHostInstallRecordMock.mockResolvedValue(installRecord("1.1.0"));
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      const command = buildHostAvailableCommand({ includePreReleases: null });
+      const result = await command(fakeCtx());
+      expect(parseAvailableSnapshotLikeDesktop(result.data).versions).toEqual([
+        { version: "1.2.0", available: false },
+        { version: "1.1.0", available: true },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps a stable host on the stable catalog with no flag passed", async () => {
     mocks.fetchManifestMock.mockResolvedValue(
       createManifest(["2.0.0-rc.2", "1.2.0"]),
@@ -720,6 +790,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     const entry = listing.manifest.versions[0];
@@ -739,6 +810,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     // Dropped assets must not drop the VERSION - callers distinguish
@@ -784,6 +856,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions[0].storeFormats).toEqual({ chatDb: 9 });
@@ -801,6 +874,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions[0].storeFormats).toBeNull();

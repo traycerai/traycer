@@ -352,7 +352,7 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     useComposerDraftStore
       .getState()
       .setSnapshot(address, doc("/btw why is it slow?"), null);
-    const { result, toolbarStore } = mountSubmit({
+    const { result, toolbarStore, unmount } = mountSubmit({
       taskId: TASK,
       editorRef,
       onSubmitMessage: null,
@@ -362,7 +362,7 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     act(() => {
       result.current.submitDraft("enter");
     });
-    return { answer, clear, editorRef, toolbarStore };
+    return { answer, clear, editorRef, toolbarStore, unmount };
   }
 
   it("clears the submitted draft when nothing moved", async () => {
@@ -405,6 +405,59 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
 
     expect(clear).toHaveBeenCalledTimes(1);
     expect(readComposerDraftSnapshot(address).content).toEqual(moveContent);
+  });
+
+  it("keeps a confirmed Move and the side question when the editor is replaced before /btw resolves", async () => {
+    const { answer, clear, editorRef, unmount } = pressWithAnswerOut();
+    const question = doc("/btw why is it slow?");
+    const moveContent = doc("A");
+    const moveId = "move-during-btw-editor-replacement";
+    expect(
+      holdQueueMove(
+        {
+          epicId: address.epicId,
+          chatId: address.chatId,
+          hostId: "host-a",
+          userId: "user-1",
+        },
+        "queue-A",
+        moveId,
+        moveToComposer(address, moveContent),
+      ),
+    ).toBe(true);
+    expect(readComposerDraftSnapshot(address).content).toEqual(question);
+
+    answerQueueMove(moveId, true);
+    expect(readComposerDraftSnapshot(address).content).toEqual(question);
+    unmount();
+    const replacementEditor = createPromptTextEditorHandle(
+      "/btw why is it slow?",
+    );
+    const replacementClear = vi.fn(replacementEditor.clear);
+    editorRef.current = { ...replacementEditor, clear: replacementClear };
+    mountSubmit({
+      taskId: TASK,
+      editorRef,
+      onSubmitMessage: null,
+      onSideChat: () => answer.promise,
+      supplyFiles: () => null,
+    });
+
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(clear).not.toHaveBeenCalled();
+    expect(replacementClear).not.toHaveBeenCalled();
+    expect(readComposerDraftSnapshot(address).content).toEqual({
+      type: "doc",
+      content: [
+        ...(moveContent.content ?? []),
+        { type: "paragraph" },
+        ...(question.content ?? []),
+      ],
+    });
   });
 
   it("clears the submitted draft when a toolbar setting changed after Send", async () => {

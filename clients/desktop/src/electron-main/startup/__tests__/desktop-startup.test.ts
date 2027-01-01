@@ -455,6 +455,9 @@ vi.mock("../../host/host-lifecycle-transitions", async (importOriginal) => ({
 vi.mock("../../ipc/connector-attempt-ipc", () => ({
   registerConnectorAttemptIpc: () => undefined,
 }));
+vi.mock("../../host/desktop-app-record", () => ({
+  recordInstalledDesktopApp: () => Promise.resolve(),
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     constructor() {
