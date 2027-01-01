@@ -57,7 +57,14 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     otherRowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-bot",
-    entries: ["Edit bot", "Skills", "New thread", "Archive", "Delete"],
+    entries: [
+      "Edit bot",
+      "Skills",
+      "New thread",
+      "Copy ID",
+      "Archive",
+      "Delete",
+    ],
     openedId: "task-panel-tabs-bot",
   },
   {
@@ -66,7 +73,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-thread",
-    entries: ["Rename", "Archive", "Share with task", "Delete"],
+    entries: ["Rename", "Copy ID", "Archive", "Share with task", "Delete"],
     openedId: "task-panel-tabs-thread",
   },
   {
@@ -75,7 +82,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-archived-thread-row",
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-archived-thread",
-    entries: ["Rename", "Unarchive", "Share with task", "Delete"],
+    entries: ["Rename", "Copy ID", "Unarchive", "Share with task", "Delete"],
     openedId: "task-panel-tabs-archived-thread",
   },
 ];

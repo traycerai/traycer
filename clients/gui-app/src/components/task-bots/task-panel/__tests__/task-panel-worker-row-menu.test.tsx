@@ -253,6 +253,7 @@ function entry(name: string): HTMLElement {
 const RESTING = [
   "Message Bot botA",
   "Rename",
+  "Copy ID",
   "Archive",
   "Make thread…",
   "Make bot…",
@@ -278,6 +279,7 @@ describe.each<MenuKind>(["more", "context"])(
         "Stop",
         "Message Bot botA",
         "Rename",
+        "Copy ID",
         expect.stringMatching(/^Archive/),
         "Make thread…",
         "Make bot…",

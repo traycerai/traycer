@@ -1,6 +1,6 @@
 /**
  * A chat row's own actions, shared by every list that manages one chat: the
- * menu entries for Rename, Archive or Unarchive, Share with task or Make
+ * menu entries for Rename, Copy ID, Archive or Unarchive, Share with task or Make
  * private and Delete, the archive gate that reads the row's own status, and
  * the per-task sharing facts the sharing entry reads.
  */
@@ -684,7 +684,7 @@ export function useChatRowSharing(
 
 /**
  * A chat row's management entries, in the order every chat menu shows them:
- * `first`, Rename, Archive or Unarchive, Share with task or Make private,
+ * `first`, Rename, Copy ID, Archive or Unarchive, Share with task or Make private,
  * `beforeDelete`, then Delete after a separator. One definition, so each list
  * that manages a chat offers the same items, wording and gates.
  */
@@ -692,6 +692,7 @@ export function chatRowManageEntries(
   props: ChatRowManageEntriesProps,
   slots: {
     readonly first: ReadonlyArray<SidebarRowMenuEntry>;
+    readonly copyId: SidebarRowMenuEntry;
     readonly beforeDelete: ReadonlyArray<SidebarRowMenuEntry>;
   },
 ): ReadonlyArray<SidebarRowMenuEntry> {
@@ -711,6 +712,7 @@ export function chatRowManageEntries(
       },
       onSelect: props.onStartRename,
     },
+    slots.copyId,
     ...archiveMenuEntries(props),
     ...sharingMenuEntries(props),
     ...slots.beforeDelete,

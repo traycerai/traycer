@@ -1,5 +1,5 @@
 /**
- * A thread's own menu in the Bots panel: Rename, Archive or
+ * A thread's own menu in the Bots panel: Rename, Copy ID, Archive or
  * Unarchive, Share with task or Make private, and Delete, from the row's
  * context menu and its "...". The real tab and rows over a real open-epic
  * store; only the writes the menu sends, the task's cloud chats and the
@@ -544,6 +544,7 @@ function entryId(kind: MenuKind, entry: string, chatId: string): string {
 
 const THREAD_MENU = [
   "Rename",
+  "Copy ID",
   "Archive",
   "Share with task",
   "Make bot…",
@@ -564,6 +565,7 @@ it("offers no Make bot on a host without the role change methods", async () => {
   await openMore(LIVE);
   expect(entryLabels()).toEqual([
     "Rename",
+    "Copy ID",
     "Archive",
     "Share with task",
     "Delete",
@@ -629,6 +631,7 @@ describe.each<MenuKind>(["more", "context"])(
 
       expect(entryLabels()).toEqual([
         "Rename",
+        "Copy ID",
         "Archive",
         "Make private",
         "Make bot…",
@@ -644,7 +647,12 @@ describe.each<MenuKind>(["more", "context"])(
         renderTab("bots", false);
         await OPENERS[kind](LIVE);
 
-        expect(entryLabels()).toEqual(["Rename", "Archive", "Delete"]);
+        expect(entryLabels()).toEqual([
+          "Rename",
+          "Copy ID",
+          "Archive",
+          "Delete",
+        ]);
       },
     );
 
@@ -747,14 +755,16 @@ describe.each<MenuKind>(["more", "context"])(
       expect(sends.visibility).not.toHaveBeenCalled();
     });
 
-    it("shows every entry disabled to a person who cannot edit", async () => {
+    it("only offers Copy ID to a person who cannot edit", async () => {
       setRole(null);
       renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const items = await screen.findAllByRole("menuitem");
       expect(items.map((item) => item.textContent.trim())).toEqual(THREAD_MENU);
-      for (const item of items) expect(isDisabled(item)).toBe(true);
+      expect(items.filter((item) => !isDisabled(item))).toEqual([
+        screen.getByRole("menuitem", { name: "Copy ID" }),
+      ]);
     });
 
     it("opens the delete confirmation, and deleting deletes that thread only", async () => {
@@ -1047,6 +1057,7 @@ describe("Show archived in the Bots tab", () => {
 
     expect(entryLabels()).toEqual([
       "Rename",
+      "Copy ID",
       "Unarchive",
       "Share with task",
       "Make bot…",
@@ -1541,6 +1552,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       await openMore("t-blank");
       expect(entryLabels()).toEqual([
         "Rename",
+        "Copy ID",
         "Unarchive",
         "Share with task",
         "Make bot…",
@@ -1571,6 +1583,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     await openMore("t-anchored");
     expect(entryLabels()).toEqual([
       "Rename",
+      "Copy ID",
       "Unarchive",
       "Share with task",
       "Make bot…",

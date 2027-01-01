@@ -1,3 +1,4 @@
+import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import { Bot, Square } from "lucide-react";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
@@ -84,7 +85,7 @@ interface ManagedRowProps {
 }
 
 /**
- * A thread's row in the task panel with the thread's own menu: Rename,
+ * A thread's row in the task panel with the thread's own menu: Rename, Copy ID,
  * Archive or Unarchive, Share with task or Make private, and Delete, from its
  * context menu and its "…", or on a touch device a long press, where no "…" is
  * drawn (`useRowPressOpensMenu`). The items, wording, gates and confirmation
@@ -440,6 +441,7 @@ function useRowManageEntries(
     artifactType: "chat",
   });
   const chatKind = useChatTitleKind(chatId);
+  const copyId = useSidebarCopyIdMenuEntry(chatId);
   const archiveEntry = manage.archive.supported
     ? chatRowArchiveState({
         chatKind,
@@ -478,6 +480,7 @@ function useRowManageEntries(
               hostId: manage.ownerHostId,
             }),
           ],
+          copyId,
           beforeDelete: slots.beforeDelete,
         },
       ),

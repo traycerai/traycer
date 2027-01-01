@@ -1,3 +1,4 @@
+import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import type { ReactNode } from "react";
 import { Archive, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
@@ -37,7 +38,7 @@ export interface BotRowMenuTarget {
 
 /**
  * A bot row's menu entries, from its "…" and its context menu (a long press on
- * touch): Edit bot, Skills, New thread, Archive, Make private or Share with
+ * touch): Edit bot, Skills, New thread, Copy ID, Archive, Make private or Share with
  * task, and Delete. Edit bot opens the bot's settings, where its name,
  * description, mascot and connectors are; Skills opens the ones it uses in
  * Settings. Archive and Delete open confirmations for the bot's owner
@@ -60,9 +61,11 @@ export function BotRowMenuContent(props: {
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,
   );
+  const copyId = useSidebarCopyIdMenuEntry(bot.id);
   const leading = [
     ...leadingEntries(target),
     notificationMenuEntry({ epicId, chatId: bot.id, hostId: bot.hostId }),
+    copyId,
   ];
   if (!bot.ownedByViewer || !canEditTask) return props.render(leading);
   const confirm = (view: "archive" | "delete"): void => {

@@ -457,6 +457,7 @@ test.describe('a bot row\'s "…" and right-click menus in dark', () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Delete",
     ];

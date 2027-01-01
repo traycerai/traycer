@@ -13,7 +13,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import type { TileSnapshot } from "./support/task-panel-probe-globals";
 import { expectBotsMenuLayout } from "./support/bots-menu.ts";
 
-// A thread's own menu in the Bots panel: Rename, Archive, Share with task and
+// A thread's own menu in the Bots panel: Rename, Copy ID, Archive, Share with task and
 // Delete, from a right-click and from the row's "..." at the desktop width
 // (1280, the "..." shown on hover or focus), and in the phone's drawer (390,
 // the trigger undrawn and a long press opening the menu). With Show
@@ -30,8 +30,20 @@ import { expectBotsMenuLayout } from "./support/bots-menu.ts";
 const SHOTS_DIR = process.env.THREAD_MENU_SHOTS_DIR;
 const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
-const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
-const ARCHIVED_ENTRIES = ["Rename", "Unarchive", "Share with task", "Delete"];
+const THREAD_ENTRIES = [
+  "Rename",
+  "Copy ID",
+  "Archive",
+  "Share with task",
+  "Delete",
+];
+const ARCHIVED_ENTRIES = [
+  "Rename",
+  "Copy ID",
+  "Unarchive",
+  "Share with task",
+  "Delete",
+];
 const WORKER = "task-panel-tabs-worker";
 const LONG_THREAD_TITLE =
   "Review thread with a title long enough to truncate in the delete confirmation";
@@ -174,7 +186,7 @@ async function expectWorkerDeletion(dialog: Locator): Promise<void> {
 test.describe("desktop, 1280 wide", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("a right-click on a thread opens its menu, with no New child agent or Copy ID", async ({
+  test("a right-click on a thread opens its menu, with Copy ID and no New child agent", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots", false);
@@ -287,6 +299,42 @@ test.describe("desktop, 1280 wide", () => {
   });
 });
 
+test("Copy ID writes the addressed chat from both menus of each Bots row", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: (id: string) => {
+          document.body.dataset.copiedId = id;
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+  await openWorkers(page, false);
+  const bot = "task-panel-tabs-bot";
+  for (const [id, row] of [
+    [bot, page.getByTestId(`task-panel-bot-menu-host-${bot}`)],
+    [THREAD, threadRow(page, THREAD)],
+    [WORKER, workerRow(page)],
+  ] as const) {
+    for (const trigger of ["more", "context"]) {
+      await page.evaluate(() => {
+        delete document.body.dataset.copiedId;
+      });
+      await row.hover();
+      if (trigger === "more") await moreButton(page, id).click();
+      else await row.click({ button: "right" });
+      await page
+        .getByRole("menuitem", { name: "Copy ID", exact: true })
+        .click();
+      await expect(page.locator("body")).toHaveAttribute("data-copied-id", id);
+      await expect(page.getByRole("menu")).toBeHidden();
+    }
+  }
+});
+
 test.describe("a worker's row, 1280 wide", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -302,7 +350,7 @@ test.describe("a worker's row, 1280 wide", () => {
     await more.click();
     const fromMore = await menuEntries(page);
     expect(fromMore).toEqual(
-      expect.arrayContaining(["Rename", "Archive", "Delete"]),
+      expect.arrayContaining(["Rename", "Copy ID", "Archive", "Delete"]),
     );
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();

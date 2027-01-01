@@ -1,6 +1,6 @@
 /**
  * A bot row's three-dot and context menu in the Bots panel: Edit bot,
- * Skills, New thread, Archive and Delete, plus Archive/Delete confirm-alone mounting
+ * Skills, New thread, Copy ID, Archive and Delete, plus Archive/Delete confirm-alone mounting
  * via BotSettingsDialogMount and set-aside exclusion.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -284,7 +284,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(entryLabels()).not.toContain("Delete");
   });
 
-  it("lists Edit bot, Skills, New thread, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {
+  it("lists Edit bot, Skills, New thread, Copy ID, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {
     mountBotsList([bot("a", 20), bot("b", 10)]);
 
     await openMore("a");
@@ -292,6 +292,7 @@ describe("a bot row's three-dot and right-click menu", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Delete",
     ]);
@@ -308,6 +309,7 @@ describe("a bot row's three-dot and right-click menu", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Delete",
     ]);
@@ -345,6 +347,7 @@ describe("a bot row's three-dot and right-click menu", () => {
           "Edit bot",
           "Skills",
           "New thread",
+          "Copy ID",
           "Archive",
           "Delete",
         ]);
@@ -356,12 +359,12 @@ describe("a bot row's three-dot and right-click menu", () => {
         }
         expect(startFreshThreadSpy).not.toHaveBeenCalled();
         expect(useBotSettingsDialogStore.getState().target).toBeNull();
-        before[3].focus();
+        before[4].focus();
 
         answer();
 
         expect(items()).toEqual(before);
-        expect(document.activeElement).toBe(before[3]);
+        expect(document.activeElement).toBe(before[4]);
         expect(before.map(isDisabled)).toEqual(before.map(() => false));
         fireEvent.click(before[2]);
         expect(startFreshThreadSpy).toHaveBeenCalledWith(EPIC_ID, "a");
@@ -387,7 +390,13 @@ describe("a bot row's three-dot and right-click menu", () => {
       ]);
       await openMore("th1");
       const before = items();
-      expect(names()).toEqual(["Rename", "Archive", "Make bot…", "Delete"]);
+      expect(names()).toEqual([
+        "Rename",
+        "Copy ID",
+        "Archive",
+        "Make bot…",
+        "Delete",
+      ]);
       expect(before.map(isDisabled)).toEqual(before.map(() => true));
       fireEvent.click(before[0]);
       const input = "task-panel-thread-rename-input-th1";
@@ -415,6 +424,7 @@ describe("a bot row's three-dot and right-click menu", () => {
         "Edit bot",
         "Skills",
         "New thread",
+        "Copy ID",
         "Archive",
         "Make private",
         "Delete",
@@ -430,7 +440,12 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "Skills", "New thread"]);
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "Skills",
+      "New thread",
+      "Copy ID",
+    ]);
     expect(screen.queryByTestId("task-panel-bot-archive-a")).toBeNull();
     expect(screen.queryByTestId("task-panel-bot-delete-a")).toBeNull();
   });
@@ -445,7 +460,13 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "Skills", "Archive", "Delete"]);
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "Skills",
+      "Copy ID",
+      "Archive",
+      "Delete",
+    ]);
     expect(screen.queryByTestId("task-panel-bot-new-thread-a")).toBeNull();
   });
 
@@ -771,6 +792,7 @@ describe("a bot row's privacy entry", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Make private",
       "Delete",
@@ -781,6 +803,7 @@ describe("a bot row's privacy entry", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Make private",
       "Delete",
@@ -798,6 +821,7 @@ describe("a bot row's privacy entry", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Share with task",
       "Delete",
@@ -961,6 +985,7 @@ describe("a bot row's privacy entry", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Delete",
     ]);
@@ -977,6 +1002,7 @@ describe("a bot row's privacy entry", () => {
       "Edit bot",
       "Skills",
       "New thread",
+      "Copy ID",
       "Archive",
       "Delete",
     ]);
@@ -991,7 +1017,12 @@ describe("a bot row's privacy entry", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "Skills", "New thread"]);
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "Skills",
+      "New thread",
+      "Copy ID",
+    ]);
   });
 });
 
