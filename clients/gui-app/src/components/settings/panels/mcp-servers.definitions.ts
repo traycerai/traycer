@@ -18,4 +18,13 @@ export const MCP_SERVERS = defineSettingsSection("mcp-servers", {
       "add to personal",
     ],
   },
+  funnyMessages: {
+    kind: "row",
+    group: null,
+    search: { contributesTo: "page" },
+    label: "Funny messages when a bot can’t answer",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["funny", "jokes", "bot messages"],
+  },
 });

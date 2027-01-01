@@ -1392,7 +1392,17 @@ running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
-custom** beside its title. **Your connectors** holds a row for everything
+custom** beside its title. **More** at the right opens **Funny messages
+when a bot can’t answer**. The switch applies to every bot in the selected
+Personal or team environment. It defaults to on and saves immediately to the
+`bot_messages` item with key `messages`. **More** appears after the first
+successful read and stays hidden on Local and on services without this kind.
+People with read-only access can inspect the setting and its example. Hover
+over, focus or tap the information mark to read the example. Escape closes
+the example first, then the menu. Settings search finds Connectors for
+“funny”, “jokes” and “bot messages”.
+
+**Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
 for every other service, filtered by category. A switch that stays in sight
 shows one part at a time, with each part's whole count. Where only one part
