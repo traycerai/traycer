@@ -2,6 +2,7 @@ import {
   QueryClientContext,
   useQueryClient,
   type QueryClient,
+  type MutationFilters,
 } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
@@ -44,6 +45,13 @@ import { DialogDescription } from "@/components/ui/dialog";
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
+import { agentMutationKeys } from "@/lib/query-keys";
+import { taskMoveMutationKeys } from "@/lib/query-keys/task-move-query-keys";
+import { TaskMoveSourceActivity } from "./task-move-source-activity";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
@@ -230,18 +238,19 @@ function ProgressSteps({
 
 interface ChatProgressProps {
   readonly taskId: string;
-  readonly stoppingChatId: string | null;
+  readonly stoppingChatIds: readonly string[];
   readonly onStop: TaskMoveMovingActions["onStop"];
 }
 
 function ChatProgressRow({
   row,
   taskId,
-  stoppingChatId,
+  stoppingChatIds,
   onStop,
 }: ChatProgressProps & {
   readonly row: TaskMoveMovingModel["rows"][number];
 }): ReactNode {
+  const stopping = stoppingChatIds.includes(row.chatId);
   return (
     <li className="flex min-h-10.5 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5 py-1">
       <BotMascot
@@ -262,12 +271,12 @@ function ChatProgressRow({
           type="button"
           variant="outline"
           size="sm"
-          aria-disabled={stoppingChatId !== null}
+          aria-disabled={stopping}
           onClick={() => {
-            if (stoppingChatId === null) onStop(row.chatId);
+            if (!stopping) onStop(row.chatId);
           }}
         >
-          {stoppingChatId === row.chatId ? <WorkingDots /> : null}
+          {stopping ? <WorkingDots /> : null}
           Stop answer
         </Button>
       ) : null}
@@ -369,7 +378,7 @@ export function TaskMoveMovingView(props: {
   readonly returned?: string | null;
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
-  readonly stoppingChatId: string | null;
+  readonly stoppingChatIds: readonly string[];
   readonly actions: TaskMoveMovingActions;
 }): ReactNode {
   const { model, actions } = props;
@@ -449,7 +458,7 @@ export function TaskMoveMovingView(props: {
           <ChatProgress
             taskId={props.taskId}
             model={model}
-            stoppingChatId={props.stoppingChatId}
+            stoppingChatIds={props.stoppingChatIds}
             onStop={actions.onStop}
           />
           {props.slowLines.map((line) => (
@@ -727,20 +736,30 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   );
   if (move === null || movingModel === null || !showSurface) return null;
   return (
-    <TaskMoveActiveSurface
-      returned={returned}
-      epicId={epicId}
-      move={move}
-      movingModel={movingModel}
-      route={{
-        from: progressPlace(move.from, surroundings),
-        to:
-          move.to.kind === "team" && started?.moveId === move.moveId
-            ? { kind: "team", name: surroundings.toName }
-            : progressPlace(move.to, surroundings),
-      }}
-      surroundings={surroundings}
-    />
+    <>
+      {surroundings.localSources.map((source) => (
+        <TaskMoveSourceActivity
+          key={source.hostId}
+          source={source}
+          taskId={epicId}
+          record={surroundings.recordTurns}
+        />
+      ))}
+      <TaskMoveActiveSurface
+        returned={returned}
+        epicId={epicId}
+        move={move}
+        movingModel={movingModel}
+        route={{
+          from: progressPlace(move.from, surroundings),
+          to:
+            move.to.kind === "team" && surroundings.startedHere
+              ? { kind: "team", name: surroundings.toName }
+              : progressPlace(move.to, surroundings),
+        }}
+        surroundings={surroundings}
+      />
+    </>
   );
 }
 
@@ -764,7 +783,7 @@ function TaskMoveActiveSurface(props: {
       returned={props.returned}
       slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
       cancelling={moving.cancelling}
-      stoppingChatId={moving.stoppingChatId}
+      stoppingChatIds={moving.stoppingChatIds}
       actions={moving.actions}
     />
   );
@@ -833,14 +852,55 @@ function useSlowMoveSteps(
   };
 }
 
+function cancelFilter(taskId: string, moveId: string): MutationFilters {
+  return {
+    mutationKey: taskMoveMutationKeys.send(),
+    predicate: ({ state: { variables: call } }) =>
+      typeof call === "object" &&
+      call !== null &&
+      "op" in call &&
+      call.op === "cancel" &&
+      "body" in call &&
+      typeof call.body === "object" &&
+      call.body !== null &&
+      "taskId" in call.body &&
+      call.body.taskId === taskId &&
+      "moveId" in call.body &&
+      call.body.moveId === moveId,
+  };
+}
+
+function pendingStop(
+  variables: unknown,
+  epicId: string,
+  move: TaskMove,
+): string | null {
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("epicId" in variables) ||
+    variables.epicId !== epicId ||
+    !("agentId" in variables) ||
+    !("hostId" in variables)
+  )
+    return null;
+  return (
+    move.chats.find(
+      (chat) =>
+        chat.chatId === variables.agentId &&
+        chat.sourceHostId === variables.hostId,
+    )?.chatId ?? null
+  );
+}
+
 function useMovingActions(
   epicId: string,
-  move: TaskMove | null,
+  move: TaskMove,
   surroundings: TaskMoveProgressContext,
 ): {
   readonly actions: TaskMoveMovingActions;
   readonly cancelling: boolean;
-  readonly stoppingChatId: string | null;
+  readonly stoppingChatIds: readonly string[];
 } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
   const stop = useStopAgentOnHost();
@@ -849,31 +909,44 @@ function useMovingActions(
       toast(taskMoveRefusalSentence(answer.code, surroundings.toName));
     }
   });
-  const moveId = move?.moveId ?? null;
+  const { moveId } = move;
+  const queryClient = useQueryClient();
+  const cancel = cancelFilter(epicId, moveId);
+  const cancelling = useIsMutatingOf(cancel) > 0;
+  const stoppingChatIds = useMutationStateOf(
+    { mutationKey: agentMutationKeys.stop(), status: "pending" },
+    (mutation) => pendingStop(mutation.state.variables, epicId, move),
+  ).filter((id) => id !== null);
   const actions: TaskMoveMovingActions = {
     onCancel: () => {
-      if (moveId !== null) {
+      if (!queryClient.isMutating(cancel)) {
         send.mutate({ op: "cancel", body: { taskId: epicId, moveId } });
       }
     },
     onHide: () => {
-      if (moveId !== null) {
-        pendingFocusShowKey = taskMoveInstanceKey(epicId, moveId);
-        setMoveHidden(epicId, moveId, true);
-      }
+      pendingFocusShowKey = taskMoveInstanceKey(epicId, moveId);
+      setMoveHidden(epicId, moveId, true);
     },
     onStop: (chatId) => {
-      const hostId = move?.chats.find(
+      const hostId = move.chats.find(
         (chat) => chat.chatId === chatId,
       )?.sourceHostId;
-      if (!hostId || stop.isPending || !surroundings.canStopNow(chatId)) return;
+      if (!hostId || !surroundings.canStopNow(chatId)) return;
+      if (
+        queryClient.isMutating({
+          mutationKey: agentMutationKeys.stop(),
+          predicate: (mutation) =>
+            pendingStop(mutation.state.variables, epicId, move) === chatId,
+        })
+      )
+        return;
       stop.mutate({ hostId, epicId, agentId: chatId, cascade: false });
     },
   };
   return {
     actions,
-    cancelling: send.isPending,
-    stoppingChatId: stop.isPending ? stop.variables.agentId : null,
+    cancelling,
+    stoppingChatIds,
   };
 }
 
@@ -1126,7 +1199,7 @@ function useWatchedMoveEnd(
   );
   const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
   const ownStart =
-    started !== null &&
+    started?.viewerId === userId &&
     started.taskId === epicId &&
     started.moveId === move?.moveId;
   useEffect(() => {

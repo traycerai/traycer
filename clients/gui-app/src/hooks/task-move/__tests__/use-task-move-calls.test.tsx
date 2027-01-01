@@ -36,8 +36,9 @@ const harness = vi.hoisted(() => ({
       ) => void
     >(),
 }));
+const signInSource = signalSource("user-me");
 const auth = {
-  ...signalSource("user-me").auth,
+  ...signInSource.auth,
   taskMove: harness.taskMove,
   chosenSignIn: () => ({
     userId: harness.userId,
@@ -330,6 +331,111 @@ describe("useTaskMoveSendMutation", () => {
     });
   });
 
+  it("does not apply a late start answer after sign-in changes and the mutation unmounts", async () => {
+    const started = Promise.withResolvers<TaskMoveRead>();
+    const sent = Promise.withResolvers<void>();
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "start") return Promise.resolve({ kind: "unavailable" });
+      sent.resolve();
+      return started.promise;
+    });
+    const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+    const prior = answered(
+      baseMove({ moveId: "move-old", state: "done" }),
+      true,
+    );
+    queryClient.setQueryData(queryKey, prior);
+    const onAnswer = vi.fn();
+    const send = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+      wrapper,
+    });
+    const pending = send.result.current.mutateAsync({
+      op: "start",
+      body: startBody,
+    });
+    await sent.promise;
+    send.unmount();
+    const writes: string[] = [];
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query.queryKey === queryKey) {
+        writes.push(event.action.type);
+      }
+    });
+    harness.userId = "user-other";
+    signInSource.move("change");
+    const writesAfterSwitch = writes.length;
+    await act(async () => {
+      started.resolve(answered(moveIn("preparing"), false));
+      await pending;
+    });
+    unsubscribe();
+
+    expect(queryClient.getQueryData(queryKey)).toEqual(prior);
+    expect(writes).toHaveLength(writesAfterSwitch);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(harness.taskMove.mock.calls.map(([call]) => call.op)).toEqual([
+      "start",
+    ]);
+  });
+
+  it("cancels an older read before starting and keeps the start answer when its follow-up read fails", async () => {
+    const olderRead = Promise.withResolvers<TaskMoveRead>();
+    const start = Promise.withResolvers<TaskMoveRead>();
+    const olderReadStarted = Promise.withResolvers<void>();
+    const startSent = Promise.withResolvers<void>();
+    let getCount = 0;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "start") {
+        startSent.resolve();
+        return start.promise;
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        olderReadStarted.resolve();
+        return olderRead.promise;
+      }
+      return Promise.resolve({ kind: "unavailable" });
+    });
+    const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+    const ended = answered(
+      baseMove({ moveId: "move-ended", state: "done" }),
+      true,
+    );
+    queryClient.setQueryData(queryKey, answered(null, true));
+    const read = renderHook(() => useTaskMoveQuery("task-1", false), {
+      wrapper,
+    });
+    let readPromise: Promise<unknown> | undefined;
+    act(() => {
+      readPromise = read.result.current.refetch();
+    });
+    await olderReadStarted.promise;
+
+    const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
+    const pending = send.result.current.mutateAsync({
+      op: "start",
+      body: startBody,
+    });
+    await startSent.promise;
+
+    await act(async () => {
+      olderRead.resolve(ended);
+      await readPromise;
+    });
+    await act(async () => {
+      start.resolve(answered(moveIn("preparing"), false));
+      await pending;
+    });
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+
+    expect(getCount).toBe(2);
+    expect(queryClient.getQueryData(queryKey)).toEqual(
+      answered(moveIn("preparing"), false),
+    );
+
+    read.unmount();
+  });
+
   it.each([
     {
       name: "the same move has reached handover",
@@ -338,6 +444,7 @@ describe("useTaskMoveSendMutation", () => {
         state: "committed",
         chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "copied" }],
       }),
+      callback: true,
       answer: baseMove({ state: "preparing" }),
     },
     {
@@ -345,12 +452,14 @@ describe("useTaskMoveSendMutation", () => {
       op: "start" as const,
       current: baseMove({ moveId: "move-b", state: "preparing" }),
       answer: baseMove({ state: "preparing" }),
+      callback: false,
     },
     {
       name: "a newer move has replaced the cancelled move",
       op: "cancel" as const,
       current: baseMove({ moveId: "move-b", state: "preparing" }),
       answer: baseMove({ state: "cancelled", endReason: "cancelled" }),
+      callback: false,
     },
     {
       name: "the same move is still preparing with copied chats",
@@ -363,10 +472,11 @@ describe("useTaskMoveSendMutation", () => {
         state: "preparing",
         chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "pending" }],
       }),
+      callback: true,
     },
   ])(
     "does not apply a delayed $op answer after $name",
-    async ({ op, current, answer }) => {
+    async ({ op, current, answer, callback }) => {
       const delayed = Promise.withResolvers<TaskMoveRead>();
       const sent = Promise.withResolvers<void>();
       harness.taskMove
@@ -409,7 +519,15 @@ describe("useTaskMoveSendMutation", () => {
       expect(
         queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
       ).toEqual(answered(current, false));
-      expect(onAnswer).not.toHaveBeenCalled();
+      if (callback) {
+        expect(onAnswer).toHaveBeenCalledWith(answered(answer, false), {
+          op,
+          body:
+            op === "start" ? startBody : { taskId: "task-1", moveId: MOVE_ID },
+        });
+      } else {
+        expect(onAnswer).not.toHaveBeenCalled();
+      }
       read.unmount();
     },
   );

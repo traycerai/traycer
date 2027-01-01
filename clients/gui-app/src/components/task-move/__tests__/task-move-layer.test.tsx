@@ -1,10 +1,15 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -28,7 +33,12 @@ import {
   taskMoveInstanceKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { agentMutationKeys } from "@/lib/query-keys";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+
+const signIn = signalSource("user-me");
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -39,8 +49,14 @@ const harness = vi.hoisted(() => ({
   busyChatIds: new Set<string>(),
   stoppableChatIds: new Set<string>(),
   justEndedChatIds: new Set<string>(),
-  stopPending: false,
-  stop: vi.fn(),
+  stop: vi.fn<
+    (variables: {
+      hostId: string;
+      epicId: string;
+      agentId: string;
+      cascade: boolean;
+    }) => Promise<unknown>
+  >(),
   toast: vi.fn(),
   surroundingsSessionActive: [] as boolean[],
   placements: new Map<string, MovedChatRecordPlacement>(),
@@ -88,6 +104,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
         harness.stoppableChatIds.has(chatId) &&
         harness.busyChatIds.has(chatId) &&
         !harness.justEndedChatIds.has(chatId),
+      localSources: [],
     };
   },
   useMovedChatPlacements: (
@@ -118,15 +135,23 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => ({
     auth: {
       taskMove: harness.taskMove,
+      chosenSignIn: () => ({
+        userId: "user-me",
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: "session-me",
+      }),
+      ...signIn.auth,
     },
   }),
 }));
 vi.mock("@/hooks/agent/use-stop-agent-on-host", () => ({
-  useStopAgentOnHost: () => ({
-    mutate: harness.stop,
-    isPending: harness.stopPending,
-    variables: { agentId: "chat-1" },
-  }),
+  useStopAgentOnHost: () =>
+    useMutation({
+      mutationKey: agentMutationKeys.stop(),
+      mutationFn: (variables: Parameters<typeof harness.stop>[0]) =>
+        harness.stop(variables),
+    }),
 }));
 const { TaskMoveControllerHost, TaskMoveHiddenBar, TaskMoveLayer } =
   await import("../task-move-moving");
@@ -159,12 +184,16 @@ function moveIn(
   });
 }
 function startedHere(): void {
-  useTaskMoveDialogStore
-    .getState()
-    .showStarted({ taskId: "task-1", moveId: MOVE_ID, teamName: "Acme" });
+  useTaskMoveDialogStore.getState().showStarted({
+    viewerId: "user-me",
+    taskId: "task-1",
+    moveId: MOVE_ID,
+    teamName: "Acme",
+  });
 }
 
 beforeEach(() => {
+  useAuthStore.setState({ status: "signed-in" });
   vi.useRealTimers();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTab("task-1", "Task 1");
@@ -180,8 +209,7 @@ beforeEach(() => {
   harness.busyChatIds = new Set();
   harness.stoppableChatIds = new Set();
   harness.justEndedChatIds = new Set();
-  harness.stopPending = false;
-  harness.stop.mockReset();
+  harness.stop.mockReset().mockResolvedValue(undefined);
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue({
     kind: "move",
@@ -342,11 +370,13 @@ describe("task move progress layer", () => {
     ).toContain("Hand over to Acme");
     expect(document.activeElement).toBe(cancel);
     vi.useRealTimers();
-    const user = userEvent.setup();
     const pending = Promise.withResolvers<unknown>();
     harness.taskMove.mockReturnValue(pending.promise);
+    const user = userEvent.setup();
     await user.keyboard("{Enter}");
-    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() =>
+      expect(cancel.getAttribute("aria-disabled")).toBe("true"),
+    );
     expect(document.activeElement).toBe(cancel);
     await user.keyboard("{Enter}");
     expect(harness.taskMove).toHaveBeenCalledExactlyOnceWith({
@@ -458,13 +488,15 @@ describe("task move progress layer", () => {
       "the answer so far is kept.",
     );
     vi.useRealTimers();
-    const user = userEvent.setup();
     const stop = screen.getByRole("button", { name: "Stop answer" });
     stop.focus();
+    const pending = Promise.withResolvers<unknown>();
+    harness.stop.mockReturnValue(pending.promise);
+    const user = userEvent.setup();
     await user.keyboard("{Enter}");
-    harness.stopPending = true;
-    view.rerender(tree(client, true));
-    expect(stop.getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() =>
+      expect(stop.getAttribute("aria-disabled")).toBe("true"),
+    );
     expect(document.activeElement).toBe(stop);
     await user.keyboard("{Enter}");
     expect(harness.stop).toHaveBeenCalledExactlyOnceWith({
@@ -479,7 +511,46 @@ describe("task move progress layer", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { level: 2 }),
     );
+    await act(async () => {
+      pending.resolve(undefined);
+      await pending.promise;
+    });
   });
+
+  it.each(["Cancel move", "Stop answer"])(
+    "guards %s before redraw and across Hide and Show",
+    async (name) => {
+      const pending = Promise.withResolvers<unknown>();
+      harness.taskMove.mockReturnValue(pending.promise);
+      harness.stop.mockReturnValue(pending.promise);
+      harness.busyChatIds.add("chat-1");
+      harness.stoppableChatIds.add("chat-1");
+      harness.move = moveIn("preparing", null);
+      const client = new QueryClient();
+      render(tree(client, true));
+      const button = await screen.findByRole("button", { name });
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect.soft(client.isMutating()).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+      const reopened = await screen.findByRole("button", { name });
+      expect(reopened.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(reopened);
+      expect(client.isMutating()).toBe(1);
+      pending.resolve({
+        kind: "move",
+        move: harness.move,
+        startsAllowed: false,
+      });
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(
+        name === "Cancel move" ? harness.taskMove : harness.stop,
+      ).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("does not stop an answer after its turn has ended", async () => {
     vi.useFakeTimers();

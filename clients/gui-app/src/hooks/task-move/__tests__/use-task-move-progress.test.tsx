@@ -1,6 +1,11 @@
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import type {
+  ServerFrameHandler,
+  StatusChangeHandler,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import { TaskMoveSourceActivity } from "@/components/task-move/task-move-source-activity";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __setHostAgentActivityHealthForTests,
@@ -26,11 +31,59 @@ const harness = vi.hoisted(() => ({
   readTask: vi.fn(),
   projectedUserId: "user-me",
   ownedByViewer: true,
+  projectedTitle: "Turn",
   asked: false,
   directory: [] as RemoteHostDirectoryEntry[],
   readyHostIds: new Set<string>(),
   chatRecordRefsByKey: {} as Record<string, ChatRecordRef>,
   chatRecordRefsRemovedAt: {} as Record<string, ChatRecordRefRemoval>,
+}));
+
+function projectedChat() {
+  return {
+    id: "chat-turn",
+    title: harness.projectedTitle,
+    hostId: "host-a",
+    appearance: null,
+    userId: harness.projectedUserId,
+    ownedByViewer: harness.ownedByViewer,
+  };
+}
+
+vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/epic-session-registry")
+  >()),
+  getOpenEpicRegistry: () => ({
+    subscribe: () => () => undefined,
+    peek: () =>
+      harness.role === null
+        ? null
+        : {
+            store: {
+              getState: () => ({
+                permissionRole: harness.role,
+                chats: { byId: { "chat-turn": projectedChat() } },
+              }),
+            },
+          },
+  }),
+}));
+
+const stream = vi.hoisted(() => ({
+  onServerFrame: vi.fn<(listener: ServerFrameHandler) => void>(),
+  onStatusChange: vi.fn<(listener: StatusChangeHandler) => void>(),
+  close: vi.fn(),
+}));
+const subscribeAtVersion = vi.fn(() => stream);
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientFor: () => ({
+    subscribeAtVersion,
+    subscribe: () => stream,
+  }),
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
@@ -69,14 +122,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector({
       chats: {
         byId: {
-          "chat-turn": {
-            id: "chat-turn",
-            title: "Turn",
-            hostId: "host-a",
-            appearance: null,
-            userId: harness.projectedUserId,
-            ownedByViewer: harness.ownedByViewer,
-          },
+          "chat-turn": projectedChat(),
           "chat-bg": {
             id: "chat-bg",
             title: "Background",
@@ -133,7 +179,13 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useOptionalHostClient: () => null,
+  useOptionalHostClient: () => ({ getRequestContextUserId: () => "user-me" }),
+  useHostBinding: () => ({
+    directory: {
+      findById: (id: string) =>
+        harness.directory.find((row) => row.hostId === id),
+    },
+  }),
 }));
 
 const {
@@ -148,6 +200,7 @@ beforeEach(() => {
   harness.readTask.mockClear();
   harness.projectedUserId = "user-me";
   harness.ownedByViewer = true;
+  harness.projectedTitle = "Turn";
   harness.asked = false;
   harness.directory = [];
   harness.readyHostIds = new Set();
@@ -174,9 +227,12 @@ describe("useTaskMove", () => {
     const view = renderHook(() => useTaskMove("task-1"));
     expect(harness.readTask).toHaveBeenLastCalledWith("task-1");
     harness.asked = false;
-    useTaskMoveDialogStore
-      .getState()
-      .showStarted({ taskId: "task-1", moveId: "move-1", teamName: "Acme" });
+    useTaskMoveDialogStore.getState().showStarted({
+      taskId: "task-1",
+      moveId: "move-1",
+      teamName: "Acme",
+      viewerId: "user-me",
+    });
     view.rerender();
     expect(harness.readTask).toHaveBeenLastCalledWith("task-1");
   });
@@ -257,6 +313,18 @@ describe("useTaskMoveSurroundings", () => {
     );
   }
 
+  function turnOnCloudUnion(hostId: string, chatIds: readonly string[]) {
+    __setHostAgentActivityHealthForTests(hostId, {
+      connectionStatus: "open",
+    });
+    __setHostAgentActivityStateForTests(
+      hostId,
+      { "task-1": { working: [...chatIds], turn: [...chatIds] } },
+      "cloud",
+      "connected",
+    );
+  }
+
   it("only counts a live answer on the source computer even when another has the same chat id", () => {
     const move = baseMove({ chats: [pending] });
     harness.role = "editor";
@@ -274,6 +342,119 @@ describe("useTaskMoveSurroundings", () => {
       }),
     );
     expect(view.result.current.busyChatIds.has("chat-turn")).toBe(false);
+  });
+
+  it("watches only computers still saving and releases them when the save step ends", () => {
+    const a = remoteEntry("host-a", null);
+    const b = remoteEntry("host-b", null);
+    harness.directory = [a, b];
+    const second = { ...pending, chatId: "other", sourceHostId: "host-b" };
+    const view = renderHook(
+      (move: TaskMove) => useTaskMoveSurroundings("task-1", move, null, true),
+      { initialProps: baseMove({ chats: [pending, second] }) },
+    );
+    expect(view.result.current.localSources).toEqual([a, b]);
+    view.rerender(
+      baseMove({ chats: [pending, { ...second, state: "published" }] }),
+    );
+    expect(view.result.current.localSources).toEqual([a]);
+    view.rerender(
+      baseMove({ chats: [pending, { ...second, state: "unknown" }] }),
+    );
+    expect(view.result.current.localSources).toEqual([]);
+    view.rerender(baseMove({ chats: [{ ...pending, state: "copying" }] }));
+    expect(view.result.current.localSources).toEqual([]);
+  });
+
+  it("checks the source tracker, discarding a turn until a fresh local frame after reconnect", () => {
+    harness.role = "editor";
+    harness.directory = [remoteEntry("host-a", null)];
+    turnOnCloudUnion("host-a", ["chat-turn"]);
+    const move = baseMove({ chats: [pending] });
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    const { localSources, recordTurns } = view.result.current;
+    const watch = render(
+      <TaskMoveSourceActivity
+        source={localSources[0]}
+        taskId="task-1"
+        record={recordTurns}
+      />,
+    );
+    expect(subscribeAtVersion).toHaveBeenCalledWith(
+      "agent.activity.subscribe",
+      expect.anything(),
+      { plane: "local-only" },
+    );
+    const [[status]] = stream.onStatusChange.mock.calls;
+    const [[frame]] = stream.onServerFrame.mock.calls;
+    const state = {
+      kind: "state",
+      hasBinaryPayload: false,
+      servedBy: "local",
+      byEpic: { "task-1": { working: ["chat-turn"], turn: ["chat-turn"] } },
+    };
+    act(() => {
+      status("open", null, null, null);
+      frame(state, null);
+    });
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(true);
+    const check = view.result.current.canStopNow;
+    expect(check("chat-turn")).toBe(true);
+    act(() => {
+      status("reconnecting", null, null, null);
+      status("open", null, null, null);
+    });
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
+    expect(check("chat-turn")).toBe(false);
+    act(() => frame({ ...state, servedBy: "cloud" }, null));
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
+    watch.unmount();
+    expect(stream.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["another host", "host-b"],
+    ["the source host", "host-a"],
+  ])(
+    "does not enable Stop from a connected cloud union on %s",
+    (_case, unionHostId) => {
+      const move = baseMove({ chats: [pending] });
+      harness.role = "editor";
+      harness.directory = [remoteEntry("host-a", null)];
+      turnOnCloudUnion(unionHostId, ["chat-turn"]);
+
+      const view = renderHook(() =>
+        useTaskMoveSurroundings("task-1", move, null, true),
+      );
+      const model = buildTaskMoveMovingModel(move, view.result.current);
+      expect(view.result.current.busyChatIds.has("chat-turn")).toBe(false);
+      expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
+      expect(view.result.current.canStopNow("chat-turn")).toBe(false);
+      expect(model.rows[0]?.canStop).toBe(false);
+    },
+  );
+
+  it("does not enable Stop after the source changes from local activity to a connected cloud union", () => {
+    const move = baseMove({ chats: [pending] });
+    harness.role = "editor";
+    harness.directory = [remoteEntry("host-a", null)];
+    turnOn("host-a");
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(true);
+
+    const check = view.result.current.canStopNow;
+    expect(check("chat-turn")).toBe(true);
+    act(() => turnOnCloudUnion("host-a", ["chat-turn"]));
+    expect(check("chat-turn")).toBe(false);
+    const model = buildTaskMoveMovingModel(move, view.result.current);
+    expect(view.result.current.busyChatIds.has("chat-turn")).toBe(false);
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
+    expect(view.result.current.canStopNow("chat-turn")).toBe(false);
+    expect(model.rows[0]?.canStop).toBe(false);
   });
 
   it.each([
@@ -316,6 +497,7 @@ describe("useTaskMoveSurroundings", () => {
       taskId: "task-1",
       moveId: move.moveId,
       teamName: "Started team",
+      viewerId: "user-me",
     };
     const view = renderHook(
       ({ currentStarted }: { readonly currentStarted: typeof started }) =>
@@ -328,6 +510,46 @@ describe("useTaskMoveSurroundings", () => {
     view.rerender({ currentStarted: { ...started, moveId: "different-move" } });
     expect(view.result.current.toName).toBe("the team");
     expect([matched, view.result.current.startedHere]).toEqual([true, false]);
+  });
+
+  it("does not attribute another viewer’s start to the current account", () => {
+    const move = baseMove({});
+    const view = renderHook(() =>
+      useTaskMoveSurroundings(
+        "task-1",
+        move,
+        {
+          taskId: "task-1",
+          moveId: move.moveId,
+          teamName: "Started team",
+          viewerId: "user-other",
+        },
+        true,
+      ),
+    );
+    expect(view.result.current.startedHere).toBe(false);
+  });
+
+  it("keeps the destination owner's chat title after a completed move", () => {
+    harness.projectedUserId = "env-acme";
+    harness.projectedTitle = "Moved conversation";
+    const move = baseMove({
+      state: "done",
+      chats: [
+        {
+          chatId: "chat-turn",
+          sourceHostId: "host-a",
+          fromOwnerUserId: "user-me",
+          state: "rekeyed",
+        },
+      ],
+    });
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    expect(view.result.current.agentTitles.get("chat-turn")).toBe(
+      "Moved conversation",
+    );
   });
 
   it.each(["host-a", "owner@example.invalid", "192.0.2.1"])(

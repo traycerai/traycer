@@ -114,7 +114,7 @@ export interface TaskMoveMovingModel {
   readonly sourceComputers: string | null;
 }
 
-function currentStep(move: TaskMove): MoveStep {
+export function taskMoveStep(move: TaskMove): MoveStep {
   if (move.state === "rolling_back") return "undo";
   if (move.state !== "preparing" && move.state !== "committed")
     return "unknown";
@@ -287,7 +287,7 @@ export function buildTaskMoveMovingModel(
   move: TaskMove,
   surroundings: TaskMoveSurroundings,
 ): TaskMoveMovingModel {
-  const step = currentStep(move);
+  const step = taskMoveStep(move);
   const title = stepTitle(step, surroundings.toName);
   const canCancel = canCancelTaskMove(move, surroundings);
   const { rows, saved, total, waitingFor } = movingChats(
@@ -451,7 +451,7 @@ export function taskMoveSlowLines(
         ]
       : [];
   }
-  if (currentStep(move) === "unknown") return [];
+  if (taskMoveStep(move) === "unknown") return [];
   const canCancel = canCancelTaskMove(move, surroundings);
   if (slow.finishingLong) {
     return [

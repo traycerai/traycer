@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
+import { createStore, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
-  agentActivityTurnForHost,
+  type HostAgentActivity,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
@@ -57,7 +58,10 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostBinding, useOptionalHostClient } from "@/lib/host";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { namesOf } from "@/lib/task-move/task-move-overview";
-import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
+import {
+  taskMoveStep,
+  type TaskMoveSurroundings,
+} from "@/lib/task-move/task-move-progress";
 import {
   chatMoveSwapKey,
   useTaskMoveDialogStore,
@@ -182,9 +186,11 @@ export function useTaskMove(taskId: string): TaskMove | null {
         row.payload.epicId === taskId,
     ),
   );
+  const viewerId = useCloudChatViewerId();
   const watching = useTaskMoveDialogStore(
     (state) =>
-      state.started?.taskId === taskId ||
+      (state.started?.taskId === taskId &&
+        state.started.viewerId === viewerId) ||
       state.askedTasks.has(taskId) ||
       state.frozenTasks.has(taskId) ||
       state.requests.has(taskId),
@@ -239,11 +245,17 @@ function collectOpenEpicChats(
   const moving = new Map(move?.chats.map((chat) => [chat.chatId, chat]));
   for (const chat of Object.values(projected)) {
     const source = moving.get(chat.id);
-    if (
-      source &&
-      (!source.fromOwnerUserId || source.fromOwnerUserId !== chat.userId)
-    )
-      continue;
+    if (source) {
+      const atDestination =
+        source.state === "rekeyed" &&
+        move &&
+        chat.userId === destinationOwnerKeyOf(move.to);
+      if (
+        !chat.userId ||
+        (!atDestination && source.fromOwnerUserId !== chat.userId)
+      )
+        continue;
+    }
     agentTitles.set(chat.id, displayTitle(chat.title, "chat"));
     agentAppearances.set(chat.id, chat.appearance ?? null);
     if (chat.hostId) agentHosts.set(chat.id, chat.hostId);
@@ -253,6 +265,8 @@ function collectOpenEpicChats(
 
 export interface TaskMoveProgressContext extends TaskMoveSurroundings {
   readonly onlineHostIds: ReadonlySet<string>;
+  readonly localSources: readonly HostDirectoryEntry[];
+  readonly recordTurns: (hostId: string, turns: readonly string[]) => void;
   readonly canStopNow: (chatId: string) => boolean;
   readonly loadingTeams: boolean;
   readonly loadingPeople: boolean;
@@ -321,6 +335,86 @@ function mayStopChat(
   );
 }
 
+function hasLocalFrame(host: HostAgentActivity | undefined): boolean {
+  return (
+    host?.servedBy === "local" &&
+    host.connectionStatus === "open" &&
+    host.stateFrameSeenThisEpoch
+  );
+}
+
+function useSourceTurns(
+  taskId: string,
+  move: TaskMove | null,
+  viewerId: string,
+) {
+  const sources = useMemo(
+    () =>
+      new Set(
+        move?.state === "preparing" && taskMoveStep(move) === "save"
+          ? move.chats.flatMap((chat) =>
+              chat.state === "pending" && chat.sourceHostId
+                ? [chat.sourceHostId]
+                : [],
+            )
+          : [],
+      ),
+    [move],
+  );
+  const frames = useAgentActivityStore(
+    useShallow(
+      (state) => new Map([...sources].map((id) => [id, state.byHost.get(id)])),
+    ),
+  );
+  const moveId = move?.moveId;
+  // This dialog's local-only subscriptions must never replace the shared
+  // notification stream or outlive a change of task, move or viewer.
+  const [local] = useState(() =>
+    createStore(() => new Map<string, ReadonlySet<string>>()),
+  );
+  const keyFor = useCallback(
+    (hostId: string) => JSON.stringify([viewerId, taskId, moveId, hostId]),
+    [viewerId, taskId, moveId],
+  );
+  const turns = useStore(local);
+  const recordTurns = useCallback(
+    (id: string, ids: readonly string[]) => {
+      const key = keyFor(id);
+      local.setState((previous) => {
+        if (!ids.length && !previous.has(key)) return previous;
+        const next = new Map(previous);
+        if (ids.length) next.set(key, new Set(ids));
+        else next.delete(key);
+        return next;
+      }, true);
+    },
+    [local, keyFor],
+  );
+  const busyChatIds = useMemo(() => {
+    const result = new Set<string>();
+    for (const chat of move?.chats ?? []) {
+      const id = chat.sourceHostId;
+      if (chat.state !== "pending" || !id || !sources.has(id)) continue;
+      const host = frames.get(id);
+      const active = hasLocalFrame(host)
+        ? host?.byEpic.get(taskId)?.turn.has(chat.chatId)
+        : turns.get(keyFor(id))?.has(chat.chatId);
+      if (active) result.add(chat.chatId);
+    }
+    return result;
+  }, [sources, frames, turns, move, taskId, keyFor]);
+  const stillAnswering = useCallback(
+    (hostId: string, chatId: string) => {
+      const host = useAgentActivityStore.getState().byHost.get(hostId);
+      if (hasLocalFrame(host))
+        return host?.byEpic.get(taskId)?.turn.has(chatId) === true;
+      return local.getState().get(keyFor(hostId))?.has(chatId) === true;
+    },
+    [local, taskId, keyFor],
+  );
+  return { sources, frames, busyChatIds, recordTurns, stillAnswering };
+}
+
 export function useTaskMoveSurroundings(
   taskId: string,
   move: TaskMove | null,
@@ -343,22 +437,8 @@ export function useTaskMoveSurroundings(
   const projected = contextProjected ?? peekedProjected;
   const role = useEpicPermissionRole();
   const binding = useHostBinding();
-  const busyChatIds = useAgentActivityStore(
-    useShallow(() => {
-      const answering = new Set<string>();
-      if (sessionActive && move?.state === "preparing") {
-        for (const { chatId, sourceHostId, state } of move.chats) {
-          if (
-            state === "pending" &&
-            sourceHostId !== null &&
-            agentActivityTurnForHost(taskId, chatId, sourceHostId) === true
-          )
-            answering.add(chatId);
-        }
-      }
-      return answering;
-    }),
-  );
+  const { sources, frames, busyChatIds, recordTurns, stillAnswering } =
+    useSourceTurns(taskId, sessionActive ? move : null, viewerId);
   const directory = useHostDirectoryList().data ?? NO_ENTRIES;
   const connections = useMoveConnections(move, directory);
   const { data: directoryData, isLoading: loadingTeams } =
@@ -383,7 +463,9 @@ export function useTaskMoveSurroundings(
       projected,
     );
     const localStart =
-      started?.taskId === taskId && started.moveId === move?.moveId
+      started?.viewerId === viewerId &&
+      started.taskId === taskId &&
+      started.moveId === move?.moveId
         ? started
         : null;
     function stoppable(chat: TaskMove["chats"][number]): boolean {
@@ -403,6 +485,13 @@ export function useTaskMoveSurroundings(
     }
     return {
       ...connections,
+      localSources: directory.filter(
+        (entry) =>
+          sources.has(entry.hostId) &&
+          connections.dialableHostIds.has(entry.hostId) &&
+          !hasLocalFrame(frames.get(entry.hostId)),
+      ),
+      recordTurns,
       loadingTeams,
       loadingPeople,
       toName: toNameOf(move, names, localStart?.teamName ?? null, viewerId),
@@ -428,7 +517,7 @@ export function useTaskMoveSurroundings(
         return (
           client?.getRequestContextUserId() === viewerId &&
           dialableHostEndpoint(entry) !== null &&
-          agentActivityTurnForHost(taskId, chatId, chat.sourceHostId) === true
+          stillAnswering(chat.sourceHostId, chatId)
         );
       },
       hostLabels: new Map(
@@ -456,6 +545,10 @@ export function useTaskMoveSurroundings(
     started,
     taskId,
     binding,
+    sources,
+    frames,
+    recordTurns,
+    stillAnswering,
     busyChatIds,
     client,
     requestUserId,

@@ -684,7 +684,7 @@ function MovingFixture(): ReactElement {
           finishingLong: STATE === "finish-long",
         })}
         cancelling={false}
-        stoppingChatId={null}
+        stoppingChatIds={[]}
         actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
       />
     </SampleTask>
@@ -767,7 +767,7 @@ function WalkFixture(): ReactElement {
           model={buildTaskMoveMovingModel(move, surroundings)}
           slowLines={[]}
           cancelling={false}
-          stoppingChatId={null}
+          stoppingChatIds={[]}
           actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
         />
       )}
