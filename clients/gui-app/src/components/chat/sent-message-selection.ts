@@ -7,6 +7,7 @@ import {
   drawChipsAsTwinsUntilNextFrame,
   selectWholeChips,
 } from "@/lib/composer/composer-chip-selection";
+import { copiedAttachments } from "@/lib/composer/copied-pr-quotes";
 import type { SentImageBytes } from "@/lib/composer/sent-image-bytes";
 
 const PARAGRAPH_SELECTOR = "p, li, pre, blockquote";
@@ -21,7 +22,7 @@ const HASH_ONLY_IMAGE_TWIN_SELECTOR = `${CHIP_CLIPBOARD_TWIN_SELECTOR}[${COMPOSE
  *   at the nearest chip;
  * - a selection inside the message that holds a chip is copied by the message
  *   itself, so that it pastes into a prompt box as the content it shows
- *   (`copySelection`);
+ *   (`copySelection`), as is one that reaches over the cards above the text;
  * - the bytes of the message's images are fetched from the first press on it,
  *   or once a selection reaches it without one (a drag begun in the bubble's
  *   padding), so that the twins carry them by the time of a copy, which has to
@@ -29,6 +30,8 @@ const HASH_ONLY_IMAGE_TWIN_SELECTOR = `${CHIP_CLIPBOARD_TWIN_SELECTOR}[${COMPOSE
  */
 export function useSentMessageSelection(
   contentRef: RefObject<HTMLElement | null>,
+  /** What holds the text and the cards above it; `null` until mounted. */
+  message: HTMLElement | null,
   resolveImageBytes: (hash: string) => Promise<Uint8Array | null>,
   imageBytes: SentImageBytes,
 ): void {
@@ -50,11 +53,13 @@ export function useSentMessageSelection(
     };
     const onMouseDown = (event: MouseEvent) =>
       selectParagraphOnTripleClick(content, event);
-    const onCopy = (event: ClipboardEvent) => copySelection(content, event);
+    const onCopy = (event: ClipboardEvent) =>
+      copySelection(content, message ?? content, event);
+    const copiedFrom = message ?? content;
     content.addEventListener("pointerdown", fetchImageBytes);
     document.addEventListener("selectionchange", fetchImageBytesOnceSelected);
     content.addEventListener("mousedown", onMouseDown);
-    content.addEventListener("copy", onCopy);
+    copiedFrom.addEventListener("copy", onCopy);
     return () => {
       content.removeEventListener("pointerdown", fetchImageBytes);
       document.removeEventListener(
@@ -62,9 +67,9 @@ export function useSentMessageSelection(
         fetchImageBytesOnceSelected,
       );
       content.removeEventListener("mousedown", onMouseDown);
-      content.removeEventListener("copy", onCopy);
+      copiedFrom.removeEventListener("copy", onCopy);
     };
-  }, [contentRef, imageBytes, resolveImageBytes]);
+  }, [contentRef, imageBytes, message, resolveImageBytes]);
 }
 
 function selectParagraphOnTripleClick(
@@ -87,25 +92,59 @@ function selectParagraphOnTripleClick(
  * copy keeps the text and its formatting but not a chip at either end of the
  * selection: it moves that end inside the chip's twin and copies the twin as
  * bare text, so the chip would paste back as words. The message clips its own
- * HTML with whole chips instead. A selection with no chip is the browser's.
+ * HTML with whole chips instead, and each pull request quote whose card the
+ * selection covers. A selection with neither is the browser's.
  */
-function copySelection(content: HTMLElement, event: ClipboardEvent): void {
+function copySelection(
+  content: HTMLElement,
+  message: HTMLElement,
+  event: ClipboardEvent,
+): void {
   const selection = document.getSelection();
-  if (selection === null || selectionRangeWithin(content) === null) return;
+  if (selection === null || selectionRangeWithin(message) === null) return;
   if (event.clipboardData === null) return;
   // The text below is read off the same whole chips the HTML is clipped to.
   const whole = selectWholeChips(selection);
-  const copied = clipWithStructure(whole, content);
+  const { above, inText } = splitAtText(whole, content);
+  const attachments = above === null ? null : copiedAttachments(above, message);
+  const copied =
+    inText === null
+      ? document.createElement("div")
+      : clipWithStructure(inText, content);
   const chips = copied.querySelectorAll(COMPOSER_CHIP_SELECTOR);
-  if (chips.length === 0) return;
+  if (chips.length === 0 && attachments?.holdsQuote !== true) return;
   // Each chip is copied as its twin, as the browser's own copy does.
   for (const chip of chips) {
     chip.replaceWith(chip.querySelector(CHIP_CLIPBOARD_TWIN_SELECTOR) ?? "");
   }
+  if (attachments !== null) copied.prepend(...attachments.blocks);
   event.preventDefault();
   drawChipsAsTwinsUntilNextFrame();
   event.clipboardData.setData("text/plain", selection.toString());
   event.clipboardData.setData("text/html", copied.innerHTML);
+}
+
+/** The parts of `range` that lie above the message's text and in it. */
+function splitAtText(
+  range: Range,
+  content: HTMLElement,
+): { readonly above: Range | null; readonly inText: Range | null } {
+  const text = document.createRange();
+  text.selectNodeContents(content);
+  let above: Range | null = null;
+  if (range.compareBoundaryPoints(Range.START_TO_START, text) < 0) {
+    above = range.cloneRange();
+    if (range.compareBoundaryPoints(Range.START_TO_END, text) > 0) {
+      above.setEndBefore(content);
+    }
+  }
+  if (!range.intersectsNode(content)) return { above, inText: null };
+  const inText = range.cloneRange();
+  if (above !== null) inText.setStart(content, 0);
+  if (range.compareBoundaryPoints(Range.END_TO_END, text) > 0) {
+    inText.setEnd(content, content.childNodes.length);
+  }
+  return { above, inText };
 }
 
 /**

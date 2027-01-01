@@ -22,6 +22,8 @@ interface AnnotationCardProps extends AnnotationPictureSource {
   /** `row` stands in a list whose heading already names the page. */
   readonly layout: "card" | "row";
   readonly onRemove: ((annotationId: string) => void) | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
   /**
    * The open task in which a press on a canvas card shows what it is on, or
    * `null` for a card that opens nothing.
@@ -43,7 +45,12 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   const words = text ?? "No comment";
   const thumbnail = <AttachmentPicture image={picture} alt="" />;
   const body = (
-    <span className="flex min-w-0 flex-1 flex-col text-start">
+    <span
+      className={cn(
+        "flex min-w-0 flex-1 flex-col text-start",
+        TEXT_WIDTH[layout],
+      )}
+    >
       <span
         data-find-skip={text === null ? "" : undefined}
         className={cn(
@@ -127,7 +134,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
         className={cn(
           "group flex items-center gap-2.5",
           layout === "card"
-            ? "min-h-14 min-w-[min(100%,15rem)] flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+            ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
             : "w-full min-w-0 py-1",
         )}
       >
@@ -139,6 +146,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
             size="icon-xs"
             aria-label="Remove annotation"
             className="shrink-0"
+            disabled={props.locked}
             onClick={() => onRemove(record.annotationId)}
           >
             <X />
@@ -148,6 +156,8 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
     </TooltipWrapper>
   );
 }
+
+const TEXT_WIDTH = { card: "max-w-96", row: null };
 
 const PICTURE_FRAME =
   "flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-foreground/5";

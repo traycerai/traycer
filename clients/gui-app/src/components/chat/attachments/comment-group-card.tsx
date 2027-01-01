@@ -26,6 +26,7 @@ export function CommentGroupCard(
   return (
     <AttachmentGroupCard
       kind="comment"
+      attributes={{}}
       title={title}
       preview={preview}
       warning={<CommentWarningLine records={props.records} />}

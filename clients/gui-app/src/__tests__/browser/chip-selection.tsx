@@ -221,7 +221,12 @@ export function SentMessage(props: {
   // One store per message, as a sent message has: bytes fetched for one
   // message do not fill another message's twin of the same image.
   const [imageBytes] = useState(createSentImageBytes);
-  useSentMessageSelection(contentRef, props.resolveImageBytes, imageBytes);
+  useSentMessageSelection(
+    contentRef,
+    null,
+    props.resolveImageBytes,
+    imageBytes,
+  );
   return (
     <article data-sent={props.label}>
       <div ref={contentRef} data-sent-content="" tabIndex={-1}>
