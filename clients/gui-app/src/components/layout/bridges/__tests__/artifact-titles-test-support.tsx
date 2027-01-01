@@ -1,7 +1,12 @@
 import { vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  poolEntry,
+  remoteEntry,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -10,6 +15,11 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  HostRequestOptions,
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { ArtifactTitlesBridge } from "@/components/layout/bridges/artifact-titles-bridge";
@@ -28,7 +38,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
-const COMPUTER = "computer-a";
+export const COMPUTER = "computer-a";
 export const VIEWER = {
   userId: "viewer-1",
   userName: "viewer-1",
@@ -45,13 +55,20 @@ export const TEAM_COMPUTER: RemoteHostDirectoryEntry = {
   ...remoteEntry(COMPUTER, null),
   owner: { kind: "team", id: "team-1", name: "Team" },
 };
-export const WITH_TITLES = [...BASE_COMPUTER_METHODS, "epic.getArtifactTitles"];
+export const POOL_WITH_TITLES = [
+  ...BASE_COMPUTER_METHODS,
+  "epic.getArtifactTitles",
+];
 
-/** What the computer answers, for every artifact it is asked about. */
+/** What is answered, for every artifact asked about. */
 export const serverTitle =
   vi.fn<() => string | null | Promise<string | null>>();
 
-function signIn(userId: string): void {
+class PoolRunnerHost extends MockRunnerHost {
+  override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
+}
+
+export function signIn(userId: string): void {
   useAuthStore
     .getState()
     .setSignedIn(
@@ -70,22 +87,61 @@ function requestContextOf(userId: string) {
 }
 
 export interface AppInput {
+  /** The person's computer: listed, ready and offering the method. */
   readonly computer: RemoteHostDirectoryEntry;
-  readonly methods: ReadonlyArray<string>;
+  readonly build: "pool" | "no-pool";
+  /** The pool's handshake; null while there is none. */
+  readonly poolMethods: ReadonlyArray<string> | null;
+  /** When the transport is done with a call that was cancelled. */
+  readonly cancelledCalls: "end-at-once" | "end-with-answer";
+}
+
+/** A transport that stays busy with a cancelled call until it is answered. */
+class EndsWithAnswerMessenger extends MockHostMessenger<HostRpcRegistry> {
+  override async request<Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+    const answered = serverTitle.mock.results.length;
+    try {
+      return await super.request(method, params, options);
+    } catch (error) {
+      await serverTitle.mock.results[answered]?.value;
+      throw error;
+    }
+  }
+}
+
+export interface TitlesApp {
+  /** Unmounts and ends the app, on the test's fake clock. */
+  readonly dispose: () => Promise<void>;
+  /** How many comment rows of the one artifact are drawn; 0 is a closed list. */
+  readonly showRows: (rows: number) => void;
+  readonly switchAccount: (userId: string) => void;
+  /** The pool's connection is back, as the host client is told of it. */
+  readonly recoverPool: () => void;
+  readonly titleCalls: () => MockHostMessenger<HostRpcRegistry>["calls"];
 }
 
 /**
- * The app's runtime over one computer, with the messenger as the only fake,
- * and the bridge beside one comment row whose list is open.
+ * The app's runtime with the messenger as the only fake, and the bridge beside
+ * one comment row whose list is open. The tier plan is frozen per process, so a
+ * file mounts one kind of build.
  */
 export async function mountTitlesApp(
-  { computer, methods }: AppInput,
+  { computer, build, poolMethods, cancelledCalls }: AppInput,
   row: MergedNotificationRow,
-) {
+): Promise<TitlesApp> {
   signIn("viewer-1");
+  if (build === "pool") settleProcessHostRpcTierPlan(poolEntry);
   const queryClient = createAppQueryClient();
   let requestSeq = 0;
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
+  const Messenger =
+    cancelledCalls === "end-at-once"
+      ? MockHostMessenger<HostRpcRegistry>
+      : EndsWithAnswerMessenger;
+  const messenger = new Messenger({
     registry: hostRpcRegistry,
     requestId: () => `titles-${++requestSeq}`,
     handlers: {
@@ -97,8 +153,7 @@ export async function mountTitlesApp(
       },
     },
   });
-  let listed = computer;
-  const runnerHost = new MockRunnerHost({
+  const runnerHostInput = {
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
     localHost: null,
@@ -106,11 +161,16 @@ export async function mountTitlesApp(
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: false,
     traycerCli: undefined,
-  });
+  };
+  const runnerHost =
+    build === "pool"
+      ? new PoolRunnerHost(runnerHostInput)
+      : new MockRunnerHost(runnerHostInput);
   const auth = new AuthService({ runnerHost });
   const directory = new HostDirectoryService({
     runnerHost,
-    remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [listed] }),
+    remoteFetcher: () =>
+      Promise.resolve({ kind: "hosts", entries: [computer] }),
     onRegistryPollTick: null,
     authContextId: null,
     credentialGeneration: null,
@@ -120,10 +180,15 @@ export async function mountTitlesApp(
   await directory.refresh();
   mountTestSelectionAuthority({
     hosts: [
-      { hostId: COMPUTER, kind: "remote", route: "relay", teamOwned: false },
+      {
+        hostId: COMPUTER,
+        kind: "remote",
+        route: "relay",
+        teamOwned: computer.owner?.kind === "team",
+      },
     ],
     readyComputers: [COMPUTER],
-    pool: "disabled",
+    pool: build === "pool" ? "ready" : "disabled",
   });
   const runtime = new HostRuntime<HostRpcRegistry>({
     runnerHost,
@@ -144,7 +209,10 @@ export async function mountTitlesApp(
   });
   runtime.start();
   runtime.hostClient.setRequestContext(requestContextOf("viewer-1"));
-  recordNegotiatedHostMethods(COMPUTER, methods);
+  recordNegotiatedHostMethods(COMPUTER, POOL_WITH_TITLES);
+  if (poolMethods !== null) {
+    recordNegotiatedHostMethods(POOL_HOST_ID, poolMethods);
+  }
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
     runtime,
     hostClient: runtime.hostClient,
@@ -152,28 +220,28 @@ export async function mountTitlesApp(
     auth,
     hostId: null,
   };
-  const app = (listOpen: boolean) => (
+  const app = (rows: number) => (
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={queryClient}>
         <ArtifactTitlesBridge />
-        {listOpen ? (
-          <ul>
+        <ul>
+          {Array.from({ length: rows }, (_, at) => (
             <NotificationRow
+              key={at}
               feedId={row.feedId}
               highlightRelocation={false}
               onActivate={vi.fn()}
               onAcknowledge={vi.fn()}
               virtual={undefined}
             />
-          </ul>
-        ) : null}
+          ))}
+        </ul>
       </QueryClientProvider>
     </HostRuntimeContext.Provider>
   );
   vi.useFakeTimers();
-  const view = render(app(true));
+  const view = render(app(1));
   return {
-    /** Unmounts and ends the app, on the test's fake clock. */
     dispose: async () => {
       cleanup();
       // A title's timer outlives the views; it runs out on this test's clock.
@@ -184,17 +252,18 @@ export async function mountTitlesApp(
       queryClient.clear();
       resetNegotiatedManifests();
     },
-    closeList: () => view.rerender(app(false)),
-    openList: () => view.rerender(app(true)),
-    relist: (next: RemoteHostDirectoryEntry) =>
-      act(async () => {
-        listed = next;
-        await directory.refresh();
-      }),
-    switchAccount: (userId: string) =>
+    showRows: (rows) => view.rerender(app(rows)),
+    switchAccount: (userId) =>
       act(() => {
         runtime.hostClient.setRequestContext(requestContextOf(userId));
         signIn(userId);
+      }),
+    recoverPool: () =>
+      act(() => {
+        runtime.hostClient.notifyHostAvailabilityRecovered(
+          POOL_HOST_ID,
+          "reconnect",
+        );
       }),
     titleCalls: () =>
       messenger.calls.filter(

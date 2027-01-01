@@ -320,7 +320,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
       const teamPeer = hostById.get("team-computer");
       if (teamPeer === undefined) throw new Error("team fixture must exist");
       const currentManifest = accountWideManifestFixtures().current;
-      expect(currentManifest.size).toBe(19);
+      expect(currentManifest.size).toBe(18);
       const teamManifest: ConnectionManifest = Object.fromEntries(
         [
           ...currentManifest,

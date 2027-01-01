@@ -1,27 +1,38 @@
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  answerTitles,
+  requestTitles,
+  signInViewer,
+} from "@/hooks/notifications/__tests__/pool-viewer-client-test-support";
 import { useArtifactTitle } from "@/hooks/notifications/use-artifact-title";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import {
-  ARTIFACT_TITLE_SHOWN_MS,
-  artifactTitles,
-  type RequestArtifactTitles,
-} from "@/lib/notifications/artifact-titles";
+import { createAppQueryClient } from "@/lib/query-client";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { readPressedArtifact } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import {
   laneArtifactRecord,
   NO_LANE_STATE_CHANGES,
   type LaneStateDelta,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+
+vi.mock(
+  "@/hooks/host/use-pool-viewer-client",
+  () =>
+    import("@/hooks/notifications/__tests__/pool-viewer-client-test-support"),
+);
 
 // The lane rig's own boundaries.
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -55,121 +66,220 @@ const EPIC_ID = "epic-titles";
 const ARTIFACT = { epicId: EPIC_ID, artifactId: "doc" };
 const SERVER_TITLE = "Design doc";
 
-/** The server's title stays as it was, whatever the open task says. */
-const request = vi.fn<RequestArtifactTitles>((artifacts) =>
-  Promise.resolve({
-    titles: artifacts.map((artifact) => ({
-      ...artifact,
-      title: SERVER_TITLE,
-    })),
-  }),
-);
-
 async function elapse(ms: number): Promise<void> {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
-beforeEach(() => {
-  vi.useFakeTimers();
-  request.mockClear();
-  artifactTitles.connect("viewer-1", request);
-});
+/** Holds the next answers back; `answer` then gives the server's old title. */
+function holdAnswers(): () => void {
+  const held = Promise.withResolvers<string>();
+  answerTitles(held.promise);
+  return () => held.resolve(SERVER_TITLE);
+}
 
-afterEach(async () => {
-  cleanup();
-  artifactTitles.connect(null, null);
-  // The titles are shared by the window; their timer runs out on this clock.
-  await vi.advanceTimersByTimeAsync(ARTIFACT_TITLE_SHOWN_MS);
-  disposeIndexLaneRig();
-  __getOpenEpicRegistryForTests().disposeAll();
-  vi.useRealTimers();
-});
+/** The hook, and every title it has given. */
+function renderTitle(
+  wrapper: (props: { readonly children: ReactNode }) => ReactNode,
+) {
+  const titles: Array<string | null> = [];
+  const view = renderHook(
+    () => {
+      const title = useArtifactTitle(ARTIFACT);
+      titles.push(title);
+      return title;
+    },
+    { wrapper },
+  );
+  return { title: () => view.result.current, titles };
+}
 
-describe("useArtifactTitle beside its open task", () => {
-  it("reads again once when the artifact is renamed or deleted in the task's index", async () => {
-    const rig = createIndexLaneRig({
-      epicId: EPIC_ID,
-      tabId: "tab-titles",
-      lane: true,
-    });
-    rig.lane.upsert([entryOf("doc", { title: SERVER_TITLE })]);
-    const view = renderHook(() => useArtifactTitle(ARTIFACT), {
-      wrapper: rig.Wrapper,
-    });
-    await elapse(100);
-    const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
-    if (index === null) throw new Error("the task's index has not opened");
-    // As a tab or a list showing the artifact would.
-    const release = index.acquirePin("doc", "row");
-    await elapse(1_000);
-    expect(view.result.current).toBe(SERVER_TITLE);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    act(() => rig.lane.upsert([entryOf("doc", { title: "Renamed" })]));
-    await elapse(5_000);
-
-    expect(request).toHaveBeenCalledTimes(2);
-
-    act(() => rig.lane.remove([markerOf("doc")]));
-    await elapse(5_000);
-
-    expect(request).toHaveBeenCalledTimes(3);
-    act(() => release());
+/** A task served by the index lane, with the hook mounted beside it. */
+async function openIndexedTask() {
+  const rig = createIndexLaneRig({
+    epicId: EPIC_ID,
+    tabId: "tab-titles",
+    lane: true,
   });
-
-  it("reads again once when the artifact is renamed or deleted in a task that lists all of them", async () => {
-    // The task is opened on the real clock: its worker answers on it.
-    vi.useRealTimers();
-    const { handle, lanes } = newEmptyEpicSession(EPIC_ID, "host-1");
-    const record = (title: string, revision: number) =>
-      laneArtifactRecord({
-        id: "doc",
-        kind: "spec",
-        title,
-        parentId: null,
-        revision,
+  rig.lane.upsert([entryOf("doc", { title: SERVER_TITLE })]);
+  const view = renderTitle(rig.Wrapper);
+  await elapse(100);
+  const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+  if (index === null) throw new Error("the task's index has not opened");
+  return {
+    ...view,
+    rig,
+    /** As a tab or a list showing the artifact would. */
+    holdArtifact: async () => {
+      act(() => {
+        index.acquirePin("doc", "row");
       });
-    lanes.deliverStateDelta({
-      ...NO_LANE_STATE_CHANGES,
-      artifactUpserts: [record(SERVER_TITLE, 1)],
-    });
-    await handle.flush();
-    vi.useFakeTimers();
-    const commit = async (delta: LaneStateDelta) => {
+      await elapse(1_000);
+      expect(readPressedArtifact(index, "doc")?.title).toBe(SERVER_TITLE);
+    },
+  };
+}
+
+function record(title: string, revision: number) {
+  return laneArtifactRecord({
+    id: "doc",
+    kind: "spec",
+    title,
+    parentId: null,
+    revision,
+  });
+}
+
+/** A task that lists all its artifacts, with the hook mounted beside it. */
+async function openListedTask() {
+  // The task is opened on the real clock: its worker answers on it.
+  vi.useRealTimers();
+  const { handle, lanes } = newEmptyEpicSession(EPIC_ID, "host-1");
+  lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [record(SERVER_TITLE, 1)],
+  });
+  await handle.flush();
+  vi.useFakeTimers();
+  const queryClient = createAppQueryClient();
+  const view = renderTitle((props) => (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  ));
+  await elapse(1_000);
+  expect(view.title()).toBe(SERVER_TITLE);
+  expect(requestTitles).toHaveBeenCalledTimes(1);
+  return {
+    ...view,
+    commit: async (delta: LaneStateDelta) => {
       await act(async () => {
         lanes.deliverStateDelta(delta);
         const delivered = handle.flush();
         await vi.advanceTimersByTimeAsync(10);
         await delivered;
       });
-    };
-    const view = renderHook(() => useArtifactTitle(ARTIFACT));
-    await elapse(1_000);
-    expect(view.result.current).toBe(SERVER_TITLE);
-    expect(request).toHaveBeenCalledTimes(1);
+    },
+  };
+}
 
-    await commit({
+beforeEach(() => {
+  vi.useFakeTimers();
+  requestTitles.mockReset();
+  answerTitles(SERVER_TITLE);
+  signInViewer();
+});
+
+afterEach(async () => {
+  cleanup();
+  // The queries' timers run out on this clock.
+  await vi.advanceTimersByTimeAsync(60_000);
+  disposeIndexLaneRig();
+  __getOpenEpicRegistryForTests().disposeAll();
+  useAuthStore.getState().setSignedOut();
+  vi.useRealTimers();
+});
+
+describe("useArtifactTitle beside a task read through its index", () => {
+  it("reads a renamed artifact again once, keeping the title meanwhile", async () => {
+    const task = await openIndexedTask();
+    await task.holdArtifact();
+    expect(task.title()).toBe(SERVER_TITLE);
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+    const answer = holdAnswers();
+
+    act(() => task.rig.lane.upsert([entryOf("doc", { title: "Renamed" })]));
+    await elapse(100);
+
+    expect(requestTitles).toHaveBeenCalledTimes(2);
+    expect(task.title()).toBe(SERVER_TITLE);
+
+    answer();
+    await elapse(5_000);
+
+    expect(requestTitles).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the title of a deleted artifact at once", async () => {
+    const task = await openIndexedTask();
+    await task.holdArtifact();
+    expect(task.title()).toBe(SERVER_TITLE);
+
+    act(() => task.rig.lane.remove([markerOf("doc")]));
+    await elapse(0);
+
+    expect(task.title()).toBeNull();
+    await elapse(5_000);
+    expect(task.title()).toBeNull();
+    expect(requestTitles).toHaveBeenCalledTimes(2);
+  });
+
+  it("never shows the answer to a read the artifact was deleted during", async () => {
+    const answer = holdAnswers();
+    const task = await openIndexedTask();
+    await task.holdArtifact();
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+
+    act(() => task.rig.lane.remove([markerOf("doc")]));
+    answer();
+    await elapse(5_000);
+
+    expect(task.titles).not.toContain(SERVER_TITLE);
+    expect(task.title()).toBeNull();
+  });
+
+  it("starts no second read as the task first says the title", async () => {
+    const answer = holdAnswers();
+    const task = await openIndexedTask();
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+
+    await task.holdArtifact();
+    answer();
+    await elapse(5_000);
+
+    expect(task.title()).toBe(SERVER_TITLE);
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useArtifactTitle beside a task that lists all its artifacts", () => {
+  it("reads a renamed artifact again once, keeping the title meanwhile", async () => {
+    const task = await openListedTask();
+    const answer = holdAnswers();
+
+    await task.commit({
       ...NO_LANE_STATE_CHANGES,
       artifactUpserts: [record("Renamed", 2)],
     });
+    await elapse(100);
+
+    expect(requestTitles).toHaveBeenCalledTimes(2);
+    expect(task.title()).toBe(SERVER_TITLE);
+
+    answer();
     await elapse(5_000);
 
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(requestTitles).toHaveBeenCalledTimes(2);
+  });
 
-    await commit({
+  it("drops the title of a deleted artifact at once", async () => {
+    const task = await openListedTask();
+
+    await task.commit({
       ...NO_LANE_STATE_CHANGES,
       artifactTombstones: [
         {
           kind: "spec",
           id: "doc",
-          title: "Renamed",
+          title: SERVER_TITLE,
           deletedAt: "2026-01-01T00:00:00.000Z",
-          revision: 3,
+          revision: 2,
         },
       ],
     });
-    await elapse(5_000);
 
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(task.title()).toBeNull();
+    await elapse(5_000);
+    expect(task.title()).toBeNull();
+    expect(requestTitles).toHaveBeenCalledTimes(2);
   });
 });

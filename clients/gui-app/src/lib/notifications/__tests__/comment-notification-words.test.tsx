@@ -6,6 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type {
   NotificationForegroundDisplay,
@@ -17,10 +18,11 @@ import {
 } from "@/components/notifications/__tests__/collaboration-feed-fixture";
 import { Toaster } from "@/components/ui/sonner";
 import {
-  ARTIFACT_TITLE_SHOWN_MS,
-  artifactTitles,
-  type RequestArtifactTitles,
-} from "@/lib/notifications/artifact-titles";
+  answerTitles,
+  requestTitles,
+  signInViewer,
+} from "@/hooks/notifications/__tests__/pool-viewer-client-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
 import {
   buildNotificationActivationEnvelope,
   type NotificationActivationEnvelopeV1,
@@ -32,9 +34,18 @@ import {
   resetNotificationFeedDisplayReceiptsForTests,
   type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 
+vi.mock(
+  "@/hooks/host/use-pool-viewer-client",
+  () =>
+    import("@/hooks/notifications/__tests__/pool-viewer-client-test-support"),
+);
+
 const NAME = "Winter menu";
+/** How long a name may be shown. */
+const SHOWN_MS = 60_000;
 const SYSTEM_BODY = "Alice replied in a comment thread on a task";
 
 function replyEntry(id: string, updatedAt: number) {
@@ -63,11 +74,6 @@ const relayTarget = {
   onToastClick: vi.fn<(payload: unknown) => void>(),
   notifies: target.notifies,
 };
-const answerWithName: RequestArtifactTitles = (artifacts) =>
-  Promise.resolve({
-    titles: artifacts.map((artifact) => ({ ...artifact, title: NAME })),
-  });
-const request = vi.fn<RequestArtifactTitles>(answerWithName);
 const NAMED_TOAST = `${NAME} Alice replied to a comment`;
 const NAMELESS_TOAST = "Collaboration Alice replied to a comment";
 
@@ -80,7 +86,8 @@ async function openNamedToast(): Promise<void> {
   await act(() =>
     displayCloudSnapshotArrivals([replyEntry("comment-1", 1)], target),
   );
-  const toastButton = await screen.findByRole("button", { name: NAMED_TOAST });
+  await elapse(1_000);
+  const toastButton = screen.getByRole("button", { name: NAMED_TOAST });
   // A pop-up under the pointer does not close by itself.
   fireEvent.mouseEnter(toastButton);
 }
@@ -107,23 +114,31 @@ const ENVELOPE_INPUT = {
   sender: null,
 } as const;
 
+let queryClient: QueryClient;
+
 beforeEach(() => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   resetNotificationFeedDisplayReceiptsForTests();
   showNotification.mockClear();
-  request.mockReset();
-  request.mockImplementation(answerWithName);
-  artifactTitles.connect("viewer-1", request);
-  render(<Toaster />);
+  requestTitles.mockReset();
+  answerTitles(NAME);
+  signInViewer();
+  queryClient = createAppQueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Toaster />
+    </QueryClientProvider>,
+  );
 });
 
 afterEach(async () => {
   toast.dismiss();
   cleanup();
-  artifactTitles.connect(null, null);
-  // The titles are shared by the window; their timer runs out on this clock.
-  await vi.advanceTimersByTimeAsync(ARTIFACT_TITLE_SHOWN_MS);
+  // The queries' timers run out on this clock.
+  await vi.advanceTimersByTimeAsync(SHOWN_MS);
+  queryClient.clear();
+  useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -134,8 +149,9 @@ describe("a comment's pop-up and system notification", () => {
       displayCloudSnapshotArrivals([replyEntry("comment-1", 1)], target),
     );
 
+    await elapse(1_000);
     expect(
-      await screen.findByRole("button", {
+      screen.getByRole("button", {
         name: `${NAME} Alice replied to a comment`,
       }),
     ).toBeDefined();
@@ -165,8 +181,9 @@ describe("a comment's pop-up and system notification", () => {
       );
     });
 
+    await elapse(1_000);
     expect(
-      await screen.findByRole("button", {
+      screen.getByRole("button", {
         name: `${NAME} Alice replied to a comment`,
       }),
     ).toBeDefined();
@@ -180,13 +197,13 @@ describe("a comment's pop-up and system notification", () => {
       );
     });
 
+    await elapse(1_000);
     expect(
-      await screen.findByRole("button", {
+      screen.getByRole("button", {
         name: `Collaboration ${SYSTEM_BODY}`,
       }),
     ).toBeDefined();
-    await elapse(1_000);
-    expect(request).not.toHaveBeenCalled();
+    expect(requestTitles).not.toHaveBeenCalled();
   });
 
   it("sums up a batch of two and asks for no name", async () => {
@@ -201,22 +218,22 @@ describe("a comment's pop-up and system notification", () => {
       );
     });
 
+    await elapse(1_000);
     expect(
-      await screen.findByRole("button", {
+      screen.getByRole("button", {
         name: "Traycer 2 new notifications",
       }),
     ).toBeDefined();
-    await elapse(1_000);
-    expect(request).not.toHaveBeenCalled();
+    expect(requestTitles).not.toHaveBeenCalled();
   });
 
   it("loses the name when its minute ends without another successful read", async () => {
     await openNamedToast();
-    request.mockImplementation(() =>
+    requestTitles.mockImplementation(() =>
       Promise.reject(new Error("no connection")),
     );
 
-    await elapse(ARTIFACT_TITLE_SHOWN_MS);
+    await elapse(SHOWN_MS);
 
     expect(screen.queryByRole("button", { name: NAMED_TOAST })).toBeNull();
     expect(screen.getByRole("button", { name: NAMELESS_TOAST })).toBeDefined();
@@ -225,7 +242,16 @@ describe("a comment's pop-up and system notification", () => {
   it("loses the name at once when the session is no longer verified", async () => {
     await openNamedToast();
 
-    act(() => artifactTitles.connect(null, null));
+    act(() => {
+      useAuthStore.getState().setUnverifiedSession(
+        {
+          userId: "viewer-1",
+          userName: "viewer-1",
+          email: "viewer-1@example.com",
+        },
+        { userId: "viewer-1", username: "viewer-1" },
+      );
+    });
 
     expect(screen.queryByRole("button", { name: NAMED_TOAST })).toBeNull();
     expect(screen.getByRole("button", { name: NAMELESS_TOAST })).toBeDefined();

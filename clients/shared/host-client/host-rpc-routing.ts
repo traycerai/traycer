@@ -42,8 +42,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
- *   (`epic.getChatTitle`), the titles of artifacts in any task
- *   (`epic.getArtifactTitles`), a task's deleted chats (`epic.readDeletedChats`),
+ *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
  *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*`, a
@@ -70,7 +69,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
  *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
  *   the files of their cloud drafts (`drafts.readFile`), so all of them work
- *   with no computer of the team running. Always the pool in a build with one.
+ *   with no computer of the team running. And the titles of artifacts in any of
+ *   a person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   tasks, which a computer shared with a team must not learn. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -269,26 +271,6 @@ const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
   "environment.configuration.skills.upload",
 ]);
 
-/**
- * The account-wide methods whose request alone names a person's tasks, in any
- * of their environments. A computer gets one only once the registry has named
- * the person as its owner: an owner not read yet could be a team.
- */
-const OWN_COMPUTER_METHODS: ReadonlySet<string> = new Set([
-  "epic.getArtifactTitles",
-]);
-
-/**
- * Whether `method` may be sent to `entry`, a computer, as far as its owner
- * goes. Dispatch reads it, and so does the gate of a build with no pool.
- */
-export function mayAskComputer(
-  method: string,
-  entry: HostDirectoryEntry,
-): boolean {
-  return !OWN_COMPUTER_METHODS.has(method) || entry.owner?.kind === "user";
-}
-
 /** Whether a team owns this computer: a team host or a team's sandbox. */
 export function isTeamComputer(entry: HostDirectoryEntry): boolean {
   return entry.owner?.kind === "team" || isTeamSandboxHostDirectoryEntry(entry);
@@ -315,8 +297,7 @@ export function callEnvironmentIdOf(params: unknown): string | null {
  *
  * A computer the person owns covers every method it negotiated. A team
  * computer covers only {@link TEAM_COMPUTER_ENVIRONMENT_METHODS}, and only for
- * a call naming the environment it serves. One whose owner is not known yet
- * counts as the person's, except for {@link OWN_COMPUTER_METHODS}.
+ * a call naming the environment it serves.
  */
 export function accountWideAnswerer(
   method: string,
@@ -326,7 +307,6 @@ export function accountWideAnswerer(
   const peer = serving.servingPeer;
   if (peer === null || isPoolHostDirectoryEntry(peer)) return "pool";
   if (serving.servingPeerMethods?.has(method) !== true) return "pool";
-  if (!mayAskComputer(method, peer)) return "pool";
   if (!isTeamComputer(peer)) return "computer";
   return TEAM_COMPUTER_ENVIRONMENT_METHODS.has(method) &&
     callEnvironmentId !== null &&
@@ -397,15 +377,7 @@ export function decideHostRpcDispatch(
       };
     }
     case "account-wide": {
-      if (plan.pool === null) {
-        return target === null || mayAskComputer(method, target)
-          ? dispatchToTarget(target)
-          : {
-              kind: "refuse",
-              code: "E_HOST_UNSUPPORTED",
-              message: "Only a computer of your own is asked for this",
-            };
-      }
+      if (plan.pool === null) return dispatchToTarget(target);
       const peer = serving.servingPeer;
       return {
         kind: "dispatch",
@@ -850,7 +822,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
   "epic.getArtifactShare": "addressed-peer",
-  "epic.getArtifactTitles": "account-wide",
+  "epic.getArtifactTitles": "pool-only",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",

@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { StripNotifications } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { Toaster } from "@/components/ui/sonner";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
-import { artifactTitles } from "@/lib/notifications/artifact-titles";
 import type { CommentNotice } from "@/lib/notifications/comment-notice";
 import { displayNotificationRows } from "@/lib/notifications/notification-display";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -17,9 +17,10 @@ import { rowFromHostEntry } from "@/stores/notifications/merged-notifications";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
-  createFixtureRunnerHost,
   mountFixturePage,
 } from "./chat-tree-fixture-session";
+import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import { ViewerContext } from "./viewer-context";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
@@ -115,12 +116,12 @@ const ENTRIES: readonly HostNotificationFeedEntry[] = [
 
 useAuthStore.getState().setSignedIn(
   {
-    userId: "fixture-user",
+    userId: FIXTURE_ORGANIZATION_OWNER_ID,
     userName: "Ada Lovelace",
     email: "ada@example.com",
     avatarUrl: null,
   },
-  { userId: "fixture-user", username: "ada" },
+  { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "ada" },
   [],
 );
 
@@ -131,15 +132,6 @@ useHostNotificationsStore.getState().applySnapshot({
 });
 
 const answered = Promise.withResolvers<void>();
-artifactTitles.connect("fixture-user", async (artifacts) => {
-  await answered.promise;
-  return {
-    titles: artifacts.map((artifact) => ({
-      ...artifact,
-      title: TITLES[artifact.artifactId] ?? null,
-    })),
-  };
-});
 
 // A toast renders only in a focused window; a headless page reports none.
 document.hasFocus = () => true;
@@ -164,11 +156,34 @@ window.__commentTitles = {
   },
 };
 
+/** The titles come from the server pool, so the page's build has one. */
+class PoolRunnerHost extends MockRunnerHost {
+  override readonly poolBaseUrl = "wss://pool.test.invalid/v1/session";
+}
+
 const queryClient = createPageQueryClient();
-const runnerHost = createFixtureRunnerHost();
+const runnerHost = new PoolRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: null,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "comment-notification-titles",
-  extra: {},
+  extra: {
+    "epic.getArtifactTitles": async ({ artifacts }) => {
+      await answered.promise;
+      return {
+        titles: artifacts.map((artifact) => ({
+          ...artifact,
+          title: TITLES[artifact.artifactId] ?? null,
+        })),
+      };
+    },
+  },
 });
 
 function Bell(): ReactNode {
@@ -193,10 +208,12 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <div className="h-safe-dvh bg-background text-foreground">
-        <Bell />
-      </div>
-      <Toaster />
+      <ViewerContext>
+        <div className="h-safe-dvh bg-background text-foreground">
+          <Bell />
+        </div>
+        <Toaster />
+      </ViewerContext>
     </FixtureProviders>
   );
 }

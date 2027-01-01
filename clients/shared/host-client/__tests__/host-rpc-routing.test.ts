@@ -37,13 +37,6 @@ import {
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
 
-const OWN = { kind: "user" as const, id: "viewer-1" };
-const ownedLocalEntry: HostDirectoryEntry = { ...localEntry, owner: OWN };
-const ownedRemoteEntry: HostDirectoryEntry = {
-  ...personalRemoteEntry,
-  owner: OWN,
-};
-
 it.each([poolEntry, personalRemoteEntry])(
   "sends Find to the peer serving the open chat ($hostId)",
   (peer) => {
@@ -344,7 +337,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
+  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts, cloud drafts' files and artifact titles to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -368,13 +361,14 @@ describe("host RPC routing table", () => {
       "environment.configuration.guide.reset",
       "environment.configuration.guide.set",
       "environment.plainTerminals.subscribe",
+      "epic.getArtifactTitles",
     ]);
     expect(
       [
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(49);
+    ).toHaveLength(48);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -417,14 +411,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 19]);
-    expect(accountWideMethods).toHaveLength(49);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
+    expect(accountWideMethods).toHaveLength(48);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 39, 11]);
+    ).toEqual([6, 39, 10]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
@@ -452,14 +446,14 @@ describe("decideHostRpcDispatch", () => {
       const teamScoped = method.startsWith("environment.configuration.skills.");
       for (const manifest of fixtures) {
         const servingOwn = {
-          servingPeer: ownedRemoteEntry,
+          servingPeer: personalRemoteEntry,
           servingPeerMethods: manifest,
           servingPeerEnvironmentId: null,
         };
         const ownResult = decideHostRpcDispatch(
           method,
           route,
-          ownedLocalEntry,
+          localEntry,
           null,
           POOL_PLAN,
           null,
@@ -468,11 +462,11 @@ describe("decideHostRpcDispatch", () => {
         );
         expect(ownResult).toEqual({
           kind: "dispatch",
-          entry: manifest.has(method) ? ownedRemoteEntry : poolEntry,
+          entry: manifest.has(method) ? personalRemoteEntry : poolEntry,
         });
 
         const team = {
-          ...ownedRemoteEntry,
+          ...personalRemoteEntry,
           owner: { kind: "team" as const, id: "team-1", name: "Team" },
         };
         const servingTeam = {
@@ -484,7 +478,7 @@ describe("decideHostRpcDispatch", () => {
         const teamResult = decideHostRpcDispatch(
           method,
           route,
-          ownedLocalEntry,
+          localEntry,
           null,
           POOL_PLAN,
           null,
@@ -501,7 +495,7 @@ describe("decideHostRpcDispatch", () => {
             decideHostRpcDispatch(
               method,
               route,
-              ownedLocalEntry,
+              localEntry,
               null,
               POOL_PLAN,
               null,
@@ -519,14 +513,14 @@ describe("decideHostRpcDispatch", () => {
           decideHostRpcDispatch(
             method,
             route,
-            ownedLocalEntry,
+            localEntry,
             null,
             NO_POOL_HOST_RPC_TIER_PLAN,
             null,
             servingOwn,
             null,
           ),
-        ).toEqual({ kind: "dispatch", entry: ownedLocalEntry });
+        ).toEqual({ kind: "dispatch", entry: localEntry });
       }
     }
   });
@@ -540,13 +534,13 @@ describe("decideHostRpcDispatch", () => {
         manifests.current,
       ].flatMap((methods) => [
         {
-          peer: ownedRemoteEntry,
+          peer: personalRemoteEntry,
           methods,
           environmentId: null,
           callEnvironmentId: null,
         },
         {
-          peer: ownedRemoteEntry,
+          peer: personalRemoteEntry,
           methods: new Set<string>(),
           environmentId: null,
           callEnvironmentId: null,
@@ -579,7 +573,7 @@ describe("decideHostRpcDispatch", () => {
     ];
     for (const [method, route] of Object.entries(HOST_UNARY_RPC_ROUTES)) {
       for (const target of [
-        ownedRemoteEntry,
+        personalRemoteEntry,
         teamSandboxEntry,
         poolEntry,
         null,
@@ -593,7 +587,7 @@ describe("decideHostRpcDispatch", () => {
                 target,
                 targetMethods,
                 plan,
-                ownedLocalEntry,
+                localEntry,
                 {
                   servingPeer: servingCase.peer,
                   servingPeerMethods: servingCase.methods,
@@ -620,25 +614,15 @@ describe("decideHostRpcDispatch", () => {
                   break;
                 case "account-wide":
                   if (plan.pool === null) {
-                    if (target === null) {
-                      expected = {
-                        kind: "refuse",
-                        code: "RPC_ERROR",
-                        message: "Cannot call host RPC without an active host",
-                      };
-                    } else if (
-                      method === "epic.getArtifactTitles" &&
-                      target !== ownedRemoteEntry
-                    ) {
-                      expected = {
-                        kind: "refuse",
-                        code: "E_HOST_UNSUPPORTED",
-                        message:
-                          "Only a computer of your own is asked for this",
-                      };
-                    } else {
-                      expected = { kind: "dispatch", entry: target };
-                    }
+                    expected =
+                      target === null
+                        ? {
+                            kind: "refuse",
+                            code: "RPC_ERROR",
+                            message:
+                              "Cannot call host RPC without an active host",
+                          }
+                        : { kind: "dispatch", entry: target };
                     break;
                   }
                   const peer = servingCase.peer;
@@ -681,7 +665,7 @@ describe("decideHostRpcDispatch", () => {
                   }
                   break;
                 case "selected-host":
-                  expected = { kind: "dispatch", entry: ownedLocalEntry };
+                  expected = { kind: "dispatch", entry: localEntry };
                   break;
                 case "addressed-peer":
                   expected =
@@ -1436,98 +1420,6 @@ describe("hostRpcServingTierHostId", () => {
         null,
       ),
     ).toBe("sb");
-  });
-});
-
-describe("account-wide calls and whose computer it is", () => {
-  const teamRemoteEntry: HostDirectoryEntry = {
-    ...personalRemoteEntry,
-    owner: { kind: "team", id: "team-1", name: "Team" },
-  };
-
-  function servedBy(peer: HostDirectoryEntry, method: string) {
-    return {
-      servingPeer: peer,
-      servingPeerMethods: new Set([method]),
-      servingPeerEnvironmentId: null,
-    };
-  }
-
-  function dispatch(
-    method: "epic.getArtifactTitles" | "epic.getChatTitle",
-    plan: typeof POOL_PLAN,
-    computer: HostDirectoryEntry,
-  ) {
-    return decideHostRpcDispatch(
-      method,
-      HOST_UNARY_RPC_ROUTES[method],
-      computer,
-      null,
-      plan,
-      null,
-      servedBy(computer, method),
-      null,
-    );
-  }
-
-  function servingHostId(
-    method: "epic.getArtifactTitles" | "epic.getChatTitle",
-    computer: HostDirectoryEntry,
-  ): string | null {
-    return hostRpcServingTierHostId(
-      method,
-      computer.hostId,
-      POOL_PLAN,
-      null,
-      servedBy(computer, method),
-      null,
-    );
-  }
-
-  it.each([
-    { owner: "not known yet", computer: personalRemoteEntry },
-    { owner: "a team", computer: teamRemoteEntry },
-  ])(
-    "never asks a computer for artifact titles while its owner is $owner",
-    ({ computer }) => {
-      expect(dispatch("epic.getArtifactTitles", POOL_PLAN, computer)).toEqual({
-        kind: "dispatch",
-        entry: poolEntry,
-      });
-      expect(servingHostId("epic.getArtifactTitles", computer)).toBe(
-        POOL_HOST_ID,
-      );
-      expect(
-        dispatch(
-          "epic.getArtifactTitles",
-          NO_POOL_HOST_RPC_TIER_PLAN,
-          computer,
-        ),
-      ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
-    },
-  );
-
-  it("asks the person's own computer for artifact titles, with a pool or without", () => {
-    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
-      expect(
-        dispatch("epic.getArtifactTitles", plan, ownedRemoteEntry),
-      ).toEqual({ kind: "dispatch", entry: ownedRemoteEntry });
-    }
-    expect(servingHostId("epic.getArtifactTitles", ownedRemoteEntry)).toBe(
-      ownedRemoteEntry.hostId,
-    );
-  });
-
-  it("still asks a computer whose owner is not known yet for another account-wide method", () => {
-    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
-      expect(dispatch("epic.getChatTitle", plan, personalRemoteEntry)).toEqual({
-        kind: "dispatch",
-        entry: personalRemoteEntry,
-      });
-    }
-    expect(servingHostId("epic.getChatTitle", personalRemoteEntry)).toBe(
-      personalRemoteEntry.hostId,
-    );
   });
 });
 

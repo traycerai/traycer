@@ -930,15 +930,11 @@ describe("RemoteSession client identity", () => {
         compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
         appVersion: "1.6.0",
       };
-      const target = {
-        ...mockRemoteHostEntry,
-        hostId: "host-1",
-        owner: { kind: "user" as const, id: "user-1" },
-      };
+      const target = { ...mockRemoteHostEntry, hostId: "host-1" };
       const current = accountWideManifestFixtures().current;
-      if (current.size !== 19) {
+      if (current.size !== 18) {
         throw new Error(
-          "the current account-wide host manifest must have 19 methods",
+          "the current account-wide host manifest must have 18 methods",
         );
       }
       if (hostLine.minimumEpoch === 3) {

@@ -3,6 +3,8 @@ import type { ArtifactRef } from "@traycer/protocol/host/epic/artifact-titles";
 import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
 import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { readIndexArtifactPresence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 import { readPressedArtifact } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
@@ -33,15 +35,28 @@ export function useOpenTaskArtifactTitle({
     [handle, index],
   );
   return useSyncExternalStore(subscribe, () =>
-    handle === null ? undefined : titleIn(handle, index, artifactId),
+    titleIn(handle, index, artifactId),
+  );
+}
+
+/** {@link useOpenTaskArtifactTitle} read once, outside a render. */
+export function readOpenTaskArtifactTitle({
+  epicId,
+  artifactId,
+}: ArtifactRef): string | null | undefined {
+  return titleIn(
+    getOpenEpicRegistry().peek(epicId),
+    getEpicSessionController().readArtifactIndexSession(epicId),
+    artifactId,
   );
 }
 
 function titleIn(
-  handle: OpenEpicStoreHandle,
+  handle: OpenEpicStoreHandle | null,
   index: ArtifactIndexSession | null,
   artifactId: string,
 ): string | null | undefined {
+  if (handle === null) return undefined;
   if (index !== null) {
     if (readIndexArtifactPresence(index, artifactId) === "deleted") return null;
     const row = readPressedArtifact(index, artifactId);
