@@ -234,9 +234,8 @@ function movePreview(
 
 export type ChatMoveResult =
   | { kind: "moved" }
-  | { kind: "checking"; operationId: string; ownerEpoch: number }
-  | { kind: "failed"; reason: string }
-  | { kind: "unconfirmed"; reason: string; operationId?: string };
+  | { kind: "checking" }
+  | { kind: "failed" | "unconfirmed"; reason: string };
 
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
@@ -439,11 +438,7 @@ export function useChatMove(args: {
           else
             onResult(
               answer.kind === "accepted"
-                ? {
-                    kind: "checking",
-                    operationId: variables.operationId,
-                    ownerEpoch,
-                  }
+                ? { kind: "checking" }
                 : { kind: "moved" },
             );
           return;
@@ -523,7 +518,6 @@ export function useChatMove(args: {
           inlineErrorMessage === null
             ? {
                 kind: "unconfirmed",
-                operationId: variables.operationId,
                 reason: "Couldn’t reach the new computer or confirm the move.",
               }
             : { kind: "failed", reason: inlineErrorMessage },

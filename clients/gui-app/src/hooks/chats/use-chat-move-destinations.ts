@@ -37,7 +37,7 @@ type ListedEnvironment = Pick<
 export interface ChatMoveDestinations {
   /**
    * Every host in the chat's environment that can receive it, whether or not
-   * it can be picked now. The chat's current host is not among them.
+   * it can be picked now. Include the current host only for threads catching up with their bot.
    */
   readonly hosts: readonly HostScopeOption[];
   /** Those of `hosts` that are running, or asleep and can be woken. */
@@ -154,6 +154,7 @@ export function useChatMoveDestinations(input: {
   readonly sourceHostId: string;
   /** The chat's owner: a person, or a team's environment. */
   readonly owner: CloneSourceOwner;
+  readonly includeSource?: boolean;
 }): ChatMoveDestinations {
   const { sourceHostId } = input;
   const viewerUserId = useCloudChatViewerId();
@@ -173,9 +174,11 @@ export function useChatMoveDestinations(input: {
   const candidates = useMemo(
     () =>
       pickableHostOptions(options.hosts, null).filter(
-        (host) => host.hostId !== sourceHostId && scopeTakesHost(scope, host),
+        (host) =>
+          (input.includeSource || host.hostId !== sourceHostId) &&
+          scopeTakesHost(scope, host),
       ),
-    [options.hosts, scope, sourceHostId],
+    [options.hosts, scope, sourceHostId, input.includeSource],
   );
   // Only a person's own chat has a host whose rows do not say where it stands.
   // With no pool the read goes to the host itself, which has to be there.

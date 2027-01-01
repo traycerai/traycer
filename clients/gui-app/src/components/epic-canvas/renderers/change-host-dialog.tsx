@@ -63,15 +63,53 @@ interface ChangeHostStep {
  * but in the assistant task, which holds one bot.
  */
 export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
+  const [batch, setBatch] = useState(false);
+  const kind = useChatTitleKind(props.chat.chatId);
+  const [opening, setOpening] = useState({
+    source: props.chat.sourceHostId,
+    target: props.pickedHostId,
+    ids: [] as string[],
+    key: 0,
+  });
+  return (
+    <MoveOpening
+      {...props}
+      key={opening.key}
+      chat={{ ...props.chat, sourceHostId: opening.source }}
+      pickedHostId={opening.target}
+      onBatchStart={() => {
+        setBatch(true);
+        props.onBatchStart?.();
+      }}
+      noun={batch ? "bot" : chatNoun(kind)}
+      includeSource={
+        opening.ids.length > 0 && opening.source === opening.target
+      }
+      initialThreads={opening.ids}
+      reopen={(source, target, ids) =>
+        setOpening({ source, target, ids, key: opening.key + 1 })
+      }
+    />
+  );
+}
+function MoveOpening(
+  props: ChangeHostDialogProps & {
+    onBatchStart: () => void;
+    noun: string;
+    includeSource: boolean;
+    initialThreads: string[];
+    reopen: (host: string, target: string, ids: string[]) => void;
+  },
+) {
   const { chat, onClose } = props;
   useRegisteredHostsPollLiveness();
-  const noun = chatNoun(useChatTitleKind(chat.chatId));
-  const [batch, setBatch] = useState(false);
+  const { noun } = props;
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
     epicId: chat.epicId,
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
+    includeSource: props.includeSource,
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
   const sourceIsOlder = useHostReportsOlderTraycer(chat.sourceHostId);
@@ -103,7 +141,9 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     onClose,
   });
   const confirming =
-    target !== null && refusal === null && !destinations.sourceCannotGive;
+    target !== null &&
+    refusal === null &&
+    (!destinations.sourceCannotGive || target.hostId === chat.sourceHostId);
   const pickable =
     target !== null && (destinations.offered.includes(target) || beingWoken);
   const busy = waking || moving;
@@ -131,16 +171,15 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     wakeSandboxOnPick(host, null);
   };
 
-  const Dialog = noun === "bot" || batch ? BotMoveDialog : MoveDialog;
+  const Dialog = noun === "bot" ? BotMoveDialog : MoveDialog;
   return (
     <Dialog
       botSource={chat}
+      initialThreads={props.initialThreads}
+      reopen={props.reopen}
       botName={props.name}
       allowFolders={clones}
-      onBatchStart={() => {
-        setBatch(true);
-        props.onBatchStart?.();
-      }}
+      onBatchStart={props.onBatchStart}
       title={`Move ${noun}`}
       description={
         step.description +

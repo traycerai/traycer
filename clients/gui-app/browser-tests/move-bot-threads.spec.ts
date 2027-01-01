@@ -67,24 +67,49 @@ for (const width of [1280, 390]) {
       await expect(
         page.getByRole("dialog", { name: "Moving to Office Linux" }),
       ).toBeVisible();
-      await expect(page.getByText("2 of 3 chats moved.")).toBeVisible();
+      await expect(page.getByText("1 of 3 chats moved.")).toBeVisible();
       await expectSameFrame();
       await page.screenshot({ path: testInfo.outputPath("moving.png") });
-      await page.evaluate(() =>
-        window.dispatchEvent(new Event("move-finished")),
-      );
-      await settledLayer(page, page.getByRole("button", { name: "Try again" }));
-      await expect(
-        page.getByRole("dialog", { name: "Moved 2 of 3 chats" }),
-      ).toBeVisible();
-      await expect(
-        page.getByText("One thread couldn’t move to Office Linux."),
-      ).toBeVisible();
-      await expectSameFrame();
-      await page.screenshot({ path: testInfo.outputPath("partial.png") });
-      await page.getByRole("button", { name: "Try again" }).press("Enter");
-      await expect(page.getByText("Moved", { exact: true })).toHaveCount(3);
-      await expectSameFrame();
+      for (const [event, picture] of [
+        ["move-lost", "uncertain.png"],
+        ["move-finished", "partial.png"],
+        ["move-complete", "complete.png"],
+      ]) {
+        await page.evaluate(
+          (name) => window.dispatchEvent(new Event(name)),
+          event,
+        );
+        const complete = event === "move-complete";
+        const result = await settledLayer(
+          page,
+          page.getByRole("dialog", {
+            name: complete ? "Moved 3 of 3 chats" : "Moved 1 of 3 chats",
+          }),
+        );
+        await expect(
+          result.getByRole("heading", { name: "Moved", exact: true }),
+        ).toBeVisible();
+        await expect(
+          result.getByRole("heading", { name: "Not moved" }),
+        ).toHaveCount(complete ? 0 : 1);
+        await expect(
+          result.getByRole("heading", { name: "Couldn’t be confirmed" }),
+        ).toHaveCount(event === "move-lost" ? 1 : 0);
+        await expectSameFrame();
+        await page.screenshot({
+          path: testInfo.outputPath(picture),
+        });
+        if (complete) break;
+        await result.getByRole("button", { name: "Try again" }).press("Enter");
+        await expect(first).toBeChecked();
+        await expect(
+          dialog.getByRole("checkbox", { name: "Build notes" }),
+        ).toBeChecked();
+        await dialog
+          .getByRole("button", { name: "Move bot and 2 threads" })
+          .press("Enter");
+        await expect(page.getByText("Moving", { exact: true })).toBeVisible();
+      }
     },
   );
 }

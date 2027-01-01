@@ -1,11 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import {
-  MapPin,
-  ChevronRight,
-  CircleCheck,
-  CircleAlert,
-  TriangleAlert,
-} from "lucide-react";
+import { MapPin, ChevronRight, CircleCheck, TriangleAlert } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -184,160 +178,144 @@ export interface MoveProgressRow {
   title: string;
   status: MoveStatus;
   reason?: string | undefined;
-  sourceName?: string | undefined;
 }
 
-function progressSummary(
-  rows: readonly MoveProgressRow[],
-  target: string,
-  busy: boolean,
-) {
-  const total = rows.length;
-  const moved = rows.filter((row) => row.status === "moved").length;
-  const failed = rows.filter((row) => row.status === "failed").length;
-  const checking = rows.some((row) => row.status === "checking");
-  const progress = `${moved} of ${total} chats moved.`;
-  if (busy || checking) {
-    let description = total === 1 ? "Moving the bot." : progress;
-    if (checking && total === 1) description = "Checking the bot’s move.";
-    if (checking && rows.some((row) => row.status === "queued"))
-      description += " Closing now leaves waiting threads where they are.";
-    return { title: `Moving to ${target}`, description };
-  }
-  if (rows.some((row) => row.status === "unconfirmed"))
-    return {
-      title:
-        total === 1
-          ? "Bot move unconfirmed"
-          : `Moved ${moved} of ${total} chats`,
-      description: `Couldn’t confirm every move to ${target}.`,
-    };
-  if (total === 1) {
-    if (failed)
-      return {
-        title: "Couldn’t move the bot",
-        description: `The bot couldn’t move to ${target}.`,
-      };
-    return {
-      title: "Moved the bot",
-      description: `The bot is now on ${target}.`,
-    };
-  }
-  const title = `Moved ${moved} of ${total} chats`;
-  if (rows[0]?.status === "failed")
-    return {
-      title,
-      description: `The bot couldn’t move to ${target}. No threads moved.`,
-    };
-  if (failed === 0)
-    return { title, description: `All ${total} chats are now on ${target}.` };
-  const threads = failed === 1 ? "One thread" : `${failed} threads`;
-  return { title, description: `${threads} couldn’t move to ${target}.` };
-}
+const groups = [
+  {
+    title: "Moved",
+    icon: CircleCheck,
+    color: "text-success-foreground",
+    statuses: ["moved"],
+  },
+  {
+    title: "Not moved",
+    icon: MapPin,
+    color: "text-muted-foreground",
+    statuses: ["failed", "queued"],
+  },
+  {
+    title: "Couldn’t be confirmed",
+    icon: TriangleAlert,
+    color: "text-warning-foreground",
+    statuses: ["unconfirmed"],
+  },
+];
 
 export function MoveProgress({
   rows,
   target,
   changes,
-  retry,
+  restart,
   close,
 }: {
   rows: readonly MoveProgressRow[];
   target: string;
   changes: ReactNode;
-  retry: (id: string) => void;
+  restart: () => void;
   close: () => void;
 }) {
-  const busy = rows.some((row) => row.status === "moving");
-  const prefix = useId();
-  const checking = rows.some((row) => row.status === "checking");
-  const blocked =
-    rows[0]?.status === "failed" || rows[0]?.status === "unconfirmed";
-  const statuses = {
-    queued: blocked ? "Not moved" : "Waiting",
-    moving: "Moving",
-    moved: "Moved",
-    checking: "Still checking",
-    failed: "Not moved",
-    unconfirmed: "Unconfirmed",
-  };
-  const { title, description } = progressSummary(rows, target, busy);
+  const active = rows.some(
+    (row) => row.status === "moving" || row.status === "checking",
+  );
+  const moved = rows.filter((row) => row.status === "moved").length;
+  const count = `${moved} of ${rows.length} chat${rows.length === 1 ? "" : "s"}`;
+  const stopped = !active && moved < rows.length;
+  let description = `Destination · ${target}`;
+  if (active) {
+    description = count + " moved.";
+    if (rows.some((row) => row.status === "queued"))
+      description += " Closing now leaves waiting threads where they are.";
+  } else if (stopped)
+    description = `The move to ${target} stopped. Try again to review the remaining chats.`;
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) close();
+        if (!open) close();
       }}
     >
-      <MoveDialogContent group closeDisabled={busy}>
+      <MoveDialogContent group>
         <DialogHeader>
-          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+          <DialogTitle className="wrap-anywhere">
+            {active ? "Moving to " + target : "Moved " + count}
+          </DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {description}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto *:shrink-0">
-          <div className="divide-y rounded-lg border" aria-live="polite">
-            {rows.map((row, index) => (
-              <div
-                key={row.id}
-                className="flex flex-wrap items-center gap-2 px-3 py-3 wrap-anywhere"
-              >
-                {row.status === "moved" && (
-                  <CircleCheck className="size-4 text-success-foreground" />
-                )}
-                {(row.status === "failed" || row.status === "unconfirmed") && (
-                  <CircleAlert className="size-4 text-destructive" />
-                )}
-                {row.status === "moving" && (
-                  <AgentSpinningDots
-                    variant="ring"
-                    tone="inherit"
-                    testId="move-progress"
-                    className="size-4"
-                  />
-                )}
-                <span className="min-w-0 flex-1 font-medium">{row.title}</span>
-                <span
-                  className={cn(
-                    "text-ui-sm text-muted-foreground",
-                    row.status === "moved" && "text-success-foreground",
-                  )}
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto *:shrink-0"
+          aria-live="polite"
+        >
+          {active ? (
+            <div className="divide-y rounded-lg border">
+              {rows.map((row) => (
+                <div
+                  key={row.id}
+                  className="flex items-center gap-2 px-3 py-3 wrap-anywhere"
                 >
-                  {statuses[row.status]}
-                </span>
-                {row.status === "failed" || row.status === "unconfirmed" ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={"Try again for " + row.title}
-                    aria-describedby={prefix + index}
-                    disabled={busy || checking}
-                    onClick={() => retry(row.id)}
-                  >
-                    Try again
-                  </Button>
-                ) : null}
-                {row.reason ? (
-                  <span
-                    id={prefix + index}
-                    className="w-full text-ui-sm text-muted-foreground"
-                  >
-                    {row.sourceName ? (
-                      <span className="sr-only">{row.sourceName}. </span>
-                    ) : null}
-                    {row.reason}
+                  {row.status === "moved" && (
+                    <CircleCheck className="size-4 text-success-foreground" />
+                  )}
+                  {row.status === "moving" && (
+                    <AgentSpinningDots
+                      variant="ring"
+                      tone="inherit"
+                      testId="move-progress"
+                      className="size-4"
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 font-medium">
+                    {row.title}
                   </span>
-                ) : null}
-              </div>
-            ))}
-          </div>
+                  <span className="text-ui-sm text-muted-foreground">
+                    {
+                      {
+                        queued: "Waiting",
+                        moving: "Moving",
+                        checking: "Still checking",
+                        moved: "Moved",
+                        failed: "Not moved",
+                        unconfirmed: "Unconfirmed",
+                      }[row.status]
+                    }
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            groups.map(({ title, icon: Icon, color, statuses }) => {
+              const chats = rows.filter((row) => statuses.includes(row.status));
+              if (!chats.length) return null;
+              return (
+                <section key={title}>
+                  <h3 className="mb-2 flex items-center gap-2 font-medium">
+                    <Icon className={cn("size-4", color)} />
+                    {title}
+                  </h3>
+                  <ul className="divide-y rounded-lg border">
+                    {chats.map((row) => (
+                      <li key={row.id} className="px-3 py-2 wrap-anywhere">
+                        <span className="font-medium">{row.title}</span>
+                        {row.reason ? (
+                          <p className="mt-1 text-ui-sm text-muted-foreground">
+                            {row.reason}
+                          </p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })
+          )}
           {changes}
         </div>
         <DialogFooter>
-          <Button disabled={busy} onClick={close}>
-            {checking ? "Close" : "Done"}
+          <Button variant={stopped ? "outline" : "default"} onClick={close}>
+            Close
           </Button>
+          {stopped ? <Button onClick={restart}>Try again</Button> : null}
         </DialogFooter>
       </MoveDialogContent>
     </Dialog>

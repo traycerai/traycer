@@ -188,20 +188,30 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
   const [progress, setProgress] = useState<MoveProgressRow[]>([]);
   const { target, workspace } = options;
   useEffect(() => {
-    const fail = () =>
+    const finish = (event: Event) =>
       setProgress((rows) =>
-        rows.map((row) =>
-          row.status === "moving"
-            ? {
-                ...row,
-                status: "failed",
-                reason: chatTypeUnconfirmed(source.name),
-              }
-            : row,
-        ),
+        rows.map((row) => {
+          if (event.type === "move-complete")
+            return { ...row, status: "moved" };
+          if (row.status !== "moving") return row;
+          if (event.type === "move-lost")
+            return {
+              ...row,
+              status: "unconfirmed",
+              reason: "Couldn’t reach the new computer or confirm the move.",
+            };
+          return {
+            ...row,
+            status: "failed",
+            reason: chatTypeUnconfirmed(source.name),
+          };
+        }),
       );
-    window.addEventListener("move-finished", fail);
-    return () => window.removeEventListener("move-finished", fail);
+    const events = ["move-finished", "move-lost", "move-complete"];
+    for (const name of events) window.addEventListener(name, finish);
+    return () => {
+      for (const name of events) window.removeEventListener(name, finish);
+    };
   }, []);
   if (!target || !workspace) return <MoveDialog {...options} />;
   const chosen = threads.filter((row) => selected.has(row.id));
@@ -213,15 +223,16 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
         target={target.name}
         changes={null}
         close={options.onClose}
-        retry={(id) =>
-          setProgress((rows) =>
-            rows.map((row) =>
-              row.id === id
-                ? { ...row, status: "moved", reason: undefined }
-                : row,
+        restart={() => {
+          select(
+            new Set(
+              progress
+                .filter((row) => row.id !== "bot" && row.status !== "moved")
+                .map((row) => row.id),
             ),
-          )
-        }
+          );
+          setProgress([]);
+        }}
       />
     );
   return (
@@ -237,9 +248,12 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
       move={() =>
         setProgress(
           names.map((title, i) => ({
-            id: String(i),
+            id: i === 0 ? "bot" : chosen[i - 1].id,
             title,
-            status: i === names.length - 1 ? "moving" : "moved",
+            status:
+              names.length === 1
+                ? "moving"
+                : ((["moved", "moving"] as const)[i] ?? "queued"),
           })),
         )
       }
