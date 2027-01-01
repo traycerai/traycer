@@ -32,10 +32,16 @@ export interface SettingsRuleDraft {
   readonly text: string;
 }
 
+/** The account Settings ▸ Billing was opened for, by a card or an address. */
 export interface CreditsDestination {
-  readonly userId: string | null;
   readonly payer: AccountContext;
-  readonly visit: CreditsVisit;
+  /**
+   * The open's act in the Environment pick store: the page shows `payer` only
+   * while no later act happened, so a pick made since wins.
+   */
+  readonly act: number;
+  /** The opener's own read of `payer`, which the page goes on with. */
+  readonly visit: CreditsVisit | null;
 }
 
 export interface OpenSettingsModalOpts {

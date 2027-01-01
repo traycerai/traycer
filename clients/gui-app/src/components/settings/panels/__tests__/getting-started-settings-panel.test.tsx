@@ -57,6 +57,14 @@ import {
   creditsAuth,
   makeCreditsQueryClient,
 } from "@/components/settings/panels/__tests__/credits-auth-fixture";
+import {
+  ACME,
+  BETA,
+  listCreditsEnvironments,
+  pickTeam,
+  resetEnvironmentPick,
+} from "@/components/settings/panels/__tests__/credits-environment-fixture";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 
 const mocks = vi.hoisted(() => ({
   providers: [] as ProviderCliState[],
@@ -450,6 +458,9 @@ describe("GettingStartedSettingsPanel", () => {
         isOrgAdmin: true,
       }),
     });
+    creditsAuth.listEnvironments.mockReset();
+    creditsAuth.summaryTransport.mockReset();
+    listCreditsEnvironments(creditsAuth, [ACME, BETA]);
     useStagedSandboxStore.setState({ bySurface: {} });
     mocks.thisComputer = {
       hostId: null,
@@ -464,7 +475,7 @@ describe("GettingStartedSettingsPanel", () => {
     activateTabIntentMock.mockClear();
     startNewTaskMock.mockReset();
     setSectionMock.mockReset();
-    useSettingsEnvironmentPickStore.setState({ pick: null });
+    resetEnvironmentPick();
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     useAuthStore
@@ -632,11 +643,8 @@ describe("GettingStartedSettingsPanel", () => {
 
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
     expect(useSettingsScopeStore.getState().credits).toMatchObject({
-      userId: "u1",
       payer: { type: "PERSONAL" },
-    });
-    expect(useAccountContextStore.getState().accountContext).toEqual({
-      type: "PERSONAL",
+      act: useSettingsEnvironmentPickStore.getState().acts,
     });
 
     // A new task opens as every New task control opens one, with its bot's greeting.
@@ -757,12 +765,18 @@ describe("GettingStartedSettingsPanel", () => {
     expect(
       screen.getByRole("button", { name: "View team billing" }),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: ACME.environmentId,
+      }),
+    );
     expect(useAccountContextStore.getState().accountContext).toEqual({
       type: "PERSONAL",
     });
   });
 
-  it("opens a staged Personal balance without changing the selected team", async () => {
+  it("picks Personal for a staged Personal balance and leaves the account context", async () => {
     stageSelfPaidSandbox();
     mocks.user = {
       ...positiveUser(),
@@ -771,9 +785,15 @@ describe("GettingStartedSettingsPanel", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-1" },
     });
+    pickTeam(ACME);
     renderChecklistWithDestination();
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
     expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      ),
+    );
     expect(useAccountContextStore.getState().accountContext).toEqual({
       type: "TEAM",
       teamId: "team-1",
@@ -1012,12 +1032,6 @@ describe("GettingStartedSettingsPanel", () => {
     async ({ stagedPayer, savedPayer }) => {
       const teamBalance = 42;
       mocks.user = userWithPersonalOffer([teamSubscription(0)]);
-      useAccountContextStore.setState({
-        accountContext:
-          savedPayer === "TEAM"
-            ? { type: "TEAM", teamId: "team-1" }
-            : { type: "PERSONAL" },
-      });
       creditsAuth.teamTransport.mockResolvedValue({
         status: 200,
         text: JSON.stringify({
@@ -1060,6 +1074,14 @@ describe("GettingStartedSettingsPanel", () => {
         );
       expect(useSettingsScopeStore.getState().credits).toBeNull();
 
+      // The returning account's pick, set without an act of the person's: an
+      // account still asked for would show over it.
+      const savedPick =
+        savedPayer === "TEAM"
+          ? { kind: "team" as const, environmentId: ACME.environmentId }
+          : PERSONAL_PICK;
+      useSettingsEnvironmentPickStore.setState({ pick: savedPick });
+
       const queryClient = makeCreditsQueryClient();
       render(
         <QueryClientProvider client={queryClient}>
@@ -1086,13 +1108,13 @@ describe("GettingStartedSettingsPanel", () => {
           expect.objectContaining({ type: "click" }),
         );
       }
-      expect(useAccountContextStore.getState().accountContext.type).toBe(
-        savedPayer,
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        savedPick,
       );
     },
   );
 
-  it("keeps a staged team payer through modal-to-tab promotion and clears it after leaving Credits", async () => {
+  it("keeps a staged team payer through modal-to-tab promotion, and the team stays picked after leaving Billing", async () => {
     stageSandbox({
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
@@ -1138,11 +1160,14 @@ describe("GettingStartedSettingsPanel", () => {
     act(() => useSettingsSectionStore.getState().setSection("getting-started"));
     expect(useSettingsScopeStore.getState().credits).toBeNull();
     act(() => useSettingsSectionStore.getState().setSection("credits"));
-    expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
-    expect(screen.queryByText("acme · $0.00 left")).toBeNull();
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: ACME.environmentId,
+    });
   });
 
-  it("clears the staged payer when the settings surface closes without a handoff", async () => {
+  it("clears the staged payer when the settings surface closes without a handoff, and keeps the team picked", async () => {
     stageSandbox({
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
@@ -1175,8 +1200,8 @@ describe("GettingStartedSettingsPanel", () => {
         <SettingsDestinationHarness surface="tab" />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
-    expect(screen.queryByText("acme · $0.00 left")).toBeNull();
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(useSettingsScopeStore.getState().credits).toBeNull();
   });
 
   it("clears a rejected staged team visit before opening Credits directly", async () => {

@@ -148,7 +148,7 @@ export const authQueryKeys = {
     authService,
     userId,
   ],
-  // Settings ▸ Credits' claimable offers, keyed to the live AuthService and
+  // Settings ▸ Billing's claimable offers, keyed to the live AuthService and
   // signed-in user like `userSessions`, so one account's offers never render
   // for its replacement.
   creditOffers: (authService: object, userId: string): readonly unknown[] => [

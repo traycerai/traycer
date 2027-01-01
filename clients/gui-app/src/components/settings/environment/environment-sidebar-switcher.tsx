@@ -32,6 +32,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import {
   useInvitedTeamName,
+  useMissingTeamLabel,
   usePickedTeamLabel,
 } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
@@ -516,8 +517,10 @@ function InvitedTeamNameLabel(props: {
   readonly environmentId: string;
 }): ReactNode {
   const invited = useInvitedTeamName(props.environmentId);
+  const missing = useMissingTeamLabel(props.environmentId);
   return (
-    invited ?? (
+    invited ??
+    missing ?? (
       <AgentSpinningDots
         className={undefined}
         testId={undefined}

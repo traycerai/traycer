@@ -56,7 +56,7 @@ function unwrapClaimCreditOfferResult(
 }
 
 /**
- * Settings ▸ Credits' Claim button. Every claim, however it ends, refetches
+ * Settings ▸ Billing's Claim button. Every claim, however it ends, refetches
  * both the user record and the offer list, and stays pending until they land,
  * so the button cannot be pressed twice and the row never returns to "Claim"
  * in between. A successful claim's card is written into the list first, so

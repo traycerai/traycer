@@ -3,19 +3,14 @@ import { ArrowRight, Check, ListTree, type LucideIcon } from "lucide-react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
-import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { openBillingPage } from "@/components/settings/environment/open-billing-page";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { downloadPageUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  accountUserId,
-  signedInUserId,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
@@ -147,29 +142,7 @@ function openGettingStartedCard(
       return;
     case "credits": {
       if (entry.credits === undefined) return;
-      const credits = {
-        userId: accountUserId(useAuthStore.getState()),
-        ...entry.credits,
-      };
-      const api = getSystemTabModalApi();
-      if (api === null) return;
-      if (api.isOverlayActive("settings")) {
-        useSettingsScopeStore.setState({ credits });
-        api.setSection("credits");
-        return;
-      }
-      api.openSettings({
-        section: "credits",
-        resetToGeneral: false,
-        tab: null,
-        draft: null,
-        hostId: null,
-        credits,
-        onRejected: () => {
-          if (useSettingsScopeStore.getState().credits === credits)
-            useSettingsScopeStore.setState({ credits: null });
-        },
-      });
+      openBillingPage(entry.credits.payer, entry.credits.visit);
       return;
     }
   }

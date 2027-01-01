@@ -32,6 +32,7 @@ import { useCloseTilesOnTeamRemoval } from "@/hooks/teams/use-close-tiles-on-tea
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -39,6 +40,12 @@ import {
   creditsAuth,
   makeCreditsQueryClient,
 } from "@/components/settings/panels/__tests__/credits-auth-fixture";
+import {
+  listCreditsEnvironments,
+  pickTeam,
+  resetEnvironmentPick,
+  type ListedTeam,
+} from "@/components/settings/panels/__tests__/credits-environment-fixture";
 
 /**
  * The organization provider's own call-triggering rules are covered against
@@ -70,6 +77,12 @@ interface TeamFixture {
 }
 
 const TEAM_A: TeamFixture = { id: "team-a", slug: "team-a-slug" };
+
+const LISTED_TEAM_A: ListedTeam = {
+  teamId: TEAM_A.id,
+  environmentId: "env-team-a",
+  label: TEAM_A.slug,
+};
 
 function teamSubscription(userId: string, team: TeamFixture) {
   return {
@@ -476,6 +489,9 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     mocks.identity.userId = "user-1";
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    resetEnvironmentPick();
+    creditsAuth.listEnvironments.mockReset();
+    creditsAuth.summaryTransport.mockReset();
     mocks.toastInfo.mockClear();
     realStream = capturedOrganizationStream();
     mocks.stream.current = realStream;
@@ -629,7 +645,6 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
 
   it("a Credits return waits behind an external auth read and publishes its own fresh balance", async () => {
     const queryClient = makeCreditsQueryClient();
-    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     vi.spyOn(realAuthService, "listCreditOffers").mockResolvedValue({
       kind: "ok",
       offers: [],
@@ -706,9 +721,11 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
   });
 
   it("a pushed membership removal invalidates a held team balance before it can return", async () => {
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: TEAM_A.id },
-    });
+    pickTeam(LISTED_TEAM_A);
+    listCreditsEnvironments(creditsAuth, [LISTED_TEAM_A]);
+    vi.spyOn(realAuthService, "listEnvironments").mockImplementation(() =>
+      creditsAuth.listEnvironments(),
+    );
     vi.spyOn(realAuthService, "listCreditOffers").mockResolvedValue({
       kind: "ok",
       offers: [],
@@ -740,7 +757,10 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
       });
     vi.spyOn(realAuthService, "environmentCloud").mockReturnValue({
       ...creditsAuth.environmentCloud(),
-      transport: teamTransport,
+      transport: (request) =>
+        request.url.endsWith("/settings-summary")
+          ? creditsAuth.summaryTransport(request)
+          : teamTransport(request),
     });
 
     const queryClient = makeCreditsQueryClient();
@@ -787,12 +807,7 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     act(() => {
       queue[3]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
     });
-    expect(await screen.findByText("Personal · $40.00 left")).toBeTruthy();
-    // The person's own offers were read, and the balance again after them.
-    await waitFor(() => expect(queue).toHaveLength(5));
-    act(() => {
-      queue[4]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
-    });
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
 
     act(() => {
       heldAdminAnswer.resolve({
@@ -805,12 +820,16 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
       });
     });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.getByText("Personal · $40.00 left")).toBeTruthy();
     expect(screen.queryByText(`${TEAM_A.slug} · $90.00 left`)).toBeNull();
+    expect(screen.queryByText("Personal · $40.00 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "View team billing" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: LISTED_TEAM_A.environmentId,
+    });
     expect(teamTransport).toHaveBeenCalledTimes(2);
   });
 

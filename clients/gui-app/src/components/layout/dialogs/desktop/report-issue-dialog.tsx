@@ -160,7 +160,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/shell": "Settings - Variables & shells",
   "/settings/storage": "Settings - Storage",
   "/settings/usage": "Settings - Usage",
-  "/settings/credits": "Settings - Credits",
+  "/settings/credits": "Settings - Billing",
   "/settings/worktrees": "Settings - Worktrees",
   "/when-you-quit": "When you quit Traycer",
 };

@@ -323,7 +323,7 @@ describe("settings search", () => {
     ] as const) {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
-    expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
+    expect(pageScopeFor("Billing", "credits", "Billing")).toBe("Environment");
     expect(landingsFor("Worktrees", DESKTOP)).not.toContain(
       "host#host-overview-tab-worktrees",
     );

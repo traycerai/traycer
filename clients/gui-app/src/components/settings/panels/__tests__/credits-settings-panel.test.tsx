@@ -31,7 +31,6 @@ import type {
   ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore } from "zustand";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import {
   teamSubscription,
@@ -39,9 +38,12 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  creditsDestination,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
 import { sampledMinuteNow } from "@/lib/relative-time";
 import { authQueryKeys } from "@/lib/query-keys";
 import { CreditLeftView } from "../credit-left-views";
@@ -54,6 +56,14 @@ import {
   selectCreditsAuthFixture,
   useCreditsAuthFixture,
 } from "./credits-auth-fixture";
+import {
+  ACME,
+  BETA,
+  listCreditsEnvironments,
+  pickPersonal,
+  pickTeam,
+  resetEnvironmentPick,
+} from "./credits-environment-fixture";
 
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
@@ -140,7 +150,10 @@ beforeEach(() => {
       { userId: "u1", username: "ada" },
       CREDITS_INITIAL_SHAREABLE_TEAMS,
     );
-  useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+  creditsAuth.listEnvironments.mockReset();
+  creditsAuth.summaryTransport.mockReset();
+  listCreditsEnvironments(creditsAuth, [ACME, BETA]);
+  resetEnvironmentPick();
 });
 
 afterEach(() => {
@@ -149,7 +162,6 @@ afterEach(() => {
   queryClient.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useSettingsScopeStore.setState({ credits: null });
-  useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
 });
 
 describe("CreditsSettingsPanel", () => {
@@ -164,9 +176,7 @@ describe("CreditsSettingsPanel", () => {
       }),
       [teamSubscription(0)],
     );
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
   }
 
   beforeEach(() => {
@@ -188,11 +198,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.getByText("For anything")).toBeTruthy();
     expect(screen.queryByTestId("credits-remaining")).toBeNull();
 
-    act(() =>
-      useAccountContextStore
-        .getState()
-        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
-    );
+    act(() => pickTeam(ACME));
     expect(await screen.findByText("Your credit in acme")).toBeTruthy();
     expect(screen.queryByText("Your personal credit")).toBeNull();
     expect(screen.getByText("$23.00")).toBeTruthy();
@@ -204,30 +210,20 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByTestId("team-credit-left")).toBeNull();
   });
 
-  it("names and bills the payer it was opened for, not the selected team", async () => {
+  it("names, bills and picks the account it was opened for, not the team picked before", async () => {
     mocks.data = fundedUser;
-    useAccountContextStore
-      .getState()
-      .setAccountContext({ type: "TEAM", teamId: "team-1" });
+    pickTeam(ACME);
     useSettingsScopeStore.setState({
-      credits: {
-        userId: "u1",
-        payer: { type: "PERSONAL" },
-        visit: createStore(() => ({
-          auth: null,
-          userId: null,
-          teamId: null,
-          slug: null,
-          staged: true,
-          id: "opened",
-        })),
-      },
+      credits: creditsDestination({ type: "PERSONAL" }, null),
     });
     await renderPanel();
 
     expect(screen.getByText("Your personal credit")).toBeTruthy();
     expect(screen.getByText("$88.00")).toBeTruthy();
     expect(screen.queryByText(/acme/)).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
       "https://traycer.ai/billing?from=app",
@@ -238,9 +234,7 @@ describe("CreditsSettingsPanel", () => {
 
   it("shows the team's shared credit separately below the member's own total", async () => {
     mocks.data = sharedUser;
-    useAccountContextStore
-      .getState()
-      .setAccountContext({ type: "TEAM", teamId: "team-1" });
+    pickTeam(ACME);
     await renderPanel();
     expect(screen.getByText("$23.00")).toBeTruthy();
     const shared = within(screen.getByTestId("team-credit-left"));
@@ -258,9 +252,7 @@ describe("CreditsSettingsPanel", () => {
       teamCreditLeft: undefined,
       teamSubscriptions: [teamSubscription(100)],
     };
-    useAccountContextStore
-      .getState()
-      .setAccountContext({ type: "TEAM", teamId: "team-1" });
+    pickTeam(ACME);
     await renderPanel();
     expect(screen.getByTestId("credits-remaining").textContent).toBe(
       "acme · $18.25 left",
@@ -288,9 +280,7 @@ describe("CreditsSettingsPanel", () => {
           },
         ],
       };
-      useAccountContextStore
-        .getState()
-        .setAccountContext({ type: "TEAM", teamId: "team-1" });
+      pickTeam(ACME);
       await renderPanel();
       expect(screen.getByText("With your seat")).toBeTruthy();
       if (!assigned) {
@@ -319,11 +309,7 @@ describe("CreditsSettingsPanel", () => {
     expect(personal.textContent).toContain("Trial, ends in");
     expect(personal.textContent).not.toContain("$");
 
-    act(() =>
-      useAccountContextStore
-        .getState()
-        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
-    );
+    act(() => pickTeam(ACME));
     await screen.findByText("Your credit in acme");
     const member = screen.getByTestId("credit-left");
     expect(member.textContent).toContain("23.00 credits");
@@ -605,7 +591,7 @@ describe("CreditsSettingsPanel", () => {
       expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
     );
     act(() => {
-      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+      pickPersonal();
     });
     expect(await screen.findByText("Personal · $0.00 left")).toBeTruthy();
     await act(async () => {
@@ -703,7 +689,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
   });
 
-  it("uses a changed team slug for the next billing link and falls back after confirmed departure", async () => {
+  it("uses a changed team slug for the next billing link and keeps the team after confirmed departure", async () => {
     const original = teamSubscription(0);
     const renamed = {
       ...original,
@@ -771,8 +757,9 @@ describe("CreditsSettingsPanel", () => {
         <CreditsSettingsPanel />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("Personal · $80.00 left")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByText("Personal · $80.00 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
   });
 
   it("does not read a team with a blank slug", async () => {
@@ -787,9 +774,7 @@ describe("CreditsSettingsPanel", () => {
       }),
       [{ ...noSlug, team: { ...noSlug.team, slug: " " } }],
     );
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
     await renderPanel();
     expect(screen.getByTestId("credits-error")).toBeTruthy();
     expect(creditsAuth.teamTransport).not.toHaveBeenCalled();
@@ -826,9 +811,7 @@ describe("CreditsSettingsPanel", () => {
     };
     const secondRoster = { ...firstRoster, teamSubscriptions: [alpha, beta] };
     mocks.data = firstRoster;
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
     const oldTeam = Promise.withResolvers<{ status: number; text: string }>();
     const nextRoster = Promise.withResolvers<AuthenticatedUser | null>();
     const nextTeam = Promise.withResolvers<{ status: number; text: string }>();
@@ -849,9 +832,7 @@ describe("CreditsSettingsPanel", () => {
       () => nextRoster.promise,
     );
     act(() => {
-      useAccountContextStore.setState({
-        accountContext: { type: "TEAM", teamId: "team-2" },
-      });
+      pickTeam(BETA);
     });
     expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
     await waitFor(() =>
@@ -992,9 +973,7 @@ describe("CreditsSettingsPanel", () => {
     };
     const secondUser = { ...firstUser, teamSubscriptions: [alpha, beta] };
     mocks.data = secondUser;
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
     creditsAuth.fetchAuthenticatedUser
       .mockImplementationOnce(() => oldRoster.promise)
       .mockImplementationOnce(() => newRoster.promise);
@@ -1010,9 +989,7 @@ describe("CreditsSettingsPanel", () => {
     );
 
     act(() => {
-      useAccountContextStore.setState({
-        accountContext: { type: "TEAM", teamId: "team-2" },
-      });
+      pickTeam(BETA);
     });
     await waitFor(() =>
       expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2),
@@ -1069,6 +1046,7 @@ describe("CreditsSettingsPanel", () => {
     );
 
     const nextAuth = new CreditsAuthFixture();
+    listCreditsEnvironments(nextAuth, [ACME, BETA]);
     nextAuth.fetchAuthenticatedUser.mockResolvedValue(mocks.data);
     nextAuth.teamTransport.mockResolvedValue({
       status: 200,
@@ -1259,9 +1237,7 @@ describe("CreditsSettingsPanel", () => {
         { userId: "u1", userName: "Ada", email: "ada@example.com" },
         { userId: "u1", username: "ada" },
       );
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
     const client = makeCreditsQueryClient();
     render(
       <QueryClientProvider client={client}>
@@ -1342,9 +1318,7 @@ describe("CreditsSettingsPanel credit offers", () => {
       ...userWithOffers([offer({})]),
       teamSubscriptions: [teamSubscription(100)],
     };
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
+    pickTeam(ACME);
 
     await renderPanel();
 

@@ -13,6 +13,7 @@ import {
   makeCreditsQueryClient,
   useCreditsAuthFixture,
 } from "./credits-auth-fixture";
+import { resetEnvironmentPick } from "./credits-environment-fixture";
 
 import { authQueryKeys } from "@/lib/query-keys";
 import {
@@ -43,6 +44,7 @@ beforeEach(() => {
   creditsAuth.fetchAuthenticatedUser.mockReset();
   creditsAuth.listCreditOffers.mockReset();
   creditsAuth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
+  resetEnvironmentPick();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAuthStore
     .getState()

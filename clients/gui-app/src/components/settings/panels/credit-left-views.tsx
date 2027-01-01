@@ -1,6 +1,6 @@
 /**
  * What an account has left. `CreditLeftView` is the full version, on
- * Settings ▸ Credits and the Traycer provider card; `CreditLeftSummary` is the
+ * Settings ▸ Billing and the Traycer provider card; `CreditLeftSummary` is the
  * small one, in the header popover's account cards. The server computes the
  * amounts and `@traycer/protocol/auth/credit-left` holds the words, so the app
  * and the web dashboard say the same.

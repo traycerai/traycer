@@ -1,8 +1,13 @@
 /**
- * Account ▸ Credits: what the paying account has left (`CreditLeftView`, or the
- * verified balance when the server does not say) and the billing link of the
- * same account. Offers stay personal.
+ * Settings ▸ Billing: what the account of the picked environment has left
+ * (`CreditLeftView`, or the verified balance when the server does not say) and
+ * the billing link of the same account. Offers stay personal.
  */
+import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
+import {
+  useBillingCredits,
+  type BillingView,
+} from "@/components/settings/panels/use-billing-credits";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type {
   AuthenticatedUser,
@@ -27,10 +32,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  usePayerCredits,
-  type CreditsFigure,
-} from "@/hooks/sandboxes/use-payer-credits";
+import type { CreditsFigure } from "@/hooks/sandboxes/use-payer-credits";
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
 import { useCreditsWithOffers } from "@/hooks/auth/use-credits-with-offers";
@@ -39,8 +41,6 @@ import {
   resolvePlatformBillingUrl,
 } from "@/lib/auth/platform-base-url";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
-import { useAuthStore, accountUserId } from "@/stores/auth/auth-store";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
   formatCreditAmount,
@@ -54,7 +54,6 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { useSampledNow } from "@/lib/relative-time";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { accountBalanceMc } from "@/lib/sandboxes/sandbox-balance";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
 
 const MC_PER_CREDIT = 1000;
 
@@ -132,26 +131,18 @@ const offerEndFormat = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
-function usePanelCredits() {
-  const destination = useSettingsScopeStore((state) => state.credits);
-  const userId = useAuthStore(accountUserId);
-  const staged = destination?.userId === userId ? destination : null;
-  const selected = useAccountContextStore((s) => s.accountContext);
-  return usePayerCredits(
-    staged?.payer ?? selected,
-    staged === null ? "selected" : "staged",
-    staged?.visit,
-  );
-}
-
 export function CreditsSettingsPanel(): ReactNode {
-  const { roster, bundle, figure, refreshCredits, pending } = usePanelCredits();
+  const billing = useBillingCredits();
+  const { roster, bundle, view } = billing;
   useRefreshCreditsOnTraycerTurn();
   const installedApp = isMobileApp();
   const user = roster.data ?? null;
   // The verified payer, not the figure: a later user read that fails takes the
   // figure away, and the reads for the claimed offers go on and bring it back.
-  const personal = !pending && bundle.data?.payer.type === "PERSONAL";
+  const personal =
+    billing.isPersonal &&
+    view.kind !== "loading" &&
+    bundle.data?.payer.type === "PERSONAL";
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
   // A failed read keeps the last list, for what it says of the claimed offers.
@@ -165,6 +156,7 @@ export function CreditsSettingsPanel(): ReactNode {
     refetchUser: roster.refetch,
   });
 
+  if (view.kind === "unresolved") return <UnresolvedEnvironmentPage />;
   return (
     <SettingsPanelShell
       title={CREDITS_PAGE.label}
@@ -174,7 +166,7 @@ export function CreditsSettingsPanel(): ReactNode {
         <RefreshIconButton
           onRefresh={async () => {
             await Promise.all([
-              refreshCredits(),
+              billing.refresh(),
               personal ? offersQuery.refetch() : null,
             ]);
           }}
@@ -187,10 +179,18 @@ export function CreditsSettingsPanel(): ReactNode {
         />
       }
     >
+      {billing.localHostName === null ? null : (
+        <p
+          className="mb-4 text-ui-sm text-muted-foreground wrap-anywhere"
+          data-testid="credits-local-account"
+        >
+          {CREDITS_PAGE.localAccount(billing.localHostName)}
+        </p>
+      )}
       <CreditsBody
-        pending={pending}
-        figure={figure}
-        onRetry={() => void refreshCredits()}
+        view={view}
+        problem={billing.problem}
+        onRetry={() => void billing.refresh()}
         user={user}
         updating={updating}
         offers={
@@ -207,8 +207,9 @@ export function CreditsSettingsPanel(): ReactNode {
 }
 
 function CreditsBody(props: {
-  readonly pending: boolean;
-  readonly figure: CreditsFigure | null;
+  readonly view: Exclude<BillingView, { readonly kind: "unresolved" }>;
+  /** What the page says in place of an amount when `view` has none. */
+  readonly problem: string;
   readonly onRetry: () => void;
   readonly user: AuthenticatedUser | null;
   readonly updating: boolean;
@@ -218,21 +219,22 @@ function CreditsBody(props: {
   readonly onClaim: (campaignId: string) => void;
   readonly installedApp: boolean;
 }): ReactNode {
-  if (props.pending) {
+  const { view } = props;
+  if (view.kind === "loading") {
     return (
       <SettingsPageLoading testId="credits-loading">
         Loading credits…
       </SettingsPageLoading>
     );
   }
-  if (props.figure === null) {
+  if (view.kind !== "ready") {
     return (
       <div
         role="status"
         className="flex flex-wrap items-baseline gap-x-1 text-ui-sm text-muted-foreground"
         data-testid="credits-error"
       >
-        {CREDITS_PAGE.readFailed}
+        {props.problem}
         <Button
           type="button"
           variant="link"
@@ -241,16 +243,18 @@ function CreditsBody(props: {
         >
           Retry
         </Button>
-        <ReportIssueAction
-          context={createReportIssueContext({
-            title: "Couldn't read your credits",
-            message: null,
-            code: null,
-            source: "Credits",
-          })}
-          presentation="link"
-          className="ml-1"
-        />
+        {view.kind === "failed" ? (
+          <ReportIssueAction
+            context={createReportIssueContext({
+              title: "Couldn't read your credits",
+              message: null,
+              code: null,
+              source: CREDITS_PAGE.label,
+            })}
+            presentation="link"
+            className="ml-1"
+          />
+        ) : null}
       </div>
     );
   }
@@ -262,11 +266,11 @@ function CreditsBody(props: {
       >
         <CreditsBalance
           user={props.user}
-          figure={props.figure}
+          figure={view.figure}
           updating={props.updating}
           installedApp={props.installedApp}
         />
-        {props.installedApp ? null : <BillingButton figure={props.figure} />}
+        {props.installedApp ? null : <BillingButton figure={view.figure} />}
       </div>
       <CreditOffers
         offers={props.offers}

@@ -34,7 +34,6 @@ interface Payer {
   readonly userId: string | null;
   readonly teamId: string | null;
   readonly slug: string | null;
-  readonly staged: boolean;
 }
 
 interface Verification extends Payer {
@@ -56,8 +55,7 @@ function samePayer(a: Payer, b: Payer) {
     a.auth === b.auth &&
     a.userId === b.userId &&
     a.teamId === b.teamId &&
-    a.slug === b.slug &&
-    a.staged === b.staged
+    a.slug === b.slug
   );
 }
 
@@ -65,7 +63,7 @@ function restart(visit: CreditsVisit) {
   visit.setState({ id: crypto.randomUUID() });
 }
 
-function useVisit(payer: Payer, handoff: CreditsVisit | undefined) {
+function useVisit(payer: Payer, handoff: CreditsVisit | null) {
   const [local] = useState(() =>
     createStore<Verification>(() => ({
       ...payer,
@@ -132,7 +130,7 @@ async function verify(
   visit: CreditsVisit,
   check: Verification,
 ): Promise<CreditsFigure | null> {
-  const { auth, userId, teamId, slug, staged } = check;
+  const { auth, userId, teamId, slug } = check;
   if (auth === null || userId === null) return null;
   // An ordinary fetch can join another caller's pre-payment read, even
   // when the user query looks idle. Ask for a read after this visit began.
@@ -151,8 +149,7 @@ async function verify(
   // another request and lose the service's ordering guarantee.
   client.setQueryData(authQueryKeys.user(auth), result.user);
   if (teamId === null) return personalFigure(result.user);
-  if (slug === null) return staged ? null : personalFigure(result.user);
-  if (slug.trim().length === 0) return null;
+  if (slug === null || slug.trim().length === 0) return null;
   const summary = await readTeamCredits(auth.environmentCloud(), {
     id: teamId,
     slug,
@@ -166,20 +163,22 @@ async function verify(
   };
 }
 
+/**
+ * What `requested` has left, read again for this visit. A team the person is
+ * not in has no figure: another account's never stands in for it.
+ */
 export function usePayerCredits(
   requested: AccountContext | null,
-  source: "selected" | "staged",
-  handoff: CreditsVisit | undefined,
+  handoff: CreditsVisit | null,
 ) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore(signedInUserId);
   const teamId = requested?.type === "TEAM" ? requested.teamId : null;
   const slug = useAuthStore((state) => liveSlug(state, teamId));
-  const staged = requested !== null && source === "staged";
   const payer = useMemo(
-    () => ({ auth, userId, teamId, slug, staged }),
-    [auth, userId, teamId, slug, staged],
+    () => ({ auth, userId, teamId, slug }),
+    [auth, userId, teamId, slug],
   );
   const { visit, verification, matches } = useVisit(payer, handoff);
   const active = requested !== null && auth !== null && userId !== null;

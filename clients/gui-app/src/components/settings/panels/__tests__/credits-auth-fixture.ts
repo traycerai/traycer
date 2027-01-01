@@ -7,6 +7,7 @@ import type {
   ClaimCreditOfferFetchResult,
   ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
+import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
@@ -18,6 +19,10 @@ export class CreditsAuthFixture {
   readonly claimCreditOffer =
     vi.fn<(campaignId: string) => Promise<ClaimCreditOfferFetchResult>>();
   readonly teamTransport = vi.fn<EnvironmentCloud["transport"]>();
+  /** The environment list's two reads, apart from the team credit reads. */
+  readonly listEnvironments =
+    vi.fn<() => Promise<EnvironmentDirectoryResult>>();
+  readonly summaryTransport = vi.fn<EnvironmentCloud["transport"]>();
 
   async revalidateCurrentContextAfterInvalidation(): Promise<{
     readonly kind: "valid";
@@ -53,7 +58,10 @@ export class CreditsAuthFixture {
     return {
       authnBaseUrl: "https://traycer.test",
       bearer: { kind: "cloud", getBearerToken: () => "local" },
-      transport: this.teamTransport,
+      transport: (request) =>
+        request.url.endsWith("/settings-summary")
+          ? this.summaryTransport(request)
+          : this.teamTransport(request),
       onOriginSignIn: () => true,
     };
   }

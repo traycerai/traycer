@@ -1,15 +1,26 @@
 /** Shared page copy and formatters. credits-page.definitions owns search. */
 export const CREDITS_PAGE = {
-  label: "Credits",
+  label: "Billing",
   description: "Credits pay for model use and sandboxes.",
   /** The card's figure: the balance as the card formats it, then "left". */
   remaining: (balance: string): string => `${balance} left`,
   /** The named account's balance, from a server that does not say all its credit. */
   accountRemaining: (name: string, balance: string): string =>
     `${name} · ${balance} left`,
-  /** Over the personal credit here, where no account picker names it. */
+  /** Over the personal credit, which a local computer's page shows too. */
   personalCreditLeft: "Your personal credit",
   readFailed: "Couldn't read your credits.",
+  teamReadFailed: (team: string | null): string =>
+    team === null
+      ? "Couldn't read this team's credits."
+      : `Couldn't read ${team}'s credits.`,
+  /** A team whose name was read is one the person was in. */
+  noAccess: (team: string | null): string =>
+    team === null
+      ? "You don't have access to this team."
+      : `You're no longer in ${team}.`,
+  /** A computer in no environment: its work is the person's own. */
+  localAccount: (host: string): string => `${host} uses your personal account.`,
   addCredits: "Add credits",
   /** Instead, for a team the reader is not known to be an admin of. */
   viewTeamBilling: "View team billing",

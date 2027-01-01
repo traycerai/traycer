@@ -227,7 +227,7 @@ export function useGettingStartedFacts(): GettingStartedSnapshot {
     useStagedSandboxInThisWindow(),
     sandboxes,
   );
-  const { figure, visit } = usePayerCredits(creditsPayer, "staged", undefined);
+  const { figure, visit } = usePayerCredits(creditsPayer, null);
   // The move is about THIS computer, not the host this window happens to be
   // bound to: it is the computer whose settings the card offers to move, and
   // the one the sheet the card opens is for.

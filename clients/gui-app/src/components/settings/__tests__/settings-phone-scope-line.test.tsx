@@ -276,14 +276,26 @@ describe("SettingsPanelForSection phone scope line", () => {
         queryKey: ["phone-scope-environment-list"],
       });
 
-    await waitFor(() => expect(environmentList()?.getObserversCount()).toBe(1));
+    // The line reads the list for the team's name and for its absence.
+    await waitFor(() => expect(environmentList()?.getObserversCount()).toBe(2));
     expect(scopeLine().textContent).toBe("Acme › tgill-mbp · Computer");
 
     reads.shownFromRow = true;
     view.rerender(<SettingsPanelForSection section="host" />);
 
     expect(scopeLine().textContent).toBe("tgill-mbp · Computer");
-    expect(environmentList()?.getObserversCount()).toBe(1);
+    expect(environmentList()?.getObserversCount()).toBe(2);
+  });
+
+  it("says Unavailable for a picked team the list answered without", async () => {
+    reads.environment = { kind: "team", environmentId: "team-gone" };
+    renderSection("host");
+
+    await waitFor(() =>
+      expect(scopeLine().textContent).toBe(
+        "Unavailable › tgill-mbp · Computer",
+      ),
+    );
   });
 
   it("shows the environment and host on Hosts and Worktrees in phone layout", () => {

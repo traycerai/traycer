@@ -160,6 +160,7 @@ vi.mock("@/components/settings/move-sheet", () => ({
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
   useInvitedTeamName: () => null,
+  useMissingTeamLabel: () => null,
 }));
 // The Skills entry's count reads the skill store on the person's sign-in,
 // which this suite does not mount.
@@ -737,10 +738,10 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["devices", "account"],
   ["link-phone", "account"],
   ["usage", "account"],
-  ["credits", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
   ["environments", "personal"],
+  ["credits", "personal"],
   ["host", "personal"],
   ["worktrees", "personal"],
   ["providers", "personal"],
@@ -1046,6 +1047,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   const PERSONAL_ROWS = [
+    "Billing",
     "Hosts",
     "Worktrees",
     "Providers",
@@ -1061,6 +1063,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
   ];
 
   const LOCAL_ROWS = [
+    "Billing",
     "Host",
     "Worktrees",
     "Providers",
@@ -1126,9 +1129,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
       await renderRail();
 
       expect(environmentRows()).toEqual([
-        ...PERSONAL_ROWS.slice(0, 6),
+        ...PERSONAL_ROWS.slice(0, 7),
         "Message review",
-        ...PERSONAL_ROWS.slice(6),
+        ...PERSONAL_ROWS.slice(7),
         "Members",
       ]);
       fireEvent.change(screen.getByRole("combobox"), {

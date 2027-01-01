@@ -79,8 +79,8 @@ describe("Appearance placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // Four desktop Account pages, Environments, Hosts and Worktrees sit ahead of
-    // Providers.
+    // Three desktop Account pages, Environments, Billing, Hosts and Worktrees
+    // sit ahead of Providers.
     expect(providersIndex).toBe(16);
     for (const id of [
       "link-phone",
@@ -113,6 +113,7 @@ describe("Appearance placement and digit reassignment", () => {
     );
     expect(environment.map((section) => section.label)).toEqual([
       "Environments",
+      "Billing",
       "Hosts",
       "Worktrees",
       "Providers",
@@ -151,22 +152,26 @@ describe("Appearance placement and digit reassignment", () => {
     );
   });
 
-  it("places Credits straight after Usage in Account", () => {
+  it("places Billing straight after Environments in Environment", () => {
     setMobileApp(false);
-    const ids = visibleSettingsSections().map((section) => section.id);
-    expect(ids.indexOf("credits")).toBe(ids.indexOf("usage") + 1);
+    const sections = visibleSettingsSections();
+    const ids = sections.map((section) => section.id);
+    expect(ids.indexOf("credits")).toBe(ids.indexOf("environments") + 1);
+    expect(sections.find((section) => section.id === "credits")).toMatchObject({
+      label: "Billing",
+      group: "personal",
+    });
     expect(
-      visibleSettingsSections().find((section) => section.id === "permissions")
-        ?.group,
+      sections.find((section) => section.id === "permissions")?.group,
     ).toBe("personal");
   });
 
-  it("places Hosts at index 14, immediately after Environments", () => {
+  it("places Hosts at index 14, immediately after Billing", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
     expect(hostIndex).toBe(14);
-    expect(sections[hostIndex - 1]?.id).toBe("environments");
+    expect(sections[hostIndex - 1]?.id).toBe("credits");
     expect(sections[hostIndex + 1]?.id).toBe("worktrees");
     expect(sections[hostIndex + 2]?.id).toBe("providers");
   });

@@ -19,6 +19,21 @@ export function usePickedTeamLabel(environmentId: string): string | null {
 }
 
 /**
+ * What the picker says for a team pick without a name: that the team is not
+ * there, once the membership list has answered without it, or `null` while the
+ * name may still come. Billing keeps such a pick; every other page moves it.
+ */
+export function useMissingTeamLabel(environmentId: string): string | null {
+  const query = useEnvironmentListQuery(true);
+  if (!query.isSuccess || query.isFetching) return null;
+  return query.data.environments.some(
+    (row) => row.environmentId === environmentId,
+  )
+    ? null
+    : "Unavailable";
+}
+
+/**
  * The name a team that has only INVITED the person goes by: it is in no
  * membership list, so without this the picker's trigger has nothing to draw
  * for a pick made before a removal and re-invitation, and sits on a spinner.

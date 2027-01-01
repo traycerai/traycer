@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
+import { useSettingsEnvironmentPickStore } from "./settings-environment-pick-store";
+import type { CreditsVisit } from "@/hooks/sandboxes/use-payer-credits";
+import type { AccountContext } from "@/stores/auth/account-context-store";
 import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { create } from "zustand";
@@ -52,6 +55,22 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
     set({ credits: null, location: null, handoffPending: false });
   },
 }));
+
+/**
+ * Counts the person's act of opening Settings ▸ Billing for `payer`. The page
+ * moves the Environment pick to that account once it knows its environment.
+ */
+export function creditsDestination(
+  payer: AccountContext,
+  visit: CreditsVisit | null,
+): CreditsDestination {
+  useSettingsHostScopeStore.getState().editEnvironment();
+  return {
+    payer,
+    act: useSettingsEnvironmentPickStore.getState().startFollow(),
+    visit,
+  };
+}
 
 // Signing out removes the shell before its visit hook can observe the change.
 clearOnAccountChange(() => useSettingsScopeStore.setState({ credits: null }));

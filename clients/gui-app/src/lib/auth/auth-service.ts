@@ -7504,7 +7504,7 @@ export class AuthService
   }
 
   /**
-   * Settings ▸ Credits: the credit offers the signed-in user can see. The raw
+   * Settings ▸ Billing: the credit offers the signed-in user can see. The raw
    * bearer stays inside this auth boundary, and a refusal is a result kind
    * the panel renders as no list, never a sign-out.
    */

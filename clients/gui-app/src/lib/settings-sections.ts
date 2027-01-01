@@ -264,13 +264,6 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: LineChart,
     group: "account",
   },
-  // Credits belong beside Usage because the person adds and spends them.
-  {
-    id: "credits",
-    label: "Credits",
-    icon: Coins,
-    group: "account",
-  },
   // Retired with notification hooks, the last thing it held
   // (`RETIRED_SETTINGS_SECTION_IDS`). The id stays so a remembered section, a
   // link and a host-surface row resolve, and all of them open Alerts.
@@ -298,6 +291,13 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "environments",
     label: "Environments",
     icon: Cloud,
+    group: "personal",
+  },
+  // The picked configuration's account: a team's, or the person's own.
+  {
+    id: "credits",
+    label: "Billing",
+    icon: Coins,
     group: "personal",
   },
   // The configuration's machines, each with its own tabs. The id stays
