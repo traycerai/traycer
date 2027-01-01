@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 /** Several attachments of one kind as one card, which a press opens. */
 export function AttachmentGroupCard(props: {
   readonly kind: "comment" | "quote";
+  readonly attributes: Readonly<Record<`data-${string}`, string>>;
   readonly picture: ReactNode;
   readonly title: string;
   readonly preview: string | null;
@@ -16,6 +17,7 @@ export function AttachmentGroupCard(props: {
     <button
       type="button"
       data-testid={`${props.kind}-group-card`}
+      {...props.attributes}
       // The words of the first one alone would light one match of many.
       data-find-skip=""
       aria-haspopup={props.opensDialog ? "dialog" : undefined}

@@ -1,0 +1,106 @@
+import type { AttachedPrQuote } from "@/lib/composer/attached-pr-quotes";
+
+const COPIED_PR_QUOTES_ATTRIBUTE = "data-copied-pr-quotes";
+
+/** A quote to keep on paste, where a page's quotes are pasted as their text. */
+export const PASTED_PR_QUOTE_ATTRIBUTE = "data-composer-pr-quote";
+
+/**
+ * Marks a card with the quotes it stands for, so that a selection copied
+ * across it pastes as those quotes and not as the words the card draws.
+ */
+export function copiedPrQuotesAttribute(
+  quotes: ReadonlyArray<AttachedPrQuote>,
+): Readonly<Record<typeof COPIED_PR_QUOTES_ATTRIBUTE, string>> {
+  return {
+    [COPIED_PR_QUOTES_ATTRIBUTE]: JSON.stringify(
+      quotes.map((quote) => quote.lines),
+    ),
+  };
+}
+
+const NOT_COPIED_SELECTOR = "button, .sr-only, [data-attachment-image-badge]";
+
+/**
+ * What `range` takes in of the cards above a sent message's text, as blocks a
+ * message box reads back: a quote whose card it covers, and otherwise the
+ * words it covers.
+ */
+export function copiedAttachments(
+  range: Range,
+  within: Element,
+): {
+  readonly blocks: ReadonlyArray<HTMLElement>;
+  readonly holdsQuote: boolean;
+} {
+  const cards = [
+    ...within.querySelectorAll(`[${COPIED_PR_QUOTES_ATTRIBUTE}]`),
+  ].filter((card) => coversWordsOf(range, card));
+  const quotes = cards.flatMap((card) =>
+    copiedLines(card.getAttribute(COPIED_PR_QUOTES_ATTRIBUTE) ?? "[]").map(
+      (lines) => {
+        const quote = document.createElement("blockquote");
+        quote.setAttribute(PASTED_PR_QUOTE_ATTRIBUTE, "");
+        quote.append(...lines.map(paragraphOf));
+        return quote;
+      },
+    ),
+  );
+  const words = textNodesIn(within)
+    .filter(
+      (node) =>
+        range.intersectsNode(node) &&
+        node.parentElement?.closest(NOT_COPIED_SELECTOR) === null &&
+        !cards.some((card) => card.contains(node)),
+    )
+    .map((node) =>
+      node.data.slice(
+        node === range.startContainer ? range.startOffset : 0,
+        node === range.endContainer ? range.endOffset : undefined,
+      ),
+    )
+    .filter((text) => text.trim().length > 0);
+  // Quotes stand last on the shelf, so only words can come before them.
+  return {
+    blocks: [...words.map(paragraphOf), ...quotes],
+    holdsQuote: quotes.length > 0,
+  };
+}
+
+function textNodesIn(element: Element): ReadonlyArray<Text> {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode instanceof Text) nodes.push(walker.currentNode);
+  }
+  return nodes;
+}
+
+function coversWordsOf(range: Range, card: Element): boolean {
+  if (!range.intersectsNode(card)) return false;
+  const left = document.createRange();
+  left.selectNodeContents(card);
+  if (card.contains(range.startContainer)) {
+    left.setEnd(range.startContainer, range.startOffset);
+    if (left.toString().length > 0) return false;
+    left.selectNodeContents(card);
+  }
+  if (!card.contains(range.endContainer)) return true;
+  left.setStart(range.endContainer, range.endOffset);
+  return left.toString().length === 0;
+}
+
+function copiedLines(value: string): ReadonlyArray<ReadonlyArray<string>> {
+  const parsed: unknown = JSON.parse(value);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (lines): lines is string[] =>
+      Array.isArray(lines) && lines.every((line) => typeof line === "string"),
+  );
+}
+
+function paragraphOf(text: string): HTMLParagraphElement {
+  const paragraph = document.createElement("p");
+  paragraph.textContent = text;
+  return paragraph;
+}

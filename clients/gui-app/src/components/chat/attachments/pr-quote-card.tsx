@@ -8,6 +8,7 @@ import {
   attachedPrQuoteGroups,
   type AttachedPrQuote,
 } from "@/lib/composer/attached-pr-quotes";
+import { copiedPrQuotesAttribute } from "@/lib/composer/copied-pr-quotes";
 import { cn } from "@/lib/utils";
 
 /** One quote from a pull request, attached to a message. */
@@ -16,6 +17,8 @@ export function PrQuoteCard(props: {
   /** `row` stands in a list whose heading already names the pull request. */
   readonly layout: "card" | "row";
   readonly onRemove: (() => void) | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
 }): ReactNode {
   const { quote, layout, onRemove } = props;
   const [whole, setWhole] = useState(false);
@@ -28,6 +31,7 @@ export function PrQuoteCard(props: {
   return (
     <div
       data-testid="pr-quote-card"
+      {...copiedPrQuotesAttribute([quote])}
       className={cn(
         "flex min-w-0 items-start gap-2.5",
         layout === "card"
@@ -88,6 +92,7 @@ export function PrQuoteCard(props: {
           size="icon-xs"
           aria-label="Remove quote"
           className="shrink-0 self-center"
+          disabled={props.locked}
           onMouseDown={(event) => event.preventDefault()}
           onClick={onRemove}
         >
@@ -112,6 +117,7 @@ export function PrQuoteGroupCard(props: {
   return (
     <AttachmentGroupCard
       kind="quote"
+      attributes={copiedPrQuotesAttribute(props.quotes)}
       picture={<PrQuotePicture />}
       title={`${String(props.quotes.length)} quotes from ${from}`}
       preview={props.quotes[0].text}

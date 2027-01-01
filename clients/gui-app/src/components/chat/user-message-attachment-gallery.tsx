@@ -316,6 +316,7 @@ function SentComments(props: {
           layout="card"
           record={record}
           onRemove={null}
+          locked={false}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
           opensIn={null}
@@ -347,7 +348,13 @@ function SentQuotes({ quotes, findUnitId }: SentPrQuotes): ReactNode {
       onShowLess={quotes.length > 1 ? () => setListed(false) : null}
     >
       {[...quotes.entries()].map(([index, quote]) => (
-        <PrQuoteCard key={index} quote={quote} layout="card" onRemove={null} />
+        <PrQuoteCard
+          key={index}
+          quote={quote}
+          layout="card"
+          onRemove={null}
+          locked={false}
+        />
       ))}
     </SentCards>
   );

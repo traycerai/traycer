@@ -22,6 +22,8 @@ interface AnnotationCardProps extends AnnotationPictureSource {
   /** `row` stands in a list whose heading already names the page. */
   readonly layout: "card" | "row";
   readonly onRemove: ((annotationId: string) => void) | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
   /**
    * The open task in which a press on a canvas card shows what it is on, or
    * `null` for a card that opens nothing.
@@ -139,6 +141,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
             size="icon-xs"
             aria-label="Remove annotation"
             className="shrink-0"
+            disabled={props.locked}
             onClick={() => onRemove(record.annotationId)}
           >
             <X />
