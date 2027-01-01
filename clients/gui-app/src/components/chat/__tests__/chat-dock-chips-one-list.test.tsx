@@ -790,7 +790,11 @@ describe("Escape and focus for both panel kinds", () => {
     const handle = screen.getByTestId("chat-dock-attached-panel-resize");
     handle.focus();
 
-    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerDown(handle, {
+      isPrimary: true,
+      clientY: 240,
+      pointerId: 1,
+    });
     fireEvent.keyDown(handle, { key: "Escape" });
 
     // Drag cancelled, panel remains open.
@@ -811,8 +815,16 @@ describe("Escape and focus for both panel kinds", () => {
     const handle = screen.getByTestId("chat-dock-attached-panel-resize");
     const initialHeight = useSettingsStore.getState().chatDockPanelHeight;
 
-    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
-    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerDown(handle, {
+      isPrimary: true,
+      clientY: 240,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     // Simulate Shift+Tab moving focus to the open chip mid-drag.
     chip.focus();
     expect(document.activeElement).toBe(chip);
@@ -822,7 +834,11 @@ describe("Escape and focus for both panel kinds", () => {
     assertOnlyListMounted("filesChanged", true);
 
     // Releasing the pointer afterward saves no height change.
-    fireEvent.pointerUp(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
 
     // Second Escape closes the panel and keeps focus on the chip.
@@ -840,8 +856,16 @@ describe("Escape and focus for both panel kinds", () => {
     const initialHeight = useSettingsStore.getState().chatDockPanelHeight;
     expect(handle.getAttribute("aria-valuenow")).toBe("33");
 
-    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
-    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerDown(handle, {
+      isPrimary: true,
+      clientY: 240,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
 
     // Open the real Undo all confirm dialog mid-resize; focus moves into the dialog.
@@ -855,7 +879,11 @@ describe("Escape and focus for both panel kinds", () => {
     assertOnlyListMounted("filesChanged", true);
 
     // Releasing the pointer afterward saves no height change.
-    fireEvent.pointerUp(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
   });
 
@@ -869,8 +897,16 @@ describe("Escape and focus for both panel kinds", () => {
     // 1. lostpointercapture without pointerUp.
     let handle = screen.getByTestId("chat-dock-attached-panel-resize");
     expect(handle.getAttribute("aria-valuenow")).toBe("33");
-    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
-    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerDown(handle, {
+      isPrimary: true,
+      clientY: 240,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
 
     fireEvent(handle, new Event("lostpointercapture", { bubbles: true }));
@@ -886,8 +922,16 @@ describe("Escape and focus for both panel kinds", () => {
     focusAndClickChip("filesChanged");
     handle = screen.getByTestId("chat-dock-attached-panel-resize");
     expect(handle.getAttribute("aria-valuenow")).toBe("33");
-    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
-    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerDown(handle, {
+      isPrimary: true,
+      clientY: 240,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      isPrimary: true,
+      clientY: 140,
+      pointerId: 1,
+    });
     expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
 
     fireEvent.blur(window);
@@ -974,7 +1018,10 @@ describe("Escape and focus for both panel kinds", () => {
       // Escape cancels the pointer drag without closing the attached panel.
       act(() => {
         fireEvent.keyDown(agentButton, { key: "Escape", code: "Escape" });
-        fireEvent.pointerUp(document, { pointerId: 1 });
+        fireEvent.pointerUp(document, {
+          isPrimary: true,
+          pointerId: 1,
+        });
         // Flush dnd-kit's trailing click-suppression timer so later clicks work.
         vi.runOnlyPendingTimers();
       });

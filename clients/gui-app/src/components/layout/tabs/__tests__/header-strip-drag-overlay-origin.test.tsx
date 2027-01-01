@@ -235,6 +235,7 @@ function pressAndActivate(
   const { x, y, activateX, activateY, pointerId } = options;
   act(() => {
     fireEvent.pointerDown(source, {
+      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -244,6 +245,8 @@ function pressAndActivate(
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      pointerId: 1,
+      isPrimary: true,
       pointerId,
       clientX: activateX,
       clientY: activateY,
@@ -255,6 +258,7 @@ function pressAndActivate(
 function moveTo(drag: Drag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerMove(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,
@@ -265,6 +269,7 @@ function moveTo(drag: Drag, x: number, y: number): void {
 function releaseAt(drag: Drag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,

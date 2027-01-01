@@ -1105,8 +1105,14 @@ describe("<TopLevelTabHost />", () => {
         clientX: 10,
         clientY: 10,
       });
-      fireEvent.pointerMove(source, { pointerId: 2, clientX: 30, clientY: 10 });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
+        pointerId: 2,
+        clientX: 30,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -1180,7 +1186,12 @@ describe("<TopLevelTabHost />", () => {
       claim: "press",
       fire: (element: Element) => fireEvent.pointerDown(element),
     },
-    { claim: "focus", fire: (element: Element) => fireEvent.focus(element) },
+    {
+      pointerId: 1,
+      isPrimary: true,
+      claim: "focus",
+      fire: (element: Element) => fireEvent.focus(element),
+    },
   ])(
     "a $claim in the landing terminal panel activates the unfocused draft side of a split",
     async ({ fire }) => {

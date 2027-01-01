@@ -256,6 +256,7 @@ function pressAndActivate(
   const centre = row.top + row.height / 2;
   act(() => {
     fireEvent.pointerDown(source, {
+      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -265,7 +266,9 @@ function pressAndActivate(
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      pointerId: 1,
       pointerId,
+      isPrimary: true,
       clientX: x,
       clientY: centre + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
     });
@@ -277,6 +280,7 @@ function moveTo(drag: RowDrag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerMove(drag.source, {
       pointerId: drag.pointerId,
+      isPrimary: true,
       clientX: x,
       clientY: y,
     });
@@ -286,6 +290,7 @@ function moveTo(drag: RowDrag, x: number, y: number): void {
 function releaseAt(drag: RowDrag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,
@@ -489,7 +494,12 @@ describe("RootDndProvider on a vertical strip", () => {
       // splits.
       const pointerY = 152 - ROW_C.top - ROW_C.height / 2;
       act(() => {
-        fireEvent.pointerMove(source, { clientX: 120, clientY: pointerY });
+        fireEvent.pointerMove(source, {
+          pointerId: 1,
+          isPrimary: true,
+          clientX: 120,
+          clientY: pointerY,
+        });
       });
 
       const store = useEpicDndStore.getState();
@@ -692,6 +702,7 @@ describe("a canvas tab dropped on a vertical strip row", () => {
     act(() => {
       fireEvent.pointerMove(handle, {
         pointerId: 9,
+        isPrimary: true,
         clientX: 620,
         clientY: 600,
       });
@@ -700,6 +711,7 @@ describe("a canvas tab dropped on a vertical strip row", () => {
     act(() => {
       fireEvent.pointerMove(handle, {
         pointerId: 9,
+        isPrimary: true,
         clientX: 50,
         clientY: 225,
       });
@@ -710,6 +722,7 @@ describe("a canvas tab dropped on a vertical strip row", () => {
     act(() => {
       fireEvent.pointerMove(handle, {
         pointerId: 9,
+        isPrimary: true,
         clientX: 200,
         clientY: 205,
       });
