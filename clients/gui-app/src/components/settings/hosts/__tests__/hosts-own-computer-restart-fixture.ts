@@ -1,11 +1,12 @@
 // Import this fixture first so Vitest registers the host boundary mocks
 // before loading the Host Settings surface and its stores.
 
-vi.mock("@/lib/analytics", async () =>
-  (
+vi.mock("@/lib/analytics", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/analytics")>()),
+  ...(
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).analyticsModule(),
-);
+}));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   async (importOriginal) =>

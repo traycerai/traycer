@@ -260,7 +260,7 @@ function renderHistory(): void {
   });
   const tabEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="opened-epic" />,
   });
   render(

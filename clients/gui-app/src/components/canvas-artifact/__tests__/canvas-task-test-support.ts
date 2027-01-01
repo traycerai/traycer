@@ -60,6 +60,9 @@ const handle = {
 export const canvasTaskRegistry = {
   getOpenEpicRegistry: () => ({
     peek: () => handle,
+    nextByteEvictionGraceDeadlineMs: () =>
+      canvasTask.registry?.nextByteEvictionGraceDeadlineMs() ?? null,
+    liveHandles: () => canvasTask.registry?.liveHandles() ?? [],
     subscribe: (listener: () => void) => {
       follow.add(listener);
       const unsubscribe = canvasTask.registry?.subscribe(listener);

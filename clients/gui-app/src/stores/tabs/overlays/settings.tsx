@@ -1,6 +1,7 @@
 import { Settings } from "lucide-react";
-import { SettingsModalContent } from "@/components/settings/settings-modal-content";
+import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
+import { deferredComponent } from "@/lib/deferred-component";
 import { isVisible } from "@/components/settings/use-settings-anchor-reveal";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
@@ -14,11 +15,23 @@ import {
 import type { SystemOverlayModule } from "@/stores/tabs/system-overlay-registry";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
+const settingsModalContent = deferredComponent(
+  () =>
+    import("@/components/settings/settings-modal-content").then(
+      (module) => module.SettingsModalContent,
+    ),
+  DelayedRoutePendingScreen,
+);
+
+export const preloadSettingsModalContent = settingsModalContent.preload;
+
 export const settingsOverlayModule: SystemOverlayModule<"settings"> = {
   kind: "settings",
   label: "Settings",
   Icon: Settings,
-  renderBody: (active) => <SettingsModalContent section={active.section} />,
+  renderBody: (active) => (
+    <settingsModalContent.Component section={active.section} />
+  ),
   // A body control that owns Escape while the keyboard is in it (Fallback's
   // Test a model panel) comes first: it is where the user is. Then a running
   // search, the innermost thing Escape can otherwise mean: the first press

@@ -101,6 +101,15 @@ function parseConfiguration(value: unknown): StageConfiguration | null {
   return null;
 }
 
+function isProgramPeriod(minutes: unknown): minutes is number {
+  return (
+    typeof minutes === "number" &&
+    Number.isInteger(minutes) &&
+    minutes >= 720 &&
+    minutes <= 2_147_483_647
+  );
+}
+
 function parseShape(value: unknown): StageShape | null {
   if (
     !isRecord(value) ||
@@ -111,8 +120,15 @@ function parseShape(value: unknown): StageShape | null {
     typeof value.idleMinutes !== "number"
   )
     return null;
+  const { keepProgramsMinutes } = value;
+  if (
+    keepProgramsMinutes !== undefined &&
+    (value.os !== "linux" || !isProgramPeriod(keepProgramsMinutes))
+  )
+    return null;
   return {
     os: value.os,
+    ...(keepProgramsMinutes === undefined ? {} : { keepProgramsMinutes }),
     cpus: value.cpus,
     memoryMb: value.memoryMb,
     diskMb: typeof value.diskMb === "number" ? value.diskMb : null,

@@ -45,7 +45,8 @@ final class CrashReportProjection {
         WebContentProcessGone.TAG_RENDER_PROCESS,
         WebContentProcessGone.TAG_APP_STATE
     );
-    // The categories of the page's own trail (`src/report-egress.ts`).
+    // The categories of the page's own trail
+    // (`clients/shared/crash-reports/report-egress.ts`).
     private static final List<String> PAGE_BREADCRUMB_CATEGORIES = Arrays.asList(
         "console", "fetch", "xhr", "navigation", "ui.click", "ui.input", "sentry.event"
     );

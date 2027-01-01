@@ -1,3 +1,4 @@
+import type { MoveReason } from "./task-move-reason";
 import type {
   TaskMovePlan,
   TaskMoveRefusalCode,
@@ -14,14 +15,11 @@ import {
   type TaskMoveSetupModel,
 } from "./task-move-dependencies";
 import {
-  buildMoveOverview as moveFactsOf,
   inMovePreview,
   isTargetAsleepOrOffline,
   type MoveChat,
-  type MoveChoices,
   type MoveDirection,
   type MoveFacts,
-  type MoveInputs,
   type TargetComputer,
 } from "./task-move-facts";
 
@@ -37,6 +35,28 @@ export {
   type TargetComputer,
 } from "./task-move-facts";
 
+export type MovePlaceLabel =
+  | { readonly kind: "team" | "personal" | "person"; readonly name: string }
+  | { readonly kind: "loading" };
+
+export function teamPlace(
+  name: string | null | undefined,
+): MovePlaceLabel | null {
+  if (name === undefined) return { kind: "loading" };
+  return name ? { kind: "team", name } : null;
+}
+
+export function personalMovePlace(
+  userId: string,
+  viewerId: string,
+  names: ReadonlyMap<string, string>,
+): MovePlaceLabel | null {
+  if (!userId) return null;
+  if (userId === viewerId) return { kind: "personal", name: "Personal" };
+  const name = names.get(userId);
+  return name ? { kind: "person", name } : null;
+}
+
 export interface TargetOption {
   readonly hostId: string;
   readonly label: string;
@@ -46,12 +66,13 @@ export interface TargetOption {
 }
 
 export interface OfflineChoiceItem {
+  readonly isPrivate: boolean;
   readonly chatId: string;
   readonly title: string;
   readonly computerLabel: string;
   readonly publishedAt: number | null;
   readonly answer: "sync" | "leave" | null;
-  /** Non-null when `preview.blockingChats` marks this tree `no-synced-copy` or `kind-unsettled`. */
+  /** Why the saved copy cannot move. */
   readonly syncDisabledReason: string | null;
 }
 
@@ -111,8 +132,8 @@ export interface MoveOverview {
   readonly privateSection: PrivateOverview | null;
   readonly setup: TaskMoveSetupModel;
   readonly choicesLeft: number;
-  readonly blockers: ReadonlyArray<string>;
-  readonly moveLabel: string;
+  readonly sizeError: string | null;
+  readonly computerError: string | null;
   /** Captured safe names for post-move setup persistence when starting the move. */
   readonly setupSnapshot: CapturedMoveSetupSnapshot;
   /** Draft plan sent to `/api/tasks/move/preview`, or `null` when no destination computer exists. */
@@ -158,7 +179,6 @@ function targetDotKind(
 interface DestinationMeta {
   readonly person: boolean;
   readonly computers: string;
-  readonly moveLabel: string;
   readonly governanceLine: string;
 }
 
@@ -168,14 +188,12 @@ function destinationOf(inputs: MoveFacts): DestinationMeta {
     return {
       person: true,
       computers: "your computers",
-      moveLabel: "Accept and move",
       governanceLine: "Only you can move it out.",
     };
   }
   return {
     person: false,
     computers: `${team}'s computers`,
-    moveLabel: `Move to ${team}`,
     governanceLine: `Only an admin in ${team} can move it out.`,
   };
 }
@@ -551,17 +569,6 @@ function offlineNotesOf(
   });
 }
 
-function clashReason(facts: MoveFacts, chatId: string): string {
-  const byOwner = new Map<string, string>();
-  for (const tree of facts.trees) {
-    for (const chat of tree.members)
-      if (chat.chatId === chatId) byOwner.set(chat.ownerUserId, chat.title);
-  }
-  const bot =
-    byOwner.size === 1 ? `“${[...byOwner.values()][0]}”` : "A bot in this task";
-  return `${bot} can't move: its ID is already in use.`;
-}
-
 function buildPrivateOverview(
   facts: MoveFacts,
   destination: DestinationMeta,
@@ -602,15 +609,16 @@ function buildPrivateOverview(
       const { root, members, problems } = tree;
       const large = problems.find((problem) => problem.reason === "too-large");
       const subs = members.length - 1;
-      const ticked =
-        inMovePreview(tree) ||
-        (tree.fate.kind === "stays" && tree.fate.reason === "choice");
-      const clash = ticked
-        ? undefined
-        : members.find((chat) => facts.clashingIds.has(chat.chatId));
-      let refusal = clash ? clashReason(facts, clash.chatId) : null;
+      const ticked = inMovePreview(tree);
+      const { clash } = tree;
+      const reasons: string[] = [];
+      if (clash) reasons.push(identityExplanation(clash.chat));
       if (large)
-        refusal = `${large.chat === root ? "Its" : `${large.chat.title}'s`} history is too large to move (${formatSize(large.historyBytes)}).`;
+        reasons.push(
+          `${large.chat.title} has ${formatSize(large.historyBytes)} of messages. Its history is too large to move.`,
+        );
+      if (!reasons.length && problems.length)
+        reasons.push("This bot can’t move right now.");
       return {
         chatId: root.chatId,
         title:
@@ -618,128 +626,11 @@ function buildPrivateOverview(
             ? root.title
             : `${root.title} (+ ${plural(subs, "worker chat", "worker chats")})`,
         ticked,
-        refusal,
+        refusal: reasons.length ? reasons.join(" ") : null,
       };
     }),
     tickSub: `Everyone in ${facts.teamName} will be able to read selected bots.`,
   };
-}
-
-function noTargetBlocker(
-  teamName: string,
-  notInPersonal: readonly string[],
-  destination: DestinationMeta,
-): string {
-  const local = destination.person ? notInPersonal : [];
-  if (local.length === 0) {
-    return destination.person
-      ? "You have no computers or sandboxes in Personal yet. Add one first, then move."
-      : `${teamName} has no computers or sandboxes yet. Add one first, then move.`;
-  }
-  const names = listWords(local);
-  return local.length === 1
-    ? `${names} is on but not in Personal. On that computer, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`
-    : `${names} are on but not in Personal. On one of them, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`;
-}
-
-function chatBlockers(facts: MoveFacts, clash: string | null): string[] {
-  const large: string[] = [];
-  const settling: string[] = [];
-  const stuck: string[] = [];
-  const sync: string[] = [];
-  const labels = new Map(
-    facts.work.map((source) => [source.hostId, source.label]),
-  );
-  for (const missing of facts.ready.missing) {
-    if (missing.kind !== "chat") continue;
-    const { problem } = missing;
-    const { title, hostId } = problem.chat;
-    const label = labels.get(hostId) ?? "its computer";
-    switch (problem.reason) {
-      case "too-large":
-        large.push(`${title} (${formatSize(problem.historyBytes)})`);
-        break;
-      case "unknown":
-        stuck.push(title);
-        break;
-      case "kind-unsettled":
-        sync.push(
-          `${title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`,
-        );
-        break;
-      case "no-synced-copy":
-        sync.push(
-          facts.direction !== "personal-to-team"
-            ? `${title} has never been synced. Turn ${label} on, then try again.`
-            : `${title} has never been synced. Turn ${label} on, or leave it with you.`,
-        );
-        break;
-      case "on-target-computer":
-        sync.push(`${title} already runs on ${label}. Pick another computer.`);
-        break;
-      default:
-        settling.push(title);
-    }
-  }
-  return [...groupedBlockers({ large, settling, stuck, clash }), ...sync];
-}
-
-function groupedBlockers(groups: {
-  readonly large: readonly string[];
-  readonly settling: readonly string[];
-  readonly stuck: readonly string[];
-  readonly clash: string | null;
-}): string[] {
-  const { large, settling, stuck, clash } = groups;
-  const blockers: string[] = [];
-  if (large.length > 0) {
-    const sizes = listWords(large);
-    blockers.push(
-      large.length === 1
-        ? `${sizes}: its history is too large to move. Delete it or make it private, then move.`
-        : `${sizes}: their histories are too large to move. Delete them or make them private, then move.`,
-    );
-  }
-  if (settling.length > 0) {
-    blockers.push(
-      `${listWords(settling)} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
-    );
-  }
-  if (clash !== null) blockers.push(clash);
-  if (stuck.length > 0) {
-    blockers.push(`${listWords(stuck)} can't move right now. Try again later.`);
-  }
-  return blockers;
-}
-
-function blockersOf(
-  facts: MoveFacts,
-  destination: DestinationMeta,
-  moving: readonly MoveChat[],
-): string[] {
-  const blockers: string[] = [];
-  let noTarget: string | null = null;
-  const clashing = moving.filter((chat) => facts.clashingIds.has(chat.chatId));
-  const movingIds = new Set(clashing.map((chat) => chat.chatId));
-  for (const missing of facts.ready.missing) {
-    if (missing.kind === "owner-clash" && !movingIds.has(missing.chatId))
-      blockers.push(clashReason(facts, missing.chatId));
-    if (missing.kind === "refusal")
-      blockers.push(taskMoveRefusalSentence(missing.code, facts.teamName));
-    if (missing.kind === "target")
-      noTarget = noTargetBlocker(
-        facts.teamName,
-        missing.notInPersonal,
-        destination,
-      );
-  }
-  const titles = [...new Set(clashing.map((chat) => chat.title))];
-  const clash = titles.length
-    ? `${facts.teamName} already has ${listWords(titles)} in this task.`
-    : null;
-  blockers.push(...chatBlockers(facts, clash));
-  if (noTarget !== null) blockers.push(noTarget);
-  return [...new Set(blockers)];
 }
 
 function computerSubOf(
@@ -758,6 +649,10 @@ function computerSubOf(
   return null;
 }
 
+function identityExplanation(chat: MoveChat | null): string {
+  return `${chat?.title ?? "A worker chat"} can’t move because its identity is already in use.`;
+}
+
 function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
   const labels = new Map(
     facts.work.map((source) => [source.hostId, source.label]),
@@ -767,15 +662,39 @@ function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
     const { disabledBy, answer, hostId } = offline;
     let syncDisabledReason: string | null = null;
     if (disabledBy !== null) {
-      const label = labels.get(disabledBy.chat.hostId) ?? "a computer";
-      syncDisabledReason =
-        disabledBy.reason === "no-synced-copy"
-          ? `No synced copy on cloud — turn ${label} on, or leave with you.`
-          : `Still syncing from ${label} — turn it on, or leave with you.`;
+      const computer = (chat: MoveChat) =>
+        labels.get(chat.hostId) ?? "a computer";
+      switch (disabledBy.reason) {
+        case "owner-clash":
+          syncDisabledReason = identityExplanation(disabledBy.chat);
+          break;
+        case "no-synced-copy":
+          syncDisabledReason = `No synced copy on cloud — turn ${computer(disabledBy.chat)} on, or leave with you.`;
+          break;
+        case "kind-unsettled":
+          syncDisabledReason = `Still syncing from ${computer(disabledBy.chat)} — turn it on, or leave with you.`;
+          break;
+        case "too-large":
+          syncDisabledReason = `${disabledBy.chat.title} has too much history to move.`;
+          break;
+        case "transfer-open":
+          syncDisabledReason = `${disabledBy.chat.title} hasn’t arrived yet.`;
+          break;
+        case "repair-open":
+        case "quarantined":
+          syncDisabledReason = `${disabledBy.chat.title}’s saved copy is being repaired.`;
+          break;
+        case "unknown":
+          syncDisabledReason = `${disabledBy.chat.title} can’t move right now.`;
+          break;
+        case "on-target-computer":
+          break;
+      }
     }
     return [
       {
         chatId: root.chatId,
+        isPrivate: root.isPrivate,
         title: root.title,
         computerLabel: labels.get(hostId) ?? "a computer",
         publishedAt: root.publishedAt,
@@ -808,15 +727,10 @@ function buildExtraBotNotes(
   return extraNotes;
 }
 
-/** The current dialog consumes text and a plan together. */
-export function buildMoveOverview(
-  inputs: MoveInputs,
-  choices: MoveChoices,
+export function formatMoveOverview(
+  facts: MoveFacts,
+  reason: MoveReason | null,
 ): MoveOverview {
-  return formatMoveOverview(moveFactsOf(inputs, choices));
-}
-
-function formatMoveOverview(facts: MoveFacts): MoveOverview {
   const destination = destinationOf(facts);
   const { target, previewSetup, setupSnapshot, draftPlan } = facts;
   const moving = facts.trees
@@ -852,10 +766,10 @@ function formatMoveOverview(facts: MoveFacts): MoveOverview {
     setup: previewSetup,
     choicesLeft: facts.ready.missing.filter((item) => item.kind === "choice")
       .length,
-    blockers: blockersOf(facts, destination, moving),
-    moveLabel: destination.moveLabel,
+    computerError: reason?.kind === "computer" ? reason.error : null,
+    sizeError: reason?.kind === "inline" ? reason.error : null,
     setupSnapshot,
     draftPlan,
-    plan: facts.ready.plan,
+    plan: reason ? null : facts.ready.plan,
   };
 }

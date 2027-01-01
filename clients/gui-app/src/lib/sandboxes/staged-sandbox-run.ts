@@ -1,5 +1,5 @@
 import { watchWaitingHost, type WaitingHost } from "./waiting-sandbox-host";
-import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
 import {
   creditsOfAccount,
   sandboxPayerAccount,
@@ -1389,7 +1389,7 @@ async function startTarget(
   }
   const { sandboxId, hostId } = result.accepted;
   if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
-  warnPayerUnconfirmed(request, result.accepted.sandbox);
+  warnUnconfirmedCreateSettings(request, result.accepted.sandbox);
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,

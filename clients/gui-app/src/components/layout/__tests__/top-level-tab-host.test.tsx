@@ -15,9 +15,10 @@ import {
   describe,
   expect,
   it,
-  vi,
   type Mock,
+  vi,
 } from "vitest";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import {
   act,
   cleanup,
@@ -416,6 +417,7 @@ const UNAVAILABLE_DEFAULT_HOST_CONTROLLER: HostReadinessController = {
     provisioningError: null,
     ensureFailure: null,
     provisioning: false,
+    recoveryInFlight: null,
     removed: false,
     hostBusy: false,
     canManageHost: false,
@@ -625,6 +627,11 @@ const ActivityReader = memo(function ActivityReader(props: {
     });
   });
   return null;
+});
+
+// The app's idle warm-up has loaded the task page and its chat layer.
+beforeAll(async () => {
+  await preloadEpicSurface();
 });
 
 describe("<TopLevelTabHost />", () => {

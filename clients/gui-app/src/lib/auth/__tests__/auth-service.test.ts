@@ -890,6 +890,50 @@ describe("AuthService", () => {
     service.dispose();
   });
 
+  it.each([
+    { where: "outside the website", web: false, cause: "unclassified" },
+    { where: "on the website", web: true, cause: "no-credentials" },
+  ])(
+    "reads a store found empty by a later reconcile as $cause $where",
+    async ({ web, cause }) => {
+      vi.resetModules();
+      const mobileApp = await import("@/lib/mobile-app");
+      mobileApp.setWebApp(web);
+      onTestFinished(() => mobileApp.setWebApp(false));
+      const authModule = await import("@/lib/auth/auth-service");
+      const authStore = await import("@/stores/auth/auth-store");
+      const host = new MockRunnerHost({
+        signInUrl:
+          "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      // The first read fails, so start() settles without knowing the answer.
+      const get = vi
+        .spyOn(host.tokenStore, "get")
+        .mockRejectedValueOnce(new Error("credentials read failed"));
+      const service = new authModule.AuthService({ runnerHost: host });
+      onTestFinished(() => service.dispose());
+      await service.start();
+      expect(authStore.useAuthStore.getState().signedOutCause).toBe(
+        "unclassified",
+      );
+
+      get.mockResolvedValueOnce(null);
+      host.notifyTokenStoreChanged();
+      // The watcher starts the reconcile before it returns.
+      const reconcile = service["currentReconcile"];
+      expect(reconcile).not.toBeNull();
+      await reconcile;
+
+      expect(authStore.useAuthStore.getState().signedOutCause).toBe(cause);
+    },
+  );
+
   it("keeps a mounted sibling's staging bucket through a batched failed-attempt projection", async () => {
     vi.useFakeTimers();
     const host = new MockRunnerHost({

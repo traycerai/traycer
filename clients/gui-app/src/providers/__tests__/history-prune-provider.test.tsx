@@ -51,7 +51,7 @@ function controllerFor(history: RouterHistory): PersistentHistoryController {
   return controller;
 }
 
-// Seed live canvas tabs so `isHistoryEntryDead` treats their `/epics/$epicId/
+// Seed live canvas tabs so `isHistoryEntryDead` treats their `/task/$epicId/
 // $tabId` entries as live. Liveness reads `tabsById` only.
 function seedCanvasTabs(
   tabs: ReadonlyArray<{ tabId: string; epicId: string }>,
@@ -99,7 +99,7 @@ describe("HistoryPruneProvider", () => {
   it("sanitizes a boot-restored dead back entry before it becomes navigable", () => {
     seedCanvasTabs([{ tabId: "t1", epicId: "e1" }]);
     const history = seedPersistentHistory(
-      ["/epics/missing/dead-tab", "/epics/e1/t1"],
+      ["/task/missing/dead-tab", "/task/e1/t1"],
       1,
     );
     const controller = controllerFor(history);
@@ -108,7 +108,7 @@ describe("HistoryPruneProvider", () => {
 
     render(<HistoryPruneProvider router={router} />);
 
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1"]);
     expect(controller.canGoBack()).toBe(false);
     expect(loadSpy).not.toHaveBeenCalled();
   });
@@ -116,7 +116,7 @@ describe("HistoryPruneProvider", () => {
   it("sanitizes a dead boot-restored back entry before it can reach routing", () => {
     seedCanvasTabs([{ tabId: "t1", epicId: "e1" }]);
     const history = seedPersistentHistory(
-      ["/epics/eGONE/tGONE", "/epics/e1/t1"],
+      ["/task/eGONE/tGONE", "/task/e1/t1"],
       1,
     );
     const controller = controllerFor(history);
@@ -124,14 +124,14 @@ describe("HistoryPruneProvider", () => {
 
     render(<HistoryPruneProvider router={router} />);
 
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1"]);
     expect(controller.canGoBack()).toBe(false);
   });
 
   it("retries initial sanitation after hydration wins a router-loading race", () => {
     seedCanvasTabs([{ tabId: "t1", epicId: "e1" }]);
     const history = seedPersistentHistory(
-      ["/epics/eGONE/tGONE", "/epics/e1/t1"],
+      ["/task/eGONE/tGONE", "/task/e1/t1"],
       1,
     );
     const controller = controllerFor(history);
@@ -153,13 +153,13 @@ describe("HistoryPruneProvider", () => {
     render(<HistoryPruneProvider router={router} />);
     flushFrames();
     expect(controller.getEntries()).toEqual([
-      "/epics/eGONE/tGONE",
-      "/epics/e1/t1",
+      "/task/eGONE/tGONE",
+      "/task/e1/t1",
     ]);
 
     loading = false;
     flushFrames();
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1"]);
     expect(controller.canGoBack()).toBe(false);
   });
 
@@ -169,7 +169,7 @@ describe("HistoryPruneProvider", () => {
       { tabId: "t2", epicId: "e2" },
     ]);
     const history = seedPersistentHistory(
-      ["/epics/e1/t1", "/draft/new", "/epics/e2/t2"],
+      ["/task/e1/t1", "/draft/new", "/task/e2/t2"],
       0,
     );
     const controller = controllerFor(history);
@@ -178,7 +178,7 @@ describe("HistoryPruneProvider", () => {
 
     render(<HistoryPruneProvider router={router} />);
 
-    // Epic e2 deleted -> its tab record is gone -> `/epics/e2/t2` is now dead.
+    // Epic e2 deleted -> its tab record is gone -> `/task/e2/t2` is now dead.
     act(() => {
       useEpicCanvasStore.getState().closeTabsForEpics(["e2"]);
     });
@@ -186,14 +186,14 @@ describe("HistoryPruneProvider", () => {
 
     // The dead forward entry is pruned; the live entry and the always-valid
     // `/draft/new` route are kept.
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1", "/draft/new"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1", "/draft/new"]);
     expect(controller.canGoForward()).toBe(true); // still one forward entry
     expect(loadSpy).not.toHaveBeenCalled();
   });
 
   it("never prunes the current entry, even when its source dies (close current tab)", () => {
     seedCanvasTabs([{ tabId: "t1", epicId: "e1" }]);
-    const history = seedPersistentHistory(["/epics/e1/t1"], 0);
+    const history = seedPersistentHistory(["/task/e1/t1"], 0);
     const controller = controllerFor(history);
     const router = makeRouter(history);
     const loadSpy = vi.spyOn(router, "load");
@@ -208,7 +208,7 @@ describe("HistoryPruneProvider", () => {
 
     // Current is never pruned; self-heal of a dead current entry is left to the
     // route mechanisms, not this layer.
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1"]);
     expect(loadSpy).not.toHaveBeenCalled();
   });
 
@@ -242,7 +242,7 @@ describe("HistoryPruneProvider", () => {
       { tabId: "t1", epicId: "e1" },
       { tabId: "t2", epicId: "e2" },
     ]);
-    const history = seedPersistentHistory(["/epics/e1/t1", "/epics/e2/t2"], 0);
+    const history = seedPersistentHistory(["/task/e1/t1", "/task/e2/t2"], 0);
     const controller = controllerFor(history);
     const router = makeRouter(history);
     const loadSpy = vi.spyOn(router, "load");
@@ -272,14 +272,14 @@ describe("HistoryPruneProvider", () => {
     flushFrames();
 
     // Deferred while the navigation is in flight — the dead entry is still here.
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1", "/epics/e2/t2"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1", "/task/e2/t2"]);
     expect(loadSpy).not.toHaveBeenCalled();
 
     // Navigation settles; the scheduler's retry now prunes.
     inFlight = false;
     flushFrames();
 
-    expect(controller.getEntries()).toEqual(["/epics/e1/t1"]);
+    expect(controller.getEntries()).toEqual(["/task/e1/t1"]);
     expect(loadSpy).not.toHaveBeenCalled();
   });
 
@@ -288,7 +288,7 @@ describe("HistoryPruneProvider", () => {
       { tabId: "t1", epicId: "e1" },
       { tabId: "t2", epicId: "e2" },
     ]);
-    const history = seedPersistentHistory(["/epics/e1/t1", "/epics/e2/t2"], 0);
+    const history = seedPersistentHistory(["/task/e1/t1", "/task/e2/t2"], 0);
     const controller = controllerFor(history);
     const pruneSpy = vi.spyOn(controller, "prune");
     const router = makeRouter(history);
@@ -311,7 +311,7 @@ describe("HistoryPruneProvider", () => {
       { tabId: "t1", epicId: "e1" },
       { tabId: "t2", epicId: "e2" },
     ]);
-    const history = seedPersistentHistory(["/epics/e1/t1", "/epics/e2/t2"], 0);
+    const history = seedPersistentHistory(["/task/e1/t1", "/task/e2/t2"], 0);
     const controller = controllerFor(history);
     const pruneSpy = vi.spyOn(controller, "prune");
     const router = makeRouter(history);

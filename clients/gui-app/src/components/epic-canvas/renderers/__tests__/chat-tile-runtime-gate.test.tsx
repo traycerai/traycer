@@ -269,6 +269,7 @@ beforeEach(() => {
     remotePending: false,
     remoteRequired: false,
     remoteRequested: false,
+    repairNotice: null,
     localStatus: null,
     failure: null,
   });
@@ -867,6 +868,25 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
       screen.getByText(`The connection to "${LABEL}" was lost.`),
     ).toBeTruthy();
     expect(screen.queryByTestId(SPINNER_ID)).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows storage exhaustion instead of counting refusals while retrying", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({
+        connectionStatus: "reconnecting",
+        retries: {
+          ...streak(STALLED_CHAT_LOAD_ATTEMPTS, Date.now(), "CHAT_OPEN_FAILED"),
+          storageFull: true,
+        },
+      }),
+    );
+    expect(
+      screen.getByText(
+        "The host computer is out of disk space. Free some space on it, then try again.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 

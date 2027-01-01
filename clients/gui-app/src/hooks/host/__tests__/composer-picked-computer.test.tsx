@@ -44,6 +44,7 @@ vi.mock("@/hooks/host/use-new-bot-host", async () =>
 );
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: () => () => {},
 }));
 let spine: HostClient<HostRpcRegistry> | null = null;

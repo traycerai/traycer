@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { dismissBlockedLink } from "@/lib/links/blocked-link-toast";
 import type {
   NativeAuthPollContext,
   NativeAuthResult,
@@ -12,6 +13,8 @@ export type McpPendingAuthEntry = {
   readonly startedAt: number;
   readonly start: Promise<NativeAuthResult> | null;
   readonly opened: boolean;
+  /** The link this press opened, so a blocked tab's offer ends with it. */
+  readonly authorizationUrl: string | null;
   readonly instruction: string | null;
 };
 
@@ -37,14 +40,23 @@ interface McpPendingAuthStore {
   ) => void;
 }
 
-export const useMcpPendingAuthStore = create<McpPendingAuthStore>()((set) => ({
-  entries: {},
-  replace: (id, expected, next) =>
-    set((state) => {
-      if (state.entries[id] !== expected) return state;
-      const entries = { ...state.entries };
-      if (next === null) delete entries[id];
-      else entries[id] = next;
-      return { entries };
-    }),
-}));
+export const useMcpPendingAuthStore = create<McpPendingAuthStore>()(
+  (set, get) => ({
+    entries: {},
+    replace: (id, expected, next) => {
+      const { entries: held } = get();
+      if (held[id] !== expected) return;
+      const ended =
+        next === null && Object.hasOwn(held, id)
+          ? held[id].authorizationUrl
+          : null;
+      if (ended !== null) dismissBlockedLink(ended);
+      set((state) => {
+        const entries = { ...state.entries };
+        if (next === null) delete entries[id];
+        else entries[id] = next;
+        return { entries };
+      });
+    },
+  }),
+);

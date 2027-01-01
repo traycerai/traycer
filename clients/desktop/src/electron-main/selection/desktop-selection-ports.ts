@@ -52,12 +52,13 @@ import type {
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { config } from "../../config";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
 import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
-import { registeredHostList } from "../host/registered-host-list";
+import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
 import type {
   IpcDesktopAuthSession,
@@ -1123,6 +1124,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
                 ...(team?.changedStaticKeys ?? []),
               ]),
               userId: authSnapshot.profile?.userId,
+              staging: config.environment === "staging",
             }),
           },
           adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,

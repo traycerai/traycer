@@ -14,6 +14,8 @@ import {
   progressSuccessToast,
   progressToast,
 } from "@/lib/toast/progress-toast";
+import { setWebApp } from "@/lib/mobile-app";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 async function waitForDismissableLayerListener(): Promise<void> {
   await act(async () => {
@@ -26,6 +28,83 @@ describe("<Toaster /> dialog interactions", () => {
     toast.dismiss();
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    setWebApp(false);
+    useMobileNavStore.setState({ open: false });
+  });
+
+  it("keeps every toast out of sight while the website's phone menu is open", async () => {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...real(query),
+      matches: query.startsWith("(width <"),
+    }));
+    setWebApp(true);
+    render(<Toaster />);
+    act(() => {
+      toast("New in this release", { duration: Infinity });
+    });
+    const list = (await screen.findByText("New in this release")).closest("ol");
+    expect(list?.classList.contains("invisible")).toBe(false);
+
+    act(() => useMobileNavStore.getState().setOpen(true));
+    expect(list?.classList.contains("invisible")).toBe(true);
+
+    act(() => useMobileNavStore.getState().setOpen(false));
+    expect(list?.classList.contains("invisible")).toBe(false);
+    expect(screen.getByText("New in this release").closest("ol")).toBe(list);
+  });
+
+  // The mark is the sonner patch's (`patches/sonner@<version>.patch`), which is
+  // keyed by the exact version: a bump drops it, and this is what notices.
+  it("hides what waits for the person while the website's keyboard is up, and nothing that leaves by itself", async () => {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...real(query),
+      matches: query.startsWith("(width <"),
+    }));
+    const viewport = Object.assign(new EventTarget(), {
+      height: 800,
+      offsetTop: 0,
+      scale: 1,
+    });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(
+      800,
+    );
+    const show = (height: number, offsetTop: number): void => {
+      act(() => {
+        Object.assign(viewport, { height, offsetTop });
+        viewport.dispatchEvent(new Event("resize"));
+      });
+    };
+    setWebApp(true);
+    render(<Toaster />);
+    act(() => {
+      toast("You're all set", { duration: Infinity });
+      toast.loading("Importing");
+      toast("Couldn't attach f20.txt.");
+    });
+    const rowOf = async (text: string) =>
+      (await screen.findByText(text)).closest("li");
+    const card = await rowOf("You're all set");
+    const running = await rowOf("Importing");
+    const message = await rowOf("Couldn't attach f20.txt.");
+    expect(card?.hasAttribute("data-persistent")).toBe(true);
+    expect(running?.hasAttribute("data-persistent")).toBe(true);
+    expect(message?.hasAttribute("data-persistent")).toBe(false);
+    const branch = card?.closest('[data-slot="toaster-branch"]');
+    const keyboard = (): string | null | undefined =>
+      branch?.getAttribute("data-keyboard-up");
+    expect(keyboard()).toBe("false");
+
+    // Safari, sliding the page up as far as the keyboard is tall.
+    show(400, 400);
+    expect(keyboard()).toBe("true");
+
+    show(800, 0);
+    expect(keyboard()).toBe("false");
+    expect((await rowOf("You're all set")) === card).toBe(true);
   });
 
   it("does not dismiss an open dialog when a toast close button is clicked", async () => {

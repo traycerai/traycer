@@ -186,7 +186,7 @@ export function epicTab(
     id: epicId,
     epicId,
     hostId: null,
-    route: `/epics/${epicId}`,
+    route: `/task/${epicId}`,
     name: epicId,
     icon: null,
     canClose: true,

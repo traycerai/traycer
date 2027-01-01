@@ -206,7 +206,7 @@ function restoreEpicTabLayout(): void {
  * Renders the header at the LANDING route, which is where a cold-restored phone
  * actually sits: the shell has no route persistence, so its WebView boots at
  * `/` and the epic is known only from the restored tab layout. Rendering at
- * `/epics/...` here would hide every failure this file exists to catch.
+ * `/task/...` here would hide every failure this file exists to catch.
  */
 function renderRestoredAtLanding(): void {
   const rootRoute = createRootRoute({
@@ -226,7 +226,7 @@ function renderRestoredAtLanding(): void {
     }),
     createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: nullComponent,
     }),
   ]);

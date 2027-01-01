@@ -81,6 +81,34 @@ export const landingDraftKey = (identity: string | null): string =>
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 
+// The rows of ONE browser tab of the website. `epicCanvasKey` and
+// `persistKey("tabs")` are the places of every shell with a single window's
+// worth of storage. An empty `windowId` is the prefix of all the account's
+// windows.
+export const epicCanvasWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.epicCanvas,
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
+export const tabsWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.tabs,
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
+// Which start-page drafts that browser tab has open. The drafts themselves
+// are the account's (`landingDraftRowKey`).
+export const draftViewWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.landingDraft,
+    "view",
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
 export const landingTerminalsKey = (identity: string | null): string =>
   scopedPersistKey("landing-terminals", scopeBucket(identity));
 
@@ -385,6 +413,12 @@ export const PERSIST_STORES = [
 
   // ── Static zustand stores ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
+  // Whose settings this device holds, and what the cloud last had of them.
+  {
+    camelName: "accountSettingsSync",
+    leaf: "account-settings-sync",
+    kind: "static",
+  },
   // Keep-local answers, per account, on this computer.
   {
     camelName: "onePlanKeptLocal",
@@ -674,6 +708,13 @@ export const PERSIST_STORES = [
     leaf: "task-moves-told",
     kind: "static",
   },
+  // Each failed download of a sandbox's repository is told once per device
+  // (`failed-repositories-told-store.ts`).
+  {
+    camelName: "failedRepositoriesTold",
+    leaf: "failed-repositories-told",
+    kind: "static",
+  },
   // Per device, per signed-in person, per thread chat: whether the person
   // follows it and when they last saw it (`thread-read-store.ts`).
   {
@@ -755,6 +796,11 @@ export const PERSIST_STORES = [
   {
     camelName: "deletedEpicEventsChannel",
     leaf: "deleted-epic-events:v1",
+    kind: "channel",
+  },
+  {
+    camelName: "chatDraftSentChannel",
+    leaf: "chat-draft-sent:v1",
     kind: "channel",
   },
   // Ephemeral exact-turn completion acks shared across renderer windows.

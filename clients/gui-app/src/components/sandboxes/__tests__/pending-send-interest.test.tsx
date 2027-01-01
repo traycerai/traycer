@@ -21,7 +21,7 @@ import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RunnerHostContext } from "@/providers/runner-host-context";
-import { PendingSandboxSendsDriver } from "../pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
 
 async function mountWaitingSend() {
   const { result } = renderHook(useHostBinding);

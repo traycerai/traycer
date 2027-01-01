@@ -13,6 +13,7 @@ import {
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
+import { resolveCliVersion } from "./resolve-cli-version";
 import { config } from "./config";
 import type { Environment } from "./runner/environment";
 import {
@@ -47,7 +48,15 @@ if (dsn) {
   // traces and profiles would be recorded only to be dropped.
   const samplingRate = sandbox ? 0 : isProd ? 0.1 : 1.0;
 
+  // The npm shim sets the distribution before imports. An empty release
+  // suppresses the SDK's SENTRY_RELEASE fallback without changing the shell
+  // environment. A SEA can inherit the shim's marker and has its own release.
+  const npm =
+    process.env.TRAYCER_CLI_DISTRIBUTION === "npm" &&
+    !process.getBuiltinModule?.("node:sea")?.isSea();
   Sentry.init({
+    ...(npm ? { release: "" } : {}),
+    initialScope: { tags: { cli_version: resolveCliVersion(process.env) } },
     dsn,
     environment: config.environment,
     serverName: "traycer-cli",

@@ -1,8 +1,42 @@
 import type { StateStorage } from "zustand/middleware";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
+import { storageIsFull, writeSetting } from "@/lib/persist/setting-storage";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+
+function recordsHaveOwnKeys(header: unknown): boolean {
+  return (
+    typeof header === "object" &&
+    header !== null &&
+    "recordStorage" in header &&
+    header.recordStorage === true
+  );
+}
+
+/**
+ * For a map whose steps read storage back before they rely on a record: a full
+ * storage of the website must not throw into a screen that only notes progress.
+ */
+export function keptInMemoryWhenFull(
+  storage: StateStorage<void>,
+): StateStorage<void> {
+  return {
+    ...storage,
+    setItem: (name, value) => {
+      try {
+        storage.setItem(name, value);
+      } catch (error) {
+        if (!isWebApp() || !storageIsFull(error)) throw error;
+        appLogger.warn("[persist] storage refused a record", {
+          error: describeLogError(error),
+        });
+      }
+    },
+  };
+}
 
 interface RecordMapStorage extends StateStorage<void> {
   getItem(name: string): string | null;
@@ -72,19 +106,17 @@ export function createRecordMapStorage(
       const raw = localStorage.getItem(name);
       const header: unknown = raw === null ? null : JSON.parse(raw);
       const snapshot = parseRecordMapSnapshot(raw, field);
-      if (
-        typeof header !== "object" ||
-        header === null ||
-        !("recordStorage" in header) ||
-        header.recordStorage !== true
-      ) {
+      if (!recordsHaveOwnKeys(header)) {
         for (const [id, record] of Object.entries(snapshot.records)) {
           const key = recordMapStorageKey(name, id);
-          if (localStorage.getItem(key) === null) {
-            localStorage.setItem(key, JSON.stringify(record));
-          }
+          if (
+            localStorage.getItem(key) === null &&
+            !writeSetting(key, JSON.stringify(record))
+          )
+            // Read as it was. The next start moves the records.
+            return raw;
         }
-        localStorage.setItem(
+        writeSetting(
           name,
           JSON.stringify({
             state: { [field]: {} },
@@ -122,10 +154,18 @@ export function createRecordMapStorage(
         version: snapshot.version,
         recordStorage: true,
       });
+      const saveHeader = (): void => {
+        const current = localStorage.getItem(name);
+        // The apps write the header at every full save. A website asks for no
+        // room it can do without: none when unchanged, none for an empty map.
+        if (current === header && (reusable || isWebApp())) return;
+        if (current === null && next.size === 0 && isWebApp()) return;
+        // Reading does without it: each record is found by its own key.
+        writeSetting(name, header);
+      };
       if (reusable) {
         // No fallible header write after a handoff has accepted a message.
-        if (localStorage.getItem(name) !== header)
-          localStorage.setItem(name, header);
+        saveHeader();
         saveHandoffs(name, next);
         return;
       }
@@ -153,7 +193,7 @@ export function createRecordMapStorage(
         }
       }
       observed = held;
-      localStorage.setItem(name, header);
+      saveHeader();
     },
     removeItem: (name) => {
       const prefix = recordMapStoragePrefix(name);

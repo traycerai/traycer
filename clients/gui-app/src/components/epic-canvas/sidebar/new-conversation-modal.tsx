@@ -177,6 +177,7 @@ import {
   useEpicAttachmentClient,
   useEpicAttachEnvironment,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-workspace-folders-query";
@@ -339,6 +340,7 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
+  showsAnotherPick,
   runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
@@ -374,6 +376,7 @@ import {
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   selectWorkspaceFoldersBucket,
@@ -1660,6 +1663,15 @@ function ComputerNewConversationModalBody(
     resolvedHostId,
     "epic.createChat",
   );
+  // The key `useInTaskSandboxStagingSurface` stages under below; a named host
+  // stages nothing.
+  const stagedSurfaceKey =
+    hostId === null ? newConversationSurfaceKey(epicId) : null;
+  const startPick = useSandboxDefaultAgent({
+    settingsSeed: draftSettings,
+    hostId: resolvedHostId,
+    stagedSurfaceKey,
+  });
   const toolbarStore = useComposerToolbarStore(
     null,
     fallbackSeedSource(draftSettings, hostClient),
@@ -1669,11 +1681,9 @@ function ComputerNewConversationModalBody(
       hostId: resolvedHostId,
       chatLineCarriesAutoMode: null,
       ultracodeCarried,
-      // The key `useInTaskSandboxStagingSurface` stages under below; a named
-      // host stages nothing.
-      stagedSurfaceKey:
-        hostId === null ? newConversationSurfaceKey(epicId) : null,
+      stagedSurfaceKey,
       sendsToRestingSandbox: false,
+      startPick,
       defaultsSignedOutAccount: true,
     },
   );
@@ -2561,6 +2571,10 @@ function ComputerNewConversationModalBody(
               );
               return;
             }
+            applyAccountWrite(lifetime, () => {
+              if (!showsAnotherPick(toolbar))
+                recordAccountLastPick(lastRunSettings);
+            });
             applyAccountWrite(lifetime, releasePin);
             if (initialMessage !== null) {
               applyAccountWrite(lifetime, () => {
@@ -2711,10 +2725,14 @@ function ComputerNewConversationModalBody(
             captured,
             pickerStore.getState().knownSlashCommands,
           );
-          const { delivery } = captureNewConversationDraft(
+          const { patch: sentDraft, delivery } = captureNewConversationDraft(
             epicId,
             submitTargetRef.current.resolvedHostId,
           );
+          const sentFrom =
+            typeof sentDraft?.draftId === "string"
+              ? { draft: { draftId: sentDraft.draftId, taskId: epicId } }
+              : {};
           return handStagedSandbox(
             stagedKey,
             readStagedSandbox(stagedKey) ?? staged,
@@ -2751,6 +2769,7 @@ function ComputerNewConversationModalBody(
                 ...(browserAnnotations.length > 0
                   ? { restoreContent: captured }
                   : {}),
+                ...sentFrom,
                 ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
                 text: composerDisplayPlainText(content),
                 settings,

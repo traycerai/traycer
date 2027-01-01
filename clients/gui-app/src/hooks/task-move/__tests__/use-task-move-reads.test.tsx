@@ -1,7 +1,21 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  queryOptions,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SourceComputer } from "@/lib/task-move/task-move-overview";
 import { runningShell } from "@/stores/chats/test-support/running-shell";
@@ -14,7 +28,8 @@ interface Collaborators {
         readonly directUsers: ReadonlyArray<unknown>;
         readonly ownerTeam: {
           readonly teamId: string;
-          readonly role: "owner";
+          readonly role: "owner" | "editor";
+          readonly teamName: string;
           readonly members: ReadonlyArray<{
             readonly userId: string;
             readonly displayName: string;
@@ -28,12 +43,26 @@ interface Collaborators {
 
 const harness = vi.hoisted(() => ({
   collaborators: { data: undefined, isError: false } as Collaborators,
+  collaboratorsRefetchSuccess: true,
+  environmentListFailed: false,
+  environmentListRefetchSuccess: true,
+  directoryRefetchSuccess: true,
+  chatRefetchSuccess: true,
+  chatIsError: false,
+  failedBindings: [] as ReadonlyArray<string>,
+  boundHosts: [] as ReadonlyArray<string>,
+  bindingRetryCalls: 0,
+  setupRefresh: null as (() => Promise<void>) | null,
+  targetRole: "editor" as "admin" | "editor",
   hostLists: new Map<string, ReadonlyArray<unknown> | null>(),
   askedIdleSandboxes: new Set<string>(),
   asked: [] as ReadonlyArray<string>,
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
-  projectedTitles: null as Record<string, { readonly title: string }> | null,
+  projectedTitles: null as Record<
+    string,
+    { readonly title: string; readonly userId: string }
+  > | null,
   directory: [] as ReadonlyArray<{
     readonly hostId: string;
     readonly label: string;
@@ -59,17 +88,76 @@ vi.mock("@/hooks/host/use-host-lease", () => ({
 }));
 
 vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  hostEnvironmentBindingQueryKey: (hostId: string, viewerUserId: string) =>
+    ["test-environment-binding", hostId, viewerUserId] as const,
   useHostEnvironmentBindings: (hostIds: ReadonlyArray<string>) => {
     harness.statusAsked = hostIds;
     return {
-      byHostId: new Map(),
+      byHostId: new Map(
+        hostIds
+          .filter((hostId) => harness.boundHosts.includes(hostId))
+          .map((hostId) => [hostId, {}]),
+      ),
       ownSettingsHostIds: (harness.ownSettings ?? []).filter((hostId) =>
         hostIds.includes(hostId),
       ),
-      failedHostIds: [],
-      retryFailed: () => undefined,
+      failedHostIds: harness.failedBindings.filter((hostId) =>
+        hostIds.includes(hostId),
+      ),
+      retryFailed: () => {
+        harness.bindingRetryCalls += 1;
+      },
     };
   },
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => "host-local",
+}));
+vi.mock("@/hooks/environment/use-environment-members-list", () => ({
+  useEnvironmentMembersList: (environmentId: string | null) => ({
+    members:
+      environmentId === "env-acme"
+        ? [
+            {
+              userId: "user-me",
+              displayName: "Alex Rivera",
+              effectiveRole: "admin",
+              inviteState: "accepted",
+            },
+            {
+              userId: "user-dana",
+              displayName: "Dana Whitfield",
+              effectiveRole: "admin",
+              inviteState: "accepted",
+            },
+            {
+              userId: "user-editor",
+              displayName: "Alex Brown",
+              effectiveRole: "editor",
+              inviteState: "accepted",
+            },
+            {
+              userId: "user-pending",
+              displayName: "Pending Person",
+              effectiveRole: "admin",
+              inviteState: "pending",
+            },
+          ]
+        : [
+            {
+              userId: "user-me",
+              displayName: "Alex Rivera",
+              effectiveRole: "admin",
+              inviteState: "accepted",
+            },
+            {
+              userId: "user-north-admin",
+              displayName: "Northwind Admin",
+              effectiveRole: "admin",
+              inviteState: "accepted",
+            },
+          ],
+  }),
 }));
 
 vi.mock("@/lib/registries/epic-session-registry", async () => ({
@@ -95,7 +183,13 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
   useCloudChatList: () =>
     harness.chatListFailed
-      ? { data: undefined, isError: true }
+      ? {
+          data: undefined,
+          isError: true,
+          refetch: vi.fn(() =>
+            Promise.resolve({ isSuccess: harness.chatRefetchSuccess }),
+          ),
+        }
       : {
           data: {
             chats: [
@@ -106,6 +200,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
                   ownerUserId: "env-acme",
                 },
                 ownerHostId: "host-box",
+                creatorUserId: "user-dana",
                 visibility: "task",
                 title: "On the team computer",
                 parentChatId: null,
@@ -118,6 +213,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
                   ownerUserId: "user-dana",
                 },
                 ownerHostId: "host-dana",
+                creatorUserId: "user-dana",
                 visibility: "task",
                 title: "On Dana's laptop",
                 parentChatId: null,
@@ -126,13 +222,28 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
               ...harness.extraChats,
             ],
           },
+          isError: harness.chatIsError,
+          refetch: vi.fn(() =>
+            Promise.resolve({ isSuccess: harness.chatRefetchSuccess }),
+          ),
         },
 }));
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => harness.collaborators,
+  useEpicCollaboratorsQuery: () => ({
+    ...harness.collaborators,
+    query: {
+      refetch: vi.fn(() =>
+        Promise.resolve({ isSuccess: harness.collaboratorsRefetchSuccess }),
+      ),
+    },
+  }),
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
+    isError: harness.environmentListFailed,
+    refetch: vi.fn(() =>
+      Promise.resolve({ isSuccess: harness.environmentListRefetchSuccess }),
+    ),
     data: {
       environments: [
         {
@@ -140,12 +251,14 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
           kind: "team",
           ownerId: "team-acme",
           label: "Acme Platform",
+          effectiveRole: "admin",
         },
         {
           environmentId: "env-north",
           kind: "team",
           ownerId: "team-north",
           label: "Northwind",
+          effectiveRole: harness.targetRole,
         },
       ],
     },
@@ -208,7 +321,12 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
   };
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: harness.directory }),
+  useHostDirectoryList: () => ({
+    data: harness.directory,
+    refetch: vi.fn(() =>
+      Promise.resolve({ isSuccess: harness.directoryRefetchSuccess }),
+    ),
+  }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
@@ -219,7 +337,7 @@ vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
     },
-    refresh: vi.fn(),
+    refresh: () => harness.setupRefresh?.() ?? Promise.resolve(),
   }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
@@ -249,6 +367,8 @@ const { hostListKeyIdentity } =
   await import("@/hooks/environment/environment-host-list-key");
 const { environmentCloudQuery } =
   await import("@/hooks/environment/use-environment-cloud");
+const { hostEnvironmentBindingQueryKey } =
+  await import("@/hooks/environment/use-host-environment-bindings-query");
 
 function newClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -278,6 +398,7 @@ const TEAM_OWNED: Collaborators = {
     directUsers: [],
     ownerTeam: {
       teamId: "team-acme",
+      teamName: "Acme Platform",
       role: "owner",
       members: [
         {
@@ -293,6 +414,17 @@ const TEAM_OWNED: Collaborators = {
 
 beforeEach(() => {
   harness.collaborators = { data: undefined, isError: false };
+  harness.collaboratorsRefetchSuccess = true;
+  harness.environmentListFailed = false;
+  harness.environmentListRefetchSuccess = true;
+  harness.directoryRefetchSuccess = true;
+  harness.chatRefetchSuccess = true;
+  harness.chatIsError = false;
+  harness.failedBindings = [];
+  harness.boundHosts = [];
+  harness.bindingRetryCalls = 0;
+  harness.setupRefresh = null;
+  harness.targetRole = "editor";
   harness.hostLists = new Map([["env-north", []]]);
   harness.asked = [];
   harness.askedIdleSandboxes = new Set();
@@ -331,9 +463,41 @@ it("updates the move warning when a managed shell starts in an open chat", () =>
 });
 
 describe("useTaskMoveReads for a team's task", () => {
+  it("uses the person's source when the team is an editor on a shared task", () => {
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-me",
+            role: "owner",
+            displayName: "Alex Rivera",
+            email: "alex@example.com",
+          },
+        ],
+        ownerTeam: {
+          teamId: "team-north",
+          teamName: "Northwind",
+          role: "editor",
+          members: [],
+        },
+      },
+      isError: false,
+    };
+    const { result } = openReads(newClient());
+    expect(result.current.inputs.direction).toBe("personal-to-team");
+    expect(result.current.source).toEqual({
+      kind: "personal",
+      name: "Personal",
+    });
+  });
+
   it("plans nothing until the owner and the owning team's computers are known", () => {
+    const previous = useAuthStore.getState().status;
+    onTestFinished(() => useAuthStore.setState({ status: previous }));
+    useAuthStore.setState({ status: "signed-in" });
     const pending = openReads(newClient());
     expect(pending.result.current.loading).toBe(true);
+    expect(pending.result.current.source).toEqual({ kind: "loading" });
     expect(pending.result.current.inputs.sources).toEqual([]);
     cleanup();
 
@@ -364,6 +528,7 @@ describe("useTaskMoveReads for a team's task", () => {
         directUsers: [],
         ownerTeam: {
           teamId: "team-elsewhere",
+          teamName: "team-elsewhere",
           role: "owner",
           members: [],
         },
@@ -488,27 +653,314 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
     expect(harness.askedIdleSandboxes).toEqual(new Set(["listed"]));
   });
 
-  it("shows a team list that cannot be read again as failed, not checking", async () => {
+  it("rechecks a failed team computer list while the dialog stays open", async () => {
     harness.hostLists = new Map([["env-north", null]]);
     const { result } = openReads(cachedOff());
     await waitFor(() => expect(result.current.failed).toBe(true));
     expect(result.current.loading).toBe(false);
+    harness.hostLists = new Map([["env-north", []]]);
+    await act(async () => {
+      await expect(result.current.refreshDestinationSetup()).resolves.toBe(
+        true,
+      );
+    });
+    await waitFor(() => {
+      expect(result.current.failed).toBe(false);
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  it.each([
+    [
+      "environment",
+      () => {
+        harness.environmentListFailed = true;
+        harness.environmentListRefetchSuccess = false;
+      },
+    ],
+    [
+      "chat",
+      () => {
+        harness.chatIsError = true;
+        harness.chatRefetchSuccess = false;
+      },
+    ],
+    [
+      "collaborators",
+      () => {
+        harness.collaborators = { ...TEAM_OWNED, isError: true };
+        harness.collaboratorsRefetchSuccess = false;
+      },
+    ],
+    [
+      "host list",
+      () => {
+        harness.hostLists = new Map([
+          ["env-north", null],
+          ["env-acme", []],
+        ]);
+      },
+    ],
+    [
+      "source host list",
+      () => {
+        harness.hostLists = new Map([
+          ["env-north", []],
+          ["env-acme", null],
+        ]);
+      },
+    ],
+  ] as const)(
+    "reports a failed %s recheck even when its previous data is still present",
+    async (_name, failRecheck) => {
+      harness.collaborators = TEAM_OWNED;
+      harness.hostLists = new Map([
+        ["env-north", []],
+        ["env-acme", []],
+      ]);
+      const client = cachedOff();
+      const { result, rerender } = openReads(client);
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      failRecheck();
+      rerender();
+      await act(async () => {
+        await expect(result.current.refreshDestinationSetup()).resolves.toBe(
+          false,
+        );
+      });
+
+      await waitFor(() => expect(result.current.failed).toBe(true));
+    },
+  );
+
+  it("awaits destination setup and a successful local binding recheck", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists = new Map([
+      ["env-north", []],
+      ["env-acme", []],
+    ]);
+    harness.directory = [
+      { hostId: "host-local", label: "MacBook Pro", kind: "local" },
+    ];
+    harness.onHostIds = ["host-local"];
+    harness.boundHosts = ["host-local"];
+    let finishSetup: () => void = () => undefined;
+    harness.setupRefresh = () =>
+      new Promise<void>((resolve) => {
+        finishSetup = resolve;
+      });
+
+    const client = newClient();
+    const view = renderHook(() => useTaskMoveReads(TARGET, true), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    let finishBinding: () => void = () => undefined;
+    let bindingReads = 0;
+    const key = hostEnvironmentBindingQueryKey("host-local", "user-me");
+    const binding = renderHook(
+      () =>
+        useQuery(
+          queryOptions({
+            queryKey: key,
+            queryFn: () => {
+              bindingReads += 1;
+              if (bindingReads === 1) return Promise.resolve("initial binding");
+              return new Promise<string>((resolve) => {
+                finishBinding = () => resolve("rechecked binding");
+              });
+            },
+          }),
+        ),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(binding.result.current.data).toBe("initial binding"),
+    );
+
+    let refresh: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      refresh = view.result.current.refreshDestinationSetup();
+    });
+    await waitFor(() => expect(bindingReads).toBe(2));
+    let settled = false;
+    void refresh.then(() => {
+      settled = true;
+    });
+
+    act(() => finishBinding());
+    await waitFor(() =>
+      expect(binding.result.current.data).toBe("rechecked binding"),
+    );
+    expect(settled).toBe(false);
+    act(() => finishSetup());
+    await expect(refresh).resolves.toBe(true);
   });
 });
 
 describe("useTaskMoveReads names", () => {
-  it("names an agent as the open task does, before the name Traycer cloud holds", () => {
+  it("uses a projected title only for its owner", () => {
     harness.collaborators = TEAM_OWNED;
-    harness.projectedTitles = { "c-box": { title: "Bisect deploys" } };
+    harness.projectedTitles = {
+      "c-box": { title: "Bisect deploys", userId: "env-acme" },
+    };
+    harness.extraChats = [
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "c-box",
+          ownerUserId: "user-dana",
+        },
+        ownerHostId: "host-dana",
+        creatorUserId: "user-dana",
+        visibility: "task",
+        title: "Dana's cloud title",
+        parentChatId: null,
+        isOwnedByViewer: false,
+      },
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "c-empty-title",
+          ownerUserId: "user-dana",
+        },
+        ownerHostId: "host-dana",
+        creatorUserId: "user-dana",
+        visibility: "task",
+        title: "",
+        parentChatId: null,
+        isOwnedByViewer: false,
+      },
+    ];
     const { result } = openReads(newClient());
-    expect(result.current.inputs.chats.map((chat) => chat.title)).toEqual([
-      "Bisect deploys",
-      "On Dana's laptop",
+    expect(result.current.inputs.chats).toMatchObject([
+      { title: "Bisect deploys" },
+      { title: "On Dana's laptop" },
+      { title: "Dana's cloud title" },
+      { title: "Untitled agent", titleIsFallback: true },
     ]);
   });
 });
 
+describe("useTaskMoveReads access facts", () => {
+  it("lists accepted admins excluding the viewer and exposes source and target roles", () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists = new Map([
+      ["env-north", []],
+      ["env-acme", []],
+    ]);
+    const view = openReads(newClient());
+    expect(view.result.current.sourceAdmin).toBe(true);
+    expect(view.result.current.sourceCanEdit).toBe(true);
+    expect(view.result.current.targetAdmin).toBe(false);
+    expect(view.result.current.targetEditor).toBe(true);
+    expect(view.result.current.sourceEditorNames).toEqual(["Alex Brown"]);
+    expect(view.result.current.sourceAdminNames).toEqual(["Dana Whitfield"]);
+    expect(view.result.current.targetAdminNames).toEqual(["Northwind Admin"]);
+
+    harness.targetRole = "admin";
+    view.rerender();
+    expect(view.result.current.targetAdmin).toBe(true);
+    expect(view.result.current.targetEditor).toBe(false);
+  });
+});
+
+describe("useTaskMoveReads route owner labels", () => {
+  it.each([
+    ["team-acme", "  ", "Acme Platform"],
+    ["team-acme", "team-acme", "Acme Platform"],
+    ["unlisted", "unlisted", null],
+  ] as const)(
+    "resolves an owner label for %s with display name %j",
+    (teamId, teamName, label) => {
+      harness.collaborators = {
+        data: {
+          directUsers: [],
+          ownerTeam: { teamId, teamName, role: "owner", members: [] },
+        },
+        isError: false,
+      };
+      const { result } = openReads(newClient());
+      expect(result.current.source).toEqual(
+        label === null ? null : { kind: "team", name: label },
+      );
+    },
+  );
+
+  it("maps another person's owner and omits an unknown owner name", () => {
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-alex",
+            role: "owner",
+            displayName: "Alex Rivera",
+            email: "alex@example.com",
+          },
+        ],
+        ownerTeam: null,
+      },
+      isError: false,
+    };
+    const mapped = openReads(newClient());
+    expect(mapped.result.current.source).toEqual({
+      kind: "person",
+      name: "Alex Rivera",
+    });
+    cleanup();
+
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-unknown",
+            role: "owner",
+            displayName: "unknown@example.com",
+            email: "unknown@example.com",
+          },
+        ],
+        ownerTeam: null,
+      },
+      isError: false,
+    };
+    const unknown = openReads(newClient());
+    expect(unknown.result.current.source).toBeNull();
+  });
+});
+
 describe("useTaskMoveReads to Personal with no computer in Personal on", () => {
+  it("puts the local computer first and reports when it is outside Personal", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists = new Map([
+      ["env-north", []],
+      ["env-acme", []],
+    ]);
+    harness.directory = [
+      { hostId: "host-other", label: "Other laptop", kind: "remote" },
+      { hostId: "host-local", label: "MacBook Pro", kind: "local" },
+    ];
+    harness.onHostIds = ["host-other", "host-local"];
+    harness.ownSettings = ["host-other", "host-local"];
+    const client = newClient();
+    const view = renderHook(() => useTaskMoveReads(TARGET, true), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.localNotInPersonal).toBe(true);
+    expect(view.result.current.inputs.notInPersonal).toEqual([
+      "MacBook Pro",
+      "Other laptop",
+    ]);
+  });
+
   it("waits for the person's computers that are on to answer, never for one that is off, then names one that is on but not in Personal", async () => {
     harness.collaborators = TEAM_OWNED;
     harness.hostLists = new Map([

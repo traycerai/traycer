@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   artifactMountPath,
   buildArtifactAddress,
   newMountId,
   parseArtifactAddress,
+  setArtifactPages,
 } from "../artifact-address";
 
 const SCHEME = "traycer-artifact";
@@ -604,5 +605,99 @@ describe("newMountId", () => {
 
   it("returns a different id on each call", () => {
     expect(newMountId()).not.toBe(newMountId());
+  });
+});
+
+describe("the pages site's web form", () => {
+  const HEX = "0123456789abcdef";
+  // The length of a UUID, the longest id that has to fit.
+  const ARTIFACT = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const origin = `https://artifact-${ARTIFACT}-${HEX}.pages.test:8443`;
+
+  beforeEach(() => {
+    setArtifactPages("https://*.pages.test:8443");
+  });
+  afterEach(() => {
+    setArtifactPages(null);
+  });
+
+  it("reads back to the same artifact, mount and path, the mount in the path", () => {
+    const url = buildArtifactAddress({
+      origin,
+      artifactId: ARTIFACT,
+      mountId: MOUNT,
+      treePath: "parent/report",
+      path: "index.html",
+    });
+
+    expect(url).toBe(`${origin}/m/${MOUNT}/parent/report/index.html`);
+    expect(parseArtifactAddress(url)).toEqual({
+      artifactId: ARTIFACT,
+      mountId: MOUNT,
+      path: "parent/report/index.html",
+    });
+    expect(artifactMountPath(url)).toBe(`/m/${MOUNT}`);
+  });
+
+  it("keeps staging's and production's names apart in one domain", () => {
+    const at = (domain: string) =>
+      parseArtifactAddress(`https://artifact-a1-${HEX}.${domain}/m/${MOUNT}/x`);
+    const parsed = { artifactId: "a1", mountId: MOUNT, path: "x" };
+
+    setArtifactPages("https://*.dev.traycerusercontent.com");
+    expect(at("dev.traycerusercontent.com")).toEqual(parsed);
+    expect(at("traycerusercontent.com")).toBeNull();
+
+    setArtifactPages("https://*.traycerusercontent.com");
+    expect(at("traycerusercontent.com")).toEqual(parsed);
+    expect(at("dev.traycerusercontent.com")).toBeNull();
+  });
+
+  it("leaves Android's form readable", () => {
+    expect(
+      parseArtifactAddress(`${androidOrigin("myart123", MOUNT)}/x`),
+    ).toEqual({ artifactId: "myart123", mountId: MOUNT, path: "x" });
+  });
+
+  it("refuses an artifact id that does not fit a host name", () => {
+    // 64 characters with its frame: one over.
+    const artifactId = `${ARTIFACT}ab`;
+    expect(() =>
+      buildArtifactAddress({
+        origin: `https://artifact-${artifactId}-${HEX}.pages.test:8443`,
+        artifactId,
+        mountId: MOUNT,
+        treePath: "",
+        path: "x",
+      }),
+    ).toThrow();
+  });
+
+  it.each<[string, string]>([
+    ["another https site", `https://artifact-a1-${HEX}.example.com:8443`],
+    ["another port", `https://artifact-a1-${HEX}.pages.test:9000`],
+    ["no port", `https://artifact-a1-${HEX}.pages.test`],
+    ["another scheme", `http://artifact-a1-${HEX}.pages.test:8443`],
+    ["a name with no random part", "https://artifact-a1.pages.test:8443"],
+    ["a short random part", "https://artifact-a1-0123.pages.test:8443"],
+    [
+      "a name one label further down",
+      `https://artifact-a1-${HEX}.x.pages.test:8443`,
+    ],
+  ])("is not %s", (_label, other) => {
+    expect(parseArtifactAddress(`${other}/m/${MOUNT}/x`)).toBeNull();
+  });
+
+  it("is unknown with no pattern set", () => {
+    setArtifactPages(null);
+    expect(parseArtifactAddress(`${origin}/m/${MOUNT}/x`)).toBeNull();
+  });
+
+  it.each([
+    "https://pages.test",
+    "https://*.pages.test/path",
+    "ftp://*.pages.test",
+  ])("refuses the pattern %s", (pattern) => {
+    expect(() => setArtifactPages(pattern)).toThrow();
   });
 });

@@ -154,8 +154,11 @@ function caretFrom(x: number, y: number): Caret | null {
     const position = document.caretPositionFromPoint(x, y);
     return position && { node: position.offsetNode, offset: position.offset };
   }
-  if (!("caretRangeFromPoint" in document)) return null;
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari before 26.2 has only this spelling
-  const range = document.caretRangeFromPoint(x, y);
-  return range && { node: range.startContainer, offset: range.startOffset };
+  // The use stays inside its `in` test: the platform-floor lint sees that guard.
+  if ("caretRangeFromPoint" in document) {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari before 26.2 has only this spelling
+    const range = document.caretRangeFromPoint(x, y);
+    return range && { node: range.startContainer, offset: range.startOffset };
+  }
+  return null;
 }

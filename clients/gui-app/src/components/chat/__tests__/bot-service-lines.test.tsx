@@ -19,6 +19,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { setConnectorApp } from "@/__tests__/connector-user";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -1107,13 +1108,12 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     expect(buttons()).toEqual(["Add to a team", "Dismiss"]);
   });
 
-  it("has ✕ cancel a running browser trip, also while the code is typed", async () => {
+  function mountWaitingTeamsLine(): void {
     onTestFinished(() => {
       teamsTrip.view = null;
     });
     teamsTrip.view = TEAMS_PAGE_STATES.waiting.trip;
     beginTeamsAdding("env-line-trip", BOT_KEY);
-    const user = userEvent.setup();
     const server = new SlackChatServer(NONE);
     server.base.state.teamsApp = { state: "not_connected", askName: null };
     server.base.state.teamsEnvironmentId = "env-line-trip";
@@ -1123,6 +1123,29 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       ]);
     });
     mountBotLines(server, {});
+  }
+
+  it("keeps the Teams line and its actions above the website code", async () => {
+    setConnectorApp("website");
+    mountWaitingTeamsLine();
+    await screen.findByText("Waiting for Teams");
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Return code" }),
+    );
+    expect(buttons()).toEqual([
+      "Open the page again",
+      "Having trouble?",
+      "Cancel",
+      "Connect",
+    ]);
+  });
+
+  it("has ✕ cancel a running browser trip, also while the code is typed", async () => {
+    const user = userEvent.setup();
+    mountWaitingTeamsLine();
     await screen.findByText("Finish connecting in your browser");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
 

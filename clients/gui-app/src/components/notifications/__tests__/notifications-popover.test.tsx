@@ -297,7 +297,7 @@ function buildRouterWithCapture(target: TargetCapture, onNavigate: () => void) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "epics/$epicId/$tabId",
+    path: "task/$epicId/$tabId",
     validateSearch: (search: Record<string, unknown>) => ({
       focusedAt:
         typeof search.focusedAt === "number" ? search.focusedAt : undefined,
@@ -373,7 +373,7 @@ function buildInboxRouterWithCapture(
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "epics/$epicId/$tabId",
+    path: "task/$epicId/$tabId",
     validateSearch: (search: Record<string, unknown>) => ({
       focusedAt:
         typeof search.focusedAt === "number" ? search.focusedAt : undefined,
@@ -2851,7 +2851,7 @@ describe("NotificationsPopover", () => {
     expect(screen.queryByText("Recent activity")).toBeNull();
   });
 
-  it("navigates to /epics/$epicId/$tabId with focusArtifactId and focusThreadId on click", async () => {
+  it("navigates to /task/$epicId/$tabId with focusArtifactId and focusThreadId on click", async () => {
     const captured: TargetCapture = {
       epicId: null,
       tabId: null,

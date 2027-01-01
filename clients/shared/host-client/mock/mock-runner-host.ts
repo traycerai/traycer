@@ -292,6 +292,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null = null;
   readonly environmentTransport = fetchEnvironmentTransport;
   // Fixed test-only value: no test constructs a real remote transport against
   // this mock (remote hosts flow through `hosts`/`HostDirectoryEntry` fixtures
@@ -1533,6 +1534,7 @@ export class MockRunnerHost implements IRunnerHost {
 
   readonly notifications: INotificationHost = {
     systemSettings: null,
+    browserPermission: null,
     show: async (
       title: string,
       body: string,

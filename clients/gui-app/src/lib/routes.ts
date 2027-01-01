@@ -1,11 +1,15 @@
 import type { NavigateOptions } from "@tanstack/react-router";
+import {
+  readTaskAddress,
+  taskAddressPath,
+} from "@traycer-clients/shared/task-address";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 
 export const LANDING_ROUTE: NavigateOptions = { to: "/" };
 
 /**
  * Pathname portion of an href - everything before `?` or `#`. Pure string work
- * (no `URL`), so a relative href like `/epics/a/b?focus=x#h` parses without a
+ * (no `URL`), so a relative href like `/task/a/b?focus=x#h` parses without a
  * base. The single shared stripper for history/liveness/overlay code.
  */
 export function hrefPathname(href: string): string {
@@ -55,7 +59,7 @@ export function epicTabRoute(
   tab: Pick<EpicViewTab, "epicId" | "tabId">,
 ): NavigateOptions {
   return {
-    to: "/epics/$epicId/$tabId",
+    to: "/task/$epicId/$tabId",
     params: { epicId: tab.epicId, tabId: tab.tabId },
     search: DEFAULT_EPIC_SEARCH,
   };
@@ -64,24 +68,30 @@ export function epicTabRoute(
 type EpicPathInput = Pick<EpicViewTab, "tabId" | "epicId">;
 
 export function epicPathname(input: EpicPathInput): string {
-  return `/epics/${input.epicId}/${input.tabId}`;
+  return taskAddressPath(input.epicId, input.tabId);
 }
 
-const EPIC_ROUTE_RE = /^\/epics\/([^/]+)\/([^/]+)\/?$/;
+interface ParsedEpicTabHref {
+  readonly epicId: string;
+  readonly tabId: string;
+}
 
 /**
- * Extract the epic id from a pathname if it matches `/epics/:epicId/:tabId`.
- * Returns `null` for any other route. Shared by the keybinding
- * dispatcher and the command-palette context builder.
+ * The task and tab `href` names, or `null` for any other address. An address
+ * with no tab id answers the task id in its place: no tab has that id, so it
+ * reads as a tab this window does not know, and the task opens in its own.
  */
+export function parseEpicTabHref(href: string): ParsedEpicTabHref | null {
+  const address = readTaskAddress(hrefPathname(href));
+  return address === null
+    ? null
+    : { epicId: address.epicId, tabId: address.tabId ?? address.epicId };
+}
+
 export function readActiveEpicIdFromPath(pathname: string): string | null {
-  const match = EPIC_ROUTE_RE.exec(pathname);
-  return match === null ? null : match[1];
+  return parseEpicTabHref(pathname)?.epicId ?? null;
 }
 
 export function readActiveEpicTabIdFromPath(pathname: string): string | null {
-  const match = EPIC_ROUTE_RE.exec(pathname);
-  if (match === null) return null;
-  const tabId = match[2];
-  return typeof tabId === "string" ? tabId : null;
+  return parseEpicTabHref(pathname)?.tabId ?? null;
 }

@@ -32,7 +32,7 @@ import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { interviewDraftKey } from "@/lib/persist";
 import {
@@ -942,6 +942,49 @@ describe("PendingInterviewCard keyboard navigation", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    { web: true, takesFocus: false },
+    { web: false, takesFocus: true },
+  ])(
+    "with a finger, leaves the answer field to a tap on the website only (web: $web)",
+    ({ web, takesFocus }) => {
+      const real = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        Object.defineProperty(real(query), "matches", {
+          configurable: true,
+          value: query === "(pointer: coarse)",
+        }),
+      );
+      setWebApp(web);
+      vi.useFakeTimers();
+      try {
+        render(
+          <TooltipProvider>
+            {cardElement({
+              chatId: "chat-1",
+              blockId: "interview-1",
+              questions: [singleSelect("free", "Describe it", [])],
+              isBusy: false,
+              onSubmit: vi.fn(),
+              onSkip: null,
+            })}
+          </TooltipProvider>,
+        );
+        act(() => {
+          vi.runAllTimers();
+        });
+
+        expect(
+          document.activeElement === screen.getByLabelText("Interview answer"),
+        ).toBe(takesFocus);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        setWebApp(false);
+      }
+    },
+  );
 
   it("leaves a free-text answer field unfocused on the mobile app", () => {
     vi.useFakeTimers();

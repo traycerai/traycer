@@ -2,6 +2,11 @@ import type { ReactNode } from "react";
 import { AlertTriangle, Info, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useOlderHostUpdate } from "@/hooks/host/use-older-host-update";
+import {
+  HOST_REPAIR_NOTICE,
+  HOST_UPDATE_SKEW_COPY,
+} from "@/lib/host/version-skew-copy";
 
 /**
  * The composer's host-placement slot.
@@ -13,8 +18,10 @@ import { Button } from "@/components/ui/button";
  * composer that still looks fine.
  *
  * `mirror` is the mirror line: the host this agent starts on has a different
- * owner from a host already working in the task. It is information, not a
- * blocker, so it is a status rather than an alert.
+ * owner from a host already working in the task. On the start page of the
+ * website it also says that the person's computer is offline or needs an update
+ * (`awayComputerNotice`). It is information, not a blocker, so it is a status
+ * rather than an alert.
  *
  * Use a toast only when a host move resets staged worktree or branch intent. A
  * persistent notice can outlast a failover.
@@ -22,6 +29,8 @@ import { Button } from "@/components/ui/button";
 export interface ComposerHostNoticeState {
   readonly kind: "refused" | "mirror";
   readonly message: string;
+  /** The start page binds the update action only for the computer named here. */
+  readonly updateHostId?: string;
   /** Announce a `refused` notice politely: it reports a wait. */
   readonly role?: "status";
   /** Keep the notice visible while its check or primary action is pending. */
@@ -39,12 +48,59 @@ export interface ComposerHostNoticeAction {
 interface ComposerHostNoticeProps {
   readonly notice: ComposerHostNoticeState | null;
   readonly pendingNotice?: ComposerHostNoticeState | null;
-  readonly onDismiss: () => void;
+  /** `null` for a notice that leaves by itself. */
+  readonly onDismiss: (() => void) | null;
 }
 
 export function ComposerHostNotice(props: ComposerHostNoticeProps): ReactNode {
   const notice = props.pendingNotice ?? props.notice;
   if (notice === null) return null;
+  if (notice.updateHostId !== undefined) {
+    return (
+      <ComputerUpdateNotice
+        key={notice.updateHostId}
+        hostId={notice.updateHostId}
+        message={notice.message}
+      />
+    );
+  }
+  return <NoticeBody notice={notice} onDismiss={props.onDismiss} />;
+}
+
+function ComputerUpdateNotice(props: {
+  readonly hostId: string;
+  readonly message: string;
+}): ReactNode {
+  const update = useOlderHostUpdate(props.hostId);
+  const waiting = update.remotePending || update.remoteRequested;
+  const status = update.repairNotice ?? (waiting ? "check-in" : null);
+  let message = update.failure?.message ?? props.message;
+  if (status === "manual")
+    message = `${props.message} Update Traycer on that computer.`;
+  else if (status !== null) message = HOST_REPAIR_NOTICE[status];
+  return (
+    <NoticeBody
+      notice={{
+        kind: "mirror",
+        message,
+        pending: update.pending,
+        action:
+          status === null && update.writable
+            ? { label: HOST_UPDATE_SKEW_COPY.action, onAction: update.update }
+            : null,
+      }}
+      onDismiss={null}
+    />
+  );
+}
+
+function NoticeBody({
+  notice,
+  onDismiss,
+}: {
+  readonly notice: ComposerHostNoticeState;
+  readonly onDismiss: (() => void) | null;
+}): ReactNode {
   const refused = notice.kind === "refused";
   const Icon = refused ? AlertTriangle : Info;
   return (
@@ -98,12 +154,12 @@ export function ComposerHostNotice(props: ComposerHostNoticeProps): ReactNode {
           </Button>
         ))}
       </div>
-      {notice.pending === true ? null : (
+      {notice.pending === true || onDismiss === null ? null : (
         <button
           type="button"
           aria-label="Dismiss"
           data-testid="composer-host-notice-dismiss"
-          onClick={props.onDismiss}
+          onClick={onDismiss}
           className="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <X className="size-3.5" />

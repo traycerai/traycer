@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
-import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setWebApp,
+} from "@/lib/mobile-app";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
@@ -58,6 +62,7 @@ afterEach(() => {
   useDesktopDialogStore.getState().close();
   cleanup();
   setMobileApp(false);
+  setWebApp(false);
   setMobileAppPlatform(null);
 });
 
@@ -292,6 +297,51 @@ describe("<ClientUpdateRequiredAction /> update check on mount", () => {
     expect(
       screen.queryByTestId("client-update-required-download-page"),
     ).toBeNull();
+  });
+
+  it("offers the candidate site once for an RC computer and keeps the task address", ({
+    onTestFinished,
+  }) => {
+    const assign = vi.fn();
+    const here = new URL(
+      "https://app.example.test/task/a?release=stable&keep=1#part",
+    );
+    setWebApp(true);
+    vi.stubGlobal("location", { href: here.href, assign, reload: vi.fn() });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    renderAction(
+      <ClientUpdateRequiredAction
+        requirement={requirement({ hostReleaseChannel: "rc" })}
+      />,
+      null,
+    );
+    expect(screen.getByText(/7 days.*even after you sign out/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
+    expect(assign).toHaveBeenCalledWith(
+      "https://app.example.test/task/a?release=rc&keep=1#part",
+    );
+  });
+
+  it("explains what to do if the candidate site still cannot connect", ({
+    onTestFinished,
+  }) => {
+    setWebApp(true);
+    vi.stubGlobal("location", {
+      href: "https://app.example.test/task/a?release=rc",
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    renderAction(
+      <ClientUpdateRequiredAction
+        requirement={requirement({ hostReleaseChannel: "rc" })}
+      />,
+      null,
+    );
+    expect(screen.queryByTestId("client-update-required-reload")).toBeNull();
+    expect(screen.getByText(/try again when a newer/i)).toBeTruthy();
   });
 
   it("never asks when there is no updater bridge at all", async () => {

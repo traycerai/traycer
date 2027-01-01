@@ -1,3 +1,9 @@
+import { setWebApp } from "@/lib/mobile-app";
+import * as canvasStorage from "@/stores/epics/canvas/canvas-browser-storage";
+import { endHandOverTurn } from "@/lib/bots-in-tasks/hand-over-turn";
+import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
+import { forgetSentText } from "@/lib/bots-in-tasks/sent-draft-box";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   heldCreates,
   sendWords,
@@ -14,9 +20,12 @@ import {
   inAnotherWindow,
   editInAnotherWindow,
   atNextRequest,
+  sendLocksFree,
+  answerRefused,
 } from "./chat-draft-tile-after-send-support";
 import {
   bodySeam,
+  locks,
   BOT,
   doc,
   EPIC,
@@ -26,7 +35,7 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { untilClockless } from "@/__tests__/until-clockless";
 import { __setHostAgentActivityHealthForTests } from "@/stores/agent-activity-store";
@@ -40,10 +49,15 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   changeChatDraft,
+  clearChatDrafts,
   editChatDraft,
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+
+beforeEach(async () => {
+  await clearChatDrafts();
+});
 
 async function adoptAfterRemoval(
   draft: MountedTileRig["draft"],
@@ -125,6 +139,320 @@ function signInAnotherAccount(): void {
 }
 
 describe("ChatDraftTile after Send", () => {
+  it.each([
+    ["no other tab shows the box", false],
+    ["another tab shows it", true],
+  ])(
+    "gives the chat's box the later text once on the website when %s",
+    async (_name, elsewhere) => {
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      vi.spyOn(canvasStorage, "tileOpenInOtherWindowRows").mockResolvedValue(
+        elsewhere,
+      );
+      const { draft, tabId, creates } = await sendWords();
+      type(doc("typed after"));
+      await saveDebounce();
+      await answerCreated(creates.answers[0], draft.chatId);
+
+      chatArrives(draft.chatId);
+      if (elsewhere) {
+        await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
+        // The text goes once the chat's box is saved with it.
+        await act(async () => {
+          await untilClockless(
+            () =>
+              (useChatDrafts.getState().get(draft.id)?.later ?? null) === null,
+          );
+        });
+        // Kept for the other tab's box to find its chat by.
+        expect(await readChatDraft(USER, draft.id)).toMatchObject({
+          destination: draft.chatId,
+          later: null,
+        });
+      } else {
+        await draftRemoved(draft.id);
+        expect(await readChatDraft(USER, draft.id)).toBeUndefined();
+      }
+
+      expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+    },
+  );
+
+  /** On the website, the chat has arrived and its box's save is held. */
+  async function handingOver(closedFirst: boolean) {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    vi.spyOn(canvasStorage, "tileOpenInOtherWindowRows").mockResolvedValue(
+      true,
+    );
+    const rig = await sendWords();
+    type(doc("typed after"));
+    await saveDebounce();
+    await answerCreated(rig.creates.answers[0], rig.draft.chatId);
+    if (closedFirst) closeTab(rig.tabId);
+    if (locks === null) throw new Error("no locks");
+    const release = locks.holdGrants();
+    chatArrives(rig.draft.chatId);
+    await act(async () => {
+      await untilClockless(
+        () =>
+          JSON.stringify(composerContent(rig.draft.chatId)) ===
+          JSON.stringify(doc("typed after")),
+      );
+    });
+    const stored = async () => {
+      const row = await readChatDraft(USER, rig.draft.id);
+      if (row === undefined) throw new Error("the record is gone");
+      return row;
+    };
+    return { ...rig, release, stored };
+  }
+
+  it.each([
+    ["its tab became the chat", false],
+    ["its tab was closed first", true],
+  ])(
+    "still owes the later text after a sign-out drops the box's save, when %s",
+    async (_name, closedFirst) => {
+      const { draft, release, stored } = await handingOver(closedFirst);
+      const signedIn = useAuthStore.getState();
+
+      await act(async () => {
+        useAuthStore.getState().setSignedOut();
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      // What the sign-out takes off this browser.
+      useComposerDraftStore.setState({ drafts: {} });
+      useAuthStore.setState(signedIn, true);
+      expect(await stored()).toMatchObject({ later: doc("typed after") });
+
+      // Signed in again: the next look at the box hands it over.
+      forgetSentText(draft.id);
+      const row = await stored();
+      await act(async () => {
+        await finishClosedDraft(row);
+      });
+      expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+    },
+  );
+
+  it.each([
+    ["the text it handed over", doc("typed after"), null],
+    ["text saved since", doc("typed elsewhere"), doc("typed elsewhere")],
+  ])(
+    "lets go only once the box is saved, of a record that then has %s",
+    async (_name, saved, left) => {
+      const { draft, release, stored } = await handingOver(false);
+      expect(await stored()).toMatchObject({ later: doc("typed after") });
+      await changeChatDraft(draft, (current) => ({
+        ...current,
+        later: saved,
+      }));
+
+      await act(async () => {
+        release();
+        await untilClockless(() => sendLocksFree());
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      await act(async () => {
+        await untilClockless(
+          () =>
+            JSON.stringify(
+              useChatDrafts.getState().get(draft.id)?.later ?? null,
+            ) === JSON.stringify(left),
+        );
+      });
+    },
+  );
+
+  it("settles a text the chat's box already holds, with no unsent edit", async () => {
+    const { draft, release, stored } = await handingOver(false);
+    // The page ended before the record let go.
+    await act(async () => {
+      release();
+      await untilClockless(() => sendLocksFree());
+    });
+    await changeChatDraft(draft, (current) => ({
+      ...current,
+      later: doc("typed after"),
+    }));
+    forgetSentText(draft.id);
+    const row = await stored();
+
+    await act(async () => {
+      await finishClosedDraft(row);
+    });
+
+    expect(await stored()).toMatchObject({
+      later: null,
+      issue: null,
+      content: doc("sent words"),
+    });
+    expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+  });
+
+  it.each([
+    ["nothing is owed", null],
+    ["text is still owed and no tab has the turn", doc("still owed")],
+  ])(
+    "removes the record once a tab that did not send shows the chat and %s",
+    async (_name, later) => {
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      vi.spyOn(canvasStorage, "tileOpenInOtherWindowRows").mockResolvedValue(
+        false,
+      );
+      const { draft, tabId, creates } = await sendWords();
+      await answerCreated(creates.answers[0], draft.chatId);
+      await changeChatDraft(draft, (current) => ({ ...current, later }));
+      // This tab stands for one that did not press Send, the sender gone.
+      forgetSentText(draft.id);
+      endHandOverTurn(draft.id);
+
+      chatArrives(draft.chatId);
+      await draftRemoved(draft.id);
+
+      expect(tilesOf(tabId)).toEqual([
+        expect.objectContaining({ type: "chat", id: draft.chatId }),
+      ]);
+      if (later !== null) expect(composerContent(draft.chatId)).toEqual(later);
+    },
+  );
+
+  it.each([
+    ["emptied after use", doc(""), doc("the edit")],
+    ["holding other text", doc("other text"), blocks("other text", "the edit")],
+  ])(
+    "moves an unsent edit into a chat's box %s",
+    async (_name, held, expected) => {
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      vi.spyOn(canvasStorage, "tileOpenInOtherWindowRows").mockResolvedValue(
+        false,
+      );
+      const chat = "winner-thread";
+      const box = { epicId: EPIC, chatId: chat };
+      const { draft } = await mountDraftTile(
+        async (created) => {
+          // Used before, so it has a draft id whatever it holds now.
+          const composer = useComposerDraftStore.getState();
+          composer.setSnapshot(box, doc("earlier"), null);
+          composer.setSnapshot(box, held, null);
+          await changeChatDraft(created, (current) => ({
+            ...current,
+            destination: chat,
+            content: doc("the edit"),
+            issue: {
+              code: "unsent",
+              message: "Message sent. Your later edit is unsent.",
+              retryable: false,
+            },
+          }));
+        },
+        [
+          chatProjection(chat, {
+            hostId: HOST,
+            userId: USER,
+            ownedByViewer: true,
+            chatKind: "thread",
+            threadOf: BOT,
+            parentId: BOT,
+            title: "Sent",
+          }),
+        ],
+        {},
+      );
+
+      await draftRemoved(draft.id);
+
+      expect(composerContent(chat)).toEqual(expected);
+      expect(await readChatDraft(USER, draft.id)).toBeUndefined();
+    },
+  );
+
+  /** Types a letter every 30 ms, and answers each text there was. */
+  async function typeWithoutPause(letters: number): Promise<readonly string[]> {
+    const texts: string[] = [];
+    for (let length = 1; length <= letters; length += 1) {
+      texts.push(JSON.stringify(doc("a".repeat(length))));
+      type(doc("a".repeat(length)));
+      await act(() => vi.advanceTimersByTimeAsync(30));
+    }
+    return texts;
+  }
+
+  it.each([
+    { web: true, saves: true },
+    { web: false, saves: false },
+  ])(
+    "saves while the person types without a pause (website: $web)",
+    async ({ web, saves }) => {
+      setWebApp(web);
+      onTestFinished(() => setWebApp(false));
+      const { draft } = await mountDraftTile(() => Promise.resolve(), [], {});
+      const before = await readChatDraft(USER, draft.id);
+
+      const texts = await typeWithoutPause(12);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const saved = await readChatDraft(USER, draft.id);
+
+      // 360 ms of typing: all but the last 150 ms and one save.
+      if (saves)
+        expect(texts.indexOf(JSON.stringify(saved?.content))).toBeGreaterThan(
+          3,
+        );
+      else expect(saved).toEqual(before);
+    },
+  );
+
+  it.each([{ sent: false }, { sent: true }])(
+    "saves what was typed last when the page is asked to leave (sent before: $sent)",
+    async ({ sent }) => {
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      const { draft } = sent
+        ? await sendWords()
+        : await mountDraftTile(() => Promise.resolve(), [], {});
+      const listening = vi.spyOn(window, "removeEventListener");
+      type(doc("typed last"));
+
+      act(() => {
+        window.dispatchEvent(new Event("beforeunload"));
+      });
+      const text = () => {
+        const saved = useChatDrafts.getState().get(draft.id);
+        return JSON.stringify(sent ? saved?.later : saved?.content);
+      };
+      await act(() =>
+        untilClockless(() => text() === JSON.stringify(doc("typed last"))),
+      );
+
+      // Nothing waits any more, so the page can be kept for Back.
+      expect(listening.mock.calls.map(([name]) => name)).toContain(
+        "beforeunload",
+      );
+    },
+  );
+
+  it("ends its turn on a refused send, and keeps it while a closed tab's send is away", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const { draft, tabId, creates } = await sendWords();
+    const turn = `traycer-chat-draft-hand-over:${draft.id}`;
+    expect(locks?.heldNames()).toContain(turn);
+    await answerRefused(creates.answers[0], draft.chatId);
+    await untilClockless(() => !(locks?.heldNames() ?? []).includes(turn));
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(() => creates.requests.length === 2);
+    closeTab(tabId);
+
+    expect(locks?.heldNames()).toContain(turn);
+  });
+
   it("draws the message as sent at the press and gives text typed after it to the new chat's box", async () => {
     const creates = heldCreates();
     const { draft, tabId } = await mountDraftTile(

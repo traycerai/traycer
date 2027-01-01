@@ -635,7 +635,7 @@ export function createLaneWriteEvidence(
   ): boolean {
     const write = carried[index];
     return carried.slice(0, index).some((earlier) => {
-      if (!laneWriteTouches(earlier.intent, write.intent, write.lane, false)) {
+      if (!laneWriteTouches(earlier.intent, write.intent, write.lane)) {
         return false;
       }
       const ended = carriedEnds.get(earlier.commandId);

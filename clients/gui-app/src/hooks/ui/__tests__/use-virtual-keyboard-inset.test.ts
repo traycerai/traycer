@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
   readVirtualKeyboardInset,
+  startBrowserKeyboardInset,
   useVirtualKeyboardInset,
 } from "@/hooks/ui/use-virtual-keyboard-inset";
 
@@ -114,5 +115,62 @@ describe("useVirtualKeyboardInset", () => {
       viewport.dispatchEvent(new Event("resize"));
     });
     expect(result.current).toBe(0);
+  });
+});
+
+describe("startBrowserKeyboardInset", () => {
+  it("writes how far Safari slid the page, for what is fixed to its top", () => {
+    setLayoutViewportHeight(800);
+    const viewport = new FakeVisualViewport();
+    installFakeViewport(viewport);
+    const written = (): string =>
+      document.documentElement.style.getPropertyValue("--visible-top");
+    const slideTo = (offsetTop: number, scale: number): void => {
+      viewport.offsetTop = offsetTop;
+      viewport.scale = scale;
+      viewport.dispatchEvent(new Event("scroll"));
+    };
+
+    const stop = startBrowserKeyboardInset();
+    try {
+      expect(written()).toBe("0px");
+      slideTo(205, 1);
+      expect(written()).toBe("205px");
+      slideTo(0, 1);
+      expect(written()).toBe("0px");
+      slideTo(205, 2);
+      expect(written()).toBe("0px");
+    } finally {
+      stop();
+      document.documentElement.style.removeProperty("--keyboard-inset");
+      document.documentElement.style.removeProperty("--visible-top");
+    }
+  });
+
+  it("writes the keyboard's height, and 0 once it goes or while pinched in", () => {
+    setLayoutViewportHeight(800);
+    const viewport = new FakeVisualViewport();
+    installFakeViewport(viewport);
+    const written = (): string =>
+      document.documentElement.style.getPropertyValue("--keyboard-inset");
+    const resizeTo = (height: number, scale: number): void => {
+      viewport.height = height;
+      viewport.scale = scale;
+      viewport.dispatchEvent(new Event("resize"));
+    };
+
+    const stop = startBrowserKeyboardInset();
+    try {
+      expect(written()).toBe("0px");
+      resizeTo(500, 1);
+      expect(written()).toBe("300px");
+      resizeTo(800, 1);
+      expect(written()).toBe("0px");
+      resizeTo(400, 2);
+      expect(written()).toBe("0px");
+    } finally {
+      stop();
+      document.documentElement.style.removeProperty("--keyboard-inset");
+    }
   });
 });

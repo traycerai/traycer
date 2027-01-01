@@ -64,6 +64,7 @@ const EMPTY_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -142,7 +143,7 @@ function makeRouter(history: RouterHistory): AppRouter {
 /** The shell's two halves: the narrator that decides, the recognizer that reads. */
 function NarratedShell() {
   useMobileEdgeSwipes();
-  return <WindowHostModalHost bypassed={false} />;
+  return <WindowHostModalHost bypassed={false} taskOrStartPage={false} />;
 }
 
 function renderShell(history: RouterHistory): void {

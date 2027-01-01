@@ -1,6 +1,9 @@
 import { useCallback, type ReactNode } from "react";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
-import { useMeterStatusAnimation } from "@/lib/animation/status-animation-clock";
+import {
+  STATUS_ANIMATION_PULSE_CADENCE_MS,
+  useStatusAnimation,
+} from "@/lib/animation/status-animation-clock";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 import type { RailBadgeKind } from "./rail-badge-kind";
@@ -87,7 +90,11 @@ function MeterPipDot(props: {
     },
     [slot],
   );
-  const ref = useMeterStatusAnimation(write, clearPipOpacity);
+  const ref = useStatusAnimation(
+    write,
+    clearPipOpacity,
+    STATUS_ANIMATION_PULSE_CADENCE_MS,
+  );
   return (
     <span
       ref={breathing ? ref : undefined}

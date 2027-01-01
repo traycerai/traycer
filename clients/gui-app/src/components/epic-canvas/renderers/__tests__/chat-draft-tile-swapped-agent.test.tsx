@@ -17,7 +17,7 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   GuiHarnessId,
@@ -26,12 +26,14 @@ import type {
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { withPool } from "@/hooks/account-settings/__tests__/account-settings-surface";
 import { untilClockless } from "@/__tests__/until-clockless";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import {
   harnessRow,
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import {
   selectEpicRunSettingsEntry,
@@ -278,6 +280,8 @@ beforeEach(startDraftTileCase);
 afterEach(() => {
   endDraftTileCase();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+  useAccountLastPickStore.setState({ pick: null });
+  vi.restoreAllMocks();
 });
 
 const STAND_INS = [
@@ -529,6 +533,69 @@ describe("ChatDraftTile New bot with another agent or model shown", () => {
     expect(
       selectEpicRunSettingsEntry(runs, EPIC, HOST)?.settings,
     ).toMatchObject(own);
+  });
+
+  it.each([
+    ["the person's own model, once", SHOWN_SETTINGS, false, "claude-model"],
+    ["the same, after a reload between", SHOWN_SETTINGS, true, "claude-model"],
+    ["nothing for a model that stood in", BOT_SETTINGS, false, null],
+  ])(
+    "notes, when a refused message is accepted on a second try, %s",
+    async (_name, lastRun, reload, noted) => {
+      let refused = false;
+      const rig = await mountNewBot(lastRun, {
+        "epic.createChat": (request) => {
+          if (!refused) {
+            refused = true;
+            throw new Error("refused");
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      });
+      await untilShows("claude");
+      withPool(true);
+      await send(rig);
+      expect(useAccountLastPickStore.getState().pick).toBeNull();
+      if (reload) act(() => rig.reload());
+
+      await untilClockless(
+        () => screen.queryByRole("button", { name: "Retry" }) !== null,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await untilClockless(
+        () =>
+          creates(rig).length === 2 && (locks?.heldNames().length ?? 0) === 0,
+      );
+
+      expect(useAccountLastPickStore.getState().pick?.model ?? null).toBe(
+        noted,
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: "notes no account pick when another agent ran in place of the person's",
+      lastRun: BOT_SETTINGS,
+      noted: null,
+    },
+    {
+      name: "notes the person's own agent and model as the account pick",
+      lastRun: SHOWN_SETTINGS,
+      noted: {
+        harnessId: "claude",
+        model: "claude-model",
+        reasoningEffort: "low",
+        serviceTier: null,
+      },
+    },
+  ])("$name", async ({ lastRun, noted }) => {
+    const rig = await mountNewBot(lastRun, {});
+    await untilShows("claude");
+    withPool(true);
+    await send(rig);
+
+    expect(useAccountLastPickStore.getState().pick).toEqual(noted);
   });
 
   it("sends the model shown when the saved one is no longer listed", async () => {

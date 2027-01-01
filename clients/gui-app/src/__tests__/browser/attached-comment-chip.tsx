@@ -728,14 +728,14 @@ const page = () => (
 const rootRoute = createRootRoute({ component: page });
 const taskRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/epics/$epicId/$tabId",
+  path: "/task/$epicId/$tabId",
   validateSearch: normalizeEpicFocusSearch,
 });
 const router = createRouter({
   routeTree: rootRoute.addChildren([taskRoute]),
   // Only this history has the controller that lets a move between tiles
   // navigate.
-  history: createPersistentMemoryHistory(`/epics/${EPIC_ID}/${TAB_ID}`, null),
+  history: createPersistentMemoryHistory(`/task/${EPIC_ID}/${TAB_ID}`, null),
 });
 const container = document.getElementById("root");
 if (container === null) throw new Error("no #root");

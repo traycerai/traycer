@@ -47,6 +47,7 @@ import { useAppearancePageStore } from "@/stores/settings/appearance-page-store"
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const openLayoutEditorMock = vi.hoisted(() => vi.fn());
@@ -1175,6 +1176,7 @@ describe("Settings - Layout", () => {
           runnerHost: null,
           featureSettings: null,
           mobileApp: false,
+          webApp: false,
           phoneLayout: false,
           soundtrackOffered: false,
           soundtrackRecordingOffered: false,
@@ -1612,7 +1614,11 @@ describe("Settings - Layout", () => {
         render(
           host(
             <>
-              <SettingsSearch query="tab overflow" onQueryChange={vi.fn()} />
+              <SettingsSearch
+                query="tab overflow"
+                onQueryChange={vi.fn()}
+                environmentPick={PERSONAL_PICK}
+              />
               <Page />
             </>,
           ),
