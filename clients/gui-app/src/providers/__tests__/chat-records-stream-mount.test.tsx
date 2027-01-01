@@ -677,9 +677,59 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
 
     expect(recordStreamEpoch("host-A")).toBe(Number(before) + 1);
     expect(invalidation).toHaveBeenCalledTimes(1);
-    expect(invalidation).toHaveBeenCalledWith({
-      queryKey: ["host", "host-A", "epic.listChatRecords"],
+    expect(invalidation).toHaveBeenCalledWith(
+      { queryKey: ["host", "host-A", "epic.listChatRecords"] },
+      { cancelRefetch: false },
+    );
+  });
+
+  it("coalesces decode losses across turns while a cached list is repairing", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
     });
+    const queryKey = ["host", "host-A", "epic.listChatRecords", "epic-1"];
+    queryClient.setQueryData(queryKey, ["cached"]);
+    const held: Array<(rows: string[]) => void> = [];
+    const queryFn = vi.fn(
+      () => new Promise<string[]>((resolve) => held.push(resolve)),
+    );
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn,
+      staleTime: Infinity,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    render(<MountUnderQueries />);
+    emitStatus("open", null);
+    const stream = streamState.opened.at(-1);
+    if (stream === undefined) throw new Error("no stream opened");
+    const before = recordStreamEpoch("host-A");
+    const loseFrame = () => {
+      stream.decodeLoss();
+      runPosted();
+    };
+
+    loseFrame();
+    for (let turn = 0; turn < 5; turn += 1) loseFrame();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(recordStreamEpoch("host-A")).toBe(Number(before) + 1);
+    expect(observer.getCurrentResult().data).toEqual(["cached"]);
+
+    held.shift()?.(["repaired"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(recordStreamEpoch("host-A")).toBe(Number(before) + 2);
+
+    loseFrame();
+    loseFrame();
+    held.shift()?.(["repaired again"]);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    held.shift()?.(["done"]);
   });
 
   it("announces the stamp of a delta it actually routed", () => {

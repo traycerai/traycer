@@ -1781,4 +1781,63 @@ describe("a first read out when a change is missed", () => {
 
     expect(computer.asked()).toEqual([["w"], ["w"]]);
   });
+
+  it("retries an owed first lookup on the next same-stamp poll after failure", async () => {
+    streamOpens();
+    const end = await firstReadOut();
+    noteRecordStream(LOOKUP_HOST_ID, false);
+    await end(allAbsent(["w"]));
+    expect(computer.asked()).toEqual([["w"]]);
+
+    computer.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+    noteChatListAnswered(session, STAMP, null);
+    await pastRetries();
+    expect(verdict("w")).toBe("failed");
+    const attempts = computer.asked().length;
+    expect(attempts).toBeGreaterThan(2);
+
+    computer.answer = () => rowsAnswer({ chats: [lookupRow("w", {})] });
+    noteChatListAnswered(session, STAMP, null);
+    await flush();
+    expect(computer.asked().slice(attempts)).toEqual([["w"]]);
+    expect(chat("w")).toBeDefined();
+  });
+
+  it("sends an unread id in the next batch after a decode loss", async () => {
+    streamOpens();
+    answerList();
+    const end = holdReads();
+    const ids = Array.from({ length: 51 }, (_, i) => `graph-${i}`);
+    await ask(...ids);
+    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    await end(allAbsent(ids.slice(0, 50)));
+
+    expect(computer.asked()[1]).toHaveLength(50);
+    expect(computer.asked()[1][0]).toBe("graph-50");
+  });
+
+  it("places an open action ahead of queued graph IDs in the next batch", async () => {
+    answerList();
+    const end = holdReads();
+    const ids = Array.from({ length: 500 }, (_, i) => `graph-${i}`);
+    await ask(...ids);
+    const opened = whenChatAnswered(session, "clicked");
+    await flush();
+    expect(computer.asked()).toHaveLength(1);
+
+    await end(allAbsent(ids.slice(0, 50)));
+    const next = computer.asked()[1];
+    expect(next).toHaveLength(50);
+    expect(next[0]).toBe("clicked");
+    await end(
+      rowsAnswer({
+        chats: [lookupRow("clicked", {})],
+        absent: next.slice(1),
+      }),
+    );
+    await opened;
+    expect(chat("clicked")).toBeDefined();
+  });
 });

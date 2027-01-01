@@ -94,7 +94,7 @@ interface LookupAuthority {
 
 interface SentBatch {
   readonly ids: readonly string[];
-  /** Those of `ids` whose row was held when it left. */
+  /** Those of `ids` the session already owed a repair when it left. */
   readonly again: readonly string[];
   readonly sender: ChatLookupSender;
   readonly abort: AbortController;
@@ -124,6 +124,7 @@ interface SentBatch {
 interface ChatWant {
   readonly ids: ReadonlySet<string>;
   readonly hostId: string;
+  readonly foreground: boolean;
 }
 
 /** A held row the task's list does not hold. */
@@ -602,11 +603,21 @@ export function ensureChatsHeld(
   ids: readonly string[],
   hostId: string,
 ): () => void {
+  return wantChats(session, ids, hostId, false);
+}
+
+function wantChats(
+  session: ChatLookupSession,
+  ids: readonly string[],
+  hostId: string,
+  foreground: boolean,
+): () => void {
   const reader = readerOf(session);
   // An address can carry an empty id, and one would refuse the whole request.
   const want: ChatWant = {
     ids: new Set(ids.filter((id) => id.length > 0)),
     hostId,
+    foreground,
   };
   reader.wants.add(want);
   schedulePump(reader);
@@ -768,14 +779,15 @@ function followRecordStream(reader: ChatLookupReader): void {
 }
 
 /** The ids wanted that nothing says anything of yet. */
-function idsToRead(reader: ChatLookupReader): readonly string[] {
+function idsToRead(reader: ChatLookupReader, foreground: boolean): string[] {
   const state = reader.session.store.getState();
-  const ids = [...reader.wants].flatMap((want) =>
-    [...want.ids].filter(
-      (id) => needsLookup(reader, id) && !removedOn(state, id, want.hostId),
-    ),
-  );
-  return [...new Set(ids)];
+  return [...reader.wants]
+    .filter((want) => want.foreground === foreground)
+    .flatMap((want) =>
+      [...want.ids].filter(
+        (id) => needsLookup(reader, id) && !removedOn(state, id, want.hostId),
+      ),
+    );
 }
 
 /** Has a chat the person asks for now read, whatever an earlier read said. */
@@ -815,7 +827,7 @@ export function whenChatAnswered(
   chatId: string,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const release = ensureChatsHeld(session, [chatId], session.hostId);
+    const release = wantChats(session, [chatId], session.hostId, true);
     const end = (): void => {
       clearTimeout(timer);
       unsubscribe();
@@ -909,20 +921,22 @@ function pump(reader: ChatLookupReader): void {
   const state = reader.session.store.getState();
   syncAuthority(reader, state);
   if (reader.inFlight !== null) return;
-  const first = idsToRead(reader)
-    .filter((id) => !reader.owedLater.has(id))
-    .slice(0, LIST_CHAT_RECORDS_MAX_IDS);
-  const initial = new Set(first);
-  const again = [...reader.owed]
-    .filter((id) => !initial.has(id) && isWanted(reader, id))
-    .slice(0, LIST_CHAT_RECORDS_MAX_IDS - first.length);
-  const ids = [...first, ...again];
+  // An open action is waiting on the next batch. Background wants that
+  // have never left also get a turn ahead of another repair of the same ids.
+  const queued = new Set([
+    ...idsToRead(reader, true).filter((id) => !reader.owedLater.has(id)),
+    ...idsToRead(reader, false).filter(
+      (id) => !reader.owed.has(id) && !reader.owedLater.has(id),
+    ),
+    ...[...reader.owed].filter((id) => isWanted(reader, id)),
+  ]);
+  const ids = [...queued].slice(0, LIST_CHAT_RECORDS_MAX_IDS);
   if (ids.length === 0) return;
   const sender = senderNow(reader);
   if (sender === null) return;
   const sent: SentBatch = {
     ids,
-    again,
+    again: ids.filter((id) => reader.owed.has(id)),
     sender,
     abort: new AbortController(),
     refsSeq: state.chatRecordRefs.seq,
@@ -1068,6 +1082,11 @@ function settle(
     }
   };
   const stampMoved = reader.listPosition !== sent.listPosition;
+  if (answer !== null) {
+    for (const id of sent.again) {
+      if (reader.settled.get(id)?.kind === "failed") reader.settled.delete(id);
+    }
+  }
   if (sent.outdated) {
     if (answer !== null) takeRows(reader, sent, answer.chats, []);
     const owed = sent.waitForCoverage ? reader.owedLater : reader.owed;

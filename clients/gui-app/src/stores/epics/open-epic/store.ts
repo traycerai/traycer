@@ -8342,9 +8342,11 @@ export function createOpenEpicStore(
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
               refs.add(row, key);
               const { byKey } = current.chatRecordRefs;
-              const changedAt = Object.hasOwn(byKey, key)
-                ? byKey[key].deltaSeq
-                : null;
+              const ref = Object.hasOwn(byKey, key) ? byKey[key] : undefined;
+              const changedAt =
+                ref !== undefined && ref.ownerEpoch === row.ownerEpoch
+                  ? (ref.evictionSeq ?? null)
+                  : null;
               if (
                 refsIssuedAtSeq !== null &&
                 changedAt !== null &&

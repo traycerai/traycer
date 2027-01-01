@@ -30,7 +30,7 @@ import {
   noteRecordStream,
   noteRecordStreamDecodeLoss,
 } from "@/lib/chats/record-stream-coverage";
-import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { repairEpicChatRecordsAfterDecodeLoss } from "@/hooks/chats/use-epic-chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
@@ -39,6 +39,9 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * Mirrors the reconnect engine's rebuild-pacer healthy-lifetime constant.
  */
 const HEALTHY_SESSION_RESET_MS = 30_000;
+// A malformed burst can cost one extra pass through every open task on
+// this peer. While it persists, pace those repairs at the backup poll rate.
+const DECODE_REPAIR_INTERVAL_MS = 20_000;
 
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
@@ -116,9 +119,44 @@ export function ChatRecordsStreamMount(): ReactNode {
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
     let lostFrame = false;
+    let disposed = false;
+    let repairPending = false;
+    let repairing = false;
+    let repairTimer: number | undefined;
+    let nextRepairAt = 0;
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
+    const ownsViewer = (): boolean =>
+      answeredForViewer !== null &&
+      answeredForViewer === useAuthStore.getState().contextMetadata?.userId;
+    const repairDecodeLoss = (): void => {
+      if (disposed || !ownsViewer() || !repairPending || repairing) return;
+      if (repairTimer !== undefined) return;
+      const wait = nextRepairAt - Date.now();
+      if (wait > 0) {
+        repairTimer = window.setTimeout(() => {
+          repairTimer = undefined;
+          repairDecodeLoss();
+        }, wait);
+        return;
+      }
+      repairPending = false;
+      repairing = true;
+      nextRepairAt = Date.now() + DECODE_REPAIR_INTERVAL_MS;
+      noteRecordStreamDecodeLoss(hostId);
+      void repairEpicChatRecordsAfterDecodeLoss(queryClient, hostId).then(
+        () => {
+          repairing = false;
+          repairDecodeLoss();
+        },
+      );
+    };
+    const cancelDecodeRepair = (): void => {
+      repairPending = false;
+      window.clearTimeout(repairTimer);
+      repairTimer = undefined;
+    };
     const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
       if (delta.kind === "upsert") {
         // The one helper, so a team host's environment-owned `own` row
@@ -156,13 +194,8 @@ export function ChatRecordsStreamMount(): ReactNode {
       for (const [epicId, frames] of framesByEpic) applyFrames(epicId, frames);
       if (!lostFrame) return;
       lostFrame = false;
-      if (
-        answeredForViewer !== null &&
-        answeredForViewer === useAuthStore.getState().contextMetadata?.userId
-      ) {
-        noteRecordStreamDecodeLoss(hostId);
-        invalidateEpicChatRecords(queryClient, hostId);
-      }
+      repairPending = true;
+      repairDecodeLoss();
     };
     const applyFrames = (
       epicId: string,
@@ -210,7 +243,6 @@ export function ChatRecordsStreamMount(): ReactNode {
     const turn = new MessageChannel();
     turn.port1.onmessage = applyArrived;
     const hostConnection = acquireHostConnection(hostId);
-    let disposed = false;
     let currentClient: ChatRecordsStreamClient | null = null;
     const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
       const client = currentClient;
@@ -293,6 +325,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       // Answered for the viewer who has just left.
       arrived.length = 0;
       lostFrame = false;
+      cancelDecodeRepair();
       const client = currentClient;
       currentClient = null;
       client?.close();
@@ -302,6 +335,7 @@ export function ChatRecordsStreamMount(): ReactNode {
     return () => {
       disposed = true;
       applyArrived();
+      cancelDecodeRepair();
       turn.port1.close();
       unsubscribeAuth();
       reopenScheduler.dispose();

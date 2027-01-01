@@ -530,16 +530,17 @@ export function useEpicSyncChatRecords(
     });
   }, [readListVersion, store]);
   const readSource = useCallback(
-    (): string =>
-      [
-        invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
-        recovery?.reconnects ?? 0,
-      ].join(":"),
-    [hostId, recovery],
+    (): string => String(recovery?.reconnects ?? 0),
+    [recovery],
   );
   const readGeneration = useCallback(
-    (): string => [readSource(), recovery?.gaps ?? 0].join(":"),
-    [readSource, recovery],
+    (): string =>
+      [
+        readSource(),
+        recovery?.gaps ?? 0,
+        invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
+      ].join(":"),
+    [hostId, readSource, recovery],
   );
   const readSnapshotFacts = useCallback(
     () => snapshotFacts(readGeneration(), readListVersion()),
@@ -662,7 +663,8 @@ export function useEpicSyncChatRecords(
       if (readAwaitsConversion()) return Promise.resolve();
       // With cached data, refetch normally cancels the pending read. Join a
       // pending snapshot of the same source, but replace any other read. A
-      // gap newer than that snapshot is read once more after its answer.
+      // gap or joined invalidation newer than that snapshot is read once
+      // more after its answer.
       // Cancelling cannot recall an answer the host already wrote, so with
       // the thousands of chats a converted task announces, replacing the
       // read at every gap queued whole lists until the host ran out of memory.
@@ -905,6 +907,18 @@ export function invalidateEpicChatRecords(
   void queryClient.invalidateQueries({
     queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
   });
+}
+
+/** Decode repair joins a pending read. Its answer requests a fresh snapshot if it predates the loss. */
+export function repairEpicChatRecordsAfterDecodeLoss(
+  queryClient: QueryClient,
+  hostId: string,
+): Promise<void> {
+  invalidationsByHost.set(hostId, (invalidationsByHost.get(hostId) ?? 0) + 1);
+  return queryClient.invalidateQueries(
+    { queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords") },
+    { cancelRefetch: false },
+  );
 }
 
 /** Invalidate just the record list that belongs to this task store. */
