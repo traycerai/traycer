@@ -291,3 +291,45 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
     expect(label).not.toMatch(/also revert \d+ artifact/i);
   });
 });
+
+it("checks the edited message again on Enter and cancels without sending", async () => {
+  vi.clearAllMocks();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ revision: "before", changedPaths: [] })
+    .mockResolvedValue({ revision: "after", changedPaths: ["notes/draft.md"] });
+  await act(async () => {
+    render(
+      <RevertOnEditDialog
+        open
+        onOpenChange={onOpenChange}
+        revertArtifacts
+        onRevertArtifactsChange={vi.fn()}
+        onRevert={onRevert}
+        onDontRevert={onDontRevert}
+        artifactCount={0}
+        queuedCount={0}
+        targetMessageId="earlier"
+        previewUndo={read}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(read).toHaveBeenCalledWith({
+    fromMessageId: "earlier",
+    checkpointId: null,
+    filePaths: null,
+    revertArtifacts: true,
+  });
+  await act(async () => {
+    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+      key: "Enter",
+    });
+    await Promise.resolve();
+  });
+  expect(screen.getByText("notes/draft.md")).toBeDefined();
+  expect(onRevert).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Cancel"));
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(onDontRevert).not.toHaveBeenCalled();
+});

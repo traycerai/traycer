@@ -1,3 +1,5 @@
+import { UndoWarning } from "../undo-review";
+import { useUndoReview, type PreviewUndo } from "../use-undo-review";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +13,8 @@ import {
 import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
+  readonly targetMessageId?: string | null;
+  readonly previewUndo?: PreviewUndo;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /**
@@ -57,6 +61,17 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     queuedCount,
     revertArtifacts,
   } = props;
+  const review = useUndoReview(
+    open,
+    props.targetMessageId ? props.previewUndo : undefined,
+    {
+      checkpointId: null,
+      fromMessageId: props.targetMessageId ?? null,
+      filePaths: null,
+      revertArtifacts,
+    },
+    null,
+  );
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
   const whileOpen = (act: () => void): void => {
@@ -78,7 +93,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               onDontRevert();
               return;
             }
-            onRevert(revertArtifacts);
+            review.confirm(() => onRevert(revertArtifacts));
           });
         }}
       >
@@ -93,6 +108,11 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               ? ` ${queuedCount} queued ${queuedCount === 1 ? "message stays" : "messages stay"} queued and will send after the edited message when the queue next runs.`
               : null}
           </DialogDescription>
+          <UndoWarning
+            paths={review.paths}
+            failed={review.failed}
+            markRows={false}
+          />
 
           {artifactCount === null || artifactCount > 0 ? (
             <RevertArtifactsCheckbox
@@ -131,9 +151,10 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             size="sm"
             onClick={() => {
               whileOpen(() => {
-                onRevert(revertArtifacts);
+                review.confirm(() => onRevert(revertArtifacts));
               });
             }}
+            disabled={review.busy}
             data-testid="revert-on-edit-confirm"
           >
             Revert

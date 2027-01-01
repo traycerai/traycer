@@ -1,3 +1,5 @@
+import { UndoWarning } from "./undo-review";
+import { useUndoReview, type PreviewUndo } from "./use-undo-review";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
@@ -110,7 +112,13 @@ export function ChatAccumulatedChangesPanel(
   // no header of its own, actions in the open list's bar, body resizable.
   const attached = useChatDockSectionAttached("filesChanged");
   const [open, setOpen] = useState(false);
-  const [confirmUndoAll, setConfirmUndoAll] = useState(false);
+  const [selection, setSelection] = useState<string[] | null | undefined>(
+    undefined,
+  );
+  function undoFiles(paths: readonly string[]): void {
+    if (restore.previewUndo) setSelection([...paths]);
+    else restore.revertFileChanges(null, paths, true);
+  }
   const chatKind = useTileChatTitleKind();
   const gate = useMemo(
     () => revertGate(restore, chatKind),
@@ -219,7 +227,7 @@ export function ChatAccumulatedChangesPanel(
             onClick={(event) => {
               event.stopPropagation();
               if (!gate.enabled || !hasUndoable) return;
-              setConfirmUndoAll(true);
+              setSelection(null);
             }}
           >
             {restore.restoreActionPending ? (
@@ -253,7 +261,7 @@ export function ChatAccumulatedChangesPanel(
             onUndo={() =>
               // A per-row Undo targets this exact path, so artifacts are
               // always included (the opt-out is only for bulk reverts).
-              restore.revertFileChanges(null, [grouped.item.filePath], true)
+              undoFiles([grouped.item.filePath])
             }
           />
         ) : (
@@ -268,9 +276,7 @@ export function ChatAccumulatedChangesPanel(
             }
             pending={restore.restoreActionPending}
             opener={opener}
-            onUndo={(filePaths) =>
-              restore.revertFileChanges(null, filePaths, true)
-            }
+            onUndo={(filePaths) => undoFiles(filePaths)}
           />
         ),
       )}
@@ -279,8 +285,10 @@ export function ChatAccumulatedChangesPanel(
 
   const undoAllDialog = (
     <UndoAllDialog
-      open={confirmUndoAll}
-      onOpenChange={setConfirmUndoAll}
+      open={selection !== undefined}
+      previewUndo={restore.previewUndo}
+      filePaths={selection ?? null}
+      onOpenChange={() => setSelection(undefined)}
       isPending={restore.restoreActionPending}
       // `null` while the set is a prefix: the opt-out defaults to CHECKED and
       // "Undo all" reverts every file the host holds, so a count taken from
@@ -291,8 +299,9 @@ export function ChatAccumulatedChangesPanel(
           : artifactCount
       }
       onConfirm={(revertArtifacts) => {
-        restore.revertFileChanges(null, null, revertArtifacts);
-        setConfirmUndoAll(false);
+        if (!gate.enabled || selection === undefined) return;
+        restore.revertFileChanges(null, selection, revertArtifacts);
+        setSelection(undefined);
       }}
     />
   );
@@ -404,6 +413,8 @@ function ReviewAllButton(props: { readonly target: DiffTarget }) {
 }
 
 interface UndoAllDialogProps {
+  readonly previewUndo: PreviewUndo | undefined;
+  readonly filePaths: string[] | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly isPending: boolean;
@@ -421,6 +432,19 @@ function UndoAllDialog(props: UndoAllDialogProps) {
 function UndoAllDialogContent(props: UndoAllDialogProps) {
   const chatKind = useTileChatTitleKind();
   const [revertArtifacts, setRevertArtifacts] = useState(true);
+  const all = props.filePaths === null;
+  const review = useUndoReview(
+    props.open,
+    props.previewUndo,
+    {
+      checkpointId: null,
+      fromMessageId: null,
+      filePaths: props.filePaths,
+      revertArtifacts,
+    },
+    all ? null : () => props.onConfirm(true),
+  );
+  if (!all && !review.failed && review.paths.length === 0) return null;
   return (
     <Dialog
       open={props.open}
@@ -433,19 +457,30 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
         data-testid="undo-all-dialog"
       >
         <div className="min-w-0 shrink-0 space-y-3 p-5">
-          <DialogTitle>Undo all changes?</DialogTitle>
-          <DialogDescription>
-            This reverts every changed file to the snapshot from the first time
-            it was edited by this {chatNoun(chatKind)}.
-          </DialogDescription>
+          <DialogTitle>
+            {all ? "Undo all changes?" : "Undo changes?"}
+          </DialogTitle>
+          {all ? (
+            <DialogDescription>
+              This reverts every changed file to the snapshot from the first
+              time it was edited by this {chatNoun(chatKind)}.
+            </DialogDescription>
+          ) : null}
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
-          <RevertArtifactsCheckbox
-            count={props.artifactCount}
-            checked={revertArtifacts}
-            onCheckedChange={setRevertArtifacts}
-            disabled={props.isPending}
+          <UndoWarning
+            paths={review.paths}
+            failed={review.failed}
+            markRows={false}
           />
+          {all ? (
+            <RevertArtifactsCheckbox
+              count={props.artifactCount}
+              checked={revertArtifacts}
+              onCheckedChange={setRevertArtifacts}
+              disabled={props.isPending}
+            />
+          ) : null}
         </div>
         <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
           <Button
@@ -464,8 +499,10 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={props.isPending}
-            onClick={() => props.onConfirm(revertArtifacts)}
+            disabled={props.isPending || review.busy}
+            onClick={() =>
+              review.confirm(() => props.onConfirm(revertArtifacts))
+            }
             data-testid="undo-all-confirm"
           >
             {props.isPending ? (
@@ -475,7 +512,7 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
                 variant={undefined}
               />
             ) : null}
-            Undo all
+            {all ? "Undo all" : "Undo"}
           </Button>
         </div>
       </DialogContent>

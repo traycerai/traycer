@@ -343,6 +343,45 @@ export const chatReadAccumulatedFileChangeV10 = defineRpcContract({
   responseSchema: chatReadAccumulatedFileChangeResponseSchema,
 });
 
+/** Paths select from this chat's checkpoints. They are never read directly. */
+export const undoScopeSchema = lazySchema(() =>
+  z.object({
+    checkpointId: z.string().nullable(),
+    fromMessageId: z.string().nullable(),
+    filePaths: z.array(z.string()).nullable(),
+    revertArtifacts: z.boolean(),
+  }),
+);
+export type UndoScope = z.infer<typeof undoScopeSchema>;
+
+const chatPreviewUndoRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    scope: undoScopeSchema,
+  }),
+);
+export type ChatPreviewUndoRequest = z.infer<
+  typeof chatPreviewUndoRequestSchema
+>;
+
+const chatPreviewUndoResponseSchema = lazySchema(() =>
+  z.object({
+    changedPaths: z.array(z.string()),
+    revision: z.string(),
+  }),
+);
+export type ChatPreviewUndoResponse = z.infer<
+  typeof chatPreviewUndoResponseSchema
+>;
+
+export const chatPreviewUndoV10 = defineRpcContract({
+  method: "chat.previewUndo",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatPreviewUndoRequestSchema,
+  responseSchema: chatPreviewUndoResponseSchema,
+});
+
 /**
  * One read of a bot's replies in (after, upTo], in milliseconds. Both
  * transcript views use the same row id. A long turn can hold several sends,

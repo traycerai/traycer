@@ -1,4 +1,12 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { ChatRestoreContext } from "@/components/chat/chat-restore-context-core";
+import {
+  act,
+  fireEvent,
+  cleanup,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   disposeArtifactEpicSessions,
@@ -120,4 +128,53 @@ describe("RestoreCheckpointDialog artifact bundles", () => {
     }
     expect(screen.getAllByText("Skipped")).toHaveLength(2);
   });
+});
+
+it("marks the changed row in the turn and rechecks only that checkpoint", async () => {
+  const previewUndo = vi
+    .fn()
+    .mockResolvedValue({ revision: "v", changedPaths: ["/repo/src/app.ts"] });
+  const restoreCheckpoint = vi.fn().mockReturnValue("request");
+  render(
+    <ChatRestoreContext.Provider
+      value={{
+        accessRole: "owner",
+        activeHostId: "host-1",
+        activeTurnStatus: null,
+        accumulatedSetComplete: true,
+        localSnapshotsClearedAt: null,
+        restore: null,
+        restoreActionPending: false,
+        restoreCheckpoint,
+        accumulatedFileChanges: [],
+        undeliveredChangeCount: 0,
+        revertFileChanges: vi.fn(),
+        previewUndo,
+      }}
+    >
+      <RestoreCheckpointDialog
+        open
+        onOpenChange={vi.fn()}
+        manifest={MANIFEST}
+        hasLaterOverlappingChanges={false}
+      />
+    </ChatRestoreContext.Provider>,
+  );
+  await screen.findByText("Changed later");
+  expect(screen.getAllByText("/repo/src/app.ts")).toHaveLength(1);
+  await act(async () => {
+    fireEvent.click(screen.getByTestId("restore-confirm"));
+    await Promise.resolve();
+  });
+  expect(previewUndo).toHaveBeenCalledTimes(2);
+  expect(previewUndo).toHaveBeenLastCalledWith({
+    checkpointId: "checkpoint-1",
+    fromMessageId: null,
+    filePaths: null,
+    revertArtifacts: true,
+  });
+  expect(restoreCheckpoint).toHaveBeenCalledExactlyOnceWith(
+    "checkpoint-1",
+    true,
+  );
 });

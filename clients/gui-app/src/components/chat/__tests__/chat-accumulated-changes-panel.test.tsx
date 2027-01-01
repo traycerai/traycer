@@ -931,3 +931,101 @@ function streamingChange(
     liveDiff: null,
   };
 }
+
+describe("checking for later edits before Undo", () => {
+  afterEach(cleanup);
+  const changed = { revision: "first", changedPaths: ["notes/a.md"] };
+  const clear = { revision: "clear", changedPaths: [] };
+  function checkedPanel(
+    previewUndo: NonNullable<ChatRestoreContextValue["previewUndo"]>,
+  ) {
+    const restore = baseRestore(
+      [fileChange("notes/a.md"), fileChange("notes/b.md")],
+      null,
+    );
+    render(
+      <TooltipProvider delayDuration={0}>
+        <ChatAccumulatedChangesPanel
+          restore={{ ...restore, previewUndo }}
+          separated={false}
+        />
+      </TooltipProvider>,
+    );
+    return restore.revertFileChanges;
+  }
+
+  it("renews the one question on changed bytes or a changed list, then submits everything once", async () => {
+    const next = {
+      revision: "more",
+      changedPaths: ["notes/a.md", "notes/b.md"],
+    };
+    const preview = vi
+      .fn()
+      .mockResolvedValueOnce(changed)
+      .mockResolvedValueOnce({ ...changed, revision: "changed-again" })
+      .mockResolvedValue(next);
+    const undo = checkedPanel(preview);
+    fireEvent.click(screen.getByTestId("accumulated-undo-all"));
+    await screen.findByText("1 file changed after the agent’s last edit.");
+    const confirm = screen.getByTestId("undo-all-confirm");
+    await act(async () => {
+      fireEvent.click(confirm);
+      await Promise.resolve();
+    });
+    expect(undo).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(confirm);
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByText("2 files changed after the agent’s last edit."),
+    ).toBeDefined();
+    expect(screen.getByText("These later changes will be lost.")).toBeDefined();
+    expect(undo).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(confirm);
+      await Promise.resolve();
+    });
+    expect(undo).toHaveBeenCalledExactlyOnceWith(null, null, true);
+  });
+
+  it("does not submit when Cancel wins a pending comparison", async () => {
+    const check = Promise.withResolvers<typeof changed>();
+    const undo = checkedPanel(
+      vi.fn().mockResolvedValueOnce(changed).mockReturnValue(check.promise),
+    );
+    fireEvent.click(screen.getByTestId("accumulated-undo-all"));
+    await screen.findByText("1 file changed after the agent’s last edit.");
+    fireEvent.click(screen.getByTestId("undo-all-confirm"));
+    fireEvent.click(screen.getByTestId("undo-all-cancel"));
+    await act(async () => {
+      check.resolve(changed);
+      await check.promise;
+    });
+    expect(undo).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "asks only when the selected file changed (%s)",
+    async (differs) => {
+      const preview = vi.fn().mockResolvedValue(differs ? changed : clear);
+      const undo = checkedPanel(preview);
+      fireEvent.click(screen.getByTestId("accumulated-changes-summary"));
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Undo changes to notes/a.md" }),
+        );
+        await Promise.resolve();
+      });
+      if (differs) {
+        expect(undo).not.toHaveBeenCalled();
+        await act(async () => {
+          fireEvent.click(screen.getByTestId("undo-all-confirm"));
+          await Promise.resolve();
+        });
+      }
+      expect(preview).toHaveBeenCalledTimes(2);
+      expect(undo).toHaveBeenCalledExactlyOnceWith(null, ["notes/a.md"], true);
+    },
+  );
+});

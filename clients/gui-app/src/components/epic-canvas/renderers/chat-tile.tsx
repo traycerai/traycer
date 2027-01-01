@@ -5666,6 +5666,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
                 <RevertOnEditDialog
+                  previewUndo={view.restoreContext.previewUndo}
+                  targetMessageId={view.revertOnEdit.targetMessageId}
                   open={view.revertOnEdit.open}
                   onOpenChange={view.revertOnEdit.onOpenChange}
                   revertArtifacts={view.revertOnEdit.revertArtifacts}
@@ -7855,8 +7857,41 @@ function useChatTileSessionViewModel(
     handle.transcripts ?? null,
     props.courierSkin ? "focused" : "detailed",
   );
+  const previewSupported =
+    useHostMethodSchemaVersion(activeHostId, "chat.previewUndo") !== null;
+  const previewUndo = useMemo<ChatRestoreContextValue["previewUndo"]>(() => {
+    if (!previewSupported || !tabHostClient) return undefined;
+    return async (scope) => {
+      const answer = await tabHostClient.request("chat.previewUndo", {
+        epicId: currentEpicId,
+        chatId: node.id,
+        scope,
+      });
+      const roots = state.worktreeBinding?.entries;
+      if (roots?.length !== 1 || scope.checkpointId !== null) return answer;
+      const prefix = (roots[0].worktreePath ?? roots[0].workspacePath).replace(
+        /[\\/]$/,
+        "",
+      );
+      return {
+        ...answer,
+        changedPaths: answer.changedPaths.map((file) =>
+          file.startsWith(prefix + "/") || file.startsWith(prefix + "\\")
+            ? file.slice(prefix.length + 1)
+            : file,
+        ),
+      };
+    };
+  }, [
+    previewSupported,
+    tabHostClient,
+    currentEpicId,
+    node.id,
+    state.worktreeBinding,
+  ]);
   const restoreContext = useMemo(
     () => ({
+      previewUndo,
       accessRole: state.access?.role ?? null,
       activeHostId,
       // Restore and revert must not conflict with a writing turn. Use
@@ -7874,6 +7909,7 @@ function useChatTileSessionViewModel(
       revertFileChanges: chatActions.revertFileChanges,
     }),
     [
+      previewUndo,
       accumulatedFileChanges,
       undeliveredChangeCount,
       accumulatedSetComplete,

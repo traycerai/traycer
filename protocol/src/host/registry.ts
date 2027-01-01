@@ -910,6 +910,7 @@ import {
   chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
   chatLocateRowV11,
+  chatPreviewUndoV10,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -9248,6 +9249,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatReadAccumulatedFileChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.previewUndo": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatPreviewUndoV10,
           upgradeFromPreviousVersion: null,
         },
       },

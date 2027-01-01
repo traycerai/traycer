@@ -1,3 +1,5 @@
+import { UndoWarning } from "../undo-review";
+import { useUndoReview } from "../use-undo-review";
 import { useEffect, useRef, useState } from "react";
 import { isNoOpCheckpointEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type {
@@ -71,6 +73,18 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
     (entry) => !isNoOpCheckpointEntry(entry),
   );
   const [revertArtifacts, setRevertArtifacts] = useState(true);
+  const review = useUndoReview(
+    open,
+    restore?.previewUndo,
+    {
+      checkpointId: manifest.checkpointId,
+      fromMessageId: null,
+      filePaths: null,
+      revertArtifacts,
+    },
+    null,
+  );
+  const changed = new Set(review.paths);
   const selected = revertArtifacts
     ? entries
     : entries.filter((entry) => !entry.artifact);
@@ -122,6 +136,7 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
         </DialogHeader>
 
         <div className="-m-1 min-h-0 min-w-0 space-y-3 overflow-y-auto px-7 pt-1 pb-3">
+          <UndoWarning paths={review.paths} failed={review.failed} markRows />
           <div className="max-h-[min(45vh,22rem)] min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border border-border/60 bg-foreground/3">
             {groupArtifactFolderChanges(
               entries,
@@ -130,11 +145,15 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
               row.kind === "single" ? (
                 <RestoreFileRow
                   key={`${row.item.filePath}:${row.item.operation}:${row.item.beforeHash ?? ""}`}
+                  later={changed.has(row.item.filePath)}
                   entry={row.item}
                 />
               ) : (
                 <RestoreArtifactBundleRow
                   key={`artifact:${row.artifactId}`}
+                  later={row.members.some((member) =>
+                    changed.has(member.item.filePath),
+                  )}
                   bundle={row}
                 />
               ),
@@ -181,18 +200,20 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
           <Button
             type="button"
             size="sm"
-            disabled={restoreConfirmDisabled(state, restore)}
-            onClick={() => {
-              submittedCheckpointIdRef.current = manifest.checkpointId;
-              if (
-                restore?.restoreCheckpoint(
-                  manifest.checkpointId,
-                  revertArtifacts,
-                ) === null
-              ) {
-                submittedCheckpointIdRef.current = null;
-              }
-            }}
+            disabled={review.busy || restoreConfirmDisabled(state, restore)}
+            onClick={() =>
+              review.confirm(() => {
+                submittedCheckpointIdRef.current = manifest.checkpointId;
+                if (
+                  restore?.restoreCheckpoint(
+                    manifest.checkpointId,
+                    revertArtifacts,
+                  ) === null
+                ) {
+                  submittedCheckpointIdRef.current = null;
+                }
+              })
+            }
             data-testid="restore-confirm"
           >
             {state.pending ? (
@@ -334,6 +355,7 @@ function restoreConfirmDisabled(
 }
 
 function RestoreFileRow(props: {
+  readonly later: boolean;
   readonly entry: TurnCheckpointManifestEntry;
 }) {
   const { entry } = props;
@@ -344,6 +366,9 @@ function RestoreFileRow(props: {
         entry.undoable ? null : "text-muted-foreground/70",
       )}
     >
+      {props.later ? (
+        <span className="text-ui-xs text-destructive">Changed later</span>
+      ) : null}
       <OperationDot operation={entry.operation} />
       {entry.artifact ? (
         // Artifacts show their title, not the internal `index.md` path. The
@@ -372,17 +397,19 @@ function RestoreFileRow(props: {
  * listed under it with its own reason.
  */
 function RestoreArtifactBundleRow(props: {
+  readonly later: boolean;
   readonly bundle: ArtifactFolderBundle<TurnCheckpointManifestEntry>;
 }) {
   const { bundle } = props;
   return useIsLooseFileArtifact(bundle.artifactId) ? (
-    <RestoreFileRow entry={bundle.members[0].item} />
+    <RestoreFileRow later={props.later} entry={bundle.members[0].item} />
   ) : (
-    <RestoreArtifactFolderRow bundle={bundle} />
+    <RestoreArtifactFolderRow later={props.later} bundle={bundle} />
   );
 }
 
 function RestoreArtifactFolderRow(props: {
+  readonly later: boolean;
   readonly bundle: ArtifactFolderBundle<TurnCheckpointManifestEntry>;
 }) {
   const { bundle } = props;
@@ -395,6 +422,9 @@ function RestoreArtifactFolderRow(props: {
         anyUndoable ? null : "text-muted-foreground/70",
       )}
     >
+      {props.later ? (
+        <span className="text-ui-xs text-destructive">Changed later</span>
+      ) : null}
       <OperationDot operation={bundle.operation} />
       <RestoreArtifactTitle
         artifact={{
