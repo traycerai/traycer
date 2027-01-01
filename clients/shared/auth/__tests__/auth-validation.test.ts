@@ -765,23 +765,32 @@ describe("negotiated user record route, and frozen-route recovery", () => {
 
   it.each([
     {
-      header: "scoped.directory.lookup@1.0, scoped.future.read@1.0",
+      header:
+        "scoped.environment.previewCreate@1.0, scoped.connector.inventory@1.1, scoped.epic.create@1.0, scoped.future.read@1.0",
       frozen: false,
-      supported: true,
+      supported: new Map([
+        ["scoped.environment.previewCreate", { major: 1, minor: 0 }],
+        ["scoped.connector.inventory", { major: 1, minor: 1 }],
+        ["scoped.epic.create", { major: 1, minor: 0 }],
+      ]),
     },
     {
       header: "scoped.directory.lookup@1.0,malformed",
       frozen: false,
-      supported: false,
+      supported: undefined,
     },
-    { header: null, frozen: false, supported: false },
-    { header: "", frozen: false, supported: false },
+    { header: null, frozen: false, supported: undefined },
+    { header: "", frozen: false, supported: undefined },
     {
       header: "scoped.directory.lookup@1.0,scoped.directory.lookup@2.0",
       frozen: false,
-      supported: false,
+      supported: undefined,
     },
-    { header: "scoped.directory.lookup@1.0", frozen: true, supported: false },
+    {
+      header: "scoped.directory.lookup@1.0",
+      frozen: true,
+      supported: undefined,
+    },
   ])(
     "keeps identity and reads scoped support from $header (frozen=$frozen)",
     async ({ header, frozen, supported }) => {
@@ -806,11 +815,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
         null,
       );
       if (result.kind !== "valid") throw new Error("expected valid identity");
-      expect(result.scopedMethods).toEqual(
-        supported
-          ? new Map([["scoped.directory.lookup", { major: 1, minor: 0 }]])
-          : undefined,
-      );
+      expect(result.scopedMethods).toEqual(supported);
     },
   );
 
