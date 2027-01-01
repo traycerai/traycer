@@ -227,3 +227,102 @@ const endedBooking = {
 export const BOOKING_HISTORY = {
   bookings: [EMPTY_BOOKING, failedBooking, endingBooking, endedBooking],
 } as const;
+
+// An authorized second computer has no initiating key and no paid interval yet.
+export const PENDING_ORDER = {
+  ...failedBooking,
+  generation: 0,
+  status: "pending",
+  returns: [],
+  operation: {
+    operationId: "operation-3",
+    kind: "purchase",
+    status: "pending",
+    step: "paying",
+    cleanupPending: false,
+    chargeSettled: false,
+    retryOffer: null,
+  },
+} as const;
+
+export const STARTING_POLL = {
+  operation: {
+    ...PENDING_ORDER.operation,
+    step: "starting",
+    code: "booking_pending",
+    retryable: true,
+    chargeSettled: true,
+    payer,
+    bookingId: PENDING_ORDER.bookingId,
+  },
+} as const;
+
+export const FREE_RETRY_BOOKING = {
+  ...EMPTY_BOOKING,
+  operation: {
+    operationId: "operation-2",
+    kind: "purchase",
+    status: "failed",
+    code: "create_failed",
+    cleanupPending: false,
+    chargeSettled: true,
+    retryOffer: REUSE_OFFER,
+  },
+} as const;
+
+export const BALANCE_REFUSAL = {
+  operation: {
+    ...FAILED_PURCHASE.operation,
+    code: "payment_failed",
+    paymentRefusal: "balance",
+    returns: [],
+    cleanupPending: false,
+    chargeSettled: true,
+    retryOffer: null,
+  },
+} as const;
+export const LIMIT_REFUSAL = {
+  operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "spend_limit" },
+} as const;
+
+// Alternative outcomes for the same order before a charge could be made.
+export const STOCK_REFUSAL = {
+  operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "stock" },
+} as const;
+export const ACCESS_REFUSAL = {
+  operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "access" },
+} as const;
+export const STOCK_ORDER = {
+  ...failedBooking,
+  returns: [],
+  operation: {
+    operationId: "operation-3",
+    status: "failed",
+    kind: "purchase",
+    code: "payment_failed",
+    paymentRefusal: "stock",
+    chargeSettled: true,
+    cleanupPending: false,
+    retryOffer: null,
+  },
+} as const;
+export const ACCESS_ORDER = {
+  ...STOCK_ORDER,
+  operation: { ...STOCK_ORDER.operation, paymentRefusal: "access" },
+} as const;
+
+// The revoked campaign's share stays void when the other source is restored.
+export const PARTIAL_RETURN = {
+  termId: "term-3",
+  capturedMc: 100,
+  targetMc: 100,
+  restoredMc: 0,
+  newCreditsMc: 0,
+  voidedMc: 40,
+  outstandingMc: 60,
+} as const;
+export const SETTLED_RETURN = {
+  ...PARTIAL_RETURN,
+  restoredMc: 60,
+  outstandingMc: 0,
+} as const;
