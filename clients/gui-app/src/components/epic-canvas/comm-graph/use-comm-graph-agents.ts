@@ -41,6 +41,7 @@ import {
   type ChatRunSettingsByHost,
   type HostChatReads,
 } from "@/hooks/chats/use-chat-run-settings-query";
+import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
@@ -265,6 +266,7 @@ export function useCommGraphKnownAgents(
     ),
     sameIds,
   );
+  useHoldChats(unlistedIds);
   const workers = useHeldChatRecords(unlistedIds);
   const recordedIds = useStableValue(
     useMemo(

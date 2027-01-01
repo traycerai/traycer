@@ -22,6 +22,7 @@ import {
   stagedSandboxMoveInFlight,
   useStagedSandbox,
   useStagedSandboxStore,
+  cancelStagedSandboxByPerson,
   type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -315,7 +316,7 @@ export function useDraftSandboxStart(input: DraftInput): {
     const current = readStagedSandbox(offer.surfaceKey);
     if (current !== offer.stage) return;
     dismiss();
-    useStagedSandboxStore.getState().cancel(offer.surfaceKey);
+    cancelStagedSandboxByPerson(offer.surfaceKey);
   };
   const cancelButton = (
     <Button type="button" variant="outline" size="sm" onClick={cancel}>

@@ -224,6 +224,25 @@ describe("useStagedSendSignInCheck", () => {
     expect(await beforeSend(stage)).toBeNull();
   });
 
+  it("lets go of the person's own shortfall once a team pays", () => {
+    chooseAcme();
+    answers.user = memberWithoutPersonalCredits();
+    answers.catalogue = QUOTED_CATALOGUE;
+    const stage = stageIn({ kind: "personal" }, null);
+    const { check, canClear } = renderHookWithQueryClient(() =>
+      useStagedSendSignInCheck({
+        harnessId: "codex",
+        modelSlug: "",
+        modelName: "",
+        active: true,
+        chooseAnotherHostLabel: "Use This computer",
+      }),
+    ).result.current;
+    expect(check({ ...stage, clientRequestId: "legacy" })?.credit).toBe(true);
+    expect(check(stage)).toBeNull();
+    expect(canClear?.(stage)).toBe(true);
+  });
+
   it("shows the advisory short allowance in the existing staged-send gate and keeps the stage", () => {
     answers.user = userWith(
       userSubscription({

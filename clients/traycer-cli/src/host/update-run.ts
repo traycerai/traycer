@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { STABLE_VERSION_PATTERN } from "@traycer-clients/shared/host-version/release-line";
 import {
   compareHostVersions,
   isValidHostVersion,
@@ -4125,53 +4126,6 @@ async function readClaimRefresh(environment: Environment): Promise<{
   };
 }
 
-/**
- * Whether a refusal proves the host's CREDENTIAL PLANE evaluated us (Q21 fixup).
- *
- * A refusal naming a key set says a token was checked against one, which only a
- * coordination subsystem does. Anything else - a refusal at the handshake, a
- * bare `FORBIDDEN` - proves the host said no, not WHO said it, and the
- * difference is the whole reason this predicate exists: an older host may have
- * no coordination subsystem at all, so telling its operator to re-enrol names a
- * plane that does not exist on their machine.
- *
- * Coordination is absent through 1.1.11 (`release-provenance.json` points
- * to build `5b45e06a60`) and present at `host-v1.2.0-rc.1`. There is no
- * 1.1.12 release. Rely on refusal evidence independent of version.
- *
- * Matching host TEXT is not something this file does elsewhere and it is worth
- * saying why it is acceptable here: the string steers one sentence of prose and
- * nothing else. No decision, no record field, no token and no exit code reads
- * it. A miss costs the weaker of two true messages.
- */
-function refusalNamesCredentialPlane(refusal: string): boolean {
-  const lowered = refusal.toLowerCase();
-  return lowered.includes("json web key set") || lowered.includes("jwks");
-}
-
-/**
- * What to tell the operator when a host refused this client's authenticated
- * call. A stale `host-id` can survive reinstalls, so retrying can
- * repeat the refusal. Recommend updating forward because older hosts
- * may have no enrollment to redo.
- */
-function refusedMessage(target: string, refusal: string): string {
-  const plane = refusalNamesCredentialPlane(refusal)
-    ? `The host's credential plane answered and rejected this client, so retrying cannot change it.`
-    : `The host at this version cannot authenticate this CLI's calls, and retrying cannot change that.`;
-  return `host update: applied ${target} and the host is running it, but it REFUSED this client's authenticated call, so the update could not be verified: ${refusal}. The bytes ARE committed at ${target}. ${plane} Run 'traycer host doctor' to inspect the credential plane; updating forward to a newer host is the recovery.`;
-}
-
-/**
- * What to tell the operator when the host refused this client and the refresh
- * of this client's own sign-in was rejected as well. The update landed and the
- * host runs it; what failed is the CLI's credential, so the remedy is to sign
- * in again, not to update the host.
- */
-function signInRejectedMessage(target: string): string {
-  return `host update: applied ${target} and the host is running it, but this CLI's sign-in was rejected, so the update could not be verified. The bytes ARE committed at ${target}. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.`;
-}
-
 function restartRequiredMessage(target: string): string {
   return `host update: ${target} is installed, but the running host was not restarted because no Traycer host service is registered. To run ${target}, stop that host where it was started and start it again, or stop it and run 'traycer host service install'.`;
 }
@@ -4260,6 +4214,9 @@ async function verifyUnderClaim(
   const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
   const deadline = Date.now() + budgetMs;
+  let last: number | null = null;
+  let longestGapMs = 0;
+  let observations = 0;
   let consecutiveRefusals = 0;
   // Set once this run has seen the target installed and healthy. From then on
   // nothing below may stamp `failed`: every end is a commit or
@@ -4284,6 +4241,10 @@ async function verifyUnderClaim(
       seenHealthy = true;
     }
     const { installed, running } = observation.evidence;
+    const now = Date.now();
+    observations++;
+    if (last !== null) longestGapMs = Math.max(longestGapMs, now - last);
+    last = now;
     // Every attempt, at DEBUG: the whole shape the deadline will otherwise
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
@@ -4338,18 +4299,14 @@ async function verifyUnderClaim(
         noServiceToRestart &&
         postSwapError === null &&
         diagnosis === "running-version-mismatch";
-      // An absent host can mean service start failed or health timed out.
-      // Distinguish service repair from host investigation. For a refusal,
-      // suggest sign-in or updating forward. Point to host doctor for
-      // inspection because host ensure can modify the installation.
       const message = refused
         ? signInRejected
-          ? signInRejectedMessage(target)
-          : refusedMessage(target, observation.runningRefusal ?? diagnosis)
+          ? "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host."
+          : "A host refused the status check. Run 'traycer host doctor' to check your sign-in."
         : restartRequired
           ? restartRequiredMessage(target)
           : postSwapError === null
-            ? `host update: applied ${target} but the host did not become healthy at that version: ${diagnosis}`
+            ? verificationMessage(target, diagnosis, observation)
             : `host update: applied ${target} but the service start failed, so the host never came up: ${postSwapError}. The bytes ARE committed at ${target}${startFailure === null || startFailure.remedy === null ? "." : `; ${startFailure.remedy}`} (probe: ${diagnosis})`;
       await writer.fail({
         code: refused
@@ -4360,7 +4317,9 @@ async function verifyUnderClaim(
         message,
         phase: "verifying",
       });
+      const rpcStep = observation.rpcStep ?? "none";
       throw cliError({
+        verification: { diagnosis, rpcStep, longestGapMs, observations },
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4375,8 +4334,6 @@ async function verifyUnderClaim(
           version: target,
           diagnosis,
           postSwapError,
-          // The host's OWN words, which is the only fact here the operator
-          // cannot reconstruct from the token. Null on every other path.
           refusal: observation.runningRefusal,
         },
         exitCode: 1,
@@ -4384,6 +4341,33 @@ async function verifyUnderClaim(
     }
     await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
+}
+
+function verificationMessage(
+  target: string,
+  diagnosis: string,
+  { evidence: { installed, running } }: AttemptRecoveryEvidenceObservation,
+): string {
+  const check = "Run 'traycer host status' to check again.";
+  if (installed.kind !== "verified" || installed.version !== target)
+    return `Could not confirm the installation of host ${target}. ${check}`;
+  const version = running.kind === "verified" ? running.version : "";
+  const other =
+    version.length <= 20 && STABLE_VERSION_PATTERN.test(version)
+      ? `version ${version}`
+      : "another version";
+  const reasons: Record<string, string> = {
+    "running-version-mismatch": `${other} answered instead`,
+    "running-foreign": "we could not verify which version answered",
+    "host-process-dead": "the host we checked has stopped",
+    "pid-metadata-absent": "we could not find a running host in time",
+    "host-rpc-unreachable": "we could not get its status in time",
+    "host-refuses-authenticated-rpc": "a host refused the status check",
+    "sign-in-rejected": "your sign-in was rejected",
+    "host-not-ready": "we could not confirm that it is running",
+  };
+  const reason = reasons[diagnosis] ?? "we could not identify the running host";
+  return `Host ${target} is installed, but ${reason}. ${check}`;
 }
 
 /** Installed and running both verified at `target`, the host bound to this home. */

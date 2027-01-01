@@ -136,6 +136,22 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-stamps";
+import {
+  noteRecordListPositionLost,
+  noteRecordStream,
+} from "@/lib/chats/record-stream-coverage";
+import {
+  attachChatLookupSender,
+  chatLookupVerdict,
+  ensureChatsHeld,
+  holdChatForOpen,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  lookupComputer,
+  rowsAnswer,
+  type LookupComputer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 const EPIC_ID = "epic-revision-gating";
 const VIEWER_ID = "viewer-1";
@@ -178,13 +194,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 // callback is captured, so a frame can be delivered by hand.
 const recordStream: {
   client: IHostStreamClient<HostStreamRpcRegistry> | null;
+  decodeLoss: (() => void) | null;
   deliver:
     | ((
         delta: ChatRecordDelta,
         listRevision: RecordListRevision | null,
       ) => void)
     | null;
-} = vi.hoisted(() => ({ client: null, deliver: null }));
+} = vi.hoisted(() => ({ client: null, decodeLoss: null, deliver: null }));
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/stream-runtime-context")
@@ -201,9 +218,11 @@ vi.mock(
       constructor(options: {
         readonly callbacks: {
           readonly onDelta: NonNullable<typeof recordStream.deliver>;
+          readonly onDecodeLoss: () => void;
         };
       }) {
         recordStream.deliver = options.callbacks.onDelta;
+        recordStream.decodeLoss = options.callbacks.onDecodeLoss;
       }
       close(): void {}
     },
@@ -639,6 +658,8 @@ afterEach(() => {
   runtime.client = null;
   recordStream.client = null;
   recordStream.deliver = null;
+  recordStream.decodeLoss = null;
+  noteRecordStream(HOST_ID, false);
   getOpenEpicRegistry().disposeAll();
   resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
@@ -2572,6 +2593,39 @@ describe("publication targets follow the real chat-record revision", () => {
     touchRevision: 3,
   };
 
+  it("applies snapshots through repeated decode losses and clears the position on the next poll", async () => {
+    const pending: Array<(answer: ChatListResponse) => void> = [];
+    fixture.chatHandler.impl = () =>
+      new Promise<ChatListResponse>((resolve) => pending.push(resolve));
+    const store = fixture.handle.store;
+    renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    const snapshot = (chatId: string): ChatListResponse => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: QUIET_STAMP,
+      chats: [chatRow({ chatId })],
+    });
+    for (const [index, id] of ["first", "second", "third"].entries()) {
+      await waitForRecordEvent(() => expect(pending).toHaveLength(1));
+      expect(chatCalls(fixture.messenger)[index]?.knownRevision).toBeNull();
+      if (index < 2) noteRecordListPositionLost(HOST_ID);
+      pending.shift()?.(snapshot(id));
+      await waitForRecordEvent(() => {
+        expect(store.getState().chats.allIds).toContain(id);
+        expect(store.getState().chatRecordListAuthoritative).toBe(true);
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(index + 1);
+      repollChatRecords(fixture.queryClient);
+    }
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toEqual(
+        QUIET_STAMP,
+      );
+    });
+  });
+
   /** A host answers by what the request holds: the stamp earns `unchanged`, nothing earns the rows. */
   const hostAnswerByStamp = (params: ChatListRequest): ChatListResponse =>
     params.knownRevision === null
@@ -3752,7 +3806,12 @@ describe("publication targets follow the real chat-record revision", () => {
       chats: [
         chatRow({ chatId: "chat-a" }),
         chatRow({ chatId: "chat-clone" }),
-        chatRow({ chatId: "chat-x", revision: 9, docResident: false }),
+        chatRow({
+          chatId: "chat-x",
+          revision: 9,
+          docResident: false,
+          title: "delta row",
+        }),
       ],
     });
     repollChatRecords(fixture.queryClient);
@@ -6080,5 +6139,596 @@ describe("a chat ingest-only projection retries an awaiting body room", () => {
       handle.dispose();
       unmount();
     }
+  });
+});
+
+/** The pool can resolve a named copy while the whole list still omits it. */
+const MODEL_OTHER_HOST = "model-other-host";
+const MODEL_ROW = "model-resident";
+const MODEL_LINK = "model-link";
+const MODEL_NEXT_HOST = "model-next-host";
+
+interface SavedModelFrame {
+  readonly delta: ChatRecordDelta;
+  readonly position: RecordListRevision;
+}
+
+function seedRecordEvents(seed: number): () => number {
+  let value = seed >>> 0;
+  return () => {
+    value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+    return value >>> 16;
+  };
+}
+
+class ModelRecordHost {
+  readonly listed = new Map([
+    [MODEL_ROW, chatRow({ chatId: MODEL_ROW, title: "Resident" })],
+  ]);
+  private point = new Map<string, ChatRow>();
+  private revision = 0;
+  private listEpoch = "model:";
+  private readonly finishList: Array<() => void> = [];
+  holdList = false;
+  readonly replies: ChatListResponse["kind"][] = [];
+
+  respond(
+    params: ChatListRequest,
+  ): ChatListResponse | Promise<ChatListResponse> {
+    // The stream has the last list's epoch. Only the poll recomputes its
+    // eviction suffix, so a drop and hydrate can leave that suffix unchanged.
+    const rows = [...this.listed.values()];
+    this.listEpoch =
+      "model:" +
+      rows
+        .filter(({ evicted }) => evicted)
+        .map(({ chatId }) => chatId)
+        .sort()
+        .join(",");
+    const listStamp = { ...this.position(), touchRevision: 0 };
+    const held = params.knownRevision;
+    const conditional =
+      held?.epoch === listStamp.epoch && held.revision === listStamp.revision;
+    const answer: ChatListResponse = conditional
+      ? {
+          kind: "unchanged",
+          listStamp,
+          touched: [],
+          publicationRedirectRevision: null,
+        }
+      : {
+          kind: "snapshot",
+          listStamp,
+          chats: rows,
+          publicationRedirectRevision: null,
+        };
+    this.replies.push(answer.kind);
+    if (!this.holdList) return answer;
+    return new Promise((resolve) =>
+      this.finishList.push(() => resolve(answer)),
+    );
+  }
+
+  releaseList(): void {
+    this.holdList = false;
+    for (const finish of this.finishList.splice(0)) finish();
+  }
+
+  position(): RecordListRevision {
+    return { epoch: this.listEpoch, revision: this.revision };
+  }
+
+  update(chatId: string, title: string): ChatRecordDelta {
+    this.revision += 1;
+    const initial = chatRow({ chatId, ownerEpoch: this.revision });
+    const row = {
+      ...(this.listed.get(chatId) ?? initial),
+      title,
+      revision: this.revision + 1,
+    };
+    this.listed.set(chatId, row);
+    const { docResident: _home, ...record } = row;
+    return { kind: "upsert", epicId: EPIC_ID, record };
+  }
+
+  retract(
+    chatId: string,
+    originHostId: string,
+    reason: "revoked" | "deleted",
+  ): ChatRecordDelta {
+    this.revision += 1;
+    const ownerEpoch = this.listed.get(chatId)?.ownerEpoch ?? 0;
+    this.listed.delete(chatId);
+    return {
+      kind: "remove",
+      epicId: EPIC_ID,
+      chatId,
+      originHostId,
+      ownerUserId: VIEWER_ID,
+      ownerEpoch,
+      reason,
+    };
+  }
+
+  evict(evicted: boolean): void {
+    const row = this.listed.get(MODEL_ROW);
+    if (row === undefined) throw new Error("model lost the resident chat");
+    this.listed.set(MODEL_ROW, { ...row, evicted });
+  }
+
+  moveLink(hostId: string | null): void {
+    if (hostId !== null) {
+      this.point.set(
+        MODEL_LINK,
+        chatRow({
+          chatId: MODEL_LINK,
+          originHostId: hostId,
+          ownerEpoch: hostId === MODEL_NEXT_HOST ? 1 : 0,
+        }),
+      );
+    } else {
+      this.point.delete(MODEL_LINK);
+    }
+  }
+
+  readNames(ids: readonly string[]): LookupReply {
+    const chats = ids.flatMap(
+      (id) => this.point.get(id) ?? this.listed.get(id) ?? [],
+    );
+    return rowsAnswer({
+      chats,
+      absent: ids.filter((id) => !this.point.has(id) && !this.listed.has(id)),
+    });
+  }
+
+  expectedRows(): readonly ChatRow[] {
+    return [...this.listed.values(), ...this.point.values()].sort((a, b) =>
+      a.chatId.localeCompare(b.chatId),
+    );
+  }
+
+  prepareRefinements(): void {
+    this.listed.set(
+      "parent-refinement",
+      chatRow({
+        chatId: "parent-refinement",
+        parentChatId: "artifact",
+        parentKind: "artifact",
+        revision: 7,
+      }),
+    );
+    this.listed.set(
+      "team-copy",
+      chatRow({
+        chatId: "shared-id",
+        ownerUserId: "env_team",
+        title: "Team chat",
+        revision: 9,
+      }),
+    );
+  }
+
+  publishRefinements(): void {
+    this.setParentKind("unconfirmed");
+    const team = this.listed.get("team-copy");
+    if (team === undefined) throw new Error("model lost the team copy");
+    this.listed.set("team-copy", { ...team, origin: "foreign" });
+    this.listed.set(
+      "shared-id",
+      chatRow({
+        chatId: "shared-id",
+        title: "Personal chat",
+        revision: 9,
+      }),
+    );
+  }
+
+  setParentKind(parentKind: ChatRow["parentKind"]): void {
+    const row = this.listed.get("parent-refinement");
+    if (row === undefined) throw new Error("model lost the child");
+    this.listed.set("parent-refinement", { ...row, parentKind });
+    this.revision += 1;
+  }
+}
+
+function oneTurnAtATime() {
+  return class {
+    readonly port1: { onmessage: (() => void) | null; close: () => void } = {
+      onmessage: null,
+      close: () => undefined,
+    };
+    readonly port2 = { postMessage: () => this.port1.onmessage?.() };
+  };
+}
+
+async function modelPoll(): Promise<void> {
+  const before = chatCalls(fixture.messenger).length;
+  const answers = fixture.handle.store.getState().chatRecordListAnswerSequence;
+  const previous = answers.getState();
+  repollChatRecords(fixture.queryClient);
+  await waitForRecordEvent(() => {
+    expect(chatCalls(fixture.messenger).length).toBeGreaterThan(before);
+    expect(answers.getState()).toBeGreaterThan(previous);
+    expect(fixture.queryClient.isFetching()).toBe(0);
+  });
+  await act(() => fixture.handle.flush());
+}
+
+function deliverModelFrame(
+  delta: ChatRecordDelta,
+  position: RecordListRevision,
+): void {
+  const deliver = recordStream.deliver;
+  if (deliver === null) throw new Error("model record stream is not mounted");
+  act(() => deliver(delta, position));
+}
+
+function frameOf(model: ModelRecordHost, delta: ChatRecordDelta): void {
+  deliverModelFrame(delta, model.position());
+}
+
+/** Each seed mixes frames, silent loss, rejected frames, list reads and copies. */
+async function mixRecordEvents(
+  model: ModelRecordHost,
+  next: () => number,
+): Promise<void> {
+  const names = ["model-left", "model-right", "model-extra"];
+  let open = true;
+  const saved: SavedModelFrame[] = [];
+  let release = (): void => undefined;
+  for (let step = 0; step < 20; step += 1) {
+    const name = names[next() % names.length];
+    switch (next() % 12) {
+      case 0:
+        if (model.holdList) {
+          model.releaseList();
+          await waitForRecordEvent(() =>
+            expect(fixture.queryClient.isFetching()).toBe(0),
+          );
+        } else {
+          await modelPoll();
+        }
+        break;
+      case 1:
+        open = !open;
+        noteRecordStream(HOST_ID, open);
+        break;
+      case 2:
+        release();
+        release = holdChatForOpen(fixture.handle, name, HOST_ID);
+        break;
+      case 3:
+        release();
+        break;
+      case 4:
+        model.evict(next() % 2 === 0);
+        break;
+      case 5:
+        if (fixture.queryClient.isFetching() === 0 && !model.holdList) {
+          model.holdList = true;
+          repollChatRecords(fixture.queryClient);
+        }
+        break;
+      case 6: {
+        const frame = saved.splice(next() % Math.max(1, saved.length), 1).at(0);
+        if (open && frame !== undefined)
+          deliverModelFrame(frame.delta, frame.position);
+        break;
+      }
+      default:
+        queueModelEdit(model, next, saved, { name, step, open });
+    }
+  }
+  release();
+  if (!open) noteRecordStream(HOST_ID, true);
+  model.releaseList();
+  await waitForRecordEvent(() =>
+    expect(fixture.queryClient.isFetching()).toBe(0),
+  );
+  for (const frame of saved) deliverModelFrame(frame.delta, frame.position);
+  await waitForRecordEvent(() =>
+    expect(fixture.queryClient.isFetching()).toBe(0),
+  );
+  model.evict(false);
+  await modelPoll();
+}
+
+function queueModelEdit(
+  model: ModelRecordHost,
+  next: () => number,
+  saved: SavedModelFrame[],
+  {
+    name,
+    step,
+    open,
+  }: { readonly name: string; readonly step: number; readonly open: boolean },
+): void {
+  const kind = next() % 4;
+  const delta =
+    kind < 2
+      ? model.retract(name, HOST_ID, kind === 0 ? "revoked" : "deleted")
+      : model.update(name, `Title ${step}`);
+  const delivery = next() % 4;
+  if (open && delivery === 0) {
+    act(() => recordStream.decodeLoss?.());
+  } else if (delivery > 1) {
+    saved.push({ delta, position: model.position() });
+  }
+}
+
+async function modelEviction(
+  model: ModelRecordHost,
+  next: () => number,
+): Promise<void> {
+  // Capture an unchanged reply, then let a contiguous rename frame state
+  // that the chat is evicted. A quiet hydrate restores the old list epoch.
+  model.holdList = true;
+  const sent = chatCalls(fixture.messenger).length;
+  const answered = model.replies.length;
+  repollChatRecords(fixture.queryClient);
+  await waitForRecordEvent(() => {
+    expect(chatCalls(fixture.messenger)).toHaveLength(sent + 1);
+  });
+  expect(model.replies[answered]).toBe("unchanged");
+  model.evict(true);
+  frameOf(model, model.update(MODEL_ROW, `Renamed ${next()}`));
+  model.evict(false);
+  model.releaseList();
+  await waitForRecordEvent(() =>
+    expect(fixture.queryClient.isFetching()).toBe(0),
+  );
+}
+
+async function modelDelayedEviction(model: ModelRecordHost): Promise<void> {
+  model.evict(true);
+  await modelPoll();
+  const first = model.update("model-delayed", "Rename A");
+  const firstPosition = model.position();
+  const second = model.update(MODEL_ROW, "Rename W");
+  const secondPosition = model.position();
+  // The list already sees both renames while their frames wait to be delivered.
+  await modelPoll();
+  expect(fixture.handle.store.getState().evictedChatIds.has(MODEL_ROW)).toBe(
+    true,
+  );
+
+  model.evict(false);
+  model.holdList = true;
+  const sent = chatCalls(fixture.messenger).length;
+  const answers = fixture.handle.store.getState().chatRecordListAnswerSequence;
+  const previous = answers.getState();
+  deliverModelFrame(first, firstPosition);
+  await waitForRecordEvent(() => {
+    expect(chatCalls(fixture.messenger)).toHaveLength(sent + 1);
+  });
+  // The second frame repeats the old bit and arrives while the gap read is out.
+  deliverModelFrame(second, secondPosition);
+  model.releaseList();
+  await waitForRecordEvent(() => {
+    expect(answers.getState()).toBeGreaterThan(previous);
+    expect(fixture.queryClient.isFetching()).toBe(0);
+  });
+  expect(fixture.handle.store.getState().evictedChatIds.has(MODEL_ROW)).toBe(
+    true,
+  );
+}
+
+async function modelOverlappingOpen(
+  model: ModelRecordHost,
+  computer: LookupComputer,
+  seed: number,
+): Promise<void> {
+  const { handle } = fixture;
+  frameOf(model, model.retract(MODEL_LINK, HOST_ID, "revoked"));
+  const releaseFeed = ensureChatsHeld(handle, [MODEL_LINK], HOST_ID);
+  onTestFinished(releaseFeed);
+  model.moveLink(MODEL_OTHER_HOST);
+  const pending = Promise.withResolvers<LookupReply>();
+  const captured = Promise.withResolvers<void>();
+  computer.answer = (ids) => {
+    const reply = model.readNames(ids);
+    captured.resolve();
+    return pending.promise.then(() => reply);
+  };
+  const release = holdChatForOpen(handle, MODEL_LINK, MODEL_OTHER_HOST);
+  await captured.promise;
+  noteRecordStream(HOST_ID, false);
+  const releaseEarly = seed % 2 === 0;
+  const nextHost = seed % 5 === 0 ? MODEL_NEXT_HOST : null;
+  if (releaseEarly) release();
+  if (nextHost !== null) {
+    model.moveLink(nextHost);
+    noteRecordStream(HOST_ID, true);
+    await modelPoll();
+  }
+  computer.answer = (ids) => model.readNames(ids);
+  pending.resolve(rowsAnswer({}));
+  if (nextHost === null) {
+    await waitForRecordEvent(() => {
+      const state = handle.store.getState();
+      expect(state.chats.byId[MODEL_LINK]?.hostId).toBe(MODEL_OTHER_HOST);
+      expect(
+        state.chatRecordRefs.byKey[
+          chatRecordKey(VIEWER_ID, MODEL_OTHER_HOST, MODEL_LINK)
+        ]?.hostId,
+      ).toBe(MODEL_OTHER_HOST);
+    });
+    model.moveLink(null);
+  }
+  if (!releaseEarly) release();
+}
+
+async function openModelHost(
+  model: ModelRecordHost,
+  beforeList: (() => void) | null,
+): Promise<LookupComputer> {
+  vi.stubGlobal("MessageChannel", oneTurnAtATime());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const { handle } = fixture;
+  fixture.chatHandler.impl = (params) => model.respond(params);
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.listChatRecords": { major: 1, minor: 17 },
+  });
+  handle.store.setState({ hostTransportStatus: "open" });
+  const stream = new FakeStreamClient(true);
+  recordStreamClientViewer(stream, VIEWER_ID);
+  recordStream.client = stream;
+  getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+  handleHostIds.set(handle, HOST_ID);
+  render(createElement(ChatRecordsStreamMount), {
+    wrapper: fixture.Wrapper,
+  });
+  noteRecordStream(HOST_ID, true);
+  beforeList?.();
+  renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
+  const computer = lookupComputer(VIEWER_ID);
+  computer.answer = (ids) => model.readNames(ids);
+  onTestFinished(
+    attachChatLookupSender(handle, {
+      client: computer.client,
+      viewerUserId: VIEWER_ID,
+    }),
+  );
+
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chatRecordListAuthoritative).toBe(true),
+  );
+  return computer;
+}
+
+it("preserves the stamp through 20 regular polls with contiguous frames", async () => {
+  const model = new ModelRecordHost();
+  await openModelHost(model, null);
+  const initial = model.replies.length;
+  for (let interval = 0; interval < 20; interval += 1) {
+    // Twenty successive updates in a 20-second poll window.
+    for (let second = 0; second < 20; second += 1) {
+      frameOf(model, model.update(MODEL_ROW, `${interval}:${second}`));
+    }
+    await modelPoll();
+  }
+  const replies = model.replies.slice(initial);
+  expect(replies).toHaveLength(20);
+  expect(replies.filter((kind) => kind === "snapshot")).toHaveLength(0);
+});
+
+it("keeps quiet polls conditional across an unconfirmed parent and a shared ID", async () => {
+  const model = new ModelRecordHost();
+  model.prepareRefinements();
+  await openModelHost(model, null);
+  model.publishRefinements();
+  const before = model.replies.length;
+  await modelPoll();
+  await modelPoll();
+  await modelPoll();
+  const { chats, chatRecordRefs } = fixture.handle.store.getState();
+  expect(model.replies.slice(before)).toEqual([
+    "snapshot",
+    "unchanged",
+    "unchanged",
+  ]);
+  expect(chats.byId["parent-refinement"]?.parentKind).toBe("artifact");
+  expect(chats.byId["shared-id"]?.title).toBe("Personal chat");
+  expect(
+    chatRecordRefs.byKey[chatRecordKey("env_team", HOST_ID, "shared-id")],
+  ).toBeDefined();
+  expect(
+    chatRecordRefs.byKey[chatRecordKey(VIEWER_ID, HOST_ID, "shared-id")],
+  ).toBeDefined();
+  model.setParentKind("deleted-artifact");
+  await modelPoll();
+  await modelPoll();
+  expect(
+    fixture.handle.store.getState().chats.byId["parent-refinement"]?.parentKind,
+  ).toBe("deleted-artifact");
+  expect(model.replies.slice(-2)).toEqual(["snapshot", "unchanged"]);
+});
+
+it("keeps the newer same-viewer frame when the first snapshot has an older row", async () => {
+  const model = new ModelRecordHost();
+  model.listed.set(
+    MODEL_ROW,
+    chatRow({ chatId: MODEL_ROW, revision: 6, title: "Old" }),
+  );
+  const { docResident: _home, ...record } = chatRow({
+    chatId: MODEL_ROW,
+    revision: 7,
+    title: "New",
+  });
+  await openModelHost(model, () =>
+    frameOf(model, { kind: "upsert", epicId: EPIC_ID, record }),
+  );
+  expect(fixture.handle.store.getState().chats.byId[MODEL_ROW]?.title).toBe(
+    "New",
+  );
+  await modelPoll();
+  await modelPoll();
+  expect(model.replies).toEqual(["snapshot", "unchanged", "unchanged"]);
+  expect(fixture.handle.store.getState().chats.byId[MODEL_ROW]?.title).toBe(
+    "New",
+  );
+});
+
+const modelSeedCount = 12;
+const modelFirstSeed = 1;
+
+describe("the chat record model converges after two regular polls", () => {
+  it.each(
+    Array.from(
+      { length: modelSeedCount },
+      (_, index) => index + modelFirstSeed,
+    ),
+  )("matches the host after seed %i", async (seed) => {
+    const { handle } = fixture;
+    const model = new ModelRecordHost();
+    model.prepareRefinements();
+    const computer = await openModelHost(model, null);
+    model.publishRefinements();
+    await modelPoll();
+    const next = seedRecordEvents(seed);
+    if (seed !== 3) await mixRecordEvents(model, next);
+    const scenario = seed % 3;
+    if (scenario === 0) await modelDelayedEviction(model);
+    else if (scenario === 1) await modelOverlappingOpen(model, computer, seed);
+    else await modelEviction(model, next);
+    const count = model.replies.length;
+    await modelPoll();
+    await modelPoll();
+    if (scenario !== 1)
+      expect(model.replies.slice(count)).toEqual(["snapshot", "unchanged"]);
+    expect(model.replies.at(-1)).toBe("unchanged");
+    await waitForRecordEvent(() => {
+      const { chats, chatRecordRefs, evictedChatIds } = handle.store.getState();
+      const expected = model.expectedRows();
+      expect(chats.allIds.toSorted()).toEqual([
+        ...new Set(expected.map(({ chatId }) => chatId)),
+      ]);
+      expect(Object.keys(chatRecordRefs.byKey).sort()).toEqual(
+        expected
+          .map(({ ownerUserId, originHostId, chatId }) =>
+            chatRecordKey(ownerUserId, originHostId, chatId),
+          )
+          .sort(),
+      );
+      for (const row of expected) {
+        if (row.ownerUserId === "env_team") continue;
+        const projected = chats.byId[row.chatId];
+        expect(projected.title).toBe(row.title);
+        expect(projected.hostId).toBe(row.originHostId);
+        expect(evictedChatIds.has(row.chatId)).toBe(row.evicted);
+      }
+      expect(chats.byId["parent-refinement"]?.parentKind).toBe("artifact");
+      if (
+        scenario === 1 &&
+        !expected.some(({ chatId }) => chatId === MODEL_LINK)
+      ) {
+        expect(chatLookupVerdict(handle, MODEL_LINK, MODEL_OTHER_HOST)).toBe(
+          "absent",
+        );
+      }
+    });
+    noteRecordStream(HOST_ID, true);
   });
 });

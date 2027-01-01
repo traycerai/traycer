@@ -11,7 +11,8 @@ import type {
 import type { HostStampPolicy } from "@traycer-clients/shared/host-update";
 import { isValidHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
 import type { InstallGenerationIdentity } from "@traycer-clients/shared/host-version/install-generation";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import * as rpc from "@traycer/protocol/host-transport/remote/rpc-types";
+import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -21,6 +22,7 @@ import {
 } from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   hostHomeDir,
@@ -90,19 +92,11 @@ export type RunningEvidenceDiagnosis =
  * The install and stage identities also feed the refreshed claim baseline.
  */
 export interface AttemptRecoveryEvidenceObservation {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryEvidence;
   readonly fingerprint: string;
   /** Outside the evidence and fingerprint. Verify can report this token. */
   readonly runningDiagnosis: RunningEvidenceDiagnosis;
-  /**
-   * The host's OWN words for a refusal, when there was one; `null` otherwise.
-   *
-   * Deliberately not folded into the token above, which is a closed set of
-   * fixed strings precisely so it is always safe to render and to assert
-   * against. This is host-reported text, so it is carried separately and only
-   * ever surfaces in an error's `details` - never in a token, never in the
-   * fingerprint, and never in anything a decision reads.
-   */
   readonly runningRefusal: string | null;
   /**
    * Report the actual comparison on a classified reading. Callers must copy it
@@ -202,11 +196,11 @@ export async function observeAttemptRecoveryEvidence(
   };
   return {
     evidence,
+    rpcStep: runningAfter.rpcStep,
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
     // A changed fingerprint invalidates the refusal and identity proof.
-    // Keep refusal text only when it matches the diagnosis.
     runningRefusal: flapped ? null : runningAfter.refusal,
     identityCompared: flapped ? false : runningAfter.identityCompared,
     fingerprint: JSON.stringify({
@@ -403,6 +397,7 @@ function withoutStageFingerprint(
 }
 
 type RunningObservation = {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryRunningEvidence;
   readonly fingerprint: string;
   readonly diagnosis: RunningEvidenceDiagnosis;
@@ -413,6 +408,25 @@ type RunningObservation = {
    */
   readonly identityCompared: boolean;
 };
+
+function rpcFailureStep(error: unknown): string {
+  const e = finalRefusalOf(error);
+  if (e instanceof CliError && e.code === CLI_ERROR_CODES.AUTH_NO_CREDENTIALS)
+    return "no-credentials";
+  if (!(e instanceof rpc.HostRpcError)) return "unknown";
+  if (e.fatalDetails || e.doorRefusal || rpc.isTargetAnswer(e))
+    return "refused";
+  const { message } = e;
+  if (message.startsWith("Malformed host frame")) return "unreadable";
+  if (!(e instanceof rpc.HostTransportFailureError)) return "unknown";
+  if (isResponseTimeoutMessage(message))
+    return rpc.wasRequestNotSent(e) ? "handshake-timeout" : "response-timeout";
+  if (message.startsWith("WebSocket dial timed out")) return "connect-timeout";
+  if (message.startsWith("WebSocket closed before open"))
+    return "connect-failed";
+  if (message.startsWith("WebSocket closed")) return "closed-after-connect";
+  return "unknown";
+}
 
 async function readRunningObservation(
   environment: Environment,
@@ -499,8 +513,9 @@ async function readRunningObservation(
     if (ending?.kind === "sign-in-rejected")
       return refusedRunning(ending.kind, true);
     const refusal = authenticatedRefusalReason(err);
+    const rpcStep = rpcFailureStep(err);
     return refusal === null
-      ? unreadableRunning("host-rpc-unreachable")
+      ? { ...unreadableRunning("host-rpc-unreachable"), rpcStep }
       : refusedRunning(
           refusal,
           isRefusalAfterRejectedSignIn(finalRefusalOf(err)),
@@ -720,23 +735,10 @@ function unreadableArtifact(): ArtifactObservation {
 function authenticatedRefusalReason(caught: unknown): string | null {
   // A refusal that ended a retry episode is still the host's refusal.
   const err = finalRefusalOf(caught);
-  if (!(err instanceof HostRpcError)) return null;
+  if (!(err instanceof rpc.HostRpcError)) return null;
   if (err.code !== "UNAUTHORIZED" && err.code !== "FORBIDDEN") return null;
-  // Include the code for matching host logs. Cap host-supplied text here
-  // before `writer.fail` persists it and `host.status.operation.error` sends
-  // it to clients. Later runs and `host status` read the durable record.
-  // Neither decoder limits message size, so the bound matters regardless of
-  // what the GUI displays.
-  const detail = err.message.slice(0, REFUSAL_REASON_MAX_CHARS);
-  const suffix = err.message.length > REFUSAL_REASON_MAX_CHARS ? "..." : "";
-  return `${err.code}: ${detail}${suffix}`;
+  return err.code;
 }
-
-/**
- * Allow headroom over typical 60-character refusals while bounding the host's
- * contribution to the durable message.
- */
-const REFUSAL_REASON_MAX_CHARS = 200;
 
 function absentRunning(
   diagnosis: RunningEvidenceDiagnosis,
@@ -762,13 +764,6 @@ function unreadableRunning(
   };
 }
 
-/**
- * The one unreadable reading that carries the host's own words with it (Q19).
- *
- * Separate from `unreadableRunning` rather than a parameter on it, so every
- * other refusal site keeps a `null` it cannot forget to pass and this one
- * cannot be reached without a reason to carry.
- */
 function refusedRunning(
   reason: string,
   signInRejected: boolean,
@@ -776,6 +771,7 @@ function refusedRunning(
   return {
     evidence: { kind: "unreadable" },
     fingerprint: "unreadable",
+    rpcStep: "refused",
     diagnosis: signInRejected
       ? "sign-in-rejected"
       : "host-refuses-authenticated-rpc",

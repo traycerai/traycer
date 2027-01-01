@@ -54,7 +54,6 @@ vi.mock("../../store/paths", async () => {
 // Hoist the paths mock so host-install resolves it at import time.
 import * as paths from "../../store/paths";
 import {
-  deleteHostInstallRecord,
   readHostInstallRecord,
   writeHostInstallRecord,
   type HostInstallRecord,
@@ -199,13 +198,6 @@ describe("manifest/host-install - install record I/O", () => {
   it("returns null when no record exists for the environment", async () => {
     expect(await readHostInstallRecord("production")).toBeNull();
     expect(await readHostInstallRecord("dev")).toBeNull();
-  });
-
-  it("delete removes the record from disk", async () => {
-    await writeHostInstallRecord("production", sampleRecord("3.0.0"));
-    expect(await readHostInstallRecord("production")).not.toBeNull();
-    expect(await deleteHostInstallRecord("production")).toBe(true);
-    expect(await readHostInstallRecord("production")).toBeNull();
   });
 
   it("refuses to silently overwrite a corrupt record", async () => {

@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../../windows-start-evidence";
 import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
@@ -65,6 +66,7 @@ import {
   computeWindowsHostKillSet,
   computeWindowsTreeKillSet,
   killSupervisedHostTree,
+  forceWindowsRemovalTarget,
   createWindowsController,
   describeSlotLockHolders,
   inspectWindowsServiceDefinition,
@@ -101,6 +103,7 @@ import {
   WINDOWS_KILL_CONVERGENCE_ROUNDS,
   WINDOWS_PROCESS_KILL_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
+import * as processRunner from "../../process-runner";
 import { ProcessRunError, type RunResult } from "../../process-runner";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
@@ -117,6 +120,9 @@ import { runAsExplicitRegistrationRepair } from "../../registration-repair";
 import { createVerifyRace } from "../../__tests__/fixtures/verify-race";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import {
+  SpawnAcknowledgementTimeoutError,
+  isUnacknowledgedSpawn,
+  withdrawServiceSpawnEdge,
   isUnreportedSpawnEdgeRefusal,
   runWithLeaseAtServiceSpawnEdge,
 } from "../../spawn-edge";
@@ -1216,6 +1222,67 @@ describe("killHostProcessTree convergence loop", () => {
     mocks.removeHostPidMetadata.mockReset();
     mocks.removeHostPidMetadata.mockResolvedValue(undefined);
   });
+
+  it.each([
+    { round: 0, failure: "scan-failed" },
+    { round: 0, failure: "scan-timeout" },
+    { round: 1, failure: "scan-failed" },
+    { round: 1, failure: "scan-timeout" },
+  ])(
+    "forced removal rejects readable rows on $failure at round $round",
+    async ({ round, failure }) => {
+      const pid = fixturePid(401);
+      const caller = {
+        processId: process.pid,
+        parentProcessId: 0,
+        slot: false,
+      };
+      const host = {
+        processId: pid,
+        parentProcessId: 0,
+        slot: true,
+        created: Date.UTC(2026, 0, 1) * 1000,
+      };
+      const calls: RecordedCall[] = [];
+      let scans = 0;
+      const commandSpy = vi
+        .spyOn(processRunner, "runCommand")
+        .mockImplementation(async (command, args) => {
+          calls.push({ command, args });
+          if (isKillCall(command, args))
+            return success(
+              killOutcomeJson([{ processId: pid, outcome: "killed" }]),
+            );
+          if (!isScanCall(command, args)) throw new Error("Unexpected command");
+          const result = success(
+            tableJson(scans === 0 ? [caller, host] : [caller]),
+          );
+          if (scans++ !== round) return result;
+          return failure === "scan-timeout"
+            ? { ...result, timedOut: true }
+            : { ...result, exitCode: 1 };
+        });
+      try {
+        await expect(
+          forceWindowsRemovalTarget(
+            serviceLabelFor("staging"),
+            pid,
+            "win32:2026-01-01T00:00:00.0000000Z",
+            async () => undefined,
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message:
+            "Could not confirm that the host stopped. Retry the command.",
+          details: { killRoundsCompleted: round, failure },
+        });
+        expect(killedPids(calls)).toEqual(round === 0 ? [] : [pid]);
+        expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+      } finally {
+        commandSpy.mockRestore();
+      }
+    },
+  );
 
   // A per-round scripted scan, for scenarios `convergingTableRunner`'s
   // kill-tracking can't express - a snapshot that materializes a pid no
@@ -3565,8 +3632,7 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 
   it("an unreadable scan after a failed kill WARNs naming the target (the probe cannot report either, so nothing is proven gone), and the stop still refuses to enumerate", async () => {
     // Round 0 kills 501, reported `failed: Win32Exception`. Round 1's scan
-    // itself fails (a non-authority throw, same as `scanSlotProcessTable`'s
-    // other unreadable-scan pins), so it resolves `null` rather than a table.
+    // itself fails, so it cannot supply a table.
     //
     // The failed-kill probe runs after the scan but before the loop
     // refuses a null table. Give it malformed output too, so nothing
@@ -5774,6 +5840,119 @@ describe("Windows startService post-/Run spawn verification", () => {
     setWindowsTaskUserSidReaderForTests(null);
     setWindowsDefinitionDepsForTests(null);
   });
+
+  it.each([
+    ["last regular poll", 14_750, "ack", 0, 0, true],
+    ["last sleep", 14_900, "ack", 1, 0, true],
+    ["late acknowledgement", 15_100, "ack", 1, 0, true],
+    ["no acknowledgement", Infinity, "timeout", 1, 0, false],
+    ["during the diagnostic query", 15_100, "absent", 1, 200, false],
+    ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
+    ["void join", Infinity, "join", 1, 0, false],
+    ["invalid supervisor PID", Infinity, "invalid", 1, 0, false],
+    ["stale nonce", Infinity, "mismatch", 1, 0, false],
+    ["withdrawn publication", Infinity, "withdrawn", 1, 0, false],
+    ["missing lease", Infinity, "absent", 1, 0, false],
+  ] as const)(
+    "checks restart evidence for %s",
+    async (_name, at, grant, queries, queryMs, started) => {
+      let now = 0;
+      let demands = 0;
+      let diagnostics = 0;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const waitForSpawn = vi.fn(async () => {
+        if (grant === "timeout") {
+          const expired = new SpawnAcknowledgementTimeoutError();
+          expired.attachProof("absent");
+          expired.attachSupervisorEvidence("none", "crashed");
+          throw expired;
+        }
+        if (grant === "mismatch") throw new Error("nonce mismatched");
+        if (grant === "join") return undefined;
+        if (grant === "invalid") return 0;
+        if (Number.isFinite(at)) now = Math.max(now, at);
+        return 123;
+      });
+      const cancel = vi.fn(async () => undefined);
+      const run: ProcessRunner = async (command, args) => {
+        if (isRegisteredTaskStateRead(command, args)) return success("3");
+        if (command === "schtasks" && args[0] === "/Run") {
+          demands++;
+          if (grant === "withdrawn") withdrawServiceSpawnEdge();
+        }
+        if (command === "schtasks" && args.includes("/V")) {
+          diagnostics++;
+          now += queryMs;
+          return success("a,b,c,d,e,f,267009");
+        }
+        return success("");
+      };
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () => {
+            expect(now).toBeLessThan(15_000);
+            return now < at
+              ? null
+              : {
+                  kind: "pid-metadata",
+                  reason: "fresh host PID",
+                  marker: null,
+                  pid: 456,
+                };
+          },
+        }),
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      });
+      try {
+        const controller = createWindowsController(run, noTimingDeps);
+        const outcome = await runWithLeaseAtServiceSpawnEdge(
+          async () =>
+            grant === "absent"
+              ? null
+              : { waitForSpawn, cancel, hostSpawned: grant !== "legacy" },
+          () =>
+            controller.relaunchAfterRestart(serviceLabelFor("staging"), {
+              forcedRecycle: false,
+            }),
+        ).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(demands).toBe(1);
+        expect(diagnostics).toBe(queries);
+        if (started) expect(outcome).toBeNull();
+        else
+          expect(outcome).toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            details: { lastRunResult: "267009", registrationCommitted: true },
+          });
+        expect(isUnacknowledgedSpawn(outcome)).toBe(grant === "timeout");
+        if (grant === "timeout") {
+          expect(outcome).toBeInstanceOf(WindowsStartEvidenceTimeout);
+          if (outcome instanceof WindowsStartEvidenceTimeout) {
+            const frames = outcome.stack?.split("\n");
+            expect(frames?.[1]).toContain("cliError");
+            expect(frames?.[2]).toContain("runTaskAndVerifyStart");
+            expect(outcome.sentryTags()).toMatchObject({
+              windows_start_evidence: "crashed",
+              windows_start_grant: "timed-out",
+            });
+          }
+        }
+        expect(waitForSpawn).toHaveBeenCalledTimes(
+          grant === "absent" || grant === "withdrawn" ? 0 : 1,
+        );
+        expect(cancel).toHaveBeenCalledTimes(grant === "absent" ? 0 : 1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("surfaces Last Run Result when /Run is accepted but nothing spawns", async () => {
     const calls: RecordedCall[] = [];
@@ -8284,9 +8463,16 @@ describe("Windows cooperative stop", () => {
       queryTaskXml: async () => ({ kind: "xml", xml: disabledXml }),
     });
 
+    const publish = vi.fn(async () => ({
+      waitForSpawn: async () => 123,
+      cancel: async () => undefined,
+    }));
     await expect(
-      controller.relaunchAfterRestart(label, stopped),
+      runWithLeaseAtServiceSpawnEdge(publish, () =>
+        controller.relaunchAfterRestart(label, stopped),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+    expect(publish).not.toHaveBeenCalled();
     expect(
       base.calls.some(
         (call) => call.command === "schtasks" && call.args[0] === "/Run",
@@ -9876,8 +10062,7 @@ describe("Windows cooperative stop", () => {
   // The three routes that ask before an OS mutation: a plain stop, a
   // restart's own top-level ask (`controller.restart`, which always asks - it
   // takes no `force`), and the stop half of a restart
-  // (`controller.stopForRestart`). `uninstall` is deliberately not here: it
-  // does not refuse on `busy` (see the dedicated test below).
+  // (`controller.stopForRestart`).
   const BUSY_SITES: readonly BusySite[] = [
     {
       name: "stop",
@@ -9922,25 +10107,6 @@ describe("Windows cooperative stop", () => {
     },
   );
 
-  it("uninstall: a busy host does not refuse, and still issues /End and sweeps", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({ label, leaveForegroundRun: null }),
-    ).resolves.toBeUndefined();
-
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
-  });
-
   it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
@@ -9958,23 +10124,95 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
-  it("transferred forced uninstall proceeds without asking a busy host", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+  it.each([
+    {
+      name: "a transferred forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        asWindowsHostStopWorker(() =>
+          controller.uninstall({
+            label,
+            leaveForegroundRun: null,
+            force: true,
+          }),
+        ),
+    },
+    {
+      name: "a direct forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({ label, leaveForegroundRun: null, force: true }),
+    },
+    {
+      name: "an uninstall whose removal claim already stopped the host",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+    },
+  ])(
+    "$name refuses a live slot before ending its task or cleaning processes",
+    async ({ uninstall }) => {
+      mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+        kind: "busy",
+      });
+      const { runner, calls } = convergingTableRunner([
+        SLOT_HOST,
+        {
+          processId: process.pid,
+          parentProcessId: fixturePid(1),
+          slot: false,
+        },
+      ]);
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await expect(uninstall(controller)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        ),
+      ).toBe(false);
+      expect(killedPids(calls)).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a transferred removal refuses an unreadable slot scan before ending the task", async () => {
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isScanCall(command, args) ? success("not-json") : success("");
+    };
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await asWindowsHostStopWorker(() =>
-      controller.uninstall({ label, leaveForegroundRun: null, force: true }),
-    );
-    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    await expect(
+      asWindowsHostStopWorker(() =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
     expect(
       calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
   it.each(["stop", "restart"] as const)(
@@ -11287,10 +11525,8 @@ describe("the cooperative-shutdown guard", () => {
 
   // The five `CooperativeShutdownOutcome` kinds a plain stop treats
   // identically (`desktop-agent-shutdown.ts`) - the sweep is what actually
-  // confirms the slot is empty. `busy` is deliberately NOT here: it now
-  // refuses `stop`/`restart` with `E_HOST_BUSY` before any of this runs (see
-  // BUSY_REFUSAL_SITES, right below), rather than falling through to the
-  // sweep like the other five.
+  // confirms the slot is empty. `busy` is deliberately NOT here: it refuses
+  // with `E_HOST_BUSY` before any of this runs (right below).
   const OUTCOMES: readonly CooperativeShutdownOutcome[] = [
     { kind: "stopped" },
     { kind: "no-host" },

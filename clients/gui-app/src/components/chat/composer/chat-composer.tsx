@@ -209,6 +209,7 @@ import {
   type TextOnlyAllowListProps,
 } from "./text-only-allow-list";
 import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
+import { ModelStandInNotice } from "@/components/chat/composer/model-stand-in-notice";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -1614,13 +1615,19 @@ function ChatComposerImpl(
     steerProtocolSupported,
     activeTurnStatus,
   });
-  const reauthBanner = resolveReauthBannerProps(reauthGate);
+  const fallbackReturnVisible = providerFallback.pendingReturn !== undefined;
+  const rateLimitVisible = rateLimitAdvisory !== null;
+  const reauthBanner = resolveReauthBannerProps(
+    reauthGate,
+    fallbackReturnVisible,
+    rateLimitVisible,
+  );
   const topBannerKind = resolveComposerTopBannerKind({
     fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
-    fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
+    fallbackReturnVisible,
     profileDisabled: profileEligibility.disabled,
     reauthVisible: reauthBanner !== null,
-    rateLimitVisible: rateLimitAdvisory !== null,
+    rateLimitVisible,
   });
 
   const removeImage = useCallback((id: string) => {
@@ -1803,6 +1810,8 @@ function ChatComposerImpl(
           />
           {topBannerKind === "reauth" && reauthBanner !== null ? (
             <ProviderReauthBanner
+              key={reauthGate.scope}
+              onAttempt={reauthGate.onAttempt}
               providerId={reauthBanner.providerId}
               state={reauthGate.state}
               reason={reauthBanner.reason}
@@ -1822,6 +1831,11 @@ function ChatComposerImpl(
             hostId={tabHostId}
             harnessId={harnessId}
             pack={packGate.pack}
+          />
+          <ModelStandInNotice
+            chatId={taskId}
+            client={runHostClient}
+            toolbarStore={toolbarStore}
           />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}
@@ -2281,17 +2295,20 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
 
 const wholeText = (content: JsonContent): JsonContent => content;
 
-// Narrowed props for `ProviderReauthBanner`, resolved once so neither the
-// `topBannerKind` derivation nor the JSX re-derives the same three-way
-// `signedOut && providerId !== null && reason !== null` check.
-function resolveReauthBannerProps(gate: ProviderReauthGate): {
+function resolveReauthBannerProps(
+  gate: ProviderReauthGate & { attempt: { waiting: boolean } | null },
+  switchBack: boolean,
+  rateLimit: boolean,
+): {
   readonly providerId: ProviderId;
   readonly reason: ProviderReauthReason;
 } | null {
-  if (!gate.signedOut || gate.providerId === null || gate.reason === null) {
-    return null;
-  }
-  return { providerId: gate.providerId, reason: gate.reason };
+  const showAttempt =
+    gate.attempt && (gate.attempt.waiting || !(switchBack || rateLimit));
+  const reason =
+    gate.reason ?? (showAttempt ? "provider_unauthenticated" : null);
+  if (gate.providerId === null || reason === null) return null;
+  return { providerId: gate.providerId, reason };
 }
 
 function imageAttachmentsUnsupported(

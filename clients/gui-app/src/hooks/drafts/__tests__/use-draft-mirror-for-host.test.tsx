@@ -63,8 +63,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => app.binding,
 }));
-vi.mock("@/hooks/drafts/use-pool-draft-client", () => ({
-  usePoolDraftClient: () => app.pool,
+vi.mock("@/hooks/host/use-pool-viewer-client", () => ({
+  usePoolViewerClient: () => app.pool,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => app.computerClient,

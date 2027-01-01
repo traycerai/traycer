@@ -56,6 +56,10 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import {
+  recordModelStandIn,
+  type SentRun,
+} from "@/stores/composer/model-stand-in-store";
 
 /** The most of an anchor message a thread away from its bot quotes. */
 const ANCHOR_QUOTE_MAX_CHARS = 4096;
@@ -99,6 +103,8 @@ interface FirstSend {
    * keeps its picks, and a thread's bot its settings.
    */
   showsAnotherPick: boolean;
+  /** Absent while the agent shown is a default's, not yet the thread's own. */
+  run?: SentRun;
   /**
    * The account shown to pay where neither the draft nor its thread's bot names
    * one. It is sent as a pick: the computer fills in nothing for it.
@@ -269,6 +275,7 @@ function freeze(
   const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
   return {
+    ...(input.run === undefined ? {} : { run: input.run }),
     revision: draft.revision,
     typed: draft.content,
     files: attachedFiles(draft, content),
@@ -534,6 +541,8 @@ async function acceptDestination(
   destination: string,
   imageGeneration: number,
 ) {
+  const run = pending.submission?.run;
+  if (run !== undefined) recordModelStandIn(destination, run.sent, run.picked);
   confirmDraftDestination(pending, destination);
   rememberDraftPictures(pending, destination, imageGeneration);
   if (destination !== pending.chatId)
