@@ -1097,6 +1097,49 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
     expect(order).toEqual(expected);
   });
 
+  it("refuses the first launch of a legacy host while team recovery is pending", async () => {
+    const home = hostHomeDir("production");
+    mkdirSync(home, { recursive: true });
+    const runtime = mkdtempSync(join(home, "legacy-"));
+    const executable = join(runtime, "host.cjs");
+    const marker = join(runtime, "started");
+    const journal = join(home, "team-recovery.json");
+    onTestFinished(() => {
+      rmSync(journal, { force: true });
+      rmSync(runtime, { recursive: true, force: true });
+    });
+    writeFileSync(
+      executable,
+      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "started"), process.argv[3]);',
+    );
+    writeFileSync(
+      join(runtime, "version.json"),
+      JSON.stringify({ version: "1.0.0" }),
+    );
+    writeFileSync(journal, JSON.stringify({ state: { kind: "pending" } }));
+    const { recorded, deps } = makeRunStubs(
+      sampleRecord(executable),
+      existsSync,
+    );
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...deps,
+            spawn: (command, args) =>
+              spawn(process.execPath, [command, ...args], { stdio: "ignore" }),
+          },
+        ),
+      recorded,
+    );
+    expect(existsSync(marker)).toBe(false);
+    expect(recorded.errors.join("\n")).toContain(
+      CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+    );
+  });
+
   it("checks team recovery again when a crashed child would be relaunched", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const home = hostHomeDir("production");
