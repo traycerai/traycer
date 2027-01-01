@@ -239,6 +239,21 @@ describe("presentEpicWriteCommand", () => {
     expect(presentEpicWriteCommand(waiting)).toEqual(unknown);
   });
 
+  it("leaves an unconfirmed Delete pending without offering a retry", () => {
+    const command: CommandRecord<EpicWriteCommandIntent> = {
+      ...expiredUnknownOutcomeRecord(),
+      intent: { kind: "delete-artifact", artifactId: "artifact" },
+      state: "pending",
+      delivery: "unknown-outcome",
+      resolution: null,
+    };
+    expect(presentEpicWriteCommand(command)).toMatchObject({
+      stage: "unknown-outcome",
+      canRetry: false,
+      canDiscard: false,
+    });
+  });
+
   it("keeps an expired unknown outcome in that class, with Dismiss and no Retry", () => {
     const presentation = presentEpicWriteCommand(expiredUnknownOutcomeRecord());
 

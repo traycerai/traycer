@@ -42,10 +42,12 @@ import type {
   ReplicaResetCause,
   ReplicaTransitionToken,
   RuntimeEnvironment,
+  RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
   authorityEpochTransition,
+  commandOutcomeUnknown,
   createCommandQueue,
   createTransactionalProjectionSink,
 } from "@traycer-clients/shared/replica-runtime";
@@ -478,6 +480,8 @@ function terminalFatalCode(
     : null;
 }
 
+const QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
+
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -770,6 +774,9 @@ export function createEpicReplicaRuntime(
   let poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null = null;
+  const queuedDeleteExpiries = new Map<string, RuntimeTimer>();
+  // View scope is local to this queue and never follows an adopted command.
+  const queuedDeleteViews = new Map<string, string>();
   const commandQueue: CommandQueue<EpicWriteCommandIntent> =
     createCommandQueue<EpicWriteCommandIntent>({
       environment,
@@ -806,6 +813,14 @@ export function createEpicReplicaRuntime(
           ? captureQueuedWriteProof(command.intent)
           : null;
         if (!records.stampWriteCommand(command)) return false;
+        const view = recordsSink.read().artifactDeleteView;
+        if (
+          view !== null &&
+          command.intent.kind === "delete-artifact" &&
+          !isGuardedArtifactDelete(command.intent)
+        ) {
+          queuedDeleteViews.set(command.commandId, view.id);
+        }
         if (onPool) {
           unsentPoolCommands.add(command.commandId);
           issueOrder.set(command.commandId, nextIssue++);
@@ -815,10 +830,16 @@ export function createEpicReplicaRuntime(
         return true;
       },
       onUnknownOutcome: (command) => {
-        abandonDependentsOf(command.commandId);
-        records.overlay.markUnknownOutcome(command.commandId);
+        const { commandId, intent } = command;
+        abandonDependentsOf(commandId);
+        if (intent.kind === "delete-artifact") {
+          armQueuedDeleteExpiry(command);
+        }
+        records.overlay.markUnknownOutcome(commandId);
       },
       onResolved: (command) => {
+        cancelQueuedDeleteExpiry(command.commandId);
+        queuedDeleteViews.delete(command.commandId);
         const wentOut = !unsentPoolCommands.has(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
@@ -871,6 +892,41 @@ export function createEpicReplicaRuntime(
       },
     });
 
+  function cancelQueuedDeleteExpiry(commandId: string): void {
+    queuedDeleteExpiries.get(commandId)?.cancel();
+    queuedDeleteExpiries.delete(commandId);
+  }
+
+  function armQueuedDeleteExpiry({
+    commandId,
+    attempts,
+  }: CommandRecord<EpicWriteCommandIntent>): void {
+    if (queuedDeleteExpiries.has(commandId)) return;
+    // The overlay can retain a landed stamp for later entries on the same
+    // artifact. Those entries cannot send until this unknown attempt ends.
+    const timer = environment.scheduler.schedule(
+      QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+      () => {
+        if (queuedDeleteExpiries.get(commandId) !== timer) return;
+        queuedDeleteExpiries.delete(commandId);
+        const current = commandQueue
+          .pending()
+          .find((command) => command.commandId === commandId);
+        if (
+          current?.delivery !== "unknown-outcome" ||
+          current.attempts !== attempts
+        )
+          return;
+        commandQueue.resolve(commandId, {
+          kind: "superseded",
+          observedAtMs: environment.clock.now(),
+          via: UNCONFIRMED_WRITE_EXPIRY,
+        });
+      },
+    );
+    queuedDeleteExpiries.set(commandId, timer);
+  }
+
   function writableCommandHostId(): string | null {
     if (
       transportDetached ||
@@ -887,13 +943,20 @@ export function createEpicReplicaRuntime(
   function finishDeleteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
     deleted: boolean | undefined,
+    deleteView: string | null,
   ): "refused" | "recorded" {
     if (
       command.intent.kind === "delete-artifact" &&
       !taskFenced &&
       !transportDetached
     ) {
-      records.overlay.finishDelete(command.commandId, deleted === true);
+      records.overlay.finishDelete(
+        command.commandId,
+        deleted === true &&
+          (isGuardedArtifactDelete(command.intent) ||
+            (queuedDeleteViews.get(command.commandId) ?? deleteView) ===
+              (recordsSink.read().artifactDeleteView?.id ?? null)),
+      );
     }
     return deleted === false && command.intent.kind === "delete-artifact"
       ? "refused"
@@ -977,6 +1040,7 @@ export function createEpicReplicaRuntime(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): Promise<CommandResolution> {
     const { intent } = command;
+    const deleteView = recordsSink.read().artifactDeleteView?.id ?? null;
     const sentTitle =
       intent.kind === "update-epic-title" || intent.kind === "rename-artifact"
         ? intent.title
@@ -1018,7 +1082,7 @@ export function createEpicReplicaRuntime(
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
-      if (finishDeleteSend(command, result.deleted) === "refused") {
+      if (finishDeleteSend(command, result.deleted, deleteView) === "refused") {
         return {
           kind: "superseded",
           observedAtMs: environment.clock.now(),
@@ -1035,7 +1099,7 @@ export function createEpicReplicaRuntime(
         entityVersion: null,
       };
     } catch (error) {
-      finishDeleteSend(command, false);
+      finishDeleteSend(command, false, deleteView);
       const failure = classifyEpicWriteCommandFailure(error);
       if (writeMayHaveRun(error))
         commandQueue.noteMayHaveRun(command.commandId);
@@ -1054,10 +1118,37 @@ export function createEpicReplicaRuntime(
     }
   }
 
+  function queuedDeleteViewHolds(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): boolean {
+    if (
+      command.intent.kind === "delete-artifact" &&
+      command.mayHaveRun === true
+    ) {
+      // A computer can lose its replay cache while the records view still resumes.
+      throw new RelayedWriteCommandFailureError(
+        REFUSED_RETRY_IN_DOUBT,
+        true,
+        false,
+      );
+    }
+    const view = queuedDeleteViews.get(command.commandId);
+    return (
+      view === undefined ||
+      (view === laneArm.artifactDeleteViewId() &&
+        view === recordsSink.read().artifactDeleteView?.id)
+    );
+  }
+
+  function isSelectionDelete(intent: EpicWriteCommandIntent): boolean {
+    return intent.kind === "delete-artifact" && intent.fromSelection === true;
+  }
+
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
     const { commandId, intent } = command;
+    if (!queuedDeleteViewHolds(command)) return false;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
       if (
         installedArm === "lanes" &&
@@ -1537,7 +1628,22 @@ export function createEpicReplicaRuntime(
     const evidence = fencedEnds(writeCommands);
     // One patch, so main never reads an end the evidence does not hold yet.
     delivery.batch(() => {
-      recordsSink.publish({ ...recordsSink.read(), writeCommands });
+      const previous = recordsSink.read();
+      const view = previous.artifactDeleteView;
+      const artifactDeleteView =
+        view === null
+          ? null
+          : {
+              id: view.id,
+              pendingCommandIds: writeCommands
+                .filter(
+                  ({ commandId, state }) =>
+                    state === "pending" &&
+                    queuedDeleteViews.get(commandId) === view.id,
+                )
+                .map(({ commandId }) => commandId),
+            };
+      recordsSink.publish({ ...previous, artifactDeleteView, writeCommands });
       if (evidence === null) return;
       poolReplacementWriteEvidence = evidence;
       delivery.publish({ poolReplacementWriteEvidence });
@@ -1795,7 +1901,17 @@ export function createEpicReplicaRuntime(
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
         if (!wholeList) failArtifactMembership();
-        if (!resumed) records.publishLaneSnapshotLoaded();
+        if (!resumed) {
+          const deleteViewId = laneArm.artifactDeleteViewId();
+          if (wholeList && deleteViewId !== null) {
+            const previous = recordsSink.read();
+            recordsSink.publish({
+              ...previous,
+              artifactDeleteView: { id: deleteViewId, pendingCommandIds: [] },
+            });
+          }
+          records.publishLaneSnapshotLoaded();
+        }
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
           legacyRecordsAuthority = authorityEpoch;
@@ -2131,6 +2247,7 @@ export function createEpicReplicaRuntime(
             dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
             baseline:
               unsent &&
+              !isSelectionDelete(command.intent) &&
               (proof?.kind !== "lane" ||
                 (mayCarryOn(command) && !dependencyFailed.has(commandId)))
                 ? proof
@@ -2715,13 +2832,46 @@ export function createEpicReplicaRuntime(
       void laneSelection.unaries.retryChatMigration().then(settle, settle);
     },
 
-    enqueueWriteCommand: (intent) =>
-      commandQueue.enqueue({ intent, expectedEntityVersion: null }),
+    enqueueWriteCommand: (intent) => {
+      if (disposed || poolReplacementWriteEvidence !== null) return null;
+      if (
+        intent.kind === "delete-artifact" &&
+        !isGuardedArtifactDelete(intent)
+      ) {
+        const view = recordsSink.read().artifactDeleteView?.id;
+        const { artifactDeleteView: pressedView, ...deleteIntent } = intent;
+        if (pressedView !== undefined && pressedView !== view) return null;
+        // Share an outcome only within the snapshot that showed the row.
+        const pending =
+          view === undefined
+            ? undefined
+            : commandQueue
+                .pending()
+                .find(
+                  ({ commandId, intent: queued }) =>
+                    queued.kind === "delete-artifact" &&
+                    queued.artifactId === deleteIntent.artifactId &&
+                    queuedDeleteViews.get(commandId) === view,
+                );
+        if (pending !== undefined) return pending;
+        return commandQueue.enqueue({
+          intent: deleteIntent,
+          expectedEntityVersion: null,
+        });
+      }
+      return commandQueue.enqueue({ intent, expectedEntityVersion: null });
+    },
     adoptReplacementWrites,
     retryWriteCommand: (commandId) => {
       const command = commandQueue
         .pending()
         .find((pending) => pending.commandId === commandId);
+      // Leave an uncertain delete on its original expiry.
+      if (
+        command?.intent.kind === "delete-artifact" &&
+        commandOutcomeUnknown(command)
+      )
+        return;
       // The press may arrive late. A lane write queued or out has an attempt
       // already, and needs no other.
       if (
@@ -3096,6 +3246,9 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
       laneOutcomes.dispose();
+      for (const timer of queuedDeleteExpiries.values()) timer.cancel();
+      queuedDeleteExpiries.clear();
+      queuedDeleteViews.clear();
       commandQueue.dispose();
       attemptedHostByCommandId.clear();
       unsentPoolCommands.clear();

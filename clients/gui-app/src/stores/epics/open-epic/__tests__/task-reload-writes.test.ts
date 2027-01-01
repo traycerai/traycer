@@ -1,6 +1,6 @@
 /**
- * A rename, a delete and a move made while a shown task loads again: each
- * shows at once and goes to the host once, after the new load has answered.
+ * Writes made while a shown task loads again. A replacement snapshot
+ * cannot prove that a retained row still represents the same artifact life.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
@@ -45,11 +45,6 @@ const WRITES: readonly {
       title: "New title",
     },
     shows: { title: "New title", parentId: null },
-  },
-  {
-    write: "a delete",
-    intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
-    shows: { title: "Old title", parentId: null },
   },
   {
     write: "a move",
@@ -140,4 +135,18 @@ describe("a write made while a shown task loads again", () => {
       expect(shown(session)).toEqual(shows);
     },
   );
+
+  it("refuses a delete pressed on retained rows before the replacement snapshot", async () => {
+    const sent: EpicWriteCommandIntent[] = [];
+    const session = await openReloadingTask(sent);
+    const row = { title: "Old title", parentId: null };
+
+    await write(session, { kind: "delete-artifact", artifactId: ARTIFACT_ID });
+    expect(shown(session)).toEqual(row);
+    expect(sent).toEqual([]);
+
+    await land(session, ROWS);
+    expect(sent).toEqual([]);
+    expect(shown(session)).toEqual(row);
+  });
 });
