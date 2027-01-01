@@ -2956,6 +2956,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(await verify(sibling)).toMatchObject({ outcome: "accepted" });
       expect(confirmed()).toBe(false);
     }
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
     const published = Promise.withResolvers<void>();
     const confirm = store.confirmTakeover.bind(store);
     vi.spyOn(store, "confirmTakeover").mockImplementation(async (...args) => {
@@ -2999,6 +3001,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await published.promise;
       expect(session.get()).toMatchObject({ verified: true, token });
       expect(confirmed()).toBe(false);
+      expect(log.warn).toHaveBeenCalledWith(
+        "[file-token-store] personal host recovery confirmation was not saved",
+      );
       nextPair = {
         token: key.sign(userBearerClaims(IDENTITY.id, Date.now() + 120_000)),
         refreshToken: randomUUID(),

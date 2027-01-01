@@ -929,15 +929,24 @@ export class FileTokenStore {
     return this.enqueue(async () => {
       const live = () =>
         !this.disposed && approval.pair === this.appliedSignIn && current();
-      if (!live()) return;
-      await confirmPersonalTakeover(
-        approval.scope,
-        approval.intentId,
-        token,
-        approval.pair,
-        this.store,
-        live,
-      );
+      let confirmed = false;
+      try {
+        confirmed =
+          live() &&
+          (await confirmPersonalTakeover(
+            approval.scope,
+            approval.intentId,
+            token,
+            approval.pair,
+            this.store,
+            live,
+          ));
+      } finally {
+        if (!confirmed)
+          log.warn(
+            "[file-token-store] personal host recovery confirmation was not saved",
+          );
+      }
     });
   }
 
