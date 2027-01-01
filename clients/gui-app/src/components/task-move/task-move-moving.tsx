@@ -1,4 +1,3 @@
-import { appServerClock } from "@/lib/clock/app-server-clock";
 import {
   QueryClientContext,
   useQueryClient,
@@ -58,6 +57,7 @@ import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
 import { useRequestDeadline } from "@/hooks/task-move/use-task-move-request";
 import {
   useTaskMoveQuery,
+  isOpenMoveRequest,
   useTaskMoveSendMutation,
 } from "@/hooks/task-move/use-task-move-calls";
 import {
@@ -1065,10 +1065,7 @@ function TaskMoveRequestBar(props: {
           if (
             !isError &&
             latest?.moveId === request.moveId &&
-            latest.state === "requested" &&
-            (latest.expiresAt === null ||
-              latest.expiresAt >
-                Date.now() + (appServerClock.currentState().offsetMs ?? 0)) &&
+            isOpenMoveRequest(latest) &&
             useTaskMoveDialogStore.getState().requests.get(epicId) === request
           )
             send.mutate({

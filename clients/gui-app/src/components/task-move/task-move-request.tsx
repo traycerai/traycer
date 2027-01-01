@@ -1,29 +1,15 @@
-import { useId, useState, type ReactNode } from "react";
-import type { TeamRole } from "@/components/settings/members/types";
+import { useId, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
-import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
-import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { formatSingleLine } from "@/lib/text/format-single-line";
-import { displayPersonName } from "@/lib/identity/person-name";
 import { teamPlace } from "@/lib/task-move/task-move-overview";
 import { requestDay } from "@/lib/task-move/task-move-progress";
-import type {
-  TaskMoveDialogTarget,
-  WaitingTaskMoveRequest,
-} from "@/stores/task-move/task-move-dialog-store";
+import type { WaitingTaskMoveRequest } from "@/stores/task-move/task-move-dialog-store";
 import { MoveRoute, MoveStrip, TaskMoveFrame } from "./task-move-frame";
-import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
 import { useSampledNow } from "@/lib/relative-time";
-import {
-  buildMoveOverview,
-  INITIAL_MOVE_CHOICES,
-  type MoveFacts,
-} from "@/lib/task-move/task-move-facts";
+import { type MoveFacts } from "@/lib/task-move/task-move-facts";
 import { CheckAgain, WarningLine } from "./task-move-review-row";
 import { SavedWarning } from "./task-move-warnings";
 import { savedCopiesOf } from "./use-saved-copies";
@@ -34,17 +20,6 @@ export interface TaskMoveMemberOption {
   readonly label: string;
   readonly sub: string | null;
   readonly isSelf: boolean;
-}
-
-function roleLabel(role: TeamRole): string {
-  switch (role) {
-    case "admin":
-      return "Admin";
-    case "editor":
-      return "Editor";
-    case "viewer":
-      return "Viewer";
-  }
 }
 
 function RequestSummary({
@@ -215,19 +190,37 @@ function MemberList(
   );
 }
 
+function requestWarning(props: PickerProps, name: string | null): ReactNode {
+  const copies = savedCopiesOf(props.overview);
+  if (!name || (!props.checkFailed && !copies.length)) return null;
+  const check = {
+    locked: props.sending,
+    rechecking: props.rechecking,
+    onCheckAgain: props.onCheckAgain,
+  };
+  if (!copies.length)
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <WarningLine>Couldn't check</WarningLine>
+        <CheckAgain {...check} />
+      </div>
+    );
+  return (
+    <>
+      {props.checkFailed ? <WarningLine>Couldn't check</WarningLine> : null}
+      <SavedWarning saved={{ copies }} recipient={name} {...check} />
+    </>
+  );
+}
+
 export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
   const pickedMember =
     props.members?.find((member) => member.userId === props.picked) ?? null;
   const stripId = useId();
   const warningId = useId();
   const name = recipientName(pickedMember);
-  const copies = savedCopiesOf(props.overview);
-  const warn = name !== null && (props.checkFailed || copies.length > 0);
-  const check = {
-    locked: props.sending,
-    rechecking: props.rechecking,
-    onCheckAgain: props.onCheckAgain,
-  };
+  const warning = requestWarning(props, name);
+  const warn = warning !== null;
   return (
     <TaskMoveFrame
       title={`Move “${props.taskTitle}”`}
@@ -242,31 +235,7 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         />
       }
       bodyTestId="task-move-request"
-      warnings={
-        warn
-          ? {
-              id: warningId,
-              content:
-                copies.length === 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <WarningLine>Couldn't check</WarningLine>
-                    <CheckAgain {...check} />
-                  </div>
-                ) : (
-                  <>
-                    {props.checkFailed ? (
-                      <WarningLine>Couldn't check</WarningLine>
-                    ) : null}
-                    <SavedWarning
-                      saved={{ copies }}
-                      recipient={name}
-                      {...check}
-                    />
-                  </>
-                ),
-            }
-          : null
-      }
+      warnings={warn ? { id: warningId, content: warning } : null}
       strip={
         <MoveStrip id={stripId} pinned={warn}>
           {name ? (
@@ -321,79 +290,6 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         <RequestSummary name={name} label={pickedMember.label} />
       ) : null}
     </TaskMoveFrame>
-  );
-}
-
-export function TaskMoveRequestDialog(props: {
-  readonly target: TaskMoveDialogTarget;
-  readonly onClose: () => void;
-}): ReactNode {
-  const { target, onClose } = props;
-  const viewerId = useCloudChatViewerId();
-  const openTitle = useRegisteredEpicTitle(target.taskId);
-  const taskTitle = target.taskTitle ?? openTitle ?? "this task";
-  const list = useEnvironmentMembersList(target.environmentId, true);
-  const reads = useTaskMoveReads(target, "request");
-  const [picked, setPicked] = useState<string | null>(null);
-  const members =
-    list.isError || (list.isPending && list.members.length === 0)
-      ? null
-      : list.members
-          .filter((member) => member.inviteState !== "pending")
-          .map((member): TaskMoveMemberOption => {
-            const isSelf = member.userId === viewerId;
-            const safeName = displayPersonName(member.displayName);
-            const label =
-              safeName && safeName !== member.userId && !safeName.includes("@")
-                ? safeName
-                : "Team member";
-            const role = roleLabel(member.effectiveRole);
-            return {
-              userId: member.userId,
-              isSelf,
-              label: isSelf ? "You" : label,
-              sub: isSelf ? `${role} · no request needed` : role,
-            };
-          });
-
-  const { request, sending } = useSendTaskMoveRequest(
-    target,
-    taskTitle,
-    members,
-  );
-
-  return (
-    <TaskMoveRequestPickerView
-      taskTitle={taskTitle}
-      teamName={target.teamName}
-      members={members}
-      onRetryMembers={list.isError ? list.retry : null}
-      picked={picked}
-      sending={sending}
-      checkFailed={
-        reads.failed ||
-        reads.inputs.sources.some((source) => source.state === "error")
-      }
-      checking={reads.recheckingSources ? false : reads.loading}
-      rechecking={reads.recheckingSources}
-      onCheckAgain={reads.refreshSources}
-      overview={
-        picked === null || reads.failed
-          ? null
-          : buildMoveOverview(
-              { ...reads.inputs, viewerUserId: picked },
-              INITIAL_MOVE_CHOICES,
-            )
-      }
-      onPick={(userId) => {
-        if (userId === viewerId) request(userId);
-        else setPicked(userId);
-      }}
-      onCancel={onClose}
-      onSend={() => {
-        if (picked !== null) request(picked);
-      }}
-    />
   );
 }
 

@@ -580,6 +580,20 @@ test("recipient screen enables Decline immediately and guards physical host secr
   await expect(dialog).not.toContainText("Add variable");
 });
 
+test("a waiting request offers cancellation and Close before the picker", async ({
+  page,
+}) => {
+  const dialog = await open(page, "blocked-request");
+  await expect(dialog.getByText("A request is waiting")).toBeVisible();
+  await expect(dialog).toContainText("Alex Rivera has until");
+  await expect(
+    dialog.getByRole("button", { name: "Cancel request" }),
+  ).toBeVisible();
+  await expect(dialog.locator('[data-slot="dialog-footer"] button')).toHaveText(
+    ["Close"],
+  );
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
+});
 test("person-local Open Settings button keeps the small button metrics", async ({
   page,
 }) => {
@@ -717,6 +731,7 @@ const boxStates = [
   "blocker",
   "checking",
   "person-local",
+  "blocked-request",
   "person",
   "person-off",
   "accept",
@@ -760,7 +775,9 @@ async function expectDialogState(
   const step = progressSteps.get(state);
   if (step === undefined) {
     await expect(header).toContainText(
-      state === "blocker" || state === "person-local"
+      state === "blocker" ||
+        state === "person-local" ||
+        state === "blocked-request"
         ? "“Checkout Flow Redesign” can’t move yet"
         : "Move “Checkout Flow Redesign”",
     );

@@ -1124,6 +1124,14 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
 ]);
 
 function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "blocked-request")
+    return {
+      ...PERSON_INPUTS,
+      names: new Map([
+        ...PERSON_INPUTS.names,
+        ["user-alex", "Alex Rivera"] as const,
+      ]),
+    };
   if (STATE === "keyboard-recheck")
     return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
   if (STATE === "layout-crumb" || STATE === "layout-overview")
@@ -1137,6 +1145,7 @@ function overviewInputs(recheckStep: number): MoveInputs {
 function OverviewFixture(): ReactElement {
   const [recheckStep, setRecheckStep] = useState(0);
   const [checking, setChecking] = useState(false);
+  const pending = STATE === "blocked-request";
   const inputs = overviewInputs(recheckStep);
   const [choices, setChoices] = useState<MoveChoices>(() => {
     if (STATE === "choices") return INITIAL_MOVE_CHOICES;
@@ -1184,10 +1193,10 @@ function OverviewFixture(): ReactElement {
   const reason = taskMoveReason(facts, {
     viewerUserId: inputs.viewerUserId,
     names: inputs.names,
-    sourceAdmin: false,
+    sourceAdmin: pending,
     planHandle: null,
     failed: false,
-    move: null,
+    move: pending ? REQUEST_MOVE : null,
     refusals:
       STATE === "keyboard-recheck" && recheckStep === 2
         ? ["TASK_LOCAL_ONLY"]
@@ -1213,7 +1222,9 @@ function OverviewFixture(): ReactElement {
           <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveBlockedView
               taskTitle="Checkout Flow Redesign"
-              mode={mode}
+              mode={
+                pending ? { kind: "request", teamName: "Acme Platform" } : mode
+              }
               viewer={inputs.viewerUserId}
               now={
                 STATE === "person-local"

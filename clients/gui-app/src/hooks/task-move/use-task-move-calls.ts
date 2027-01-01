@@ -310,6 +310,15 @@ interface RequestContext {
   readonly current: () => boolean;
 }
 
+// An expired request can still read as requested until cleanup runs.
+export function isOpenMoveRequest(move: TaskMove): boolean {
+  const now = Date.now() + (appServerClock.currentState().offsetMs ?? 0);
+  return (
+    move.state === "requested" &&
+    (move.expiresAt === null || move.expiresAt > now)
+  );
+}
+
 async function sendRequest(
   auth: AuthService | null,
   call: Extract<TaskMoveCall, { op: "request" }>,
@@ -322,11 +331,8 @@ async function sendRequest(
     if (answer.kind === "refused") return answer;
     if (answer.kind !== "move" || answer.move === null || !context.current())
       throw new Error(UNAVAILABLE);
-    const { state, expiresAt } = answer.move;
-    // An expired request can still read as requested until cleanup runs.
-    const now = Date.now() + (appServerClock.currentState().offsetMs ?? 0);
-    if (state === "requested" && (expiresAt === null || expiresAt > now))
-      return answer;
+    if (isOpenMoveRequest(answer.move)) return answer;
+    const { state } = answer.move;
     if (state !== "cancelled" && state !== "done" && state !== "requested")
       throw new Error(UNAVAILABLE);
 
@@ -493,7 +499,8 @@ export function useSendTaskMoveRequest(
     (answer, call) => {
       if (call.op !== "request") return;
       if (answer.kind === "refused") {
-        toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
+        if (useTaskMoveDialogStore.getState().requestTarget !== target)
+          toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
         return;
       }
       const held = answer.move;
@@ -540,7 +547,12 @@ export function useSendTaskMoveRequest(
       taskMoveQueryKeys.move(viewerId, target.taskId),
     );
     const move = cached?.kind === "move" ? cached.move : null;
-    if (recipientUserId === viewerId && move && ownReview(move, viewerId)) {
+    if (
+      recipientUserId === viewerId &&
+      move &&
+      ownReview(move, viewerId) &&
+      isOpenMoveRequest(move)
+    ) {
       if (dialogs.requestTarget === target) dialogs.closeRequest();
       dialogs.openAccept({
         taskId: target.taskId,
@@ -560,5 +572,5 @@ export function useSendTaskMoveRequest(
       body: { taskId: target.taskId, moveId, recipientUserId },
     });
   }
-  return { viewerId, request, sending };
+  return { viewerId, request, sending, answer: send.data, reset: send.reset };
 }

@@ -40,6 +40,8 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   loading: false,
   personalAvailable: true,
+  current: undefined as TaskMove | null | undefined,
+  refuse: false,
   requesterId: "user-dana" as string | null,
   teamLabel: "Acme Platform",
   previewRefusals: [] as string[],
@@ -263,6 +265,8 @@ beforeEach(() => {
   harness.expiresAt = null;
   harness.started = false;
   harness.closed = false;
+  harness.current = undefined;
+  harness.refuse = false;
   harness.warning = "off";
   harness.checkAgain.mockClear();
   harness.retry.mockClear();
@@ -286,7 +290,7 @@ beforeEach(() => {
     if (call.op === "get")
       return Promise.resolve({
         kind: "move",
-        move: request(),
+        move: harness.current === undefined ? request() : harness.current,
         startsAllowed: true,
       });
     if (call.op === "preview")
@@ -294,6 +298,10 @@ beforeEach(() => {
         kind: "preview",
         preview: { ...INPUTS.preview, refusals: harness.previewRefusals },
       });
+    if (call.op === "cancel") harness.current = null;
+    if (call.op === "request" && harness.refuse)
+      return Promise.resolve({ kind: "refused", code: "TASK_LOCAL_ONLY" });
+    if (call.op === "request") harness.current = request();
     if (call.op === "request")
       return Promise.resolve({
         kind: "move",
@@ -531,6 +539,7 @@ describe("task move request acceptance", () => {
   });
 
   function mountPicker() {
+    if (harness.current === undefined) harness.current = null;
     render(
       <QueryClientProvider client={queryClient}>
         <TaskMoveDialogHost />
@@ -543,6 +552,70 @@ describe("task move request acceptance", () => {
       teamName: "Acme Platform",
     });
   }
+
+  it("shows a waiting request before choosing and reopens the picker after cancelling", async () => {
+    harness.current = {
+      ...request(),
+      requestedByUserId: "user-me",
+      to: { kind: "personal", userId: "user-dana" },
+      expiresAt: Date.now() + 86400000,
+    };
+    mountPicker();
+    await screen.findByText("A request is waiting");
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Dana Reed has until",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Cancel request" }),
+    );
+    await screen.findByRole("radio", { name: /Dana Reed/ });
+    expect(calls("cancel")).toHaveLength(1);
+    expect(calls("request")).toHaveLength(0);
+  });
+
+  it("does not cancel an invitation answered while the picker blocker was visible", async () => {
+    harness.current = {
+      ...request(),
+      requestedByUserId: "user-me",
+      to: { kind: "personal", userId: "user-dana" },
+    };
+    mountPicker();
+    const cancel = await screen.findByRole("button", {
+      name: "Cancel request",
+    });
+    harness.current = {
+      ...harness.current,
+      state: "preparing",
+      targetHostId: "host-second",
+    };
+    await userEvent.click(cancel);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Cancel request" }),
+      ).toBeNull(),
+    );
+    expect(calls("cancel")).toHaveLength(0);
+  });
+
+  it("shows the server refusal inside the picker and lets the sender check again", async () => {
+    harness.refuse = true;
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await screen.findByText("The task isn’t in the cloud yet");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Open the task once",
+    );
+    expect(harness.toastError).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("button", { name: "Send request" }),
+    ).toHaveProperty("disabled", false);
+    expect(calls("request")).toHaveLength(1);
+  });
 
   it("leaves Send disabled until a current member is picked and never shows addresses", async () => {
     mountPicker();
@@ -608,7 +681,7 @@ describe("task move request acceptance", () => {
     const send = screen.getByRole("button", {
       name: "Send request",
       description:
-        /Mac mini is off.*Otherwise Dana can take Compare pool sizes as saved on 28 Dec, 14:20. Its newer messages are lost for good/,
+        /Mac mini is off.*Otherwise Dana can take Compare pool sizes as saved on 28 Dec 2026, 14:20. Its newer messages are lost for good/,
     });
     expect(send).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "Check again" }));

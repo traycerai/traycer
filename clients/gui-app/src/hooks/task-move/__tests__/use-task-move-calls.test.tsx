@@ -295,6 +295,18 @@ describe("useTaskMoveAvailable", () => {
 });
 
 describe("useTaskMoveSendMutation", () => {
+  const startBody = {
+    taskId: "task-1",
+    moveId: MOVE_ID,
+    plan: {
+      to: { kind: "personal" as const },
+      targetHostId: "host-2",
+      privateChatIds: [],
+      leaveChatIds: [],
+      cloudCopyChatIds: [],
+    },
+  };
+
   it.each(["start", "decline", "cancel"] as const)(
     "ignores a late %s after changing sign-ins",
     async (op) => {
@@ -309,25 +321,12 @@ describe("useTaskMoveSendMutation", () => {
         wrapper,
       });
       const body = { taskId: "task-1", moveId: MOVE_ID };
-      const sending = view.result.current.mutateAsync(
-        op === "start"
-          ? {
-              op,
-              body: {
-                ...body,
-                plan: {
-                  to: { kind: "personal" },
-                  targetHostId: "host-2",
-                  privateChatIds: [],
-                  leaveChatIds: [],
-                  cloudCopyChatIds: [],
-                },
-              },
-            }
-          : op === "decline"
-            ? { op, body, selfRequest: false }
-            : { op, body },
-      );
+      const calls = {
+        start: { op: "start", body: startBody },
+        decline: { op: "decline", body, selfRequest: false },
+        cancel: { op: "cancel", body },
+      } as const;
+      const sending = view.result.current.mutateAsync(calls[op]);
       await started.promise;
       harness.userId = "user-next";
       answer.resolve(
@@ -340,18 +339,6 @@ describe("useTaskMoveSendMutation", () => {
       expect(onAnswer).not.toHaveBeenCalled();
     },
   );
-
-  const startBody = {
-    taskId: "task-1",
-    moveId: MOVE_ID,
-    plan: {
-      to: { kind: "personal" as const },
-      targetHostId: "host-2",
-      privateChatIds: [],
-      leaveChatIds: [],
-      cloudCopyChatIds: [],
-    },
-  };
 
   it("rejects an unusable answer and reads the move again", async () => {
     harness.taskMove.mockResolvedValue({ kind: "unavailable" });
