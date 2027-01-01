@@ -51,19 +51,6 @@ function focusIsHeldOutside(surface: Element | null): boolean {
 }
 
 /**
- * Keeps a chat's first transcript from taking focus away from what the reader
- * started doing while it loaded.
- *
- * The composer mounts with the transcript and focuses itself, which is right
- * when the reader is still waiting on the chat and wrong once they have moved
- * on: taking focus closes the menu they opened and ends the rename they were
- * typing. A press or key in the active tile's window while it loads, or
- * before an autofocus the load scheduled has run, arms the hold; the next one
- * after that releases it, so a later pane switch
- * focuses the composer as before. The gesture that opened the chat lands
- * before the tile is active and never arms it.
- */
-/**
  * Load-time autofocus that is scheduled for later than its commit (the
  * interview field's frame-deferred focus) registers here, so the hold keeps
  * arming until it has run or been cancelled. `begin` returns the settle call,
@@ -81,6 +68,12 @@ export const ChatLoadAutofocusContext = createContext<ChatLoadAutofocusTracker>(
 
 type LoadPhase = "loading" | "settling" | "done";
 
+/**
+ * Protect an outside field or menu from the composer's autofocus. A press
+ * or key while the active tile loads or awaits deferred focus arms the hold.
+ * The next gesture after settling releases it. The opening gesture precedes
+ * activation and cannot arm the hold.
+ */
 export function useChatLoadFocusHold(input: {
   readonly loaded: boolean;
   readonly active: boolean;

@@ -3,13 +3,7 @@
  *
  * Below the auth boundary (host RPC/stream resolvers, persistence
  * services, collaboration managers, cloud-data clients) the only exposed
- * auth authority is a `RequestContext`. The provider replaces the legacy
- * raw-token runtime surfaces (`getToken()`, `onTokenChange(...)`,
- * `HostClient.setAuthToken(...)`) with context-oriented equivalents:
- *
- *   - `current()` returns the live `RequestContext` or `null`.
- *   - `onChange(listener)` notifies on every transition with the new
- *     context (or `null` on sign-out).
+ * auth authority is a `RequestContext`.
  *
  * The provider intentionally does NOT expose the raw bearer string. Final
  * host transport clients (e.g. `WsRpcClient`, stream clients) extract a bearer
@@ -29,14 +23,10 @@
  * Boundary transitions are driven via the imperative methods on the
  * default implementation:
  *
- *   - `setSignedIn(...)` mints a fresh context. If the previous context
- *     was for a different user, it is aborted/released first; a same-user
- *     re-sign-in also aborts the previous context so any in-flight work
- *     under the old session does not silently keep going under the new
- *     bearer.
- *   - `rotateCurrentBearer(...)` rotates the lease of the active context
- *     for the SAME `userId`. Identity stays stable; subscribers do NOT
- *     receive a fresh emission because the context reference is unchanged.
+ *   - `setSignedIn(...)` installs a new context before aborting the old
+ *     one, even for the same user, so old work cannot inherit a new session.
+ *   - `rotateCurrentBearer(...)` rotates the same user's lease in place.
+ *     It notifies `onBearerRotated` listeners and leaves `onChange` silent.
  *   - `signOut()` aborts the current context and emits `null`.
  *
  * Same-user refresh is therefore observably distinct from cross-user
@@ -284,9 +274,8 @@ export interface DefaultRequestContextProviderOptions {
 /**
  * Default in-memory `RequestContextProvider` implementation. Mints, swaps,
  * and aborts contexts in response to sign-in/refresh/sign-out transitions
- * driven by the auth boundary. Listeners are notified ONLY on transitions
- * that change the live context reference - same-user refresh rotates the
- * lease in place and is observably silent to subscribers.
+ * driven by the auth boundary. `onChange` tracks context replacements.
+ * Same-user refresh notifies `onBearerRotated` instead.
  */
 export class DefaultRequestContextProvider implements RequestContextProvider {
   private readonly origin: Extract<
@@ -453,11 +442,10 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
   }
 
   /**
-   * Sign-in / cross-user transition. Aborts the previous context (if any)
-   * before minting and emitting the new one. A previous same-user context
-   * is also aborted: a fresh sign-in is a fresh session, and any in-flight
-   * cleanup tied to the old context should fail closed rather than silently
-   * inherit the new bearer.
+   * Install the new context and advance its generation, then abort the old
+   * context before emitting. Even a same-user sign-in starts a fresh session.
+   * Cleanup tied to the old context must fail closed so it cannot inherit
+   * the new bearer.
    */
   setSignedIn(options: SetSignedInOptions): RequestContext {
     this.assertNotDisposed();
@@ -498,20 +486,9 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
    * device already holds on disk, and the host accepts it for local,
    * disk-served work without any authn round-trip.
    *
-   * What this comment used to add - that a cloud call carrying it "will simply
-   * 401, which the cloud-facing surfaces are gated against anyway" - was the
-   * load-bearing assumption, and it did not hold. An audit of the class found
-   * eighteen dispatch families that spend a cloud capability from surfaces this
-   * state admits, most of them background timers, mount effects and detached
-   * promises that no surface gate can reach at all. And "it will simply 401" is
-   * the wrong standard even where it is true: the request is still made, on a
-   * bearer for an account the cloud may have deliberately refused.
-   *
-   * So the context now CARRIES the verdict rather than leaving it to be
-   * re-derived by each caller. `cloudAuthorized: false` makes
-   * `buildBearerHeadersFromContext` - the single choke point every outbound
-   * cloud call passes through - refuse to mint headers from it, which is a
-   * guarantee rather than a convention.
+   * Background work can bypass UI gates. Even a 401 would send a bearer
+   * the cloud may have refused, so `cloudAuthorized: false` makes
+   * `buildBearerHeadersFromContext` refuse to mint headers for it.
    */
   setUnverified(options: SetUnverifiedOptions): RequestContext {
     this.assertNotDisposed();

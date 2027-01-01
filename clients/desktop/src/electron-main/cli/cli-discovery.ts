@@ -46,13 +46,7 @@ function cliHome(): string {
   return join(traycerDataRoot(), "cli");
 }
 
-// Resolved on every call (not cached at module load) so a value read before
-// `DEV_DESKTOP_SLOT` is set in a test - or, in principle, before Electron's
-// startup sequence has fully populated `process.env` - can never linger
-// stale for the rest of the process. `config.environment` and
-// `DEV_DESKTOP_SLOT` are both fixed for the lifetime of a real process, so
-// this has no runtime behavior difference outside tests - it only removes
-// the load-order hazard.
+// Resolve per call so tests can set DEV_DESKTOP_SLOT after module load.
 function resolveCliSlotHome(): string {
   const devDesktopSlot = devDesktopSlotForEnvironment(
     config.environment,
@@ -122,7 +116,7 @@ export function cliStagingDir(): string {
 
 /**
  * Copy the bundled CLI binary into a writable Desktop-owned staging area
- * (`~/.traycer/cli/staging/traycer-<version>(.exe)`) so the launch-time
+ * (`resolveCliStagingDir()`) so the launch-time
  * reconcile can record a real `pendingUpgrade.stagedBinaryPath` that does
  * not point at packaged app resources or the live (locked) binary. Throws
  * if either the copy itself or the chmod step fails - callers fall back to
@@ -214,11 +208,8 @@ async function parseBundledVersionFile(path: string): Promise<string | null> {
 }
 
 /**
- * Shape of `~/.traycer/cli/manifest.json` per the Tech Plan data model.
- * Desktop only reads `version` and `binaryPath`; the rest is preserved
- * verbatim when the manifest is rewritten so external installers
- * (Homebrew / npm / winget / scoop / apt / rpm) can keep their own
- * source metadata without Desktop clobbering it.
+ * Desktop reads the slot manifest to locate the installed CLI and decide
+ * whether it can upgrade the binary or must defer to its package manager.
  */
 export interface CliInstallManifest {
   readonly version: string;
@@ -334,24 +325,15 @@ function parsePendingUpgradeField(
  * updated manifest, or `null` when no caller-supplied baseline is provided
  * and no manifest exists on disk.
  *
- * Callers should pass the manifest they already have in scope when known
- * (e.g. cli-reconcile already loads it) so we don't re-read and re-parse
- * on every reconcile.
+ * The caller's snapshot is a fallback when the locked read returns null.
+ * Lock contention also returns null, even with a snapshot.
  */
 export async function writeCliManifestPendingUpgrade(
   pending: NonNullable<CliInstallManifest["pendingUpgrade"]>,
   existingManifest: CliInstallManifest | null,
 ): Promise<CliInstallManifest | null> {
-  // Under the CLI lock, with a RE-READ inside it, and the ordering is the
-  // whole point. This runs on the blocked-upgrade path, which means another
-  // writer was just active on this manifest - and the caller's snapshot is
-  // from reconcile START, seconds and one failed publish ago. Writing that
-  // snapshot back unlocked can clobber a `cli mark-source` that committed
-  // in between, leaving the machine running one installation's bytes under
-  // another's manifest: the precise state the lock exists to prevent. The
-  // caller's manifest is used only as a fallback when the locked re-read
-  // finds nothing (the manifest was deleted since - preserving the old
-  // behaviour of still recording the pending upgrade).
+  // Re-read under the CLI lock. A `cli mark-source` after reconcile began
+  // may have changed the installer metadata while publication was blocked.
   await ensurePrivateDir(resolveCliSlotHome());
   const outcome = await withDesktopCliLock(
     {
@@ -377,11 +359,8 @@ export async function writeCliManifestPendingUpgrade(
     },
   );
   if (outcome.kind === "acquired") return outcome.result;
-  // Past the wait: skip. A pendingUpgrade that goes unrecorded costs one
-  // launch of delay - the next reconcile recomputes the gap and retries -
-  // whereas writing without the lock is exactly the clobber described
-  // above. Logged with the real cause so the caller's generic warning is
-  // not the only trace.
+  // Skip the write on contention. The next launch recomputes the version
+  // gap and can retry without risking an unlocked overwrite.
   log.warn("[cli] skipping pendingUpgrade record - the cli-lock is held", {
     holderPid: outcome.holder?.pid ?? null,
   });
@@ -514,45 +493,21 @@ async function inferNpmPathSource(
   }
 }
 
-// A probe that RAN and answered wrongly is a different fact from a probe
-// that was KILLED at the deadline, and the two must not share a verdict.
-// The failure (oss #872's squatter, a garbage binary) is an immediate exec
-// error or nonsense output - condemn it. The timeout is the one shape a
-// REAL slow CLI can produce: a packaged `traycer --version` runs its slot
-// refresh before commander parses, and on a first launch with a stale slot
-// that is a ~100 MB copy - killing it at 2s and calling the binary
-// not-a-CLI stages the bundled CLI over a working package-manager install,
-// which writes a Desktop-owned manifest that outranks PATH in every later
-// discovery. That consequence is permanent, not per-session, which is why
-// the caller's deadline (below) matters more than the verdict's cache.
+// Discovery skips both exec failures or invalid output (`not-a-cli`) and
+// timeouts. A timeout can also mean a working CLI is refreshing its slot.
 type CliVersionProbe =
   | { readonly kind: "version"; readonly version: string }
   | { readonly kind: "not-a-cli" }
   | { readonly kind: "timeout" };
 
 /**
- * How long a `--version` probe waits, chosen by what the CALLER can afford
- * rather than by what the binary deserves.
+ * Status polls can pay the full deadline on every uncached timeout.
+ * Launch reconciliation runs once and allows time for a packaged CLI to
+ * refresh its ~100 MB slot before parsing `--version`. Killing the copy
+ * forces the next probe to start over.
  *
- * Impatient (`CLI_INVOCATION_PROBE_TIMEOUT_MS`): discovery on the invocation path runs
- * on every status poll, and an uncached `timeout` verdict costs the full
- * deadline every time. Two seconds is what that path can spend.
- *
- * Patient (`CLI_RECONCILE_PROBE_TIMEOUT_MS`): the launch reconcile runs
- * once, detached (`void timed("deferred", "cli-reconcile", ...)`), and is
- * the only prober whose verdict can hand slot OWNERSHIP to Desktop - a
- * timed-out vet drops the PATH candidate, discovery falls through to the
- * bundled CLI, and installing that writes a Desktop-owned manifest which
- * wins every later discovery. Nothing re-probes PATH after that, so
- * dropping the timeout from the cache buys the retry no chance to happen;
- * the misclassification is permanent, not per-session. The one binary shape
- * that legitimately blows a 2s deadline is a REAL packaged CLI refreshing
- * its ~100 MB slot before commander parses - and it needs to be given the
- * time to finish exactly once, because each killed probe abandons the copy
- * and the next one starts over. Fifteen seconds covers that copy on a slow
- * volume; past it the candidate is treated as unusable and the bundled CLI
- * is staged, because refusing to stage on an unanswerable probe is how the
- * oss #872 squatter bricked first launch.
+ * If PATH probes time out, launch reconciliation can install the bundle. A
+ * usable Desktop manifest then takes precedence over PATH.
  */
 export const CLI_INVOCATION_PROBE_TIMEOUT_MS = 2_000;
 export const CLI_RECONCILE_PROBE_TIMEOUT_MS = 15_000;
@@ -583,26 +538,10 @@ export async function probeCliVersion(
   });
 }
 
-// Probe results for PATH candidates, cached for the process lifetime and
-// keyed by binary path. Discovery runs on every CLI invocation (status
-// polls included), and an unresponsive candidate costs the full 2s probe
-// timeout each time - the cache bounds that to one probe per binary per
-// desktop session. The promise (not the settled value) is cached so
-// concurrent discoveries share one exec. Accepted staleness: a PATH binary
-// replaced mid-session keeps its verdict until relaunch; the next launch's
-// reconcile re-probes and re-governs staging anyway.
-//
-// A `timeout` verdict is deliberately NOT cached: it describes the probe's
-// patience, not the binary, and the very refresh that made the first probe
-// slow repairs the slot so the next one is fast. Pinning it would hold the
-// misclassification for the whole session.
-//
-// The two verdicts that ARE cached (`version`, `not-a-cli`) are facts about
-// the binary, so once settled they answer every caller whatever its
-// patience. A probe still RUNNING is not that: it carries the deadline it
-// was started with, and that deadline is only good enough for a caller
-// willing to wait no longer. The entry therefore says which of the two it
-// is rather than leaving the distinction to a sentinel value.
+// Cache settled version and not-a-cli results per path for this process.
+// Replacing a binary mid-session can leave a stale verdict until relaunch.
+// Evict timeouts so slow CLIs can retry, even at the cost of repeated probes.
+// Concurrent callers can share a running promise subject to its deadline.
 type PathProbeEntry =
   | { readonly kind: "settled"; readonly probe: Promise<CliVersionProbe> }
   | {
@@ -613,23 +552,10 @@ type PathProbeEntry =
 
 const pathProbeCache = new Map<string, PathProbeEntry>();
 
-// Every (entry state x caller deadline) pair, stated once so none of them
-// is decided by accident:
-//
-//   settled                  -> answer from it, whatever the deadline.
-//   in-flight, D === T       -> join it.
-//   in-flight, D  >  T       -> join, but stop waiting at T. Otherwise a
-//                               status poll landing inside the reconcile's
-//                               15s probe would stall the invocation path
-//                               for all of it.
-//   in-flight, D  <  T       -> do NOT join: that probe gets killed at D
-//                               and hands back a `timeout` describing
-//                               someone else's patience. For the reconcile
-//                               that verdict is not recoverable - it drops
-//                               the PATH candidate and installs a
-//                               Desktop-owned manifest that outranks PATH
-//                               from then on. Start a probe that can
-//                               actually run for T and let it supersede.
+// Reuse settled results and join probes with the same deadline. A poll
+// can share a longer reconcile probe but must stop waiting at its own limit.
+// Reconcile must supersede a shorter poll probe so the poll's timeout
+// cannot decide which CLI owns the slot.
 function cachedProbeCliVersion(
   binaryPath: string,
   timeoutMs: number,
@@ -650,11 +576,8 @@ function cachedProbeCliVersion(
   };
   pathProbeCache.set(binaryPath, entry);
   void probe.then((verdict) => {
-    // Only ever replaces its OWN entry. A more patient probe may have
-    // superseded this one while it ran, and neither of this probe's
-    // outcomes may disturb that: a `timeout` deleting the entry would
-    // discard a probe that is still running, and a verdict overwriting it
-    // would put the shorter deadline's answer back in front of it.
+    // A longer probe may have superseded this one. Neither a timeout nor
+    // a verdict from the old probe may disturb the newer cache entry.
     if (pathProbeCache.get(binaryPath) !== entry) return;
     if (verdict.kind === "timeout") {
       pathProbeCache.delete(binaryPath);
@@ -700,11 +623,6 @@ export async function vetPathCliCandidate(
 ): Promise<{ readonly version: string; readonly source?: "npm" } | null> {
   const probed = await cachedProbeCliVersion(binaryPath, probeTimeoutMs);
   if (probed.kind !== "version") {
-    // Both non-answers ignore the candidate for THIS discovery - adopting
-    // an unvetted binary is the oss #872 failure either way - but only
-    // `not-a-cli` is a verdict about the binary. A `timeout` is uncached
-    // (see the cache note above), so a slow-but-real CLI is retried rather
-    // than condemned for the session.
     log.warn(
       probed.kind === "timeout"
         ? "[cli] `traycer` on PATH did not answer the version probe in time - skipping it this pass"
@@ -719,12 +637,8 @@ export async function vetPathCliCandidate(
 }
 
 /**
- * Absolute path to the CLI binary bundled inside the desktop app's
- * `extraResources/cli/`. NP-7 publishes per-platform/arch binaries; the
- * desktop release workflows stage each one into a matching
- * `cli/<platform>-<arch>/` directory (e.g. `cli/darwin-arm64/traycer`,
- * `cli/win32-x64/traycer.exe`), so a universal/multi-arch desktop bundle
- * can still resolve the correct binary for the current process.
+ * Resolve the bundled CLI for the running process's architecture so a
+ * universal bundle can ship multiple binaries.
  *
  * Resolution:
  *   - Dev (unpackaged): the `make dev-desktop` orchestrator stages a CLI
@@ -757,37 +671,17 @@ function devCliWrapperPath(): string {
 /**
  * Resolve the CLI binary Desktop should invoke for subprocess calls.
  *
- * Order in packaged builds:
- *   1. CLI manifest (`<slot>/manifest.json`).
- *   2. `traycer` on PATH.
- *   3. Bundled CLI (`extraResources/cli/<platform>-<arch>/`).
- *   4. None - caller surfaces the first-launch / Doctor recovery path.
+ * Production checks the slot manifest, then PATH, then the
+ * bundled CLI. Other builds go from the manifest directly to the bundle
+ * or dev wrapper. If none is usable, the caller handles recovery.
  *
- * Dev builds skip the PATH lookup. The dev orchestrator
- * (`scripts/dev-desktop.js`) deliberately stages a wrapper in this run's CLI
- * bin dir that execs the source-tree CLI entry through bun, and that wrapper
- * is what every dev surface (OS service registration, manual CLI invocations
- * from the desktop) is expected to call. A dev workspace inevitably has
- * `node_modules/.bin/traycer` on PATH (bun's bin hoisting), and falling
- * through PATH first would pick the package symlink ahead of the staged
- * wrapper - not what `make dev-desktop` set up, and not the path the service
- * manifest registers. Skipping PATH in dev keeps every CLI call in lockstep
- * with the orchestrator's staging.
+ * Skipping PATH keeps staging isolated from production. In dev, Bun's
+ * hoisted package symlink could shadow the wrapper registered by the
+ * orchestrator. Each dev run can have its own slot and share credentials.
  *
- * The paths above are install-surface scoped (`CLI_SLOT_HOME`), so a
- * multi-run dev shell reads its own `~/.traycer/cli/dev-runs/<slot>/...`
- * manifest while keeping shared dev credentials/config outside the run slot.
- *
- * A PATH candidate is only returned after it passes the `--version` vet
- * (`vetPathCliCandidate`, cached per process) - a name-squatting binary
- * that cannot answer falls through to the bundled CLI instead of being
- * adopted (oss #872). Version-trust policy beyond that ("PATH CLI newer
- * than bundled, trust it") stays with the caller (cli-reconcile).
- *
- * `probeTimeoutMs` is that vet's deadline, and it is the caller's to choose
- * rather than this function's: falling through to the bundled CLI costs a
- * status poll nothing and costs the launch reconcile the slot's ownership.
- * See `CLI_INVOCATION_PROBE_TIMEOUT_MS` / `CLI_RECONCILE_PROBE_TIMEOUT_MS`.
+ * PATH candidates must answer `--version`. Reconcile decides version trust.
+ * Choose `probeTimeoutMs` for the caller (see `CLI_INVOCATION_PROBE_TIMEOUT_MS`
+ * and `CLI_RECONCILE_PROBE_TIMEOUT_MS`).
  */
 export async function discoverCli(
   probeTimeoutMs: number,
@@ -838,21 +732,9 @@ export async function discoverCli(
  * manifest pointing at it. Used both during first-launch setup and as a
  * silent self-heal step when the installed CLI is missing or corrupt.
  *
- * On every platform the stable path (`~/.traycer/cli[/<slot>]/bin/traycer`)
- * is now a **copy** of the bundled CLI, not a symlink into the .app.
- *
- * It used to be a symlink on POSIX (one binary, nothing to drift or go
- * stale on app update) - but that made the slot's validity hostage to the
- * bundle's lifecycle: any bundle remove/replace (uninstall, drag-to-Trash,
- * an updater's rm+cp window, an app rename) left a DANGLING link that
- * `ls`/lstat still show while exec fails ENOENT, and the only healer was
- * the next *successful* app launch - circular exactly when the app is the
- * broken part (field report: "no such file or directory" on a file the
- * user can see). A copy cannot dangle; staleness is already handled by the
- * reconcile version compare, which re-stages on every app update - the
- * same flow Windows (which always copied) has exercised in the field all
- * along. The copy is staged beside the slot and renamed over it, so a
- * crash mid-stage never leaves a truncated binary at the stable name.
+ * A separate copy survives bundle replacement or removal, which can leave
+ * a symlink dangling. Reconcile refreshes stale copies. Staging beside the
+ * slot and renaming into place keeps a crash from publishing a partial file.
  *
  * Returns the stable path and whether THIS call published to it, or throws if
  * the bundled CLI isn't present (a packaging bug worth surfacing loudly).
@@ -889,21 +771,11 @@ export async function installBundledCli(opts: {
       );
     });
   }
-  // Under the CLI lock, because this function is not the only writer of the
-  // slot it publishes. The CLI's startup refresh re-stages the same path from
-  // whatever its manifest names, and takes this same lock to do it. Without
-  // participating, the two interleave in a way neither can detect: the
-  // refresh selects source A, this publishes B plus a manifest naming the
-  // slot itself, and the refresh then publishes A over it - after which the
-  // manifest names the slot, so the refresh's own staleness check
-  // short-circuits and never notices the bytes are wrong. The machine runs A
-  // until Desktop reconciles again.
+  // Share the CLI startup refresh lock. Otherwise a refresh can select the
+  // old source before Desktop publishes and overwrite the new binary after.
+  // The manifest then points at the slot itself, so the CLI skips its
+  // staleness check and misses the mismatch.
   //
-  // Best-effort rather than a gate: installing the bundled CLI is part of
-  // app launch and must not fail because another process held a lock. On
-  // contention past the wait it DEFERS - returns without writing - and the
-  // caller routes that into a retryable outcome, so a held lock can delay a
-  // publish but never turn app launch into an error.
   // The lock file lives IN the slot home, so that directory has to exist
   // before it can be opened - `open(path, "wx")` on a missing parent is
   // ENOENT, not contention. The CLI's own `withCliLock` wrapper ensures the
@@ -921,34 +793,11 @@ export async function installBundledCli(opts: {
   if (outcome.kind === "acquired") {
     return { path: outcome.result, published: true };
   }
-  // Past the wait: defer, unconditionally.
-  //
-  // Publishing anyway would re-admit the exact interleaving this lock was
-  // taken to prevent, and in the case most likely to produce it - a
-  // `traycer cli upgrade` holding this lock across a network download that
-  // routinely outlasts the wait. Two writers would publish a slot and a
-  // manifest in interleaved order, and because a Desktop manifest names the
-  // SLOT as its own `binaryPath`, the CLI's staleness check short-circuits on
-  // it and never repairs the mismatch: a machine running one installation's
-  // bytes under another's manifest, indefinitely.
-  //
-  // An earlier version of this made an exception when the slot was ABSENT,
-  // reasoning that with no installation there was nothing to make
-  // inconsistent. That inference is wrong, and the counter-example is the
-  // ordinary one: a first-time `cli mark-source` takes this lock, writes its
-  // manifest, and only then copies the binary - so the slot is legitimately
-  // absent for the whole copy, and "no slot" means "an install is IN
-  // PROGRESS" at least as often as it means "no install exists". Publishing
-  // into that window and letting the CLI writer rename over the result
-  // produces exactly the mismatch above. Absence of the slot is not evidence
-  // of safety; only absence of the LOCK is.
-  //
-  // Deferring is safe against the failure that actually matters here, which
-  // is leaving a machine with no CLI at all. A held lock means another writer
-  // is publishing one, and if that writer dies the lock is reclaimed on the
-  // next attempt by the shared module's holder-liveness check, so the wait
-  // cannot become permanent. The caller routes the deferral into an existing
-  // retryable outcome and reconcile runs again at the next launch.
+  // An upgrade download can outlast the wait. Defer even if the slot is
+  // absent because a first `cli mark-source` can hold the lock and write
+  // its manifest before copying the binary. Publishing here risks a mismatch.
+  // Keep launch working and retry on the next reconcile. The shared lock
+  // checks holder liveness so a dead writer's lock can be reclaimed.
   log.warn("[cli] deferring bundled CLI publish - the cli-lock is held", {
     holderPid: outcome.holder?.pid ?? null,
     holderReason: outcome.holder?.reason ?? null,
@@ -956,23 +805,11 @@ export async function installBundledCli(opts: {
   return { path: stableCliBinaryPath(), published: false };
 }
 
-// Create a directory at 0700, and REPAIR one that already exists.
-//
-// The mirror of the CLI's `ensurePrivateDir` (clients/traycer-cli,
-// src/store/paths.ts), duplicated for the same reason `withDesktopCliLock`
-// duplicates `withCliLock`: these two packages share no module, but they do
-// share this directory, and a rule only one of them enforces is not enforced.
-//
-// `mkdir`'s `mode` applies only to directories it creates, so an existing one
-// keeps whatever mode its first writer chose - which on any pre-existing
-// install is the process umask, 0755. Setting the mode without repairing it
-// would harden only machines that have never run Traycer, while every
-// installed user keeps a world-traversable slot home - the same directory the
-// credentials file lives in.
-//
-// POSIX only, best-effort, and narrowed to directories that are actually too
-// open: installing the bundled CLI happens during app launch and must not
-// fail over a directory this process may not even own.
+// Match the CLI's ensurePrivateDir in clients/traycer-cli/src/store/paths.ts.
+// Both packages must protect the slot, which also holds credentials in
+// production and staging. mkdir sets mode only on new directories, so
+// repair existing group or other access on POSIX. Repair
+// is best-effort because launch must tolerate directories we don't own.
 async function ensurePrivateDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (platform() === "win32") return;
@@ -985,10 +822,9 @@ async function ensurePrivateDir(path: string): Promise<void> {
 }
 
 export interface BundledCliInstallResult {
-  // The slot path. Usable whether or not this call wrote to it.
+  // Eventual slot path. Check published before relying on a usable file.
   readonly path: string;
-  // Whether this call published the bundled bytes and the manifest. False
-  // only when the lock was held and a usable slot already existed.
+  // True if this call published the bundled binary and manifest.
   readonly published: boolean;
 }
 
@@ -1000,23 +836,10 @@ async function publishBundledCli(opts: {
   // 0700, matching the CLI's `ensureCliInstallHomeDir`.
   await ensurePrivateDir(resolveCliBinDir());
   const stablePath = stableCliBinaryPath();
-  // Atomic replace: rename() over the slot also swallows a legacy
-  // symlink from the pre-copy era in one step.
-  //
-  // The staging name is per-invocation. A single fixed `.staging` path is
-  // shared mutable state between concurrent installers - an updater or a
-  // relaunch racing the running app resolves to the SAME stable slot - and
-  // interleaving there defeats the whole point of staging: B's copy can be
-  // mid-write when A chmods and renames, so A publishes a truncated binary
-  // onto the stable path. rename() is only atomic with respect to a source
-  // nobody else is writing.
-  // Hyphen separators, matching the CLI's `stageWellKnownCliBinary`
-  // convention (`.staging-<pid>-<uuid>`) on purpose: the CLI's
-  // `sweepSlotLeftovers` collects `.staging-` orphans by prefix with an
-  // age gate, and it is the only sweeper of this directory that handles
-  // staging leftovers at all. The previous dot-separated spelling made a
-  // hard-killed Electron's half-copied ~100 MB orphan invisible to every
-  // sweep forever.
+  // Rename atomically replaces the slot, including legacy symlinks. Use a
+  // unique source so a concurrent copy cannot publish a truncated binary.
+  // Match the CLI's `.staging-<pid>-<uuid>` convention so sweepSlotLeftovers
+  // finds abandoned copies by prefix once they pass its age threshold.
   const staging = `${stablePath}.staging-${process.pid}-${randomUUID()}`;
   try {
     await copyFile(opts.bundledCliPath, staging);
@@ -1050,9 +873,8 @@ async function publishBundledCli(opts: {
 
 // POSIX: X_OK access check is atomic - file exists and the user can
 // execute it. Windows has no real X bit, so an existence check (F_OK)
-// is the strongest probe available. A single access() call replaces
-// the earlier statSync+existsSync+accessSync triple and avoids the
-// TOCTOU window between the checks.
+// suffices for discovery. One access call avoids a race between separate
+// existence and permission checks.
 export async function isExecutable(path: string): Promise<boolean> {
   const mode = platform() === "win32" ? constants.F_OK : constants.X_OK;
   try {
@@ -1111,14 +933,8 @@ function sha256File(path: string): Promise<string> {
  * sentinels below releases. RC identifiers must participate: stripping them
  * leaves a copied rc.1 CLI installed after Desktop updates to rc.2.
  *
- * Local-dev sentinel handling (review item 6): a bundled `0.0.0-local`
- * version (the placeholder readBundledCliVersion returns when the
- * version marker is absent) MUST sort below any real release semver.
- * Otherwise the launch-time reconciliation compares `0.0.0-local`
- * against e.g. `1.5.0`, derives `0` (equal), short-circuits to
- * `trusted-equal`, and silently skips the upgrade. We treat any version
- * string beginning with `0.0.0` as `-Infinity` so it always loses
- * against a real semver but ties with another `0.0.0`-prefixed value.
+ * All versions starting with `0.0.0` tie with each other and sort below
+ * real releases so a local build cannot suppress a release upgrade.
  */
 export function compareSemver(a: string, b: string): number {
   const aLocal = isLocalSentinelVersion(a);

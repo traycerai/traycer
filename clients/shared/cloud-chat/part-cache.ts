@@ -11,12 +11,8 @@
  * purely as a space policy the adapter owns; it is never a correctness
  * mechanism, and no caller ever has a reason to ask for one.
  *
- * That is what makes a returning reader incremental. After a new turn the chat's
- * head names one new tail shard and the same digests as before for everything
- * else, so the reader asks the host for the head and exactly one part. v1 had no
- * equivalent: its reader refetched the base and every segment after each
- * compaction, which is the read-side half of why the incremental layer was
- * abandoned.
+ * When the head adds one tail shard and the other parts are still cached
+ * and valid, only the new shard needs fetching after the head is resolved.
  *
  * ## What an adapter must guarantee
  *

@@ -1,21 +1,14 @@
-import { ListFilter, ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { ListFilter, RotateCcw } from "lucide-react";
+import { useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  useColumnOverlayPlacement,
-  useHeaderMenuPlacement,
-} from "@/components/layout/column-edge-context";
+import { useHeaderMenuPlacement } from "@/components/layout/column-edge-context";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
@@ -28,9 +21,15 @@ import {
   ViewMenuBadge,
 } from "./epic-sidebar-view-menu-details";
 import {
+  FixedOrderingEntry,
+  ViewDetailPage,
+  ViewEntry,
+} from "./epic-sidebar-view-menu-entry";
+import {
   artifactViewTriggerLabel,
   sortSummary,
 } from "./epic-sidebar-view-menu-shared";
+import { useViewMenuDetail } from "./use-view-menu-detail";
 import {
   isSortModeActive,
   useArtifactSort,
@@ -42,7 +41,6 @@ import {
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
 
-const TWO_COLUMN_MENU_MIN_AVAILABLE_PX = 520;
 const VIEW_MENU_CONTENT_CLASS =
   "w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto";
 const VIEW_MENU_MAX_HEIGHT =
@@ -52,56 +50,6 @@ function typeSummary(kinds: readonly EpicArtifactKind[]): string {
   if (kinds.length === 0) return "All";
   if (kinds.length === 1) return EPIC_NODE_LABELS[kinds[0]];
   return `${kinds.length} selected`;
-}
-
-function ViewEntry(props: {
-  readonly label: "Ordering" | "Type";
-  readonly drillIn: boolean;
-  readonly summary: string;
-  readonly onOpen: () => void;
-  readonly children: ReactNode;
-}) {
-  const [subOpen, setSubOpen] = useState(false);
-  const placement = useColumnOverlayPlacement("row");
-  if (props.drillIn) {
-    return (
-      <DropdownMenuItem
-        className="grid grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-1.5"
-        onSelect={(event) => {
-          event.preventDefault();
-          props.onOpen();
-        }}
-      >
-        <span className="min-w-0 truncate">{props.label}</span>
-        <span className="min-w-0 truncate text-right text-ui-xs text-muted-foreground group-focus/dropdown-menu-item:text-accent-foreground">
-          {props.summary}
-        </span>
-        <ChevronRight className="size-3.5 justify-self-end" />
-      </DropdownMenuItem>
-    );
-  }
-
-  return (
-    <DropdownMenuSub open={subOpen} onOpenChange={setSubOpen}>
-      <DropdownMenuSubTrigger
-        className="grid grid-cols-[minmax(0,1fr)_auto_1rem] items-center [&>svg:last-child]:ml-0 [&>svg:last-child]:justify-self-end"
-        onClick={() => setSubOpen(true)}
-      >
-        <span className="min-w-0 truncate">{props.label}</span>
-        <span className="min-w-0 truncate text-right text-ui-xs text-muted-foreground group-data-open:text-accent-foreground">
-          {props.summary}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent
-        sideOffset={8}
-        alignOffset={-4}
-        avoidCollisions={placement?.side === "left"}
-        className="min-w-52"
-      >
-        {props.children}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  );
 }
 
 export function ArtifactSortMenu(props: {
@@ -125,23 +73,19 @@ export function ArtifactSortMenu(props: {
 
   const open = usePanelHeaderMenuOpen(tabId, "artifacts", "filter");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
-  const [drillIn, setDrillIn] = useState(false);
-  const [detail, setDetail] = useState<"Ordering" | "Type" | null>(null);
-  const trigger = useRef<HTMLButtonElement | null>(null);
+  const {
+    triggerRef,
+    drillIn,
+    detail,
+    setDetail,
+    handleOpenChange: handleDetailOpenChange,
+  } = useViewMenuDetail<"Ordering" | "Type">();
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      if (nextOpen) {
-        const triggerRight =
-          trigger.current?.getBoundingClientRect().right ?? 0;
-        setDrillIn(
-          window.innerWidth - triggerRight < TWO_COLUMN_MENU_MIN_AVAILABLE_PX,
-        );
-      } else {
-        setDetail(null);
-      }
+      handleDetailOpenChange(nextOpen);
       setMenuOpen(tabId, "artifacts", "filter", nextOpen);
     },
-    [setMenuOpen, tabId],
+    [handleDetailOpenChange, setMenuOpen, tabId],
   );
 
   const placement = useHeaderMenuPlacement();
@@ -151,6 +95,8 @@ export function ArtifactSortMenu(props: {
     <OrderingDetail
       fields={ARTIFACT_SORT_FIELDS}
       sort={sort}
+      onCustom={null}
+      rowClassName={undefined}
       onFieldChange={(field) => setArtifactSortField(epicId, field)}
       onToggleDirection={() => toggleArtifactSortDirection(epicId)}
     />
@@ -166,7 +112,7 @@ export function ArtifactSortMenu(props: {
       >
         <DropdownMenuTrigger asChild>
           <Button
-            ref={trigger}
+            ref={triggerRef}
             type="button"
             variant="muted"
             size="icon-sm"
@@ -188,38 +134,30 @@ export function ArtifactSortMenu(props: {
         data-testid="epic-sidebar-artifact-view-menu"
       >
         {detail !== null ? (
-          <>
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault();
-                setDetail(null);
-              }}
-            >
-              <ChevronLeft className="size-4" />
-              Back
-              <DropdownMenuShortcut>{detail}</DropdownMenuShortcut>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+          <ViewDetailPage
+            title={detail}
+            rowClassName={undefined}
+            onBack={() => setDetail(null)}
+          >
             {detail === "Ordering" ? (
               ordering
             ) : (
               <ArtifactTypeDetail epicId={epicId} />
             )}
-          </>
+          </ViewDetailPage>
         ) : (
           <>
             {fixedOrder ? (
-              <DropdownMenuItem disabled>
-                Ordering
-                <DropdownMenuShortcut>
-                  {searching ? "Relevance" : "Results order"}
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
+              <FixedOrderingEntry
+                order={searching ? "Relevance" : "Results order"}
+                rowClassName={undefined}
+              />
             ) : (
               <ViewEntry
                 label="Ordering"
                 drillIn={drillIn}
                 summary={sortSummary(sort)}
+                rowClassName={undefined}
                 onOpen={() => setDetail("Ordering")}
               >
                 {ordering}
@@ -231,6 +169,7 @@ export function ArtifactSortMenu(props: {
               label="Type"
               drillIn={drillIn}
               summary={typeSummary(kinds)}
+              rowClassName={undefined}
               onOpen={() => setDetail("Type")}
             >
               <ArtifactTypeDetail epicId={epicId} />

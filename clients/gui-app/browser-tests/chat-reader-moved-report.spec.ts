@@ -7,18 +7,10 @@ import {
 } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
-/**
- * The list reports "the reader moved" (`onReaderMoved`) when, and only when,
- * a reader's own gesture could move it. A surface holding a pending jump
- * drops the jump on that report, so a report the list raises by itself
- * (the correction after a streamed reply grew, a held range arriving above
- * the view) would drop a jump nobody abandoned.
- *
- * Every test runs on `?dock=none`, the list drawn with no composer dock, the
- * way a read-only transcript is. The count is the page's own
- * (`readerMovedReports`); a negative claim is read after a completion the
- * test awaited, never after a wait of its own.
- */
+// Only a reader gesture that could move the list should cancel a pending
+// jump. Streaming and hydration corrections must stay silent. Use the
+// read-only layout without a dock and check the page’s report count
+// after an observed completion, never a fixed delay.
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const PLACEHOLDER = '[data-testid="chat-transcript-placeholder-row"]';
@@ -71,11 +63,7 @@ async function open(page: Page, query: string): Promise<void> {
 
 type ColdRow = "far above the tail" | "next to the hot tail";
 
-/**
- * A cold row: far above the hot tail, as a jump to an old message names one,
- * or the one just below the lowest row of the hydrated span that holds the
- * tail. It must start cold.
- */
+// Both distant and tail-adjacent jump targets must start cold.
 async function coldOrdinal(page: Page, which: ColdRow): Promise<number> {
   const ordinal = await page.evaluate((wanted) => {
     const probe = window.__chatScrollProbe;
@@ -116,7 +104,6 @@ interface RowInContent {
   readonly top: number;
 }
 
-/** The mounted, hydrated row just above the streaming tail row. */
 function rowAboveTail(page: Page): Promise<RowInContent> {
   return page.evaluate((selector) => {
     const node = document.querySelector<HTMLElement>(selector);
@@ -140,7 +127,6 @@ function rowAboveTail(page: Page): Promise<RowInContent> {
   }, SCROLL);
 }
 
-/** The same row again; a row that left the document is a test error. */
 function rowInContent(page: Page, id: string): Promise<RowInContent> {
   return page.evaluate(
     ({ selector, wanted }) => {
@@ -168,11 +154,8 @@ async function pointAtTranscript(page: Page): Promise<void> {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 }
 
-/**
- * Holds every range request from now on, names `ordinal` as a pending jump
- * does, and resolves once the host has recorded the request that covers it:
- * the request is out and unanswered.
- */
+// Hold new ranges before requesting the ordinal, then wait for a logged
+// request whose bounds bracket it. The log also contains earlier requests.
 async function holdRangeAt(page: Page, ordinal: number): Promise<void> {
   await callProbe(page, "holdRanges", []);
   await callProbe(page, "holdOrdinal", [ordinal]);
@@ -191,8 +174,6 @@ async function holdRangeAt(page: Page, ordinal: number): Promise<void> {
   );
 }
 
-/** Resolves once the range holding `ordinal` is in the store and its row is
- *  no placeholder. */
 async function rangeDrawn(page: Page, ordinal: number): Promise<void> {
   await page.waitForFunction(
     ({ wanted, placeholder }) =>
@@ -211,17 +192,10 @@ async function rangeDrawn(page: Page, ordinal: number): Promise<void> {
   await nextFrames(page, 4);
 }
 
-/**
- * Releases the held ranges on the first painted frame where a following list
- * sits off its strict bottom: a streamed reply has grown and the correction
- * has not yet run. The release is the probe's `releaseRanges`, called in the
- * same frame callback that read the geometry, so the view it resolves with is
- * the view at delivery: the host answers each range and the session store
- * takes it in that call, with no timer or promise between. The list's own
- * render of the arrived rows comes after the callback returns. The probe's
- * type does not declare the member (it belongs to this fixture alone), so it
- * is called by name.
- */
+// Release in the first frame off the bottom before the list corrects
+// for streamed growth. The fixture-only releaseRanges delivers to the
+// store synchronously, so the measured geometry holds until delivery.
+// The list renders the new rows after this callback.
 function releaseOffTheBottom(
   page: Page,
 ): Promise<{ readonly fromEnd: number; readonly mode: string | null }> {
@@ -270,12 +244,8 @@ async function expectFollowingAtEnd(page: Page): Promise<void> {
 }
 
 test.describe("the list's reader-moved report", () => {
-  // The arriving range must move layout above the view, or zero reports
-  // shows nothing: the witness is a mounted row above the tail whose place
-  // in the content changes between the held request and the drawn range.
-  // The held row is the cold one nearest the hot tail: a range far above the
-  // view hydrates rows that are not mounted and need not move anything near
-  // it.
+  // Require a mounted row above the tail to move before trusting zero
+  // reports. A distant range could hydrate entirely outside the mount.
   test("a held range next to the hot tail, arriving while the list follows a stream, reports nothing", async ({
     page,
   }) => {

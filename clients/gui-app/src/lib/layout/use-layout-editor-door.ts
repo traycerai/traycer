@@ -9,7 +9,7 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
  *
  * - `absent`: this shell can never open the editor (the installed app), so the
  *   door names Layout settings instead, or nothing;
- * - `held-elsewhere`: another window holds the lease (L-32), so the door is
+ * - `held-elsewhere`: another window holds the lease, so the door is
  *   disabled and says `LAYOUT_EDITOR_HELD_ELSEWHERE_REASON`;
  * - `open`: pressing it opens the editor, or the width gate's redirect.
  *

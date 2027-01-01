@@ -33,10 +33,6 @@ function selectedLeaseEquals(
  * tell that bootstrap apart from the real ∅ - or, better, bound the wait with
  * `useBoundedHostLoad`, which does both.
  *
- * The per-host projection is deliberately the only one of its kind: a second
- * hook answering "what is host X's status" is how this codebase acquired the
- * layered narration this epic is deleting.
- *
  * ## Selected BY VALUE, and that is load-bearing rather than an optimization
  *
  * The store retains an equal fleet. When one lease changes, the new
@@ -45,9 +41,7 @@ function selectedLeaseEquals(
  * {@link leaseEquals}, the SAME comparator the engine gates its emission on,
  * so a consumer re-renders exactly when the verdict it named actually changed.
  *
- * ⚠ THE INSTABILITY HAS TWO CAUSES AND ONLY ONE OF THEM IS THE IPC BOUNDARY.
- * Naming just the boundary is what makes this caveat look inapplicable to
- * whoever is reading it:
+ * Both the producer and the desktop bridge create fresh objects.
  *
  *  1. The PRODUCER never had a stable identity to hand on. Every commit
  *     re-derives the WHOLE fleet (`selection-authority-engine.ts` -
@@ -62,10 +56,7 @@ function selectedLeaseEquals(
  *
  * Cause 2 does not run in browser/dev at all: `in-process-selection-authority.ts`
  * wires `engine.onLeasesChanged` straight through and says so in its header
- * ("There is no wire, so no parser runs here"). Cause 1 runs in both. So a
- * reader who checked an IPC-only explanation against the browser topology
- * would find no parser, conclude the caveat was stale, and be entitled to
- * delete it - while the instability it describes was still there.
+ * ("There is no wire, so no parser runs here"). Cause 1 runs in both.
  *
  * The kernel is the near-miss worth recording: it genuinely does run
  * in-process in this renderer (`kernel.onChange(apply)`), which is exactly

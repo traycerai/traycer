@@ -285,8 +285,7 @@ describe("browser address helpers", () => {
   });
 
   it("leaves an explicit scheme alone, local host names included (C7)", () => {
-    // The scheme test runs BEFORE the local-address heuristic; the other order
-    // prefixed a second scheme onto these.
+    // An explicit scheme takes precedence to avoid adding a second one.
     expect(
       normalizeBrowserAddressInput("https://app.localhost:3000", "google"),
     ).toBe("https://app.localhost:3000");

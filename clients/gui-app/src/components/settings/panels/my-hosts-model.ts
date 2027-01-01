@@ -17,21 +17,7 @@ import { busyWorkPhrase } from "@/components/host/host-restart-copy";
  * inputs that produces them, which is why its type is named for the source
  * (`DtoPresenceReading`) rather than for a tone something might paint.
  *
- * It used to be a second vocabulary in fact as well as in shape — a
- * `HostPresenceTone` rendered beside a `HostHealthState` derived from it —
- * and the redesign's vocabulary census recorded the pair as the unfinished half of
- * its sweep. The pair is gone: the only caller is `deriveHostHealth`, and the
- * only escape hatch (`formatHostMeta`) had no production reader left and went
- * with it.
- *
- * ONE cloud signal decides reachability: `status.connectivity`. It used to
- * take two — a heartbeat lease and a separately-derived relay-attach bit — and
- * the extra states this file used to carry (`tunnel-down`, `likely-reachable`)
- * existed only to narrate the cases where those two disagreed. "Up,
- * re-establishing its tunnel" and "Not reporting — likely reachable" were
- * therefore statements about our own bookkeeping dressed as statements about
- * the machine, and neither told a person anything they could act on. They are
- * gone, along with the lease tri-state that produced them.
+ * The cloud reports reachability through `status.connectivity`.
  *
  * Precedence, and each step's claim to outrank the next:
  *
@@ -41,7 +27,7 @@ import { busyWorkPhrase } from "@/components/host/host-restart-copy";
  *   2. **The LEASE** — also not decided here, and also above this function.
  *      The selection authority aggregates every window's transport evidence
  *      into one verdict per host; when it has spoken, it is the answer.
- *   3. **Live-session evidence** (R4-B5) — decided here, and it survives the
+ *   3. **Live-session evidence** — decided here, and it survives the
  *      lease's arrival above it rather than being replaced by it. This
  *      function is only reached when the authority has NOT spoken, and in
  *      that window a client holding an open E2E session still has firsthand
@@ -90,8 +76,6 @@ export function deriveHostPresence(
   if (status.clientCloud === "down") {
     return { reading: "client-offline", label: "You're offline" };
   }
-  // Live-session-evidence override (R4-B5): a client holding an open E2E
-  // session to this host renders Online regardless of everything below.
   if (hasLiveSession) {
     return { reading: "online", label: "Online" };
   }
@@ -151,17 +135,8 @@ export function deriveUpdatePill(
 // auto-policy toggle, and the "Apply now — ends N sessions" drain-gate force.
 // -----------------------------------------------------------------------------
 
-// `isValidHostVersion` and `showUpdateNowInput` lived here and are gone with the
-// free-text "Update to version…" pin they served.
-//
-// Both existed only because that control let someone name a version nothing had
-// confirmed: the regex mirrored authn-v3's server-side check so a typo failed
-// here instead of as a 400, and the flag hid the input while a `desiredVersion`
-// write was already draining toward the host, so a second one could not
-// retarget an update mid-flight. The Overview now lists the versions the host
-// itself reports and installs the one that was clicked, which makes the first
-// unnecessary and moves the second into `HostVersionRows` — where an install in
-// flight freezes every row, not just the one it belongs to.
+// HostVersionRows lists host-reported versions and freezes all rows during
+// installation so a second choice cannot retarget an update in flight.
 
 export interface HostUpdateAffordanceView {
   /**
@@ -381,9 +356,8 @@ function pluralizeSessions(count: number): string {
  * Derives the update affordances from two sources with
  * deliberately different reliability, and the split is the whole point.
  *
- * The registry-backed half of this — the free-text "Update to version…" pin and
- * the `showUpdateNowInput` flag that hid it mid-drain — is gone; see the note
- * above `HostUpdateAffordanceView`. What is left is drain state only.
+ * Show the drain notice only for a pending update with a positive
+ * live count. The registry state alone cannot say how much work ends.
  *
  * The drain affordances are not registry-backed. "Waiting for N sessions" and,
  * far more
@@ -398,9 +372,8 @@ function pluralizeSessions(count: number): string {
  *   - and if the force button were shown anyway, it would offer to end "0
  *     sessions" while ending however many are actually open.
  *
- * These fields used to ride the cloud hosts DTO, where the number could be up
- * to a lease-interval stale. They now come from `host.status@1.2` / room
- * awareness precisely so the count on the button is the count that dies. A
+ * Use the live host.status count. A cloud report could be a lease
+ * interval stale. A
  * present `liveBusyBreakdown` names kinds; a null one keeps the count copy
  * for old hosts. Copy must never say "sessions" when the breakdown is known.
  */
@@ -474,17 +447,3 @@ export function formatElapsed(deltaSeconds: number): string {
   const days = Math.round(hours / 24);
   return `${days}d ago`;
 }
-
-// `formatHostMeta` lived here and is gone. It built the identity meta line
-// under a host name ("Ubuntu · v1.4.2", falling back to a last-seen hint) for
-// the My Hosts row, and that row was replaced by `HostIdentityCard` — which
-// assembles the same facts itself from `platform`/`arch`/`version` and reads
-// the last-seen out of `health.detail`. Nothing has called this since; the
-// census at deletion found 7 references repo-wide, ONE of them the definition
-// and the other six inside its own test file.
-//
-// It is deleted rather than left because of what it was: the last consumer of
-// `DtoPresenceView` outside `deriveHostHealth`, i.e. the one remaining way for
-// the DTO reading to reach a surface as its own vocabulary. Keeping a dead
-// function whose parameter type is the thing this pass exists to demote would
-// have left the retirement true only by accident.

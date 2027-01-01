@@ -380,19 +380,16 @@ describe("Connector sign-in", () => {
       item: null,
     });
     let created = false;
-    let saved = false;
     const wire = () => {
       const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
-      return saved
-        ? {
-            ...server,
-            authType: "PAT" as const,
-            credentials: {
-              ...server.credentials,
-              pat: { present: true, secretId: null },
-            },
-          }
-        : server;
+      return {
+        ...server,
+        authType: "PAT" as const,
+        credentials: {
+          ...server.credentials,
+          pat: { present: true, secretId: null },
+        },
+      };
     };
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -404,11 +401,9 @@ describe("Connector sign-in", () => {
     exposeDisconnectedToolsService(harness, entry.id);
     harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
       created = true;
-      saved = true;
       return { status: 201, text: JSON.stringify({ server: wire() }) };
     });
     harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => {
-      saved = true;
       declaration = {
         ...declaration,
         item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },

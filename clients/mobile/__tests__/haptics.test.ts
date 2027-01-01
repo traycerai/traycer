@@ -1,12 +1,6 @@
-/**
- * The phone's long-press feedback: the native `TouchFeedback` plugin is
- * faked at the slice the adapter takes, its answer held until the test
- * gives it.
- */
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { MobileHaptics, type TouchFeedbackPluginSlice } from "../src/haptics";
 
-/** Counts presses and answers each with a promise the test settles. */
 class FakeTouchFeedback implements TouchFeedbackPluginSlice {
   presses = 0;
   readonly answer = Promise.withResolvers<void>();

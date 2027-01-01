@@ -183,13 +183,11 @@ describe.skipIf(process.platform === "win32")(
         const env = { TRAYCER_REACT_COMPILER_CACHE_DIR: named };
 
         expect(start(env).stdout).toBe(`kept in: ${named}\n`);
-        // Not even made.
         expect(existsSync(kept)).toBe(false);
 
         const old = [kept, ...(named === "" ? [] : [named])];
         for (const folder of old) keep(folder, "unused.json", 30 * 24);
         start(env);
-        // Nor cleared, and the named one is used as it is.
         for (const folder of old) {
           expect(readdirSync(folder)).toEqual(["unused.json"]);
         }

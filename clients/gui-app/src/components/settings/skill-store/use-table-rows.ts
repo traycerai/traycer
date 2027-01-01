@@ -58,7 +58,6 @@ export interface TableRows<Row> {
 /** The first row under a table's heads, which are its first. */
 export const FIRST_ROW_INDEX = 2;
 
-/** What the person set on a table. */
 interface RowsView {
   readonly search: string;
   /** What is ticked in each column, by its id. */
@@ -197,7 +196,7 @@ export function useTableRows<Row>(input: {
   };
 }
 
-/** A column's values that some of the rows have, in the column's order. */
+/** Use column order if supplied, otherwise keep first occurrence order. */
 function distinctValues<Row>(
   rows: readonly Row[],
   column: RowColumn<Row>,

@@ -1,26 +1,10 @@
 /**
- * Single pointer sensor for the root DndContext. It mirrors the stock
- * `PointerSensor` activation (primary button only) and adds the Pierre
- * shadow-DOM bridge: when the pressed draggable is a Pierre host (its
- * `data` is a {@link PierreDragHostData} holder), the activator resolves
- * the file row under the pointer BEFORE activation:
- *
- * - a non-row press leaves `payload` null and returns `false`, vetoing the
- *   drag so Pierre keeps its own click / select gesture;
- * - a row press writes the resolved payload into the holder (read later by
- *   the root drag handlers via `active.data.current`) and re-anchors the
- *   draggable's measured node to the grabbed row, so the drag overlay and
- *   collision rect track the row instead of the whole-tree wrapper.
- *
- * The holder is a stable object whose fields are mutated per press - core
- * keeps `data` in a ref, so mutation is visible to handlers without any
- * re-render. This replaces @dnd-kit/dom's `preventActivation` +
- * `source.element` swap, neither of which exists in @dnd-kit/core.
- *
- * There is intentionally NO keyboard sensor on the root context: every root
- * payload is a typed canvas/header source whose keyboard activation was
- * already suppressed under @dnd-kit/react (see git history of
- * `epic-canvas-dnd-activation.ts`).
+ * This sensor handles primary mouse and pen presses. The root registers
+ * separate touch and keyboard sensors. For Pierre's shadow DOM, look up
+ * the host by draggable ID before activation. A missing host or null
+ * payload vetoes the drag so Pierre keeps click and select gestures.
+ * Store the payload on the host and anchor measurement to the row when
+ * available so the overlay and collision rect track the row.
  */
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {

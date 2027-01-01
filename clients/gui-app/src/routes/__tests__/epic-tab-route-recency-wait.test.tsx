@@ -114,18 +114,10 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
 }));
 
 /**
- * `7d521991d` - the bounded-wait recency decision inside
- * `epic-tab-route-components.tsx`'s `EpicRouteTabSync`: this pins
- * the route's
- * decision over time. The local-home reading (`readEpicLocalHomeReading`'s own
- * classification) is pinned separately in
- * `src/lib/registries/__tests__/use-epic-local-home-reading.test.ts`.
- *
- * `useEpicLocalHomeReading` is mocked to a controllable external store so
- * each scenario can drive the reading across renders without a real Epic
- * session/Y.Doc. Fake timers stand in for `RECENCY_HOME_ANSWER_WAIT_MS`;
- * `vi.runOnlyPendingTimers()` fires whatever is scheduled without asserting
- * on the literal 2000ms bound, so a tuning change does not redden this file.
+ * Drive `EpicRouteTabSync` across renders with a controllable home reading
+ * instead of a live Epic session. Test classification separately in
+ * `use-epic-local-home-reading.test.ts`. Fake timers and the exported
+ * `RECENCY_HOME_ANSWER_WAIT_MS` keep the cases independent of tuning.
  */
 
 type HomeReading = "local" | "no-local-claim" | "unstated";
@@ -269,14 +261,11 @@ vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));
 
-// Always mounted by RootComponent, and it reads the QueryClient to report a
-// lifecycle mode change. This harness supplies only a router queryClient (no
-// QueryClientProvider), so stub it like the other shell bridges above.
+// Stub the lifecycle bridge and team-removal queries because the harness
+// has a router queryClient but no QueryClientProvider.
 vi.mock("@/components/layout/bridges/host-lifecycle-analytics-bridge", () => ({
   HostLifecycleAnalyticsBridge: () => null,
 }));
-// The team-removal tile closer reads the host registry query; this harness
-// has no QueryClientProvider, so stub it like the shell bridges above.
 vi.mock("@/providers/team-removal-tile-closer", () => ({
   TeamRemovalTileCloser: () => null,
 }));
@@ -599,12 +588,8 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
   });
 
   it("records on the SESSION's host, not the window's effective host", async () => {
-    // The A/B. The route carries the session's `isLocalHome`
-    // and used to resolve `useHostClient()` - the window's effective host - so a
-    // local session on one machine sent `epic.recordViewed` to another. The
-    // host's local-home arm is served out of its OWN store, so that write
-    // reached a process that does not have the epic, and it succeeded in the
-    // only sense that matters to a toast.
+    // Send `epic.recordViewed` to the session host. Only its own store can
+    // serve a local-home write, even when another host is effective.
     //
     // The two hosts are the same value on a single-host install and on an
     // unpinned window, which is why this needs both set and set DIFFERENTLY.
@@ -695,12 +680,8 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
   });
 
   it("expires an overdue deadline even when the VERDICT recovers", async () => {
-    // The case the first repair missed. The guard tested
-    // `!cloudAuthorized`, so a deadline that passed while unverified stopped
-    // being expired the moment the verdict came back: the guard fell through and
-    // the cloud branch recorded, stamping the RECOVERY time as the view time.
-    // That is the defect the latch was built for, reached through the fix for
-    // its sibling. An overdue deadline is expired, never decided.
+    // Expire a missed deadline even if authorization recovers. Recording
+    // then would stamp recovery time as the view time.
     seedUnverifiedAuth();
 
     await act(() => {

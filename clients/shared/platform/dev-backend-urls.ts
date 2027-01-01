@@ -7,9 +7,8 @@
  * The override is honored ONLY when the build's baked `environment` is
  * `"dev"` - for staging/production builds the lookup is dead code, so a
  * hostile or stray runtime environment cannot repoint a shipped build.
- * Within dev builds the value is restricted to a loopback http origin
- * (same posture as the desktop's `TRAYCER_DESKTOP_DEV_URL`), so even a
- * stray env var can only point a dev build at the local machine.
+ * Dev overrides require loopback by default. HTTP also accepts private
+ * LAN IPv4 addresses when TRAYCER_DEV_ALLOW_LAN_BACKEND=1.
  *
  * Kept free of `electron`/`node:*` imports so preload bundles can pull it
  * in via `config.ts` without importing anything main-process-owned.
@@ -62,8 +61,7 @@ function isAllowedDevBackendHost(
   );
 }
 
-// Resolve one backend base URL: the baked literal unless this is a dev
-// build AND the env var carries a valid loopback origin. Malformed values
+// Use the baked URL unless a dev build supplies an override. Bad values
 // throw (loudly, at module init) rather than silently falling back - a
 // half-set override that "works" against the wrong backend is much harder
 // to notice than a startup crash naming the bad variable.

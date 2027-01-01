@@ -170,7 +170,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: firstPending.clientActionId,
         action: "send",
         code: "RPC_ERROR",
-        reason: REASON,
       });
 
       sendTestMessage(harness, EDITED, SETTINGS);
@@ -184,7 +183,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: displaced.clientActionId,
         action: "send",
         code,
-        reason: REASON,
       });
 
       await expectRenderedToast(expected, wrapped);
@@ -204,7 +202,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: actionId,
         action: "send",
         code,
-        reason: REASON,
       });
 
       await expectRenderedToast(expected, wrapped);
@@ -227,7 +224,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: pending.clientActionId,
         action: "send",
         code,
-        reason: REASON,
       });
 
       renderToastLayer(harness);
@@ -254,7 +250,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: editActionId,
         action: "queueEdit",
         code,
-        reason: REASON,
       });
       act(() => {
         harness?.handle.store.getState().ackFailedSendRestoration(editActionId);
@@ -277,7 +272,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
         clientActionId: followUpActionId,
         action: "queueSettingsUpdate",
         code,
-        reason: REASON,
       });
       emitHostNotice(harness, followUpActionId);
       harness.callbacks().onConnectionStatus("closed", null, null, null);
@@ -321,7 +315,6 @@ describe("removed-profile notice line breaks in the real toaster", () => {
       clientActionId: actionId,
       action: "send",
       code: "removed-by-person",
-      reason: REASON,
     });
     const removedNotice = harness.handle.store
       .getState()
@@ -356,11 +349,9 @@ async function expectRenderedToast(
     const content = Array.from(
       document.querySelectorAll<HTMLElement>("[data-content]"),
     ).find((element) => element.textContent === expected);
-    expect(content).toBeDefined();
     if (content === undefined)
       throw new Error("expected the rendered toast text");
     const preserved = content.querySelector(".whitespace-pre-wrap");
-    expect(content.textContent).toBe(expected);
     if (wrapped) {
       expect(preserved).not.toBeNull();
       expect(preserved?.textContent).toBe(expected);
@@ -415,11 +406,10 @@ interface RejectionInput {
   readonly clientActionId: string;
   readonly action: "send" | "queueEdit" | "queueSettingsUpdate";
   readonly code: ToastCase["code"];
-  readonly reason: string;
 }
 
 function rejectAction(input: RejectionInput): void {
-  const { target, clientActionId, action, code, reason } = input;
+  const { target, clientActionId, action, code } = input;
   target.callbacks().onActionAck({
     kind: "actionAck",
     hasBinaryPayload: false,
@@ -428,7 +418,7 @@ function rejectAction(input: RejectionInput): void {
     clientActionId,
     action,
     status: "rejected",
-    reason,
+    reason: REASON,
     code,
     backgroundStopTaskIds: [],
     token: null,
@@ -471,7 +461,6 @@ function submitQueueEdit(target: ChatTileHarness): string {
 }
 
 function submitQueueEditAndFollowUp(target: ChatTileHarness): {
-  readonly editActionId: string;
   readonly followUpActionId: string;
 } {
   const editActionId = target.handle.store.getState().submitQueueEdit({
@@ -494,7 +483,7 @@ function submitQueueEditAndFollowUp(target: ChatTileHarness): {
     throw new Error("expected a queue settings frame");
   }
   expect(editFrame.clientActionId).toBe(editActionId);
-  return { editActionId, followUpActionId: followUpFrame.clientActionId };
+  return { followUpActionId: followUpFrame.clientActionId };
 }
 
 function emitHostNotice(target: ChatTileHarness, clientActionId: string): void {

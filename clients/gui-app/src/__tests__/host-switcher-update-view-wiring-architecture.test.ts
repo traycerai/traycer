@@ -7,8 +7,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
- * The Q3 ruling is a WIRING decision, not a rendering one: fleet
- * update state lives in Settings, and every other host picker on the shared
+ * Only Settings may wire fleet updates into the shared picker.
+ * Every other host picker on the shared
  * `<HostSwitcher>` row passes `updateViewForHost: null` on purpose (see
  * `HostOptionRow`'s doc comment — "opt-in by data, not a flag"). Neither the
  * hook-level isolation test (`use-fleet-update-views.test.tsx`) nor the
@@ -22,9 +22,7 @@ import { describe, expect, it } from "vitest";
  * The gate is a RULE, not a list of the known paths: enumerating them
  * would make a legitimate new `null` call site (a new picker surface) fail
  * this test for no reason. A call site may pass a non-null resolver only from
- * inside Settings — the sidebar's host picker, which was the one such site,
- * is gone with the Environment switcher, and the Hosts page draws fleet
- * update state without a `<HostSwitcher>`. A live resolver anywhere outside
+ * inside Settings. A live resolver anywhere outside
  * `components/settings/` is the leak this test exists to catch.
  */
 
@@ -48,7 +46,6 @@ function collectTsxFiles(dir: string): readonly string[] {
 interface HostSwitcherCallSite {
   readonly relativePath: string;
   readonly line: number;
-  /** `undefined` when the JSX element carries no such attribute at all. */
   readonly updateViewForHostAttribute: ts.JsxAttribute | undefined;
 }
 

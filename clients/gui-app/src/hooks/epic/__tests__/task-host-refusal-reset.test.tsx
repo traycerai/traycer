@@ -22,9 +22,6 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-// The real `useTaskHosts` over the real `useHostQuery` and a real `HostClient`,
-// with the handler counting how often the host is asked.
-
 const TASK_ID = "task-refused";
 const VIEWER_ID = createAuthenticatedUserFixture(undefined).user.id;
 

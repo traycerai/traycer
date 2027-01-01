@@ -7,7 +7,6 @@ import {
 } from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
-/** How often a task list on screen reads its page again. */
 export const TASK_LIST_REFRESH_INTERVAL_MS = 15_000;
 /** A list just shown keeps a page read this recently. */
 export const SHOWN_LIST_MAX_AGE_MS = 3_000;
@@ -150,7 +149,6 @@ const lastPageByOpening = new WeakMap<object, string>();
 export function usePickerListRefresh(input: {
   /** One object for as long as the picker stays open; `null` while closed. */
   readonly opening: object | null;
-  /** Its task rows are the ones on screen. */
   readonly showsTasks: boolean;
   readonly filtersOpen?: boolean;
   readonly list: RefreshableList;

@@ -141,12 +141,11 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
   },
 }));
 
-// The shell capability behind "Copy image". Mocked at the hook rather than by
-// mounting a runner host, so a case states the one fact it varies.
 vi.mock("@/lib/usage-analytics/viewer-timezone", () => ({
   getViewerTimeZone: () => mocks.timezone,
 }));
 
+// Mock the copy capability directly so tests need no runner host.
 vi.mock("@/hooks/images/use-can-copy-images", () => ({
   useCanCopyImages: mocks.useCanCopyImages,
 }));

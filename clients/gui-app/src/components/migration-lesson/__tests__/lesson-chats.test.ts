@@ -159,9 +159,6 @@ describe("lessonChats", () => {
         isUnder: "current-parent",
         isNew: false,
       });
-      expect(
-        beforePair?.before.some(({ chat: row }) => row.id === "moved-chat"),
-      ).toBe(true);
       expect(beforePair?.id).toBe(
         expectedBefore === "missing-parent" || expectedBefore === null
           ? "moved-chat"

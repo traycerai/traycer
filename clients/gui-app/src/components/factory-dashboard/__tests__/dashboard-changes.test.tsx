@@ -48,16 +48,14 @@ it("a request in the queue of an agent that does nothing reads as waiting until 
       },
     }));
   });
-  expect(
-    await screen.findByText(/^Your request waits in the queue of/),
-  ).toBeDefined();
+  await screen.findByText(/^Your request waits in the queue of/);
 
   act(() =>
     chat.store.setState((state) => ({ queue: { ...state.queue, items: [] } })),
   );
 
   expect(screen.queryByText(/^Your request waits in the queue of/)).toBeNull();
-  expect(screen.getByText(/is working on your change$/)).toBeDefined();
+  screen.getByText(/is working on your change$/);
 });
 
 it("a request whose agent does nothing says there is no preview, not that it was answered", async () => {
@@ -75,8 +73,8 @@ it("a request whose agent does nothing says there is no preview, not that it was
   const bar = await screen.findByTestId("dashboard-request-bar-noPreview");
 
   expect(bar.textContent).toContain("No preview from agent Boot time yet");
-  expect(within(bar).getByRole("button", { name: "Dismiss" })).toBeDefined();
-  expect(within(bar).getByRole("button", { name: "Open chat" })).toBeDefined();
+  within(bar).getByRole("button", { name: "Dismiss" });
+  within(bar).getByRole("button", { name: "Open chat" });
 });
 
 it("a request whose agent is out of sight reads as working for two minutes, or while its open chat runs", async () => {
@@ -183,7 +181,7 @@ it("a running chat that loses its connection stops holding the bar on working af
   act(() => chat.store.setState({ connectionStatus: "reconnecting" }));
 
   await pass(REQUEST_ANSWER_GRACE_MS + 5_000);
-  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  screen.getByTestId("dashboard-request-bar-working");
   await pass(REQUEST_UNKNOWN_RUN_MS);
   expect(
     screen.getByTestId("dashboard-request-bar-noPreview").textContent,
@@ -226,7 +224,7 @@ it("a dropped activity stream stops holding the bar on working after the grace a
     });
 
   await pass(REQUEST_UNKNOWN_RUN_MS + 5_000);
-  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  screen.getByTestId("dashboard-request-bar-working");
 
   act(() =>
     noteAgentActivityConnectionStatus(
@@ -237,14 +235,14 @@ it("a dropped activity stream stops holding the bar on working after the grace a
     ),
   );
   await pass(REQUEST_ANSWER_GRACE_MS - 5_000);
-  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  screen.getByTestId("dashboard-request-bar-working");
   await pass(5_000);
   expect(
     screen.getByTestId("dashboard-request-bar-noPreview").textContent,
   ).toContain("No preview from agent Boot time yet");
 
   act(reportWorking);
-  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  screen.getByTestId("dashboard-request-bar-working");
   act(() => {
     holdChatSession({
       epicId: DASHBOARD_EPIC_ID,
@@ -334,11 +332,9 @@ describe("what the form sends", () => {
       screen.getByRole("button", { name: "Change Revised" }),
     );
 
-    expect(
-      within(screen.getByTestId("dashboard-change-form")).getByText(
-        "Deliveries per day by kind",
-      ),
-    ).toBeDefined();
+    within(screen.getByTestId("dashboard-change-form")).getByText(
+      "Deliveries per day by kind",
+    );
   });
 
   it("offers no other agent or start while the request is made, and can be cancelled", async () => {
@@ -526,14 +522,12 @@ describe("a layout copied here from another task", () => {
     await page.user.click(
       screen.getByRole("button", { name: "Menu of Sent back" }),
     );
-    expect(
-      screen.getByText("Changed with a copied layout, Dec 21"),
-    ).toBeDefined();
+    screen.getByText("Changed with a copied layout, Dec 21");
     await page.user.keyboard("{Escape}");
 
     await page.user.click(within(notice).getByRole("button", { name: "Undo" }));
 
-    expect(await screen.findByRole("tab", { name: "Usage" })).toBeDefined();
+    await screen.findByRole("tab", { name: "Usage" });
     expect(task.writes()).toEqual(["undo"]);
   });
 });

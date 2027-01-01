@@ -67,6 +67,27 @@ export async function jumpEnded(page: Page): Promise<void> {
   await expect(highlight).toHaveCount(0);
 }
 
+/**
+ * Expects the chat to go on by itself from the request `answered` to the
+ * request `following`. It waits for the answered card to stop being current,
+ * not for a length of time: on a busy machine the page can stand still for
+ * seconds while that card is shown. `open-requests-steps.test.tsx` checks how
+ * long it is shown, on a clock it controls.
+ */
+export async function expectToGoOn(
+  page: Page,
+  answered: string,
+  following: string,
+): Promise<void> {
+  await expect(
+    page.locator(`[data-block-id="block-${answered}"]${CURRENT}`),
+  ).toHaveCount(0);
+  await expect(page.locator(CURRENT)).toHaveAttribute(
+    "data-block-id",
+    `block-${following}`,
+  );
+}
+
 export async function wheelConversation(
   page: Page,
   deltaY: number,

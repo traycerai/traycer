@@ -243,8 +243,6 @@ describe("<ChatLowerDock />", () => {
     ).toBe(true);
   });
 
-  // A12: the line stands first in the stack above the frame, with the one
-  // joined pill at its right end tucked onto the frame below.
   it("puts the line first in the stack with the pill at its right end", () => {
     renderDock({
       ...emptyDock(),
@@ -331,10 +329,7 @@ describe("<ChatLowerDock />", () => {
     expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
-  // A.4.4 / risk 2: a fully compact chat has no todo, no queue and no row, so
-  // the dock's own null gate used to take the chips off screen with it the
-  // moment they moved into the dock. Mutation check: drop the `pillShown`
-  // term in `ChatLowerDock` and this goes red.
+  // The pill alone must keep the dock visible when its frame is empty.
   it("stays on screen for a chip-only chat", () => {
     renderDock({
       ...emptyDock(),

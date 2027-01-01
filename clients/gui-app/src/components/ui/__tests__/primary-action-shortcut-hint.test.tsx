@@ -39,8 +39,6 @@ describe("<PrimaryActionShortcutHint /> inside a labelled button", () => {
     renderSubmitButton();
     const button = screen.getByRole("button", { name: "Submit" });
     expect(button.textContent).toBe("Submit");
-    expect(button.textContent).not.toContain(modLabel());
-    expect(button.textContent).not.toContain("↵");
   });
 });
 

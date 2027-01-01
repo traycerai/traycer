@@ -27,16 +27,8 @@ export const EPIC_CREATE_LOCAL_FIRST_MINOR = 1;
  * is that create going to the cloud on the retained credential, spending
  * exactly the capability the verdict withheld.
  *
- * Until `@1.1` this was asked of `epic.listTasks@1.6` instead - a PROXY, on
- * the reasoning that the release serving the local-first initial LIST leg is
- * the release whose CREATE is local-first. True when written, and it was the
- * only version-bearing signal available, because `epic.create` advertised a
- * single `@1.0` line and so could not distinguish a local-first host from an
- * older one. It was still two methods' release histories tied together by a
- * claim nothing enforced: any release that moved one without the other would
- * have made the gate answer about the wrong method, silently and in the
- * permissive direction. `@1.1` retires the proxy - the subject is now the
- * method actually being called.
+ * Check `epic.create` directly. Its local-first support can ship independently
+ * of `epic.listTasks`, so the list version could admit a cloud create.
  *
  * FAILS CLOSED on both non-version answers. `false` (handshook, method
  * absent) and `null` (no handshake yet) are different facts that both refuse,

@@ -25,21 +25,9 @@ import {
  * `matchMedia` listener at module load - outside React - so DOM mutations
  * land **before** React re-renders the component tree.
  *
- * Why this can't be a `useEffect` in `ThemeProvider`: React fires effects
- * during commit, and child effects fire before parent effects. xterm.js
- * captures its palette as a JS object via `getComputedStyle` inside a
- * `useMemo` during render. If `applyVariant` runs in `ThemeProvider`'s
- * effect (parent, last to fire), the child has already read the stale
- * cascade and pushed a stale `ITheme` into `term.options.theme`. The
- * surrounding Tailwind UI never showed this race because Tailwind utilities
- * resolve `var(...)` at paint time against the live cascade - they don't
- * snapshot the value into JS.
- *
- * The applier sidesteps the entire React commit cycle: store update
- * triggers the applier listener synchronously (Zustand calls listeners in
- * subscription order, all before returning from `setState`), DOM is
- * mutated, React's own subscriber then schedules the re-render, children
- * re-render, and `getComputedStyle` reads the freshly-classed DOM.
+ * Zustand invokes listeners synchronously in subscription order. Run before
+ * React's subscriber because xterm takes a snapshot of computed colors during
+ * render. A parent effect runs too late, even if CSS looks right at paint.
  */
 
 export type ResolvedTheme = "light" | "dark";
@@ -235,11 +223,7 @@ function install(): void {
 
 install();
 
-/**
- * `useSyncExternalStore` snapshot. Returns the current resolved
- * light/dark mode without touching the DOM. Stable identity across
- * renders for the same logical state - primitives compare by value.
- */
+/** DOM-free `useSyncExternalStore` snapshot of the resolved mode. */
 export function getResolvedTheme(): ResolvedTheme {
   return (
     useThemeLibraryStore.getState().draft?.appearance ??

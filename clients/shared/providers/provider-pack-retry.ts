@@ -20,10 +20,9 @@ import type { ProviderManagedInstallErrorReason } from "@traycer/protocol/host/p
  * reach `providers.ensurePack` and be offered-then-failed. Adding a reason
  * now requires deciding whether a click can move it.
  *
- * The current non-retryable reasons cover a defective published build, a host
- * that cannot verify its keyring, and a device whose storage keeps corrupting
- * a verified archive. The allow-list makes the policy durable as that closed
- * vocabulary grows.
+ * A host that cannot verify the registry keyring cannot install the pack.
+ * Retrying `local-storage-mismatch` cannot fix storage that repeatedly
+ * corrupts verified archives.
  */
 const PROVIDER_PACK_RETRYABLE_REASONS: ReadonlySet<ProviderManagedInstallErrorReason> =
   new Set([

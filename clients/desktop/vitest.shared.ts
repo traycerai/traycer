@@ -1,9 +1,5 @@
-/**
+/*
  * Vitest options shared by this package's two configs.
- *
- * The rationale below lived in both of them, byte-identical, and ended with
- * "revisit at the next Vite bump" - which meant revisiting in two places and
- * letting the copies drift about which suites still needed the workaround.
  */
 
 /**

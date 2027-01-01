@@ -17,21 +17,10 @@ import {
  * Collect **top-level** `key = value` pairs from `launchctl print` output.
  * First occurrence wins; nested `=>` env lines excluded (macos.ts:465-490).
  *
- * Depth is enforced, not assumed. Real `launchctl print` indents top-level
- * fields with exactly one tab and everything inside a `{ … }` block with two
- * or more, so the anchor is `^\t?` — at most one leading tab. The previous
- * `^\s*` anchor matched any depth and harvested `port` / `active` / `managed`
- * / `reset` / `hide` / `watching` out of the `endpoints = { … }` block
- * (30 fields from one real print). First-occurrence-wins hid that today, but
- * `classifyLabelOwnership` reads `fields.get("path")`, and an
- * SMAppService-submitted job need not carry a top-level `path` while nested
- * descriptors can — a nested `path` would then become both the reported
- * `LabelOwnership.path` and the input to `isSmAppServiceLaunchAgentPath`.
- *
- * Block-opening lines (`arguments = {`) are pairs syntactically but not
- * semantically: they announce a nested section rather than carry a value, and
- * admitting them mapped container keys to the literal `"{"`. They are
- * dropped, which is what makes the docstring above true.
+ * launchctl indents top-level fields with one tab and nested fields with
+ * two or more. Accept at most one tab so a nested `path` cannot determine
+ * ownership when an SMAppService job omits its top-level path.
+ * Drop block openers such as `arguments = {` because they have no value.
  *
  * Value capture uses `.+?` so a bare `key=` with no characters after `=`
  * fails the match entirely (same as today's CLI). A whitespace-only value
@@ -52,9 +41,6 @@ export function parseLaunchctlPrintFields(
     if (key === undefined || rawValue === undefined) {
       continue;
     }
-    // Trim so whitespace-only values are treated as empty (the guard below
-    // is intentionally live — without trim, `.+?` would keep a single
-    // trailing space and the empty check would never fire).
     const value = rawValue.trim();
     if (value.length === 0) {
       continue;
@@ -153,12 +139,8 @@ export function classifyLabelOwnership(
  * 	}
  * ```
  *
- * Harvesting only `"quoted"` tokens returned `null` for **every real job**,
- * and a `null` here does not fail loudly — it silently reduces launchd-derived
- * attestation to label matching alone, which is precisely what `identity.ts`'s
- * header and the annex's eviction rule forbid. Arguments are one per line, and
- * an argument may legally contain spaces (the real Traycer agent's program
- * path does), so the line is the token: no whitespace splitting.
+ * Missing bare arguments can leave only the label for attestation. Keep
+ * each line intact because a program path can contain spaces.
  *
  * Surrounding double quotes are stripped when present so a quoted generation
  * still reads correctly, and the leading `program arguments = {` spelling is
@@ -211,18 +193,9 @@ function stripSurroundingQuotes(value: string): string {
 }
 
 /**
- * LWCR **mismatch** markers — annex §1.1 (corrected).
- *
- * Exactly one token, and it is the only one that means anything is wrong.
- * `has LWCR` was in this list and is the *healthy* state: launchd prints it in
- * `properties` for any job with a Lightweight Code Requirement attached, which
- * is the normal state of a code-signed SMAppService agent. The live Traycer
- * agent on a working install prints
- * `properties = partial import | runatload | resolve program | has LWCR`.
- * Treating that as wedge evidence made the steady-state plan for a healthy
- * macOS install `transition-to-fallback` — provision a raw fallback and boot
- * out the agent. The bare substring `"lwcr"` was worse still: it matched any
- * path or argument containing those four letters.
+ * `has LWCR` is normal for a signed SMAppService agent. Treating it as
+ * a mismatch could evict a healthy agent and trigger raw fallback. A bare
+ * `lwcr` substring can also occur in a path or argument.
  *
  * Adding a token here requires live `launchctl print` bytes showing it on a
  * job that is actually wedged — never inference from the string's wording.

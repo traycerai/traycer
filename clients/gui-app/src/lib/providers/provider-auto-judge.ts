@@ -27,9 +27,8 @@ export function providerAutoJudgeFor(state: ProviderCliState): AutoJudgeKind {
 /**
  * The `providers.list` line that PUBLISHES `autoJudge`.
  *
- * `providers.setAutoJudge` writes the value and `providers.list@9.1` is its
- * only carrier back ("nothing read it back, so the Providers > General switch
- * could not show its own stored state after a reload"). A `9.0` response is a
+ * `providers.setAutoJudge` writes the value. Reading it back requires at
+ * least 9.1 within major 9 because 9.0 performs a
  * within-major re-parse that strips the key.
  */
 const PROVIDERS_LIST_AUTO_JUDGE_MINOR = 1;
@@ -52,11 +51,7 @@ const PROVIDERS_LIST_WIDER_ID_SET_MAJOR = 10;
  * optional method a `9.0` host can still advertise. A caller that would act on
  * the difference has to ask this first.
  *
- * The major is pinned rather than compared with `>`, the way every other
- * version predicate in the tree pins its own: a `10.0` line is a new contract
- * whose relationship to this field is not knowable from here, and reading it as
- * "newer, therefore carries it" is the inference that gets version gates wrong.
- * `10.x` has its line below for that reason; an `11.x` will need one too.
+ * Pin each major explicitly. A newer contract may omit the field.
  *
  * `null` - no handshake yet - reads as NOT reporting, the safe direction: it
  * withholds a claim rather than making one from a line nobody has negotiated.

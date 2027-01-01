@@ -18,7 +18,6 @@ export interface InstalledSkill {
   readonly foundBy: readonly ProviderId[];
 }
 
-/** What one provider answered. */
 interface FoundSkills {
   readonly providerId: ProviderId;
   readonly skills: readonly ProviderSkill[];
@@ -96,7 +95,6 @@ export function providersWithout(
 const HOME =
   /^(?:\/(?:Users|home)\/[^/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/;
 
-/** A path with the home folder it is in as "~". */
 export function shortPath(path: string): string {
   return path.replace(HOME, "~");
 }
@@ -172,7 +170,6 @@ export function namesOf(providers: readonly ProviderId[]): string {
   return providers.map(providerDisplayName).join(", ");
 }
 
-/** What the search looks in. */
 export function installedWords({
   name,
   path,

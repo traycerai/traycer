@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProfileRecordEnabledViaHttp } from "../provider-profile-enablement";
 
 const AUTHN = "https://authn.example.test/";
@@ -31,10 +31,6 @@ function fetchMockFor(...responses: Response[]) {
     return Promise.resolve(next);
   });
 }
-
-beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn());
-});
 
 afterEach(() => {
   vi.unstubAllGlobals();

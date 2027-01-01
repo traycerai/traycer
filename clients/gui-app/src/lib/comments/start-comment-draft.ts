@@ -57,9 +57,7 @@ export function startCommentDraft(
     quotedText,
   };
   setDraft(target.epicId, draft);
-  // First in-doc comment-button click of this session reveals and opens
-  // the Comments panel.
-  // Per-tab, in-memory - recomputes on full reload.
+  // The Comments reveal flag is per tab and resets on reload.
   const leftPanel = useLeftPanelStore.getState();
   leftPanel.revealCommentsPanel(target.tabId);
   if (readEpicTabInTopLevelSplit(target.tabId)) {

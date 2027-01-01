@@ -1,4 +1,3 @@
-/** The call's Mute and End in the app's chrome, on the real controller. */
 import {
   CALL,
   dialLive,

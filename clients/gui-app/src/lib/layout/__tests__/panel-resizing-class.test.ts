@@ -21,15 +21,9 @@ function participantSpy(): ParticipantSpy {
 }
 
 /**
- * This module holds global singleton state (the participant registry, and
- * the single "currently active interaction" slot). A test whose assertion
- * throws before reaching its own manual `stop()`/`unregister()` calls would
- * otherwise leak a registered participant AND an unfinished interaction into
- * every later test in this file - track every `unregister`/`stop` returned
- * during a test and sweep them unconditionally in `afterEach`, regardless of
- * how the test body exits. Calling an already-unregistered `unregister` or
- * an already-stopped `stop` a second time is a documented no-op on both, so
- * this sweep is safe even for tests that already did their own cleanup.
+ * The participant registry and active interaction are global. Run all
+ * stops and unregisters in afterEach even if an assertion throws. Both
+ * operations are idempotent, so tests can still clean up explicitly.
  */
 let pendingUnregisters: Array<() => void> = [];
 let pendingStops: Array<() => void> = [];
@@ -113,8 +107,6 @@ describe("panel-resizing-class participant registry", () => {
     expect(spy.capture).toHaveBeenCalledTimes(1);
     expect(spy.clear).toHaveBeenCalledTimes(1);
 
-    // Calling the same stop() again is a no-op (already-stopped guard) -
-    // clear must not fire twice.
     stop();
     expect(spy.clear).toHaveBeenCalledTimes(1);
   });
@@ -178,8 +170,6 @@ describe("panel-resizing-class participant registry", () => {
     trackedBegin(1);
     expect(spy.capture).toHaveBeenCalledTimes(1);
 
-    // A second begin() without calling the first drag's stop() first -
-    // `beginPanelResizeInteraction` finishes the prior interaction itself.
     const secondStop = trackedBegin(2);
     expect(spy.clear).toHaveBeenCalledTimes(1); // prior interaction's clear
     expect(spy.capture).toHaveBeenCalledTimes(2); // new interaction's capture
@@ -249,9 +239,7 @@ describe("panel-resizing-class participant registry", () => {
       ).toBe(true);
       expect(spy.clear).not.toHaveBeenCalled();
 
-      // Prove the interaction is still genuinely live (not just "afterEach
-      // will clean it up regardless") by stopping it with the MATCHING
-      // pointerId and observing the real transition.
+      // A matching pointer must still end the live interaction before cleanup.
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 5 }));
       expect(
         document.documentElement.classList.contains(PANEL_RESIZING_CLASS),
@@ -264,14 +252,9 @@ describe("panel-resizing-class participant registry", () => {
       const hookListener = (): void => {
         order.push("hook");
       };
-      // Registered BEFORE beginPanelResizeInteraction - models
-      // use-pointer-drag-commit.ts's own window-level pointerup listener
-      // (registered at pointerdown time, ahead of this module's, per the
-      // row-1 drag fix). DOM listeners for the same
-      // target/event type fire in registration order, so the hook's own
-      // commit/cancel resolves before this module's `stop()` - which is
-      // exactly what makes `stop()`'s idempotent guard safe to rely on here
-      // rather than a source of double-invocation bugs.
+      // Register the hook first, as at pointerdown. It stops the interaction
+      // before committing or cancelling, removing the registry listener.
+      // Repeated stops are harmless.
       window.addEventListener("pointerup", hookListener);
 
       trackedRegister({

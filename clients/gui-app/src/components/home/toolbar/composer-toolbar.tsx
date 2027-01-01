@@ -134,10 +134,7 @@ function ComposerToolbarView(
     store,
     (s) => s.supportedPermissionModes,
   );
-  // The permission picker's only use for it: naming the provider that does
-  // not support a mode. The sample scene's own store answers it like any
-  // other, so there is no presentation override - the label the toolbar used
-  // to DRAW beside the access chip left the composer with L-136.
+  // The permission picker names the provider that lacks a mode.
   const harnessLabel = useStore(store, (s) => s.harnessLabel);
   const setPermission = useStore(store, (s) => s.setPermission);
   // The union across the WHOLE catalog, so the picker can tell "this host
@@ -175,9 +172,7 @@ function ComposerToolbarView(
     composerDisabledHint,
   };
 
-  // Both clusters render through the same `renderToolbarItem` map now that an
-  // item may move between them, so both need the full prop set - what used to
-  // be split into "left's props" and "right's props" is one shared object.
+  // Items can move between clusters, so both need the full prop set.
   const itemProps = {
     presentation: props.presentation === true,
     onAttachImages,

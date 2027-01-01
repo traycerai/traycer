@@ -5,9 +5,8 @@
  * group as a GitDiffTileRef. Non-git workspaces are excluded (no changes to
  * diff). Snapshot diffs stay programmatic (out of scope).
  *
- * Large-list handling mirrors the Files sub-page: substring-filter by the live
- * palette query, render the top `OPENER_RESULT_CAP` rows, append a hint when
- * capped.
+ * Match changed paths against the live query before taking the first
+ * `OPENER_RESULT_CAP` files. Append a hint on truncation.
  */
 import { useMemo } from "react";
 import { getBasename } from "@/lib/path/cross-platform-path";

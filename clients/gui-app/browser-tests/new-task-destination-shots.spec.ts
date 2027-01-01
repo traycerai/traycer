@@ -2,12 +2,6 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Pictures of what tells a person where a new task's message goes, for a
-// Personal new task and for a team new task, at desktop 1280x800 in dark and
-// light:
-//   destination-personal-dark.png, destination-personal-light.png,
-//   destination-team-dark.png, destination-team-light.png.
-
 const DESKTOP = { width: 1280, height: 800 } as const;
 const FOCUSED_EDITOR =
   '[data-surface-kind="draft"][data-focused="true"] [data-testid="composer-editor"][contenteditable="true"]';

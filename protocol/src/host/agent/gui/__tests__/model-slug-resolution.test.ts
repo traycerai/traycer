@@ -17,23 +17,18 @@ import type { GuiAgentModelOption } from "../unary-schemas";
  */
 function model(
   partial: Pick<GuiAgentModelOption, "slug" | "harnessId"> & {
-    resolvedModel?: string | null | undefined;
+    resolvedModel?: string;
     metadata?: Record<string, unknown>;
-    label?: string;
   },
 ): GuiAgentModelOption {
   const metadata: Record<string, unknown> = { ...(partial.metadata ?? {}) };
   if (partial.resolvedModel !== undefined) {
-    if (partial.resolvedModel === null) {
-      // Explicit absence: leave key out (or caller can put a non-string).
-    } else {
-      metadata.resolvedModel = partial.resolvedModel;
-    }
+    metadata.resolvedModel = partial.resolvedModel;
   }
   return {
     harnessId: partial.harnessId,
     slug: partial.slug,
-    label: partial.label ?? partial.slug,
+    label: partial.slug,
     description: null,
     contextWindow: null,
     maxOutputTokens: null,

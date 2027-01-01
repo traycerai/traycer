@@ -15,20 +15,9 @@ import {
 import type { ResourceHeader } from "@/stores/resources/resources-registry";
 
 /**
- * The status bar's resource numbers: the watched host's process tree, plus the
- * local desktop shell whenever the watched host IS this computer.
- *
- * That second part is what makes the strip agree with the resource monitor's
- * headline (`combineHeadlineResourceSummary`), which reports one machine's
- * complete load and so counts the Electron app in it. The strip used to print
- * the host tree alone, and the two then disagreed by exactly the shell's
- * working set with nothing on screen to say why. The caller decides whether
- * the shell belongs in the reading (`readingShowsLocalDesktop`) and hands the
- * sample in, or `null`; nothing here can tell which machine it is describing.
- *
- * Still not built on `combineHeadlineResourceSummary` itself: that reads the
- * owner trees and the PSS metric for the panel, and the strip's unavailable
- * sentences need each field resolved on its own (below).
+ * To match the resource monitor, callers include the desktop shell only
+ * when watching this machine. Resolve fields separately for unavailable
+ * messages instead of using the panel's owner trees and PSS metric.
  */
 export interface StatusBarResourceReading {
   readonly cpuPercent: number | null;
@@ -76,25 +65,12 @@ export function metricTooltipLabel(
 }
 
 /**
- * The numbers, from an ALREADY-ATTRIBUTED projection — `statusBarResourceMetricViews`
- * owns that step, and nothing here can tell a foreign projection from a local
- * one. Reading the registry's raw projection through this is the mistake the
- * attribution exists to prevent, so go through the views.
+ * Pass the projection attributed by `statusBarResourceMetricViews`. This
+ * function cannot detect a foreign host. Fall back by field presence to
+ * the host process because hosts before 1.2 lack `hostTree`.
  *
- * The watched host's whole process tree, with the desktop shell on top when
- * the caller says it belongs there.
- *
- * `hostTree` is absent on a pre-@1.2 host, which reports only its own host
- * process (`app`). Falling back to it keeps an old host showing a real, if
- * narrower, number instead of a dash that reads as "broken" — and the fallback
- * keys on the FIELD being null rather than on a negotiated stream version, so
- * this stays a pure function of the projection.
- *
- * The shell is an ADDITION to a host reading, never a reading of its own: with
- * no host sample there is nothing to attribute the strip's numbers to, and a
- * figure that was only the Electron app would print under the host's name.
- * Electron reports working-set memory, the same thing the host tree's
- * `rssBytes` is, which is why the two add (`selectResourceMemoryMetric`).
+ * Never show the shell alone under the host's name. Both memory readings
+ * measure working sets, so their bytes can be added.
  */
 export function statusBarResourceReading(
   projection: ResourceHeader,
@@ -102,14 +78,11 @@ export function statusBarResourceReading(
 ): StatusBarResourceReading {
   const base = projection.hostTree ?? projection.app;
   if (base === null) return EMPTY_READING;
-  // `rssBytes` is nullable on the wire from @1.5 on — a host that could not
-  // read memory this sample still reports CPU and a process count, so the
-  // metrics are resolved independently rather than the whole reading being
-  // thrown away for one missing field.
+  // Since 1.5 a sample can lack RSS but still report CPU and process count.
   const memoryBytes =
     base.rssBytes === null ? null : base.rssBytes + (desktopApp?.rssBytes ?? 0);
-  // As in the headline, Desktop belongs only to a reading of this machine.
-  // Its native share is added directly; the count is used only for cores detail.
+  // Only local readings include desktop share. Add it directly to the host
+  // share and scale it by CPU count for the cores label.
   const desktopShare = desktopApp?.cpuSharePercent ?? 0;
   const perCore =
     base.cpuPercent + desktopShare * (projection.app?.hostCpuCount ?? 0);
@@ -140,13 +113,8 @@ export function statusBarResourceMetricViews(input: {
   readonly metrics: ReadonlyArray<ResourceMetric>;
   /** Straight from the registry — attributed here, before a number is read. */
   readonly projection: ResourceHeader;
-  /** The host the strip is WATCHING, and `hasExplicitPick` beside it. */
   readonly watchedHostId: string | null;
   readonly hasExplicitPick: boolean;
-  /**
-   * This computer's desktop shell, when the watched host IS this computer and
-   * so the shell belongs in its total; `null` for any other machine.
-   */
   readonly desktopApp: DesktopAppResourceUsage | null;
   /** The watched host cannot serve a global `resources.subscribe` at all. */
   readonly globalStreamUnsupported: boolean;
@@ -155,17 +123,9 @@ export function statusBarResourceMetricViews(input: {
   readonly views: readonly StatusBarResourceMetricView[];
   readonly cpuPercent: number | null;
 } {
-  // The strip prints numbers ABOUT a watched host with nothing on screen naming
-  // it, so attribution is the only thing between the reader and another
-  // machine's figures — it owes the same proof the resource panel does, and
-  // owes it harder. The global projection is a module singleton that outlives
-  // any one transport: a host that cannot serve a global stream has no entry at
-  // all, and the registry then falls through to the per-epic aggregate, which
-  // rides the AMBIENT transport. Read raw, that publishes the active host's
-  // cpu/mem/procs under a pick the reader cannot see — and, because a reason is
-  // only consulted for a null value, it also swallows the "this host is too
-  // old" sentence by supplying numbers in exactly the state that sentence was
-  // written for.
+  // Attribute before reading. Without a global stream the registry can fall
+  // back to ambient per-epic totals from another host. The strip has no host
+  // label and a foreign number would also hide the unsupported-host message.
   const projection = attributedProjection({
     scopeHostId: input.watchedHostId,
     hasExplicitPick: input.hasExplicitPick,
@@ -184,13 +144,7 @@ export function statusBarResourceMetricViews(input: {
           ? unavailableReason({
               metric,
               globalStreamUnsupported: input.globalStreamUnsupported,
-              // A sample from the watched host DID arrive; this one field is
-              // not in it. Attributed, so a foreign projection cannot pass for
-              // one.
               hasSample: projection.sampledAt !== null,
-              // A host either reports its total memory or it never does, so
-              // the share's two failures are a passing one and a permanent
-              // one and cannot share a sentence.
               hostTotalMemoryKnown:
                 projection.app !== null &&
                 projection.app.hostTotalMemoryBytes > 0,
@@ -228,7 +182,6 @@ function formatStatusBarMetric(
   }
 }
 
-/** What a host failed to report, in the words the strip's label abbreviates. */
 const METRIC_SUBJECTS: Record<ResourceMetric, string> = {
   cpu: "CPU usage",
   memory: "memory usage",
@@ -239,29 +192,14 @@ const METRIC_SUBJECTS: Record<ResourceMetric, string> = {
 };
 
 /**
- * Why one metric has no number, most specific cause first.
- *
- * "Waiting" is reserved for a reading that has NOT arrived, which is a
- * different claim from one that never will.
- *
- * On the host-tree side a sample can land with one field missing — `rssBytes`
- * is nullable on the wire from @1.5 on, and `hostTotalMemoryBytes` is `0` on a
- * host that never reported a total — and `statusBarResourceReading` resolves the fields
- * independently precisely so the two that did arrive still show. Telling
- * someone to wait for data, beside two numbers from the sample that already
- * came, names the one cause that is certainly not it.
- *
- * Those two missing fields are not the same KIND of missing, either. A null
- * `rssBytes` is this sample's; a zero `hostTotalMemoryBytes` is the host's, and
- * every later sample will be missing it too — so "in this sample" would promise
- * a next one that reads no differently.
+ * Show waiting when the stream is not known to be unsupported and the
+ * current projection has no sample. RSS can be missing for one sample,
+ * but a zero total means the host does not report its memory capacity.
  */
 function unavailableReason(input: {
   readonly metric: ResourceMetric;
   readonly globalStreamUnsupported: boolean;
-  /** A projection attributed to the watched host exists. */
   readonly hasSample: boolean;
-  /** That projection carries a total-memory figure to divide by. */
   readonly hostTotalMemoryKnown: boolean;
   readonly hostCpuCountKnown: boolean;
   readonly hostLabel: string;

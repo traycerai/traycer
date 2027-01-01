@@ -2,11 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 
-// The subject is the opener's own recovery closure: which host it names, and
-// that the kind the transport reported reaches `HostClient` untouched. Every
-// module the opener imports is replaced whole, so none of their real graphs
-// load: the hooks are stand-ins, and the transport it opens is captured rather
-// than built. The opener reads nothing else from them.
+// Isolate the opener’s recovery closure to check host and recovery kind.
 const mocks = vi.hoisted(() => {
   const notifyHostAvailabilityRecovered = vi.fn();
   return {

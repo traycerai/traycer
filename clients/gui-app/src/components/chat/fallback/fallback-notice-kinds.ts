@@ -20,15 +20,10 @@ import type { ProviderNoticeKind } from "@traycer/protocol/persistence/epic/cont
  * testable rule inside a render file. The rule is worth a unit test on its own:
  * it decides which transcript notices the chat's live announcer speaks
  * (`chat-announcements.ts`), and getting it wrong in the permissive direction
- * announces a Codex reroute notice as a routing move. No notice row carries a
- * settings link any more (clutter cuts, 2026-09-27), so the announcer is its
- * one reader.
+ * announces a Codex reroute notice as a routing move.
  */
 const FALLBACK_NOTICE_KINDS: ReadonlySet<ProviderNoticeKind> = new Set([
-  // The FORWARD hop only, since the producers were split (row #4). It used to
-  // cover the return as well, which is why a "Switched to work-account" notice
-  // and a "Switched back to personal-account" notice were one value that no
-  // reader could tell apart.
+  // Forward switch only. Returns have separate outcomes below.
   "fallback_applied",
   "fallback_wait_resumed",
   "fallback_settled",

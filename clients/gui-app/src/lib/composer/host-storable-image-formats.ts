@@ -12,10 +12,8 @@
  *    flight (withhold the write) or a node that is deliberately, permanently
  *    inline (publish it).
  *
- * That third reader is the one that made this a shared module. While it asked
- * only "does this node carry bytes", a declared BMP - kept inline on purpose -
- * read as forever-pending and withheld the entire draft, text and all, for the
- * life of the composer.
+ * Unsupported formats such as BMP stay inline. Treating them as pending
+ * would block draft writes indefinitely, including the text.
  *
  * Declared type, never sniffed: sniffing would make the renderer a second
  * authority on format, and the authority that matters is the host's writer. A

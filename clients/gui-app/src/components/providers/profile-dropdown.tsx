@@ -977,8 +977,6 @@ function focusSiblingProfileSwitch(event: ReactKeyboardEvent<HTMLElement>) {
   profileSwitch.focus();
 }
 
-/** Every per-row derived value the `.map()` callback needs, computed in one
- *  place - split out purely to keep that callback's branch count down. */
 function computeProfileRowState(input: {
   readonly profile: ProviderProfile;
   readonly index: number | undefined;

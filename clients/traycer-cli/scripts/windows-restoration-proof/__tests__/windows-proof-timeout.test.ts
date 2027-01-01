@@ -18,21 +18,6 @@ const heldWrapper: FixtureProcessIdentity = {
   processStartIdentity: "win32:2026-11-30T13:00:00.000Z",
 };
 
-interface NativeRow {
-  readonly name: string;
-  readonly taskState: number;
-}
-
-const nativeRows: readonly NativeRow[] = [
-  { name: "ordinary-running Logon", taskState: 4 },
-  { name: "ordinary-running Boot", taskState: 4 },
-  { name: "instance-guid Logon", taskState: 4 },
-  { name: "instance-guid Boot", taskState: 4 },
-];
-const exactInstanceRows = nativeRows.filter((row) =>
-  row.name.startsWith("instance-guid"),
-);
-
 function useFractionalClock(first: number): void {
   const values = [first, first + 0.0012];
   vi.spyOn(performance, "now").mockImplementation(
@@ -112,42 +97,33 @@ describe("Windows restoration proof subprocess timeouts", () => {
     vi.restoreAllMocks();
   });
 
-  it.each(nativeRows)(
-    "$name held-task observer keeps the real child_process timeout integral",
-    async ({ taskState }) => {
-      await expectTaskSnapshotTimeout(taskState, 1_000.25);
-    },
-  );
+  it("held-task observer keeps the real child_process timeout integral", async () => {
+    await expectTaskSnapshotTimeout(4, 1_000.25);
+  });
 
-  it.each(exactInstanceRows)(
-    "$name READY observer keeps the real child_process timeout integral",
-    async () => {
-      await expectTaskSnapshotTimeout(3, 2_000.5);
-    },
-  );
+  it("READY observer keeps the real child_process timeout integral", async () => {
+    await expectTaskSnapshotTimeout(3, 2_000.5);
+  });
 
-  it.each(exactInstanceRows)(
-    "$name wrapper-exit snapshot keeps the real child_process timeout integral",
-    async () => {
-      useFractionalClock(2_000.5);
-      const runner = recordingRunner(3);
-      const wrapperExited = await waitFor(
-        "the captured native row wrapper to exit",
-        15_000,
-        (remainingMs) =>
-          proofFixtureProcessHasExited(
-            heldWrapper,
-            remainingMs,
-            runner.runPowerShell,
-          )
-            ? true
-            : null,
-      );
+  it("wrapper-exit snapshot keeps the real child_process timeout integral", async () => {
+    useFractionalClock(2_000.5);
+    const runner = recordingRunner(3);
+    const wrapperExited = await waitFor(
+      "the captured native row wrapper to exit",
+      15_000,
+      (remainingMs) =>
+        proofFixtureProcessHasExited(
+          heldWrapper,
+          remainingMs,
+          runner.runPowerShell,
+        )
+          ? true
+          : null,
+    );
 
-      expect(wrapperExited).toBe(true);
-      expect(runner.timeouts).toEqual([14_999]);
-      expect(runner.scripts).toHaveLength(1);
-      expect(runner.scripts[0]).toContain("Win32_Process");
-    },
-  );
+    expect(wrapperExited).toBe(true);
+    expect(runner.timeouts).toEqual([14_999]);
+    expect(runner.scripts).toHaveLength(1);
+    expect(runner.scripts[0]).toContain("Win32_Process");
+  });
 });

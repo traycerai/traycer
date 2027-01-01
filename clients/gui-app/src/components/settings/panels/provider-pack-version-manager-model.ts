@@ -41,10 +41,6 @@ export type VersionDownloadEligibility =
   | { readonly allowed: false; readonly reason: string };
 
 /**
- * Download is offered only for versions the host can still fetch and that are
- * not already on disk in a usable/downloading form. Yanked / below-floor /
- * host-ineligible / uncertified are never downloadable.
- *
  * Error rows share the Retry allow-list: non-retryable errors must not be
  * relabelled as an enabled Download.
  */
@@ -142,9 +138,9 @@ export type VersionUseEligibility =
 /**
  * Use is disabled for the current version, for rows not installed yet, and
  * for the signed positive refusals (`below-security-floor` /
- * `host-ineligible`). Nothing else gates it — a below-baseline version that
- * certifies eligible is selectable (D1 as revised 2026-08-12), and yanked /
- * uncertified installed copies remain selectable under D8.
+ * `host-ineligible`). Installed yanked or uncertified copies and eligible
+ * versions below baseline pass this check. The caller checks macOS
+ * separately and uses different rules for environment pins.
  */
 export function versionUseEligibility(
   version: ProviderPackVersion,
@@ -191,9 +187,6 @@ export type VersionDeleteEligibility =
   | { readonly allowed: false; readonly reason: string };
 
 /**
- * Delete is never offered for the current version ("switch first"), for a
- * version with nothing on disk, or for a quarantined one.
- *
  * The quarantine arm mirrors a positive host rule rather than guessing: the
  * remove RPC reserves a quarantined directory as evidence of a failed
  * verification and answers `quarantine-reserved`. Offering the button anyway
@@ -236,11 +229,6 @@ export function versionDeleteEligibility(
  * no control: there is nothing to remove and nothing to explain. A row that HAS
  * bytes but may not drop them — the current version, a quarantined copy — gets
  * a disabled one carrying {@link versionDeleteEligibility}'s reason.
- *
- * The panel used to hardcode the `current` arm beside `del.allowed` and had no
- * arm for anything else, so the quarantine sentence this module computes was
- * unreachable: a quarantined row rendered no Delete and no reason, which is the
- * one state where "why can't I remove this?" actually needs answering.
  */
 export function versionShowsDeleteAction(
   version: ProviderPackVersion,
@@ -254,21 +242,8 @@ export function versionShowsDeleteAction(
 /**
  * The ONE chip a version row may wear, or none.
  *
- * The row used to stack up to three (`Recommended` + `Current` + a
- * certification badge) beside a meta line that repeated two of them, so the
- * list read as a wall of labels rather than a list of versions. One chip, by
- * priority; everything else was moved to the row's hover card, and then
- * deleted with it.
- *
- * `uncertified` has come BACK, quietly. It was dropped on the argument that
- * "no longer published" is informational — the copy stays installed and stays
- * usable — and that it was the loudest thing on an otherwise healthy row. The
- * first half of that was wrong: it is the only state on this surface that
- * decides whether DELETING a version can be undone, because an unpublished
- * one cannot be fetched again. That is worth a chip on a row whose delete
- * button is one click from armed. The second half was right, and is answered
- * by TONE rather than by silence — `unpublished` is the one chip that renders
- * muted (see `chipVariant`), so it reads as a footnote and not as damage.
+ * Use a muted Unpublished chip. An installed copy can still work, but
+ * once deleted it cannot be downloaded again.
  *
  * Priority is by consequence: what you are RUNNING, then what you cannot use,
  * then what you cannot get back, then what we merely suggest. `uncertified`
@@ -289,10 +264,8 @@ export type VersionRowChip = {
  * annotating it.
  *
  * One predicate, two consumers: the row's blocked chip and the row's dimming.
- * They were two copies of the same three-member test, so a fourth blocking
- * certification would have given a row its chip and not its dimming, or the
- * reverse. `uncertified` is deliberately not a member - an installed copy the
- * channel stopped listing stays usable (D8).
+ * Keep both in sync. An uncertified copy can remain usable after the
+ * channel stops listing it.
  */
 export function isBlockingCertification(
   certification: ProviderPackVersionCertification,
@@ -382,11 +355,7 @@ export function installErrorReasonLabel(
 /**
  * The one sentence a row owes about its OWN health, or null when it is fine.
  *
- * This exists because deleting the hover card deleted the only place a broken
- * row said what was wrong with it. That was fine for the card's other content
- * — `Installed`, the size, `pairs with this Traycer release` all restated
- * things the row already showed — but NOT for these two states, which nothing
- * else on the row can express:
+ * Explain failures inline when controls alone leave the reason unclear.
  *
  *  - a `condemned` install offers no Download (correctly — it cannot be
  *    repaired) and no Use, so without a sentence it is a version with a delete
@@ -396,10 +365,7 @@ export function installErrorReasonLabel(
  *  - an `unverified` install offers Download instead of Use, which without a
  *    sentence just looks like an installed version whose Use button is missing.
  *
- * Healthy rows return null and stay a number, a chip and their controls — the
- * point of the redesign. Trouble is the exception that earns a line, and it
- * earns an INLINE one rather than a hover card, because a state you have to go
- * hunting for is a state most people never learn about.
+ * Keep healthy rows compact and failures visible without hovering.
  *
  * `quarantined` is deliberately included even though its bytes are intact: the
  * disabled Delete's tooltip says the same thing, and a tooltip is not where a
@@ -409,9 +375,8 @@ export function installErrorReasonLabel(
  * `versionRowChip` gives `Current` the chip slot unconditionally — the version
  * in use has to be identifiable before anything else — so a current version
  * that is later withdrawn, dropped below the security floor, or outgrown by
- * this Traycer release shows `Current`, dims, and says nothing. The hover card
- * used to carry that sentence; this line does now. Non-current blocked rows
- * already wear the certification as their chip, so they get no second copy.
+ * this Traycer release needs an inline explanation when the chip cannot
+ * show the reason. Non-current blocked rows already have that chip.
  */
 export function versionTroubleLine(
   version: ProviderPackVersion,
@@ -450,8 +415,6 @@ export function certificationMetaLine(
 }
 
 /**
- * Error reasons the version-manager Retry button may fire for. Allow-list.
- *
  * Typed on the protocol union rather than `string`: a `ReadonlySet<string>`
  * accepts a member the wire no longer has, and the miss is silent - the button
  * simply stops appearing for a reason it should serve. The union makes a
@@ -538,7 +501,6 @@ export function packVersionUseRefusalMessage(
   }
 }
 
-/** The one line the footer draws after an on-demand update check. */
 export type PackDiscoveryCheckNotice = {
   readonly kind: "info" | "error";
   readonly message: string;
@@ -568,9 +530,6 @@ export type PackDiscoveryCheckNotice = {
  * `unreachable` leaves knowledge in place, so it invites a retry; `unusable`
  * means the answer could not be trusted and the pack's update knowledge was
  * CLEARED, which the copy has to admit rather than hide behind "try again".
- *
- * Exhaustive over the protocol enum, like every sibling here: a new member
- * leaves the function with no ending return and fails the type-check.
  */
 export function packDiscoveryCheckOutcomeNotice(
   outcome: ProviderPackRefreshOutcome,
@@ -684,9 +643,7 @@ function certificationBlockReason(
  * Why the version manager is not on screen, in the user's terms.
  *
  * Total over the wire enum plus the one client-side cause the host cannot
- * report (a host too old to have the RPCs at all). The panel used to render
- * nothing for every one of these, which reads as "this feature does not exist"
- * rather than "it cannot run right now".
+ * report (a host too old to have the RPCs at all).
  *
  * Each line says whether waiting will help, because that is the only decision
  * the reader actually has.
@@ -715,20 +672,15 @@ export type ProviderManagedVersionsUnavailableCause =
 /**
  * Why the managed install failed, for the CLI row's warning affordance.
  *
- * DELIBERATELY NOT the row's headline. When this fires the provider is still
- * runnable - the resolver fell through to the bundled or PATH binary and the
- * row's Active chip names it - so the failure is a footnote to a working
- * state, not the state itself. Leading with it is what made a healthy row read
- * as broken.
+ * When the host reports a fallback, lead with what runs so a working
+ * provider still looks usable. Otherwise show the failure detail alone.
  *
  * Names the version because "Install failed" alone cannot be acted on: the
  * common cause is a pinned version the registry has no artifact for, and
  * seeing WHICH version is the difference between "retry" and "this pin was
  * never published".
  *
- * Each line ends by saying whether a retry can help, since that is the only
- * decision available here - and for four of these reasons the honest answer is
- * no, which the old shared copy could not express.
+ * Explain when retrying can help so the user can decide what to do next.
  */
 export function managedInstallFailureMessage(
   reason: ProviderManagedInstallErrorReason,

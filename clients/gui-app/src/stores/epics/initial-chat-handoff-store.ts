@@ -307,13 +307,8 @@ interface InitialChatHandoffPersistedState {
 // for a sync storage, so `migrate` executes at MODULE EVALUATION - a `const`
 // declared further down the file would still be in its temporal dead zone.
 //
-// The failure that causes is quiet, which is what makes it worth pinning:
-// zustand catches whatever `migrate` throws, so there is no crash and no
-// import error. Hydration just yields nothing, and the handoff is dropped on
-// exactly the installs holding a v1 blob - the only ones this migration
-// exists for. Measured, not assumed: moving this declaration below `create()`
-// turns the rehydration test into `expected null not to be null`, never a
-// ReferenceError.
+// Zustand catches migration errors, silently dropping the handoff during
+// v1 hydration.
 const HANDOFF_STATUSES: ReadonlySet<string> = new Set<InitialChatHandoffStatus>(
   ["pending", "waitingProjection", "waitingChat", "sending", "failed"],
 );
@@ -1058,22 +1053,10 @@ export const useInitialChatHandoffStore =
   create<InitialChatHandoffStore>()(handoffState);
 
 /**
- * The handoff's IDENTITY: the user and the epic it seeds - deliberately NOT
- * the host.
- *
- * `hostId` stays on the record as data (which host created this), but keying
- * on it made the handoff unfindable the moment the two sides disagreed, and
- * per-surface pins made them disagree routinely: `useLandingComposerActions`
- * registers under the composer's PLACEMENT host (the pin - "the composer is
- * placement"), while the canvas that consumes it reads
- * the app-wide pointer. Pin the landing composer to host B while host A is
- * effective and the seeded chat was never eager-opened, its pending mark never
- * cleared, and its projection lifecycle never advanced.
- *
- * Sound because `epicId` is a host-minted UUID: one epic is one epic, and no
- * two hosts can mint the same id, so the user pair is already unique. The
- * epic's own id is what says which host it belongs to - repeating that in the
- * key only created a way for the two to disagree.
+ * A pinned composer can place a chat on a different host from the active
+ * one the canvas reads. Keep hostId on the record but key by user and the
+ * host-minted epic UUID so the canvas can find the handoff. Append the
+ * sent draft ID when present to distinguish sends.
  */
 export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
   const task = [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
@@ -2240,8 +2223,7 @@ export function failPendingInitialChatHandoffByAction(
  * So walking every record unconditionally pinned an image-bearing failed
  * handoff's bytes for the life of the install, across reloads, and repeated
  * failures would accumulate until the shared landing-image budget refused the
- * next attachment. "Until the handoff is consumed or fails" is what the
- * paragraph above promises; this is the half that makes "or fails" true.
+ * next attachment.
  */
 installDesktopUndeliveredSendsFollow(
   useInitialChatHandoffStore,

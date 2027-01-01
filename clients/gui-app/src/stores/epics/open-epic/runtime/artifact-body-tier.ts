@@ -43,20 +43,8 @@ import type {
  * The artifact-body hot/cold tier: which rooms are live `Y.Doc`s, which are
  * encoded bytes, and what pins one against being demoted.
  *
- * Re-homed from the open-epic closure - two maps, three side tables, a counter,
- * eight constants and twenty-two closures, `store.ts:1204-1917`. **Moved, not
- * rewritten.** The tuning here is load-bearing and has history: the hot cap was
- * 8 and evicted on ordinary scrolling, the collapse triggers latch on
- * bytes-since-collapse rather than total bytes for a reason that is written
- * down at each of them, and the pin predicate has three arms that each cost
- * correctness rather than memory if dropped. Every one of those comments came
- * with the code.
- *
- * What DID change: `window.setTimeout` became the injected scheduler, and the
- * LRU counter became the shared `MonotonicSequence`. Both are worker-portability
- * requirements, and the second is the same counter with the same reason - a
- * counter rather than a clock so eviction order is deterministic under fake
- * timers.
+ * Workers need an injected scheduler. Use `MonotonicSequence` for LRU order so
+ * ties under fake clocks cannot affect eviction.
  *
  * ## The lease surface, and the one signature that is still local
  *
@@ -72,13 +60,8 @@ import type {
  * room instead of filing it cold. A grant that withheld the lease until bytes
  * existed would strand that editor.
  *
- * `acquireSync` exists beside the contract's async `acquire` for exactly one
- * reason: today's call site - the store's `acquireArtifactBodyLease` - is
- * synchronous, and the shared interface is async because materialising will
- * mean transferring bytes across a thread boundary once the cold tier moves
- * into a worker. There is still ONE implementation; `acquire` awaits nothing
- * and only wraps it, so the two cannot drift. The worker relocation deletes the
- * sync one and makes its caller async.
+ * The worker can take a lease synchronously. The shared registry's async
+ * `acquire` wraps the same `acquireSync` implementation.
  */
 import type { ArtifactBodySeedMode } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
@@ -180,13 +163,8 @@ export interface ArtifactBodyReplicaEntry {
    * permission.
    */
   pendingUpdates: Uint8Array[];
-  /** Byte size of `pendingUpdates`, so the queue can be collapsed with
-   * `Y.mergeUpdates` before a long offline stretch turns it into O(edits)
-   * of retained buffers. Kept alongside rather than recomputed because the
-   * push path runs on every keystroke-level edit. */
-  pendingBytes: number;
   /** Bytes appended since the last collapse - the collapse trigger. Using
-   * `pendingBytes` instead would never latch: a merged buffer routinely
+   * total bytes would never latch. A merged buffer routinely
    * exceeds the threshold on its own, so every later keystroke would see an
    * over-threshold two-element queue and re-merge everything. */
   pendingBytesSinceCollapse: number;
@@ -578,9 +556,6 @@ export const ARTIFACT_BODY_LEASE_POLICY: LeasePolicy = {
 /**
  * What a room snapshot did, and therefore what the plane above owes.
  *
- * Three outcomes rather than a boolean, because the three differ in more than
- * degree and the differences are exactly the ones a boolean loses:
- *
  * - `"filed-cold"` — nothing is watching this room, so the bytes were cached
  *   and no `Y.Doc` was built. Availability still flips to `ready` so the tile
  *   can render, but there is no binding to invalidate, no divergence to
@@ -651,10 +626,8 @@ export type ArtifactBodyColdSettlement =
 /**
  * One inbound body snapshot, with the authority's own account of what it is.
  *
- * The tier used to decide merge-vs-seed by itself - "is there already a replica
- * for this room" - which is the only thing it COULD do on a wire that states
- * nothing. `artifact.subscribe` states both halves, and this is the shape that
- * carries them, so the decision moves to the authority that owns it.
+ * `artifact.subscribe` determines whether to seed or merge. A local replica
+ * alone cannot establish which to do.
  */
 interface ArtifactBodySnapshotInput {
   readonly artifactRoomId: string;
@@ -727,8 +700,7 @@ export interface ArtifactBodyTier {
     artifactRoomId: string,
   ): Promise<LeaseGrant<ArtifactBodyReplicaEntry>>;
   /**
-   * {@link acquire}, synchronously. The only caller is the store action that
-   * has not been made async yet; see the module doc.
+   * Synchronous form of {@link acquire}.
    */
   acquireSync(artifactRoomId: string): LeaseGrant<ArtifactBodyReplicaEntry>;
   /**
@@ -791,18 +763,6 @@ export interface ArtifactBodyTier {
   ): boolean;
 
   // ── Inbound frames ──────────────────────────────────────────────────────
-  /**
-   * What this client can offer the authority for one body, or `null` when it
-   * can offer nothing.
-   *
-   * This is the other half of {@link ArtifactBodySnapshotInput.seed}: the body
-   * lane's `readDocSeed` is wired here, so "the tier holds a replica" and "the
-   * host may answer with a delta" are the SAME fact rather than two that have
-   * to be kept in step. A room that has cooled answers `null` - its update
-   * buffers are not a document and cannot produce a state vector - so the host
-   * sends a full body and the tier files it cold again. That costs bandwidth
-   * and cannot corrupt anything, which is the right side to err on.
-   */
   statedAttachment(artifactRoomId: string): AttachmentId | null;
   noteOfferedAttachment(artifactRoomId: string, attachment: AttachmentId): void;
   noteRefusedReadOnlyEdit(
@@ -829,6 +789,10 @@ export interface ArtifactBodyTier {
     update: Uint8Array,
     binding: WriteBinding | undefined,
   ): BodyOwnership;
+  /**
+   * Only hot rooms with a stated GUID can offer a vector for a delta.
+   * Cold buffers cannot supply one, so request a full body instead.
+   */
   readDocSeedOffer(artifactRoomId: string): ArtifactBodyDocSeed | null;
   /**
    * The whole encoded document for a held body, or `null` when the tier does
@@ -1290,11 +1254,7 @@ export function createArtifactBodyTier(
    * superseded - the authority is not saying anything new, this frame simply
    * outlived its document - so it is dropped.
    *
-   * `DocUpdateEvent.docGuid` states whose job this is in its own words: "the
-   * replica - not the adapter - owns the drop", because "leaving the guid off
-   * the event would push a core replica invariant into every adapter, where it
-   * would be enforced three times and eventually only twice". This is that
-   * enforcement, once, where the guid is actually held.
+   * Check the GUID in the replica so adapters cannot disagree on drops.
    *
    * Applying such an update is not a lossy merge but an unrecoverable one:
    * `Y.applyUpdate` splices two histories that share no ancestor into one
@@ -1309,7 +1269,6 @@ export function createArtifactBodyTier(
 
   function clearPendingRoomUpdates(entry: ArtifactBodyReplicaEntry): void {
     entry.pendingUpdates.length = 0;
-    entry.pendingBytes = 0;
     entry.pendingBytesSinceCollapse = 0;
   }
 
@@ -2009,12 +1968,8 @@ export function createArtifactBodyTier(
    * Ship the local replica's divergence from a just-applied host snapshot, or
    * retain it for a later flush.
    *
-   * A sibling of `applySnapshot` rather than an inline block: it is one
-   * decision with one exit condition (the queue and the pending reconcile end
-   * consistent on every arm), and reading it beside the doc-identity and
-   * watermark steps it sits between obscured that. Extracting it also keeps
-   * `applySnapshot` under the complexity ceiling, which reading the outcome of
-   * the send below pushed it over.
+   * Keep the queue and pending reconciliation consistent on every send
+   * outcome.
    */
   function reconcileAfterSnapshot(
     entry: ArtifactBodyReplicaEntry,
@@ -2106,7 +2061,6 @@ export function createArtifactBodyTier(
     update: Uint8Array,
   ): void {
     entry.pendingUpdates.push(update);
-    entry.pendingBytes += update.byteLength;
     entry.pendingBytesSinceCollapse += update.byteLength;
     if (entry.pendingUpdates.length < 2) return;
     if (
@@ -2117,12 +2071,10 @@ export function createArtifactBodyTier(
     }
     const waiting = entry.pendingUpdates.slice();
     entry.pendingUpdates.length = 0;
-    entry.pendingBytes = 0;
     let from = 0;
     while (from < waiting.length) {
       const { count, bytes } = joinedWrite(waiting, from);
       entry.pendingUpdates.push(bytes);
-      entry.pendingBytes += bytes.byteLength;
       from += count;
     }
     entry.pendingBytesSinceCollapse = 0;
@@ -2188,17 +2140,7 @@ export function createArtifactBodyTier(
     return false;
   }
 
-  /**
-   * The pin arms that survive a RELEASED lease: local divergence and remote
-   * presence.
-   *
-   * Split out because the settle path must not consult the lease arm. A demote
-   * arrives precisely when main has let its lease go, but the worker's own
-   * hold is released only AFTER the settlement is accepted - so asking
-   * `isPinned` there reads a lease that is by construction still held, refuses
-   * every demote, and nothing ever settles again. The lease arm belongs to the
-   * caller's own bookkeeping; these two are the tier's.
-   */
+  /** Whether the replica holds unsent or unacknowledged local work. */
   function hasLocalWork(entry: ArtifactBodyReplicaEntry): boolean {
     return (
       entry.dirtyWatermarkStateVectorBase64 !== null ||
@@ -2448,19 +2390,8 @@ export function createArtifactBodyTier(
         );
       }
       onDivergenceChanged();
-      // MEASURED BEFORE THE SEND, and this is not defensive style. The runtime
-      // can live in a worker, where the outbound frame crosses the bridge by
-      // `postMessage` with a transfer list - `takeBytesForTransfer` moves the
-      // backing `ArrayBuffer` rather than copying it, and a Yjs update owns its
-      // whole buffer, so it takes the transfer path and DETACHES synchronously.
-      // A detached view reads `byteLength === 0` rather than throwing, so the
-      // read below recorded no growth at all: an actively edited body could
-      // grow past the hot budget without ever becoming an eviction candidate,
-      // until some later settle or demote happened to re-measure the doc.
-      //
-      // `transferable-bytes.ts` states this as a contract - "after the post,
-      // treat the value you passed in as CONSUMED on both paths" - so the read
-      // was wrong even where the copy path happens to preserve it.
+      // Measure growth before sending. A transferred buffer detaches and
+      // reports zero bytes, so never measure the outbound copy after send.
       const updateBytes = update.byteLength;
       const hasQueuedUpdates =
         replica !== undefined && queuesBehind(artifactRoomId, replica);
@@ -2532,7 +2463,6 @@ export function createArtifactBodyTier(
       docUpdateHandler,
       awarenessUpdateHandler,
       pendingUpdates: [],
-      pendingBytes: 0,
       pendingBytesSinceCollapse: 0,
       pendingReconcileUpdate: null,
       inFlightUpdate: null,
@@ -3334,11 +3264,7 @@ export function createArtifactBodyTier(
    * sets its own state when it rebinds, and replaying a stale copy of it would
    * fight that.
    *
-   * "Our own" is BOTH identities - this tier's and the relayed main-thread one.
-   * The rationale above is what makes the second one belong here: the editor
-   * that rebinds IS the relayed client, so replaying its stale state is the
-   * exact fight this exclusion exists to avoid, just under the id the editor
-   * now uses.
+   * Exclude both the tier's client and the relayed main-thread editor.
    */
   function encodePeerAwareness(entry: ArtifactBodyReplicaEntry): Uint8Array[] {
     const remote = Array.from(entry.awareness.getStates().keys()).filter(
@@ -3529,22 +3455,11 @@ export function createArtifactBodyTier(
   }
 
   /**
-   * Re-arm the linger after materializing, in case nothing pinned the room.
-   *
-   * `scheduleCooldown` no-ops while the room is pinned, and `acquire`
-   * increments its count BEFORE materializing, so this is inert on the lease
-   * path - which is the only caller today. It stays as the guarantee for any
-   * future one: a materialization cancels the pending cooldown, so a caller
-   * that does not pin the room would otherwise strand a live `Y.Doc` for the
-   * rest of the session.
-   */
-  function armCooldownForUnleasedMaterialization(artifactRoomId: string): void {
-    scheduleCooldown(artifactRoomId);
-  }
-
-  /**
    * Bring a room back up to a live `Y.Doc`, or return `null` when the room has
    * no content to bring up.
+   *
+   * Call with a lease held. Materializing cancels the cooldown, so an
+   * unleased caller would have to rearm it to avoid stranding a hot room.
    *
    * Returning `null` is load-bearing, and is what produces an
    * `"awaiting-seed"` grant rather than a failure. `artifactRoomState`
@@ -3564,7 +3479,6 @@ export function createArtifactBodyTier(
     cancelCooldown(artifactRoomId);
     const hot = replicas.get(artifactRoomId);
     if (hot !== undefined) {
-      armCooldownForUnleasedMaterialization(artifactRoomId);
       return hot;
     }
     const coldEntry = cold.get(artifactRoomId);
@@ -3589,7 +3503,6 @@ export function createArtifactBodyTier(
     notifyHot(artifactRoomId, measureReplicaBytes(entry));
     notifyCold(artifactRoomId, 0);
     enforceHotCap();
-    armCooldownForUnleasedMaterialization(artifactRoomId);
     return entry;
   }
 
@@ -4382,12 +4295,8 @@ export function createArtifactBodyTier(
       // until one carrying a vector covers it. Clearing here would report a
       // body as saved on the strength of a frame that never said so.
       //
-      // `latestHostCoversDirtyWatermark` already answers `false` for a null
-      // host vector, so this guard changes nothing today. It is here because
-      // that helper's null arm is the kind that gets "simplified" to `true`
-      // ("no vector, nothing to compare") by someone reading it on its own -
-      // and the cost of that edit is silent data loss on this line, not a
-      // failing assertion. The requirement belongs where the consequence is.
+      // Keep the explicit null guard even if the coverage helper changes.
+      // Assuming coverage can silently lose edits.
       if (
         hostStateVectorBase64 !== null &&
         latestHostCoversDirtyWatermark(
@@ -4441,11 +4350,8 @@ export function createArtifactBodyTier(
         artifactRoomId,
         updateBytes.byteLength * (entry.coveredDoc === null ? 1 : 2),
       );
-      // Same fail-closed reading as the snapshot path, and redundant for the
-      // same reason - stated here because this is where getting it wrong loses
-      // a user's edit. On the lane arm the null is the NORMAL case, not an
-      // edge one: `doc-update` carries no vector at all, and coverage arrives
-      // on its own event (see `applyCoverage`).
+      // A body lane's `doc-update` has no vector. Keep local edits dirty until
+      // a separate `applyCoverage` event proves the host has them.
       if (
         hostStateVectorBase64 !== null &&
         latestHostCoversDirtyWatermark(
@@ -4851,10 +4757,8 @@ export function createArtifactBodyTier(
       for (const id of coldIds) {
         notifyCold(id, 0);
       }
-      // Leases are deliberately NOT cleared: they are owned by mounted editors,
-      // which survive a replica swap / resubscribe and will re-materialize their
-      // room from the next snapshot. Clearing them here would leave a mounted
-      // editor holding a release closure for a lease nobody is counting.
+      // Mounted editors retain lease handles across swaps and resubscriptions.
+      // Keep counting them so the next snapshot restores their rooms.
     },
 
     /**

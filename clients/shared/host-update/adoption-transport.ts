@@ -4,8 +4,7 @@ import { open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { UpdateMutationCapabilityAdoption } from "./index";
 
-// Parent-to-child transport for an update-attempt adoption proof (Ticket 05,
-// Ruling 1).
+// Parent-to-child transport for an update-attempt adoption proof.
 //
 // ## Why this is shared rather than CLI-local
 //
@@ -16,10 +15,8 @@ import type { UpdateMutationCapabilityAdoption } from "./index";
 //
 // Desktop cannot import from the CLI package (Desktop bundles the CLI *binary*,
 // not its source), so a CLI-local transport leaves the minting half unreachable
-// by the only actor that mints. Duplicating it into Desktop would put two
-// implementations of one security-relevant on-disk protocol in a repo whose rule
-// is not to duplicate - and this is exactly the protocol where the two copies
-// drifting apart would be silent.
+// by the only actor that mints. Sharing the transport prevents silent
+// divergence in this security-sensitive on-disk protocol.
 //
 // Modelled on `host-start-adoption.ts`, and for the same reasons: the proof is
 // nonce-named rather than fixed-path so two concurrent segments cannot read
@@ -57,9 +54,6 @@ export const UPDATE_ADOPTION_MAX_AGE_MS = 60_000;
 //
 // **It waives the ATTEMPT lock only. The cli-lock is always the child's own.**
 //
-// This is worth stating at the transport rather than leaving to the reader,
-// because the name `withUpdateContenderAdoption` invites the broader reading -
-// and acting on that reading produces a deadlock, not a type error.
 // `withCliUpdateContender` wraps its adoption-aware segment in
 // `withCliAttemptMutation`, which takes `withCliLock` whether or not a proof
 // was presented.
@@ -86,11 +80,8 @@ interface AdoptionFile {
 /**
  * A nonce is an OPAQUE NAME, never a path fragment.
  *
- * It arrives from `--attempt-adoption`, which accepts any nonempty string, and
- * it used to be interpolated straight into a filename. `join` then normalized
- * the `..` segments away, so `../../../victim` addressed a real file outside
- * the host home - which consume opened AND removed before validating anything.
- * The damage landed before the proof was ever rejected.
+ * The CLI accepts any nonempty string. Reject path components before
+ * joining the name or consumption could remove files outside host home.
  *
  * Restricting the alphabet is what makes the path safe, and it is checked
  * BEFORE any filesystem call rather than after. `randomUUID()` - the only
@@ -118,8 +109,7 @@ function adoptionPath(hostHomeDir: string, nonce: string): string | null {
  *    `createUpdateMutationCapabilityAdoption`, which lives in `contender.ts` -
  *    a module whose importers are deliberately pinned to two. Keeping the call
  *    at the caller means this transport never references that module, so it
- *    needs no third trusted-importer entry. The alternative was widening a gate
- *    to accommodate a file that only wanted a filesystem.
+ *    needs no third trusted-importer entry.
  *  - **No import cycle.** This module is re-exported by the barrel, so a
  *    runtime import back from it would be circular. Only the TYPE is imported
  *    here, which erases at compile time.
@@ -136,8 +126,7 @@ export async function writeAdoptionProof(
 ): Promise<PublishedUpdateAdoption> {
   const nonce = randomUUID();
   const path = adoptionPath(hostHomeDir, nonce);
-  // Unreachable for a `randomUUID`, but the type says it can be null and a
-  // silent `join` on a bad name is the F8 bug all over again.
+  // Fail closed even if the nonce generator produces an invalid name.
   if (path === null) throw new Error("adoption nonce is not a bare filename");
   const file: AdoptionFile = { nonce, issuedAtMs: nowMs, adoption };
   // `O_EXCL` so a nonce collision is a hard failure rather than a silent
@@ -164,8 +153,7 @@ export async function writeAdoptionProof(
     // the partial proof would accumulate forever - inert once the holder
     // releases, but never deleted, because the age bound only applies to a
     // nonce somebody knows to look for. The unlink runs AFTER `close()` so
-    // it also works on Windows, where removing an open file fails — and that
-    // rm swallowing its own error was exactly how the leak survived there.
+    // Windows can release the file handle before removal.
     await rm(path, { force: true }).catch(() => undefined);
     throw failure;
   }
@@ -190,9 +178,7 @@ export type ConsumedUpdateAdoption =
  *
  * Total: every failure - missing, unreadable, malformed, expired, or naming a
  * different host home - resolves to `absent`, and every `absent` makes the
- * caller fall back to ordinary acquisition. That fallback is what keeps a
- * solo invocation of these commands byte-identical to today: absent proof,
- * absent adoption, same acquire-or-refuse path.
+ * caller fall back to ordinary acquisition.
  *
  * Consumed on read, so a proof cannot be replayed by a second child.
  */
@@ -207,17 +193,10 @@ export async function consumeUpdateAttemptAdoption(
 
   // ---- Atomically CLAIM the proof, then read the claim. ----
   //
-  // Read-then-remove was not one-shot. Several children could open the same
-  // proof before any of them unlinked it, and all would then validate against
-  // the same still-live parent - one proof authorizing N children. The
-  // reviewer measured it: 32 parallel consumers, 8 accepted by the real
-  // validator.
-  //
+  // Reading before removal would let multiple children validate one proof.
   // `rename` is atomic and single-winner on POSIX: exactly one caller moves
   // the proof out of the shared name, every other caller gets ENOENT. Claiming
-  // BEFORE reading is what makes consumption one-shot, and it also fixes the
-  // swallowed-`rm` half of the finding - once the rename succeeds the shared
-  // nonce is gone, so a later cleanup failure can no longer enable a replay.
+  // before reading removes the shared name even if cleanup later fails.
   const claimPath = `${path}.claimed.${randomUUID()}`;
   try {
     await rename(path, claimPath);
@@ -296,13 +275,7 @@ function decodeAdoptionFile(value: unknown): AdoptionFile | null {
  *
  * `undefined` is the ordinary case and the safe one: no flag, an expired or
  * malformed proof, a nonce that names nothing. Every one of them falls back to
- * ordinary acquisition, which is what keeps a solo invocation of these commands
- * byte-identical to its behaviour before adoption existed.
- *
- * It deliberately does NOT fail the command when a proof is unusable. A child
- * spawned with a stale nonce is not a security event - it simply contends for
- * the lock like any other caller, and either wins it or reports the same busy
- * refusal it always would.
+ * ordinary acquisition, which can still return a busy refusal.
  */
 export async function resolveAttemptAdoptionFromNonce(
   hostHomeDir: string,

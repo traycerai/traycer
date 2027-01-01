@@ -122,12 +122,12 @@ describe("an agent's row", () => {
       await user.click(within(row).getAllByRole("button", { name: way })[0]);
 
       const dialog = await screen.findByTestId("chat-usage-dialog");
-      expect(within(dialog).getByText("Usage — Canvas comments")).toBeDefined();
+      within(dialog).getByText("Usage — Canvas comments");
       // A turn a day in each harness, over the task's hundred days.
       await user.click(
         await within(dialog).findByRole("button", { name: "Show 200 turns" }),
       );
-      expect(within(dialog).getByTestId("usage-turn-drilldown")).toBeDefined();
+      within(dialog).getByTestId("usage-turn-drilldown");
       expect(usage.mock.calls.map(([request]) => request.chatId)).toContain(
         "agent-canvas",
       );
@@ -581,11 +581,7 @@ describe("a task's sandboxes", () => {
     const { sandboxes } = openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
     await waitFor(() => expect(sandboxes).toHaveBeenCalled());
 
-    expect(
-      within(await widget("sandboxes")).getByRole("status", {
-        name: "Loading",
-      }),
-    ).toBeDefined();
+    within(await widget("sandboxes")).getByRole("status", { name: "Loading" });
   });
 
   it.each([
@@ -714,7 +710,7 @@ describe("a task's sandboxes", () => {
       await user.click(row);
 
       await screen.findByTestId("dashboard-sandbox-detail");
-      expect(screen.getByTestId("task-dashboard-tile")).toBeDefined();
+      screen.getByTestId("task-dashboard-tile");
     },
   );
 });

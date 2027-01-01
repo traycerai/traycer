@@ -1141,7 +1141,6 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     resetChatLiveMovesForTests();
   });
 
-  /** The task holding `LEFT_BEHIND`, showing `tab`'s icon. */
   function renderTab(
     tab: TaskChatTabIdentity,
     queryClient: QueryClient | null,

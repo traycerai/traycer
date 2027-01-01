@@ -152,10 +152,7 @@ describe("SettingsRow", () => {
     if (controlWrapper === null) {
       throw new Error("expected SettingsRow control wrapper");
     }
-    // Holds its intrinsic width rather than shrinking into the label's.
     expect(controlWrapper.className).toContain("max-md:shrink-0");
-    // The trailing-edge contract survives: these are additions guarded by
-    // max-md:, not replacements.
     expect(controlWrapper.className).toContain("ml-auto");
     expect(controlWrapper.className).toContain("justify-end");
   });
@@ -191,8 +188,6 @@ describe("SettingsRow", () => {
     }
     expect(spanning.className).toContain("max-md:w-full");
     expect(inline.className).not.toContain("max-md:w-full");
-    // Layered on, not swapped in: the trailing-edge contract is untouched, and
-    // nothing here applies from md up.
     expect(spanning.className).toContain("ml-auto");
     expect(spanning.className).toContain("justify-end");
     expect(spanning.className).toContain("max-md:shrink-0");

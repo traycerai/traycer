@@ -11,19 +11,16 @@ interface MockResolvedTheme {
   themePreset: string;
 }
 
-// Mock @pierre/diffs module
 vi.mock("@pierre/diffs", async () => {
   const actual = await vi.importActual("@pierre/diffs");
   return {
     ...actual,
     parsePatchFiles: vi.fn<ParsePatchFiles>(() => {
-      // Return array format expected by file-diff-content
       return [];
     }),
   };
 });
 
-// Mock the resolved theme provider
 const mockResolvedTheme: MockResolvedTheme = {
   resolvedTheme: "light",
   themePreset: "default",
@@ -76,7 +73,6 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
       </QueryClientProvider>,
     );
 
-    // parsePatchFiles should be called once with light theme cache key
     await waitFor(() => {
       expect(mockParse).toHaveBeenCalledTimes(1);
     });
@@ -91,7 +87,6 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
     }
     expect(firstCacheKey).toContain("light");
 
-    // Simulate theme change to dark
     mockResolvedTheme.resolvedTheme = "dark";
 
     rerender(
@@ -113,7 +108,6 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
       </QueryClientProvider>,
     );
 
-    // parsePatchFiles should be called again with dark theme cache key
     await waitFor(() => {
       expect(mockParse).toHaveBeenCalledTimes(2);
     });
@@ -129,7 +123,6 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
     }
     expect(secondCacheKey).toContain("dark");
 
-    // Verify cache keys are different
     expect(firstCacheKey).not.toBe(secondCacheKey);
   });
 
@@ -175,7 +168,6 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
     const callArgs = mockParse.mock.calls[0];
     const cacheKey = callArgs[1]?.cacheKeyPrefix;
 
-    // Cache key should include theme, filePath, and OIDs
     expect(cacheKey).toContain("src/foo.ts");
     expect(cacheKey).toContain("oid-staged-1");
     expect(cacheKey).toContain("oid-worktree-1");

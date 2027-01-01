@@ -12,10 +12,8 @@ import { cn } from "@/lib/utils";
  * "Take me to this shell's output window" as an icon, wherever a chat-side
  * surface offers it beside a shell rather than being the door itself.
  *
- * An icon rather than the words it replaced: it sits in a header action slot
- * next to lifecycle glyphs, where a text button was the one control shouting,
- * and "open this in a tab" is the same act the app spells with this glyph
- * everywhere else.
+ * Use the standard open-in-tab glyph to fit beside lifecycle icons in the
+ * header action slot.
  *
  * It is also a drag source. A click opens the window wherever the door puts it
  * (a preview tab); dragging is how a person says WHERE - onto a canvas pane -

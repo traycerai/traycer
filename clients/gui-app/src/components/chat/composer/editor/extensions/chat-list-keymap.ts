@@ -60,14 +60,9 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         }
         if (handlePickerEnter(pickerStore)) return true;
         if (handleOpeningCodeFence(editor)) return true;
-        // On a phone the return key is the only way to break a line — there
-        // is no Shift to chord with — so Enter writes a newline and only the
-        // send button submits. A phone is a narrow viewport driven by a touch
-        // pointer, or the installed app: width alone is not enough, because
-        // zooming a desktop window under the breakpoint narrows it without
-        // taking its keyboard away. Read imperatively per keypress; the
-        // keymap is built once at editor creation and must not go stale
-        // across resizes.
+        // On a phone, plain Enter breaks the line so the soft keyboard
+        // needs no Shift key. Check the layout here so the keymap built
+        // at editor creation still works after a resize.
         if (enterInsertsNewline()) {
           return insertSoftNewline(editor);
         }
@@ -137,7 +132,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
  * device (the web app opened on a phone). A narrow window under a fine pointer
  * - a zoomed desktop app - keeps Enter-to-send.
  */
-function enterInsertsNewline(): boolean {
+export function enterInsertsNewline(): boolean {
   if (isPhoneLayoutOnly()) return true;
   return isMobileViewport() && isCoarsePointer();
 }

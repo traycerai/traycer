@@ -71,27 +71,14 @@ export function createHotDocBudgetBook(): HotDocBudgetBook {
   /**
    * Where the next `evict` pass starts its walk.
    *
-   * Needed BECAUSE of the deferred-bytes fix above, not independently of it.
-   * Bounding a pass's total ask means one tier can now absorb the whole
-   * overage, and with a fixed insertion-ordered walk that would always be the
-   * same tier - so an epic whose documents are all pinned would answer every
-   * pass, dispatch a demotion that frees nothing, and the later epics holding
-   * genuinely cold documents would never be reached. The plane would sit over
-   * budget forever, which is a worse failure than the over-eviction being
-   * fixed: that one wasted work, this one stops reclaiming.
+   * A pinned tier can accept the whole request without freeing bytes.
+   * Rotate so it cannot starve later tiers with cold documents.
    *
-   * Advanced once per pass rather than per tier, so a single pass still walks
-   * every tier in order and only the STARTING point moves.
+   * Advance once per pass, preserving cyclic order.
    */
   let nextStartIndex = 0;
 
-  /**
-   * Every attached tier, beginning at the rotating cursor and wrapping.
-   *
-   * A generator so the walk is lazy: the loop below breaks as soon as the ask
-   * is covered, and the common case (one epic, or an overage the first tier
-   * absorbs) touches nothing else.
-   */
+  /** Snapshot all tiers in rotated order. Eviction can stop early. */
   function* tiersFromRotatingStart(): Generator<HotDocBudgetTier> {
     const ordered = [...tiers.values()];
     if (ordered.length === 0) return;
@@ -99,9 +86,7 @@ export function createHotDocBudgetBook(): HotDocBudgetBook {
     // the cursor skip a tier on the NEXT pass.
     const start = nextStartIndex % ordered.length;
     nextStartIndex = (start + 1) % ordered.length;
-    // Rotated in place rather than indexed with a guard: the modulo is always
-    // in range by construction, and a `!== undefined` check on it is dead code
-    // this repo's `no-unnecessary-condition` rejects.
+    // Slices wrap the snapshot without an unnecessary index guard.
     yield* ordered.slice(start);
     yield* ordered.slice(0, start);
   }
@@ -144,14 +129,9 @@ export function createHotDocBudgetBook(): HotDocBudgetBook {
         const outcome = tier.demoteColdestUnpinned(remaining);
         reclaimed += outcome.reclaimedBytes;
         // DEFERRED BYTES COUNT AGAINST THE ASK, never against the recovery.
-        // A worker-backed tier answers `reclaimedBytes: 0` for a demotion it
-        // has accepted and dispatched, so subtracting only what was reclaimed
-        // left `remaining` at the full overage and handed the same debt to the
-        // next epic - a 1 MiB overage across five open epics dispatched 1 MiB
-        // of demotion five times over, evicting warm documents that were never
-        // needed and paying to re-encode and rematerialize them.
-        //
-        // They are NOT added to `reclaimed`: the outcome this returns is what
+        // A worker may accept a demotion before freeing bytes. Reduce the
+        // request now to avoid evicting the same overage from every tier.
+        // Deferred bytes are excluded from reclaim totals. The result is what
         // the accountant uses to decide whether the plane is still over, and
         // reporting a promise as a recovery would make it stop asking on the
         // strength of bytes that have not been freed.

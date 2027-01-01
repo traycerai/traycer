@@ -54,7 +54,6 @@ export interface NativeCaptureSourceSink {
   readonly failed: (reason: NativeCaptureFailure) => void;
 }
 
-/** One way of reading a guest's pixels. Started once, stopped once. */
 export interface NativeCaptureTouchGestureSink {
   readonly pageScale: (
     navigationGeneration: number,
@@ -92,6 +91,7 @@ export interface NativeCaptureVideoHelperController {
   close(helperId: string): void;
 }
 
+/** One way of reading a guest's pixels. Started once, stopped once. */
 export interface NativeCaptureSource {
   enableTouchGestures?(sink: NativeCaptureTouchGestureSink): void;
   readonly videoHelper?: NativeCaptureVideoHelperController;

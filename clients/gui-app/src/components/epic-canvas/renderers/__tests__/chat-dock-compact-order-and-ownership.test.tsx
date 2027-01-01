@@ -3,24 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe";
 
-/**
- * Regression:
- *
- * - Should-fix 5 ("compact dock chips ignore dockOrder"): the compact chip
- *   row used to build chips in a fixed Files -> Agents -> Background order and
- *   only the EXPANDED dock read the dock's order. Reordering rows then
- *   folding them changed the order back. `chips` in `useChatDockChrome` is now
- *   sorted through the same `arrangement.dock` (`useArrangementValue("dock")`).
- *
- * Blocking 8 - "a temporarily expanded compact section
- * attaches one callback ref to two nodes" - was the other half of this file.
- * It went with its subject: a real chat tile registers no Customize region at
- * all now (L-87), because the editor's canvas is always the sample workspace
- * and no epic surface is ever presented beside it. There is one hotspot ref
- * on the dock and the sample workspace owns it, so there is no hand-off left
- * to get wrong. The order fix below is unaffected and mounts the real surface
- * exactly as before.
- */
+// Folding the dock must preserve the expanded order from arrangement.dock.
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
@@ -355,9 +338,7 @@ afterEach(() => {
   });
 });
 
-/** Every dock region folded to its compact pill - Todo included since it
- *  became a member too (L-139). The Message queue is a
- *  chip by default and has no place in this order. */
+/** The Message queue is outside the configurable dock order. */
 function foldAllDockRegionsToChips(): void {
   useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
   useLayoutStore.getState().setRegionValues("runningAgents", { size: "chip" });

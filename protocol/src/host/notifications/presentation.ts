@@ -995,16 +995,9 @@ function browserHumanNeededReason(
  *     host-composed copy;
  *  3. generic copy, keyed only off the durable `outcome` column.
  *
- * The chain is per-field on purpose. A first-match-wins branch would let the
- * first real operation arm REGRESS a row that already renders host-composed
- * copy today: recognising the payload would swap "Deleted 3 worktrees" for
- * whatever the known branch produced. Here an arm can only ever add copy, so
- * a known payload is never worse than an unknown one - which is the property
- * that makes the tier ordering safe to activate.
- *
- * Tiers 2 and 3 are what make the frozen outer arm affordable: a future
- * operation is additive at the payload layer and never needs another outer
- * kind. Copy comes from the host, so it reaches email and hooks unchanged.
+ * Resolve each field separately so a missing title or body preserves the
+ * host's copy. Future operations can use the same outer kind and supply
+ * copy for email and hooks through the common fields.
  */
 function hostOperationFinishedPresentation(
   outcome: HostNotificationOutcome,
@@ -1231,11 +1224,8 @@ function knownPresentationContext(
  * The task title a chat-scoped payload carries, or `null` for a payload that
  * has no task at all.
  *
- * Read through a switch rather than off the union directly (`known.taskTitle`)
- * because host-WIDE operation payloads are not addressed to an epic/chat and
- * carry no such field. This is the compile-visible seam that stopped the first
- * host-wide arm from being modelled as "a task notification with the task
- * fields left blank".
+ * The switch must cover host-wide payloads too. They can lack a taskTitle
+ * because they address neither an epic nor a chat.
  */
 function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
   switch (payload.kind) {
@@ -1698,9 +1688,6 @@ function knownAgentStoppedPending(
  * - This map is a NOUN PHRASE for a settings matrix row and the fallback cards,
  *   where the provider is already on screen in the identity chip and repeating
  *   it inside the label is noise.
- *
- * Total over the taxonomy by construction (`Record<…, string>`), so a new
- * stopped reason cannot ship without a label here.
  */
 export const FALLBACK_REASON_LABELS: Record<
   HostNotificationStoppedReason,
@@ -1749,8 +1736,6 @@ export function fallbackReasonLabel(reason: AgentFailureReason): string {
  *
  * `"manual"` is not a ladder step - it is what the cursor reads as when the
  * user picked the destination themselves, so the ladder index names no rung.
- *
- * `Record<…, string>` over the union, so a fifth step cannot ship without copy.
  */
 export const FALLBACK_RUNG_LABELS: Record<FallbackRungKind | "manual", string> =
   {

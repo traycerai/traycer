@@ -8,12 +8,6 @@ import {
   RequestWhy,
 } from "@/components/chat/segments/request-shell";
 
-/**
- * The host's warning that a command ran without being checked first, drawn in
- * the bubble every settled request is: the warning icon, "Ran unchecked" and
- * the command, opening to the whole command. The notice's message names the
- * command after its first colon.
- */
 export function UncheckedCommandLine(props: {
   readonly message: string | null;
   readonly findUnitId: string;

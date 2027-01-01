@@ -32,8 +32,7 @@ export interface RegisteredHostsBroadcastBridge {
  * Passed into `DesktopHostFleetSource` as its `publishRegistryResponse`, so
  * the rows that reach the renderer are the SAME bytes the authority's fleet
  * port just read - one `GET /api/v3/hosts` per tick for the whole app, however
- * many windows are open. Before this, each window ran its own 60s timer and
- * its own fetch through the `listRegisteredHosts` invoke.
+ * many windows are open.
  *
  * Blind fan-out is correct here for the same reason it is on the selection
  * channels: a window that is not listening yet has done its own initial read
@@ -72,25 +71,11 @@ export function createRegisteredHostsPublisher(
  * new state coupling (minimized, tray-alive, the last window closing mid-tick)
  * for a saving of one request per minute.
  *
- * ⚠ A PERF AUDIT RE-FILED THIS AS A DEFECT (2026-08-17), measuring the one
- * fetch a minute against a released build that issued none and reading it as a
- * lost visibility gate. The measurement was correct and the conclusion was not.
- * Recorded here because the reasoning above was already written and did not
- * stop it: the risk to this trade is not someone breaking it by accident, it is
- * someone FIXING it, correctly following a number, and silently coupling
- * authority freshness to whether a window is visible.
+ * Do not treat the extra request per minute while hidden as a performance
+ * regression to fix by gating on visibility. That would stale the fleet.
  *
- * ⚠ DECLARED COVERAGE GAP - `timer.unref()` is the leg that makes an
- * unconditional 60s poll safe (without it the cadence keeps the main process
- * alive, which is the only version of this that IS a defect), and no test in
- * `__tests__/registered-hosts-broadcast.test.ts` asserts it. That is a limit of
- * the harness rather than a decision: the suite's cadence arms drive vitest's
- * faked clock, and a `vi.spyOn(globalThis, "setInterval")` there records ZERO
- * calls from this module under both faked and real timers, so the call this
- * module makes is not reachable from that test realm. Pinning it would mean
- * injecting the timer factory - a production seam added purely for a test - and
- * that was judged not worth it. The cadence and disposal ARE pinned; `unref` is
- * not, and this note is here so nobody reads the green arms as covering it.
+ * The cadence tests do not cover `timer.unref()`. A setInterval spy in the
+ * test realm could not observe this module's timer.
  */
 export function registerRegisteredHostsBroadcast(
   bridge: RegisteredHostsBroadcastBridge,

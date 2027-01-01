@@ -2,11 +2,7 @@ import type { Environment } from "./environment";
 import { config } from "../config";
 import { createCliLogger, type ILogger } from "../logger";
 
-// Single centralised read of `process.env` typed as the readonly env map
-// every runner-aware code path consumes. Threading this through one
-// helper keeps the cast off random call sites and keeps the runtime
-// boundary obvious - production code passes `readonlyEnv()`, tests pass
-// an explicit map.
+// Tests can inject a map when resolving runner flags.
 export function readonlyEnv(): Readonly<Record<string, string | undefined>> {
   return process.env as Readonly<Record<string, string | undefined>>;
 }
@@ -21,9 +17,6 @@ export interface RawRunnerFlags {
   readonly noBootstrap: boolean | null;
 }
 
-// The post-resolution runtime context every command function consults.
-// All flags collapse to booleans/enums here; downstream code doesn't
-// re-read process.env or argv.
 export interface RuntimeContext {
   readonly json: boolean;
   readonly quiet: boolean;

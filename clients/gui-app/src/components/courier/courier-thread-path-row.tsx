@@ -334,7 +334,6 @@ function PathFoldItem(props: {
   );
 }
 
-/** The writing direction `element` sits in, as the nearest `dir` above it says. */
 function directionAt(element: HTMLElement | null): "ltr" | "rtl" {
   return element?.closest("[dir]")?.getAttribute("dir") === "rtl"
     ? "rtl"

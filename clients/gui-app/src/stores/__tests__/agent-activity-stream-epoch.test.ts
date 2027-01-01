@@ -236,10 +236,8 @@ function reopenableFatalClose(): StreamCloseReason {
 const EPIC_ID = "epic-1";
 const AGENT_ID = "agent-1";
 /**
- * Both epochs open under the SAME host: this suite is about one host's client
- * being replaced, which is exactly the case where the outgoing session's
- * health used to stay readable. The store is keyed by host now, so every read
- * below goes through that host's slice rather than a flat top-level field.
+ * Reuse the host to expose stale health across client
+ * replacement.
  */
 const HOST_ID = "host-1";
 
@@ -315,9 +313,7 @@ describe("agent activity stream epoch handoff", () => {
       secondSession,
       "host-stream-2",
     );
-    // The new epoch is opened, but its session is never driven - no frame,
-    // no status change. Without the fix the store would still be reading
-    // `open` / `connected` from the torn-down first session.
+    // Leave the replacement silent so it cannot mask stale health.
     openAgentActivityStream({
       hostId: HOST_ID,
       reconnectEngine,
@@ -518,9 +514,8 @@ describe("agent activity stream epoch handoff", () => {
       onAuthError: null,
       plane: null,
     });
-    // Set at open, ahead of any frame - `agentActivityPlaneCoversHost` is
-    // still false here because `agentActivityPlaneAnswers` gates it first,
-    // not because the host was not recorded.
+    // Opening a stream identifies its host but cannot establish
+    // coverage without a frame.
     expect(agentActivityPlaneAnswers()).toBe(false);
     driveOpenWithNarrowFrame(firstSession);
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
@@ -569,25 +564,17 @@ describe("agent activity stream epoch handoff", () => {
     driveOpenWithNarrowFrame(session);
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
 
-    // A terminal close retires the whole reading through
-    // `noteAgentActivityConnectionStatus("closed")` - `servingHostId`
-    // included, same as every other field.
+    // Closing retires this host's coverage.
     session.emitStatus("closed", reopenableFatalClose(), null);
     expect(hostSlice("host-a").connectionStatus).toBe("closed");
     expect(agentActivityPlaneCoversHost("host-a")).toBe(false);
 
-    // The reopen lane's timer firing, simulated directly: the callback
-    // `openAgentActivityStream` gave `openReopenLane` closes the old client
-    // and dials a fresh one against the same stub session - it does not go
-    // through `openAgentActivityStream` again, so nothing outside `openClient`
-    // itself can re-assert `servingHostId` for this dial.
+    // The reopen timer redials internally, bypassing
+    // openAgentActivityStream. A fresh frame must restore coverage
+    // on the same host.
     fireReopen();
     driveOpenWithNarrowFrame(session);
 
-    // Without the fix this reads false forever past a reopen: the close above
-    // cleared `servingHostId` to `null` and nothing on the reopen path re-set
-    // it, though the stream is, in fact, open against "host-a" again with its
-    // own fresh attestation.
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
   });
 

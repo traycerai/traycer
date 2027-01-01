@@ -1,11 +1,5 @@
-/**
- * A chime reaching the session's duck, end to end, across windows. Each window is
- * its own module graph, as a renderer is: the real chime player, the real
- * singleton store and its listener. What real windows share is faked at the
- * boundary: the channel, the lock, a `window.Audio` as long as the real wav, and
- * the audio device. Which plays one window hears is `notification-chime.test.ts`,
- * and a chime while off is `soundtrack-store.test.ts`.
- */
+// Each window runs the real player and store in a separate module graph.
+// Fake the shared channel, lock, Audio timing and output device.
 import {
   afterAll,
   afterEach,

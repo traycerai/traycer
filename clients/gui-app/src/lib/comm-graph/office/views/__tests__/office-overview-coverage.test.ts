@@ -1,38 +1,8 @@
 /**
- * Two overview-floor coverage regressions found in
- * `08ee4f038`, on top of the seam closed there. BOTH ARE CLOSED; what
- * follows records what each one was and pins the behaviour that replaced it.
- * The original eleven Campus/City corner misses (see `original-corner-sweep`
- * in the evidence) are not reopened here.
- *
- * H1 - `cornerOverhangOf` (`views/isometric/iso-painter.ts`) derived its bleed
- * from a symmetric diamond, but a NONSQUARE tile rectangle projects to a
- * parallelogram. City freezes a district's width across appends, so a real
- * append-grown district got steadily narrower against its height and the
- * declared overhang stopped being conservative enough.
- *
- * THE OVERHANG IS GONE, and with it the arithmetic that kept getting this
- * wrong: the isometric block map draws each region as the four PROJECTED
- * corners of its own tile rectangle, so it paints exactly the ground those
- * tiles project to and reaches nowhere past them (`blockOverhangPx` answers 0,
- * like the three identity painters). What H1 was actually about survives and
- * is what the cases below pin: a point on ground a region PAINTS comes back
- * from a real per-rect `frame(0, ...)` query at it. The grown 18 x 410
- * district is kept because it is still the hardest geometry the inverse query
- * meets.
- *
- * H2 - `isoBlockOverhang` walked every floor, amenity and room on EVERY
- * overview frame, before the scene's floor cache was consulted, which
- * reintroduced the full-population work the painter index removed. The scene
- * memoises the painter's declared overhang per plan now, and the case below
- * pins the repeat walks at none. The memo and its invalidation are unchanged
- * by the shape - the scalar it caches is simply zero on these two views now -
- * so those cases still count the calls they always counted.
- *
- * Both are pinned through a real `OfficeScene` and real plans - a City that
- * actually grew by append, a Campus/City that actually seated `many-roots` -
- * because the regression is in the scene's floor query meeting a shape or a
- * repeat count a hand-built layout literal cannot reproduce.
+ * Use real plans and per-rect scene queries. A nonsquare isometric region
+ * projects to a parallelogram, so the painter can use its four projected
+ * corners and declare zero overhang. Even a zero overhang must be cached
+ * per layout to avoid repeated work before the floor cache is consulted.
  */
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
@@ -128,10 +98,8 @@ interface OverviewMiss {
  * Nine points per region - both near corners, both edge midpoints and the
  * centre, along each of its own two edges - checked against a real per-rect
  * `scene.frame(0, …)` query rather than the whole-map floor it is compared to.
- * The probe (`t5-overview-handoff.test.ts`) uses the same nine
- * fractions; they walk the region's edges rather than a bounding box because
- * an isometric region is a parallelogram and the corners of ITS box are ground
- * it does not paint (see `overview-shapes.ts`).
+ * Sample along the projected edges as in t5-overview-handoff.test.ts.
+ * Bounding-box corners can fall outside the painted parallelogram.
  */
 function sweepOverviewBlocks(
   scene: OfficeScene,
@@ -186,25 +154,14 @@ function sweepSampleCount(view: OfficeView, layout: OfficeLayout): number {
 
 // ---- H1: the grown-City parallelogram geometry ------------------------- //
 
-/** City's own append growth: `makeTestEpic("one-team", 3, 1)` plus 90, then 1,000 more independent solos, all working. */
 const CITY_APPEND_COUNTS: ReadonlyArray<number> = [0, 90, 1000];
 
 /**
- * Grows one City scene the way a real epic does: the scene's layout is
- * carried through every append, exactly as
- * `t5-overview-handoff.test.ts`'s `grown-city-sweep` probe does. City
- * deliberately freezes a district's WIDTH across appends, so the roster
- * growing 3 -> 93 -> 1,003 grows the same 19-wide district from 19x25 to
- * 19x58 to 19x429 tiles - narrower against its height every append, not
- * larger on both axes. Each step measured.
- *
- * NINETEEN, not eighteen, and the ten extra rows are the CIVIC QUARTER. The
- * width is the district's own floor now: a hospital band at the capacity cap is
- * seventeen columns and the ring is one either side, which is wider than this
- * district's three-lot shelf ever needed, so every City district is at least 19
- * across (`ISO_MIN_DISTRICT_WIDTH` used to set the floor at 16 + 2). The rows are
- * the two foot rows the host plate needs plus the quarter's three bands and their
- * clearances - properties of every City layout, not of one population.
+ * Reuse the scene so City freezes the district width across appends.
+ * At 3, 93 and 1,003 agents the district grows from 19x25 to 19x58 to
+ * 19x429 tiles. The capped hospital needs 17 columns plus a ring on each
+ * side. Height includes three civic bands with their clearances and a
+ * three-row foot, two rows deeper than the sides to clear the host plate.
  */
 function growAppendedCity(): OfficeScene {
   const view = OFFICE_VIEWS.city;
@@ -244,12 +201,6 @@ describe("the grown-City overview coverage (H1)", () => {
       rows: 429,
     });
     const misses = sweepOverviewBlocks(scene, view, layout);
-    // The symmetric-diamond overhang answered 634.2683906914502px on this
-    // layout and still missed six of the nine-point sweep, the first at
-    // (1007.7086485, 575.8543242) - inside the whole-map storey RECTANGLE,
-    // which at 18x410 covered a great deal of ground the district does not
-    // stand on. Both halves of that are closed at once now: what is painted
-    // is the district, and what is painted is found.
     expect(misses).toEqual([]);
     // Anti-vacuity: a sweep with nothing to sample proves nothing.
     expect(sweepSampleCount(view, layout)).toBeGreaterThan(0);
@@ -267,29 +218,8 @@ describe("the grown-City overview coverage (H1)", () => {
     // The district's own far corner, and a 2560x1400 world rect - what a real
     // 1280x700 CSS canvas asks for at zoom 0.5 - panned so that corner sits
     // ten pixels inside the camera's own.
-    //
-    // The camera is DERIVED rather than the literal one this case used to
-    // carry ((-1527.13, -796.57), probing (1022.87, 593.43)), because that
-    // point is no longer painted by anything: it was inside the equal-area
-    // rectangle that stood in for this district, and the district itself -
-    // eighteen tiles wide and four hundred and ten deep - runs nowhere near
-    // it. A camera aimed there now sees empty world, correctly, and a case
-    // built on it would pass while asking nothing.
-    //
-    // THE BOX IS ONE VALUE for the same reason the derivation exists: its size
-    // is used twice, as the rect's extent and inside the origin that puts the
-    // corner ten pixels inside it, and the case only asks anything while the
-    // two agree.
-    //
-    // MEASURED HERE, and this fixture has slack in every direction tried:
-    // shrinking both halves a tenth is green, shrinking the EXTENT ALONE a
-    // tenth is green too, and so is a 1px inset in place of the ten. So the
-    // name is not fixing an observed red in this case - it is removing the
-    // shape that produced one next door, where the same four literals are
-    // tighter: in `office-plan-perf.measure.ts`'s corner-coverage case a tenth off
-    // the extent alone moves the far corner 246px off the probe point and the
-    // anti-vacuity guard fires (`expected 0 to be greater than 0`) for a reason
-    // that has nothing to do with the corner query it guards.
+    // Derive the point from painted ground. Use the same extent for the
+    // origin and the camera size or the point can fall outside the query.
     const CAMERA = { width: 2560, height: 1400 };
     const [corner] = overviewSamplePoints(storey.shape, [0.999]);
     const point: OfficeRect = { x: corner.x, y: corner.y, width: 1, height: 1 };
@@ -304,21 +234,12 @@ describe("the grown-City overview coverage (H1)", () => {
       throw new Error("no whole-map region at the district's own corner");
     }
     const floor = scene.frame(0, camera).floor;
-    // Before H1 was closed the equivalent pan returned zero floor drawables
-    // at all - the tight inverse-projection miss of the sweep above, made
-    // directly visible. What is pinned now is that a point the district
-    // actually paints comes back from the camera that can see it.
-    expect(floor.length).toBeGreaterThan(0);
     expect(topmostAt(floor, corner)).toEqual(wanted);
-    // And the one-pixel query at the same point, which is the sweep's form.
     expect(topmostAt(scene.frame(0, point).floor, corner)).toEqual(wanted);
   });
 
   it("still covers the same nine points of every region on fresh, near-square Campus and City triage(1000) layouts", () => {
-    // Anti-regression: a shape that covers the tall grown district must not
-    // stop covering the ordinary square-ish case the original corner sweep
-    // already covers - a fix that only special-cased the tall shape would
-    // pass the case above and fail this one.
+    // Guard against a fix specific to the tall append-grown shape.
     const misses: OverviewMiss[] = [];
     let samples = 0;
     for (const view of VIEWS) {
@@ -383,12 +304,6 @@ function countedRooms<T>(
   });
 }
 
-/**
- * One instrumented view: the plan's rooms count reads the same way
- * `countedRooms` always has, and the painter's `blockOverhangPx` counts its
- * own calls alongside it - one wrapper for both signals a case might want,
- * rather than a second parallel proxy over the painter.
- */
 function withCountedRooms(
   view: OfficeView,
   roomCounter: RoomReadCounter,
@@ -410,7 +325,6 @@ function withCountedRooms(
   };
 }
 
-/** 10 / 100 / 1,000 agents, the measured scale. */
 const MANY_ROOTS_COUNTS: ReadonlyArray<number> = [10, 100, 1000];
 /** The measured room counts - identical for Campus and City, since both plan one room per lineage root/team. */
 const MANY_ROOTS_ROOM_COUNTS: ReadonlyArray<number> = [6, 51, 501];
@@ -477,16 +391,10 @@ describe("the per-frame room-population memo (H2)", () => {
       expect(records.map((record) => record.rooms)).toEqual(
         MANY_ROOTS_ROOM_COUNTS,
       );
-      // WHAT H2 WAS: `isoBlockOverhang` walked every floor, amenity and room
-      // on every overview frame, before `floorIn` ever got to consult its
-      // cache. Before the memo this read 30 / 255 / 2,505 room entries across
-      // the five repeats - exactly five full walks of the 6 / 51 / 501-room
-      // population, however unchanged the floor was between them. The memo is
-      // keyed on the plan, so the repeats now read none at all.
+      // Overhang lookup runs before the floor cache. A warm plan must
+      // avoid a full room walk on every frame.
       expect(records.map((record) => record.reads)).toEqual([0, 0, 0]);
-      // A memo that returns a STALE or WRONG number is not a pass: the six
-      // identical frames (the warm-up plus the five repeats) must still
-      // agree on what they draw.
+      // Also check the frames so fewer reads cannot hide changed output.
       for (const record of records) {
         const [warm, ...repeats] = record.frames;
         for (const repeat of repeats) expect(repeat).toEqual(warm);
@@ -498,18 +406,10 @@ describe("the per-frame room-population memo (H2)", () => {
 // ---- H2: the overhang memo's own invalidation --------------------------- //
 
 /**
- * `blockOverhangPx` memoizes a scalar property of the LAYOUT alone, keyed on
- * `layoutVersion` - so its lifecycle has to survive three things the room-
- * population memo above never has to: a plan that replaces the layout
- * outright (growth), a sync that replaces nothing (a status flip,
- * which brings no arrival), and a suspend that drops every
- * derived cache while leaving the layout itself in force. A memo that
- * dropped the version half of its check would still pass every H2 case
- * above - each builds a fresh scene for one population - because none of
- * them ever re-plan a scene that has already painted a frame.
- *
- * `OfficeFrame.staticVersion` IS `layoutVersion`, so every check below reads
- * it off a frame already being taken rather than reaching into the scene.
+ * Frame staticVersion exposes layoutVersion. Replan a painted scene to
+ * catch overhang reuse across versions. Status changes that leave the
+ * layout version unchanged keep the memo. Suspend clears it even at
+ * the same version.
  */
 const LIFECYCLE_RESYNC_COUNTS: ReadonlyArray<number> = [10, 1000];
 
@@ -538,18 +438,12 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
         const growthInput = sceneInputFor(agents, statusById);
         scene.sync(growthInput);
 
-        // ONE frame both proves the re-plan happened (the version moved) and
-        // is the call THE MUTATION answers wrong on the second and third
-        // iterations: with the version check deleted, this returns whatever
-        // was cached for the population before it instead of recomputing.
+        // The first frame after growth must replace the cached value.
         const callsBeforeGrowthFrame = overhangCounter.recomputes;
         const growthFrame = scene.frame(0, OFF_MAP_OVERVIEW_RECT);
         expect(growthFrame.staticVersion).toBeGreaterThan(versionBefore);
         expect(overhangCounter.recomputes - callsBeforeGrowthFrame).toBe(1);
 
-        // Five more identical frames must neither re-walk the rooms (H2's
-        // own regression, above) nor recompute the overhang again (this
-        // case's).
         roomCounter.reads = 0;
         for (let frame = 0; frame < 5; frame += 1) {
           expect(scene.frame(0, OFF_MAP_OVERVIEW_RECT).floor).toEqual([]);
@@ -591,8 +485,6 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
       expect(overhangCounter.recomputes).toBe(callsBeforeDeparture + 1);
       versionBefore = departed.staticVersion;
 
-      // `suspend()` drops the cache but touches no layout: the next frame
-      // recomputes, exactly once, and the version is untouched.
       const callsBeforeFirstSuspend = overhangCounter.recomputes;
       scene.suspend();
       const suspendFrame1 = scene.frame(0, OFF_MAP_OVERVIEW_RECT);
@@ -601,8 +493,7 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
       expect(suspendFrame2.staticVersion).toBe(versionBefore);
       expect(overhangCounter.recomputes - callsBeforeFirstSuspend).toBe(1);
 
-      // A second suspend, this time recovered through `resume` rather than a
-      // bare `sync`, drops the memo exactly the same way.
+      // Also exercise resume between suspend and the next frame.
       scene.suspend();
       scene.resume(currentInput);
       scene.frame(0, OFF_MAP_OVERVIEW_RECT);
@@ -613,17 +504,9 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
 });
 
 /**
- * WHAT THIS CASE IS NOW. It was written against an overhang that GREW with
- * the district - roughly 64px at three agents and roughly 2,037px at a
- * thousand - so a memo that never invalidated kept the small number and lost
- * the block. The isometric painter declares zero at every population now, so
- * a stale scalar is no longer a thing this case can catch; the call-counting
- * case above is where invalidation is pinned.
- *
- * It is kept because the other half of it never depended on the number: a
- * scene that has ALREADY PAINTED and then grows by append must still find the
- * region under a real camera, through a new layout, a new projector and a new
- * origin. That is the growth path the sweeps above never walk.
+ * City's overhang is zero at every size, so the call counts above test
+ * invalidation. Paint before each append to exercise replacement of the
+ * cached layout, index, projector and origin under a real camera.
  */
 describe("the overhang memo across a live City append (H2 fixup)", () => {
   it("keeps a real block visible at every population as the district grows under an already-painted scene", () => {
@@ -640,10 +523,6 @@ describe("the overhang memo across a live City append (H2 fixup)", () => {
       }),
     );
     const scene = new OfficeScene(view, null);
-    // Frames at EVERY population, not only the last - that is what makes
-    // this scene ALREADY PAINTED before it grows, so everything the growth
-    // replaces (the layout, its index, the memoised projector, the origin
-    // every point hangs off) is replaced with a warm cache behind it.
     for (const count of [0, 90, 1000]) {
       const agents = [...base.agents, ...extras.slice(0, count)];
       const statusById = new Map<string, OfficeAgentStatus>(

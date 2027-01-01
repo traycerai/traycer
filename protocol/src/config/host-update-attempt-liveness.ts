@@ -171,7 +171,7 @@ export function attemptIsFromAnotherBoot(
 }
 
 /**
- * Whether the holder probe may be skipped entirely for this read.
+ * A valid active record requires a holder probe.
  *
  * `deriveAttemptLiveness` resolves `absent`, `corrupt`, `unreadable`,
  * `unsupported-version`, `terminal`, and `parked` WITHOUT looking at the
@@ -180,9 +180,7 @@ export function attemptIsFromAnotherBoot(
  * zero liveness probes in the steady state - the expense exists only while an
  * update is genuinely in flight.
  *
- * Callers must treat a `false` here as "probe now", never as "assume live":
- * the whole point is that the skip is provably answer-preserving, and the
- * moment it stops being provable the probe has to run.
+ * Probe on `true`. A skipped probe provides no evidence the holder is live.
  */
 export function attemptHolderProbeRequired(
   current: HostUpdateAttemptRead,

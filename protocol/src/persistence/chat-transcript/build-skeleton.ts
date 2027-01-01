@@ -58,9 +58,7 @@ import type {
  *
  * A user row's preview is the plain-text projection of its composer content -
  * `@mentions` resolved to paths, `/commands` to their names, quotes prefixed.
- * That projection is {@link transcriptPreviewProjection} below, and it is a
- * PARAMETER rather than a direct call for two reasons that outlived the move
- * that made it shareable.
+ * Pass {@link transcriptPreviewProjection} to match the renderer.
  *
  * It is not something to APPROXIMATE. Reading `attrs.path` directly looks
  * equivalent and is not: every mention branch resolves its path as
@@ -69,11 +67,6 @@ import type {
  * differ from the label the renderer shows for exactly those rows. Taking it as
  * a parameter is what keeps that shortcut from looking like a local decision a
  * producer is free to make.
- *
- * And it keeps this module's own dependencies to the transcript record shapes.
- * A producer that wants previews reaches the composer projection; one that does
- * not - a size-only consumer, a test fixture asserting ordinals - passes its own
- * and never loads it.
  */
 
 /**
@@ -87,10 +80,6 @@ export type TranscriptPreviewProjection = (content: JsonContent) => string;
  * The projection every real producer should pass - the one the GUI composer has
  * always used, re-exported here under the parameter's own type so a producer
  * does not have to know which module in `common/` it came from.
- *
- * This is the whole point of the injection seam being fillable: the live host,
- * the publisher, and the renderer now agree on a row's preview by running the
- * same function, not by three implementations that happen to match today.
  */
 export const transcriptPreviewProjection: TranscriptPreviewProjection =
   extractPlainTextFromComposerJSONContent;
@@ -312,9 +301,7 @@ function contextFingerprint(context: TranscriptRowContext): string {
   };
   // DERIVED from `fields`, not a second list beside it. The mapped type forces
   // every context field into the object above, but it cannot reach a
-  // hand-written array - so a field added there and omitted here used to
-  // compile silently and simply stop being fingerprinted, which is the exact
-  // failure the guard is described as preventing.
+  // hand-written array. An omitted field would silently escape the digest.
   //
   // `Object.values` follows insertion order for string keys, and the literal
   // above fixes that order, so the digest is stable across builds. Reordering
@@ -350,8 +337,7 @@ function fingerprintOf(
  *
  * What it does NOT yet get is a hit for a non-empty context across rebuilds:
  * `projectTranscriptRows` allocates a fresh object per turn per call, so those
- * miss once per rebuild exactly as they did before. That is a projection
- * change, not a fingerprint one, and it is deliberately not made here.
+ * miss once per rebuild.
  */
 function contextDigestOf(
   memo: RecordFingerprintMemo | null,
@@ -476,10 +462,7 @@ function startRowBodyFingerprint(
   // life of the connection. It is `bodyDigest`'s own failure mode, one field
   // over.
   //
-  // Not charged to `byteLength`: the context is a handful of scalars that
-  // change no row's height, and the length is a scroll-height hint. That breaks
-  // the "same material" symmetry above in the only safe direction - the digest
-  // covers strictly more than the length, never less.
+  // Include context in the digest but omit it from the byteLength hint.
   pushRowBodyContribution(digest, contextDigestOf(memo, context));
   return digest;
 }
@@ -651,10 +634,7 @@ function rowBodyFingerprint(
       // which is the quietest possible failure: the row is there and merely
       // poorer than it was.
       //
-      // Not charged to `byteLength` for the reason stated above: these records
-      // are shared by every slice of the turn, and billing each slice for all
-      // of them would over-estimate a steered turn's height several times over.
-      // The digest has no such additivity to protect - it only has to move.
+      // Counting shared events in every slice would overestimate turn height.
       // Each slice starts with its own context and blocks. Only the text
       // subsequently fed to the fingerprint is common, including separators.
       if (
@@ -848,10 +828,7 @@ function isHumanUserRecord(
 
 /**
  * Read an orphaned steer's provenance off its own block.
- *
- * The blocks map is typed rather than `unknown`, so this is an ordinary
- * discriminated narrowing - no cast, and no zod parse on the skeleton's
- * per-row path to recover one nullable enum.
+ * Narrow the typed block to avoid parsing it again for each row.
  */
 function steerBlockSentByAgent(
   blockId: string,
@@ -864,10 +841,6 @@ function steerBlockSentByAgent(
 
 /**
  * One entry per transcript row, in projection order.
- *
- * The ordinal of a row IS its index in the returned array, so this and
- * {@link projectTranscriptRows} are the same enumeration - which they are by
- * construction, since this maps over that one.
  *
  * ## The memo
  *

@@ -30,20 +30,10 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 /**
  * Item B: THE QUEUED-DRAIN MISSING-HASH ARM.
  *
- * A live send that loses its attachment bytes is refused at the host's
- * dangling-hash chokepoint, the frame is rejected, the prompt goes back to the
- * composer and the renderer retracts its upload-confirmation memo there. The
- * QUEUED drain has no such door: `failQueuedPromptPreparation` writes a durable
- * `send.failed` row and pauses the queue with the item retained, so nothing
- * reaches the composer and a Retry re-drains host-side against the same missing
- * bytes. These cases pin the arm that closes it.
- *
- * The carrier is a DURABLE event, replayed inside every subscribe snapshot, so
- * two of these cases are about re-delivery rather than about repair: the same
- * event arriving twice must produce one upload pass, and an arm mounted onto a
- * snapshot that ALREADY contains the event must still fire. Those are the two
- * properties the withdrawn one-shot stream frame would have given for free and
- * this carriage does not.
+ * Queued sends pause with the item retained. No return to the composer
+ * clears its upload confirmation, so Retry would hit the same missing
+ * bytes. The durable send.failed event replays in snapshots. Repair on
+ * mount and deduplicate deliveries to avoid uploading twice.
  */
 
 const OWNER_ID = "owner-queued-repair";
@@ -55,30 +45,25 @@ const blobMocks = vi.hoisted(() => ({
   ackedHashes: new Set<string>(),
 }));
 
-/** The `drafts.putBlob` response, named once so the mock cannot drift from it. */
 type PutBlobResponse = ResponseOfMethod<HostRpcRegistry, "drafts.putBlob">;
 
-function draftBlobClient(): DraftBlobClient {
-  return {
-    request: () => Promise.reject(new Error("unexpected request call")),
-    requestWithOptions: ((method: string, params: unknown) => {
-      if (method !== "drafts.putBlob") {
-        return Promise.reject(new Error(`unexpected method ${method}`));
-      }
-      const sha256 = (params as { readonly sha256: string }).sha256;
-      blobMocks.putBlobCalls.push(sha256);
-      // Typed as the METHOD's response rather than left to infer from the
-      // branches: the inferred union widens the `resolve` below to the union
-      // and stops matching `ResponseOfMethod<…, "drafts.putBlob">`.
-      const answer: PutBlobResponse = blobMocks.ackedHashes.has(sha256)
-        ? { ok: true }
-        : { ok: false, reason: "digest-mismatch" };
-      return Promise.resolve(answer);
-    }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
-  };
-}
-
-const CLIENT = draftBlobClient();
+const CLIENT: DraftBlobClient = {
+  request: () => Promise.reject(new Error("unexpected request call")),
+  requestWithOptions: ((method: string, params: unknown) => {
+    if (method !== "drafts.putBlob") {
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    }
+    const sha256 = (params as { readonly sha256: string }).sha256;
+    blobMocks.putBlobCalls.push(sha256);
+    // Typed as the METHOD's response rather than left to infer from the
+    // branches: the inferred union widens the `resolve` below to the union
+    // and stops matching `ResponseOfMethod<…, "drafts.putBlob">`.
+    const answer: PutBlobResponse = blobMocks.ackedHashes.has(sha256)
+      ? { ok: true }
+      : { ok: false, reason: "digest-mismatch" };
+    return Promise.resolve(answer);
+  }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+};
 
 function pngBytes(marker: number): Uint8Array<ArrayBuffer> {
   return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, marker]);
@@ -152,10 +137,7 @@ function mountArm(initial: ArmProps): {
       }),
     { initialProps: initial },
   );
-  return {
-    unmount: view.unmount,
-    rerender: view.rerender,
-  };
+  return view;
 }
 
 beforeEach(() => {
@@ -182,20 +164,10 @@ afterEach(() => {
 });
 
 describe("useQueuedPromptBlobRepair", () => {
-  it("forgets the stale ack, re-uploads every named hash, and records the confirmation", async () => {
+  it("re-uploads a previously confirmed hash and records the confirmation", async () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes(1));
     blobMocks.ackedHashes.add(hash);
-    // This window already uploaded these bytes once and holds the host's ack -
-    // the state the queued failure actually happens in.
-    //
-    // NOT a test of the retraction, despite the ack being here: `putDraftBlobs`
-    // does not consult `confirmedBlobsByHost` at all (the confirmed-filter
-    // lives a layer up, in `confirmAttachmentsByHash`), so the put below
-    // happens with or without the forget. What this case pins is the ordinary
-    // path end to end - upload and confirmation. The retraction is pinned by the
-    // failure-memo case further down, which is the only one that can see it,
-    // because the forget only shows up in the memo state left behind when the
-    // re-upload FAILS.
+    // This window already holds the host's acknowledgement for these bytes.
     await putDraftBlobs(HOST_ID, CLIENT, [hash], OWNER_ID);
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
     blobMocks.putBlobCalls.length = 0;
@@ -214,7 +186,6 @@ describe("useQueuedPromptBlobRepair", () => {
 
     await settle();
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
-    // The upload really happened again rather than being skipped as confirmed.
     expect(blobMocks.putBlobCalls).toEqual([hash]);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
   });
@@ -243,22 +214,9 @@ describe("useQueuedPromptBlobRepair", () => {
     expect(message).toBe("Couldn't attach an image");
   });
 
-  /**
-   * THE PIN ON THE MEMO RETRACTION ITSELF, and it has to be this one.
-   *
-   * The obvious pin - "the re-upload happened even though the hash was already
-   * confirmed" - proves nothing here, because `putDraftBlobs` does not consult
-   * `confirmedBlobsByHost` at all: the confirmed-filter lives one layer up, in
-   * `confirmAttachmentsByHash`. So the re-upload runs whether or not the arm
-   * forgets, and a case asserting only `putBlobCalls` stays green with the
-   * forget deleted. (Verified by ablation, not assumed.)
-   *
-   * What the forget actually buys is the state the memo is left in when the
-   * re-upload FAILS. Without it the renderer still believes this host holds
-   * these bytes, so the NEXT send skips the upload at
-   * `confirmAttachmentsByHash` and ships a hash the host has already said it
-   * does not have - the exact loop this arm exists to break.
-   */
+  // Both putDraftBlobs and confirmAttachmentsByHash skip confirmed hashes.
+  // Invalidate the stale confirmation before retrying. If repair fails,
+  // leave it cleared so the next send can upload the bytes.
   it("retracts the stale ack even when the re-upload fails, so the next send cannot skip it", async () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes(6));
     // Confirmed on this host first...
@@ -284,7 +242,6 @@ describe("useQueuedPromptBlobRepair", () => {
     await waitFor(() => {
       expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
     });
-    // The claim: the renderer no longer believes this host holds these bytes.
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(false);
   });
 
@@ -450,7 +407,6 @@ describe("useQueuedPromptBlobRepair", () => {
     // reaches the wire for the second event, so it reddens here rather than on
     // a `waitFor` that simply runs out.
     expect(blobMocks.putBlobCalls).toEqual([hash]);
-    // Still just the one toast, from the first pass.
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
   });
 

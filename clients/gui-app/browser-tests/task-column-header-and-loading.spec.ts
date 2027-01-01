@@ -693,7 +693,7 @@ test("an artifact load error replaces the waiting tree and never says empty", as
   await expect(panel.getByText("Release plan")).toBeVisible();
 });
 
-// Compare the same five controls before the task has a session, during
+// Compare the same six controls before the task has a session, during
 // recovery and after an empty result. Include a column at the width limit.
 for (const width of [1280, 390]) {
   test(
@@ -707,14 +707,13 @@ for (const width of [1280, 390]) {
       const bots = page.getByTestId("epic-left-panel-section-bots");
       const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
       await expect(bots).toBeVisible();
-      const botsMore = bots.getByTestId("task-panel-bots-more");
-      await expect(botsMore).toHaveCount(0);
       const actions = [
         bots.locator('[aria-label="Add a bot"]'),
         bots.getByTestId("task-panel-bots-filter"),
         artifacts.locator('[aria-label="Add artifact"]'),
         artifacts.getByTestId("epic-sidebar-more-artifacts"),
         artifacts.locator('[aria-label^="Filter artifacts"]'),
+        bots.getByTestId("task-panel-bots-more"),
       ];
       const positions = async () =>
         Promise.all(actions.map((action) => action.boundingBox()));
@@ -733,7 +732,7 @@ for (const width of [1280, 390]) {
         const box = start[index];
         if (!box) throw new Error("missing action");
         expect(box.x + box.width).toBeLessThanOrEqual(width);
-        if (index === 1 || index === 4) {
+        if (index === 1 || index === 4 || index === 5) {
           await action.click();
           await expect(page.getByRole("menu").first()).toBeVisible();
           await page.keyboard.press("Escape");
@@ -796,7 +795,7 @@ for (const width of [1280, 390]) {
 for (const width of [1280, 390]) {
   for (const rootSize of [15, 16]) {
     test(
-      "the Bots heading menu reserves one icon and gap at " +
+      "the Bots heading menu takes one icon and gap in every frame at " +
         String(width) +
         "px with a " +
         String(rootSize) +
@@ -813,16 +812,36 @@ for (const width of [1280, 390]) {
         const bots = page.getByTestId("epic-left-panel-section-bots");
         const add = bots.locator('[aria-label="Add a bot"]');
         const filter = bots.getByTestId("task-panel-bots-filter");
+        const more = bots.getByTestId("task-panel-bots-more");
         const addBefore = await add.boundingBox();
+        const moreBefore = await more.boundingBox();
         const filterBefore = await filter.boundingBox();
-        if (addBefore === null || filterBefore === null)
+        if (addBefore === null || moreBefore === null || filterBefore === null)
           throw new Error("Bots heading controls have no layout box");
         await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
-        const more = page.getByTestId("task-panel-bots-more");
-        await expect(more).toHaveCount(0);
+        await expect(more).toBeEnabled();
         await page.evaluate(() => window.__taskColumnProbe?.offline());
-        await expect(more).toHaveCount(0);
+        // Its views open with no session: they read nothing of the task.
+        for (const [label, kind] of [
+          ["Workers in 3D", "bots-depth:"],
+          ["Office", "comm-graph:"],
+        ] as const) {
+          await more.click();
+          await page.getByRole("menuitem", { name: label }).click();
+          await expect
+            .poll(() =>
+              page.evaluate(
+                (prefix) =>
+                  window.__taskColumnProbe
+                    ?.openedTiles()
+                    .some((tile) => tile.startsWith(prefix)) ?? false,
+                kind,
+              ),
+            )
+            .toBe(true);
+        }
         expect((await add.boundingBox())?.x).toBe(addBefore.x);
+        expect((await more.boundingBox())?.x).toBe(moreBefore.x);
         expect((await filter.boundingBox())?.x).toBe(filterBefore.x);
         await page.evaluate(() => {
           window.__taskColumnProbe?.openSession();
@@ -839,6 +858,7 @@ for (const width of [1280, 390]) {
           expect(filterShown.x).toBe(width === 1280 ? 360 : 155);
         }
         expect(addShown.x).toBe(addBefore.x);
+        expect(moreShown.x).toBe(moreBefore.x);
         expect(filterShown.x).toBe(filterBefore.x);
         expect(addShown.x + addShown.width).toBeLessThan(moreShown.x);
         expect(moreShown.x + moreShown.width).toBeLessThan(filterShown.x);
@@ -902,6 +922,9 @@ test("Collapse all closes stored worker rows while the bot inventory is loading"
   await bots.getByTestId("task-panel-bots-filter").click();
   await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
   await page.keyboard.press("Escape");
+  // A closing menu hands focus back to its button once it has faded out. Until
+  // then, that takes the keys `fill` sends to the search box.
+  await expect(bots.getByTestId("task-panel-bots-filter")).toBeFocused();
   await expect(bots.getByTestId("task-panel-worker-row")).toBeVisible();
 
   await page.evaluate(() =>
@@ -927,6 +950,7 @@ test("Collapse all closes stored worker rows while the bot inventory is loading"
     page.getByRole("menuitem", { name: "Collapse all" }),
   ).toHaveAttribute("aria-disabled", "true");
   await page.keyboard.press("Escape");
+  await expect(bots.getByTestId("task-panel-bots-more")).toBeFocused();
   await page.evaluate(() => window.__taskColumnProbe?.answerBots("rows"));
   await search.fill("");
   await expect(bots.getByText("Release helper", { exact: true })).toBeVisible();

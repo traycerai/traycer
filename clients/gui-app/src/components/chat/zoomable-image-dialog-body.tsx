@@ -18,9 +18,11 @@ import { cn } from "@/lib/utils";
 /**
  * The box an expanded chat image occupies whatever its state. Loading and
  * unavailable images take it too, so moving through a set of images never
- * resizes the dialog or shifts the arrows from under the pointer.
+ * resizes the dialog or shifts the arrows from under the pointer. A dialog that
+ * draws something beside the image sets the height it leaves it.
  */
-export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
+export const EXPANDED_IMAGE_STAGE_BOX =
+  "h-[var(--image-stage-height,min(88vh,52rem))] w-full";
 
 /**
  * The body every expanded chat image shares - the message lightbox and the
@@ -29,10 +31,8 @@ export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
  * with the shared zoom cluster floating at the bottom right beside the
  * image's own actions, where a thumb reaches.
  *
- * The stage takes a fixed viewport-capped height rather than hugging the
- * image, as the SVG lightbox already does: a zoomable image needs room to
- * be zoomed into, and a stage that grew with the image would jump as the
- * fit changed.
+ * A fixed, viewport-capped stage leaves room to zoom without jumping when
+ * the fit changes.
  */
 export function ZoomableImageDialogBody(props: {
   readonly src: string;

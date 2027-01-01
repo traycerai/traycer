@@ -16,13 +16,9 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  *
  * ## The ENUMERATION lives in `row-projection.ts`, not here
  *
- * This module briefly claimed to be "the one definition of row order" and
- * shipped a `buildCanonicalTranscriptRows` that mapped one persisted record to
- * one row. A cold review found that false three ways over - records to rows is
- * many-to-many, rows exist that no record produces, and an assistant row's sort
- * key is `rowAnchorAt` rather than the record timestamp. What survived is what
- * this file is now: a comparator, and the two content-dependent predicates that
- * decide whether an event draws a row at all.
+ * Records and rows have a many-to-many relationship. Some rows are
+ * synthesized, and assistant rows sort by `rowAnchorAt`. This module
+ * shares the comparator and event predicates with the renderer.
  *
  * ## Why this has to be shared code rather than two agreeing implementations
  *
@@ -59,11 +55,7 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  */
 
 /**
- * The row's sort key. `Message` and `ChatEvent` spell it differently
- * (`timestamp` on both, but they are separate unions), so the comparator takes
- * this rather than either record type - and the renderer, whose rows carry it
- * as `createdAt` alongside synthesized rows the host has no knowledge of, can
- * use the same comparator without converting back.
+ * Projected and synthesized rows share `createdAt` as their sort key.
  */
 export interface CanonicalRowOrderKey {
   readonly createdAt: number;
@@ -135,16 +127,8 @@ export interface ForkedChatLinkRowSource {
 /**
  * The forked-chat link row's source, or `null` when this event draws no row.
  *
- * Returns the extracted fields rather than a boolean so the renderer can use
- * THIS as its filter instead of writing an equivalent one beside it. That is
- * not a stylistic preference: the first version of this module tested
- * `typeof value === "string"` while the renderer's `metadataString` also
- * rejects the EMPTY string, so an event carrying `sourceChatId: ""` would have
- * occupied an ordinal here and drawn nothing there - putting every later row's
- * body under the wrong row, silently, for the rest of the transcript.
- *
- * A predicate that can disagree with its consumer is the failure this module
- * exists to prevent, so it does not get to have one.
+ * Both projections must use the same extraction. An empty source chat or
+ * host id draws no row, so counting it would shift all later ordinals.
  */
 export function forkedChatLinkRowSource(
   event: OpenChatEvent,
@@ -200,10 +184,8 @@ export function notificationAnchorRowSource(
  * is untyped on the wire, and a half-written one must produce no row at all
  * rather than a row that says "Imported from undefined". Shaped like
  * {@link forkedChatLinkRowSource} for the same reason - the renderer filters on
- * this rather than on a copy of it. Until this existed the marker was a
- * renderer-side pin with no ordinal, and the windowed transcript - which serves
- * only the events some row needs - never delivered the event on reopen, so the
- * row silently vanished (spec `session-import.md` §8e).
+ * this shared result. Without an ordinal the windowed transcript would
+ * omit the marker event on reopen.
  */
 export function importedChatMarkerRowSource(
   event: OpenChatEvent,
@@ -288,13 +270,11 @@ export function autoJudgeUnattendedDenialRowSource(
 }
 
 /**
- * The markers a host stamps on an auto-mode judge notice, one per kind:
+ * Legacy auto-mode judge notice markers in `metadata.autoJudge` include
  * `unavailable` (the judge could not run, so commands go to the user),
  * `policy-not-applied` (a policy file is not, or not wholly, the one deciding)
  * and `fallback` (Automatic's judge switched from Traycer inference to the
- * conversation's own provider, billed there). The host writes exactly these
- * three and nothing else under `metadata.autoJudge` as a string
- * (`autoJudgeNoticeMarker` in its session manager).
+ * conversation's own provider, billed there).
  */
 export const AUTO_JUDGE_NOTICE_MARKERS = [
   "unavailable",
@@ -319,11 +299,9 @@ export interface AutoJudgeNoticeRowSource {
  * The auto-mode judge notice row's content, or `null` when this event draws no
  * row.
  *
- * Hosts USED to write each notice as a `permission.blocked` event carrying
- * the text as its `message` and one of {@link AUTO_JUDGE_NOTICE_MARKERS}
- * under `metadata.autoJudge` - once per session per kind. No host writes them
- * any more: the judge's reason rides the approval card it escalated to, and a
- * durable line read as a present fault long after the mode was switched. The
+ * Legacy permission.blocked notices carried a message and one marker
+ * per session per kind. The judge's reason now appears on the card
+ * when it escalates to a person, avoiding stale warnings. The
  * reader stays because rows already on disk keep their ORDINAL - this
  * function is part of `eventMaterializesTranscriptRow`, and dropping the row
  * would renumber every transcript holding one. Clients paint the row as

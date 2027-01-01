@@ -448,11 +448,9 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     ];
     const { onArchived } = mountDialog(server, []);
     await screen.findByText("@release_notes_bot");
-    expect(
-      screen.getByText(
-        "@release_notes_bot stays in your Telegram until you delete it there.",
-      ),
-    ).not.toBeNull();
+    screen.getByText(
+      "@release_notes_bot stays in your Telegram until you delete it there.",
+    );
     expect(removedRows("Channels")).toEqual(["Telegram@release_notes_bot"]);
     expect(removedRows("Triggers")).toEqual([
       "TelegramLaunch team · All messages",
@@ -571,11 +569,7 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     mountDialog(server, []);
     await findTriggers();
     await confirm();
-    expect(
-      await screen.findByText(
-        "Couldn't remove 2 webhooks from Release helper.",
-      ),
-    ).not.toBeNull();
+    await screen.findByText("Couldn't remove 2 webhooks from Release helper.");
     const sent = server.removals().length;
     fireEvent.click(screen.getByText("Try again"));
     await waitFor(() => expect(server.removals()).toHaveLength(sent + 1));
@@ -589,7 +583,6 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     );
     await findTriggers();
     expect(confirmButton().textContent).toBe("Stop & archive");
-    expect(workingRow("Release helper")).not.toBeNull();
     expect(removedRows("Triggers")).toEqual(ALERT_ROWS);
     expect(workingRow("Release helper").textContent).toContain("is working");
     await confirm();

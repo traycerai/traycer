@@ -95,21 +95,8 @@ describe("epic.batchDelete@1.1", () => {
     });
   });
 
-  // NOTE for the reviewer: `upgradeResponse` itself is `results.map((r) =>
-  // ({ ...r }))` - a bare re-spread with no explicit `home` omission. It does
-  // NOT independently guard against a row that already carries `home`; on
-  // its own it forwards whatever key set it is given (confirmed: feeding it
-  // `{ ..., home: "cloud" }` directly makes it come out the other side). The
-  // guarantee this file's other tests establish - a `@1.0` wire payload can
-  // never carry `home` - is enforced ONE LAYER UP, at the real call site
-  // (`decodeResponsePayload` in `clients/shared/host-transport/ws-rpc-client.ts`),
-  // which parses raw wire bytes through `fromVersion`'s response schema
-  // (`batchDeleteResponseSchemaPre11`, which strips unknown keys) BEFORE
-  // handing the result to `upgradeResponse`. This test proves that composed
-  // guarantee end-to-end rather than asserting a property `upgradeResponse`
-  // does not itself hold: a raw wire object that (impossibly, for a real
-  // `@1.0` host) carried `home` is stripped by the schema parse before the
-  // mapper ever sees it.
+  // decodeResponsePayload must parse through the 1.0 schema before
+  // upgrading. The mapper spreads each row and cannot strip home itself.
   it("home injected into a raw wire payload never survives the real client pipeline: schema parse, then upgrade", () => {
     const rawWireRow = {
       taskId: "epic-3",

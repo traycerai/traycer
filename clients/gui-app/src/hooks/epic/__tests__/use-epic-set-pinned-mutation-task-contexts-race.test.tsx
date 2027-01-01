@@ -77,11 +77,8 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
-// Real `useHostMutation` (unlike `use-epic-set-pinned-mutation.test.tsx`,
-// which mocks it to capture `onMutate`/`onSuccess` and call them by hand) -
-// this test needs the actual TanStack dispatch so the cache cancellation is
-// exercised for real, not merely narrated. Only the host client/binding are
-// faked, matching that file's own setup for the same reason it gives.
+// Fake the host client and binding. Keep useHostMutation real so
+// TanStack dispatch exercises cache cancellation.
 vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => mockClient,
   useHostBinding: () => ({
@@ -145,7 +142,7 @@ function makeWrapper(
     createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
-describe("useEpicSetPinned - task-contexts cache race (PR 2150 cold review)", () => {
+describe("useEpicSetPinned - task-contexts cache race", () => {
   afterEach(() => {
     useAuthStore.getState().setSignedOut();
     failNextRequest.value = false;
@@ -689,10 +686,7 @@ describe("useEpicSetPinned - task-contexts cache race (PR 2150 cold review)", ()
    * over a stuck error), and the in-flight query being cancelled here is on
    * host-2 - a host `onError`'s own rollback (`applyPinnedPatch`, scoped to
    * the DISPATCH host) never touches - so nothing downstream of the cancel
-   * can repair a wrong outcome. Ported from the original probe
-   * (`sticky-probe.test.tsx`, "PROBE sticky: failed write, other-host
-   * refetch in flight"), which is why the shape matches it rather than this
-   * file's other tests.
+   * can repair a wrong outcome.
    */
   it("leaves a second host's in-flight refetch settled as `success`, not stuck in error, after the write fails", async () => {
     useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);

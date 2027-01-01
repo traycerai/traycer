@@ -468,7 +468,10 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 import {
@@ -545,11 +548,11 @@ import {
   useAuthStore,
   type AuthProfile,
 } from "@/stores/auth/auth-store";
+import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import {
-  useChatOwnerCopyFacts,
-  useTeamEnvironmentOwnership,
-} from "@/hooks/environment/use-team-environment-ownership";
-import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
+  CourierTeamChatContext,
+  CourierTeammateChatContext,
+} from "@/components/courier/courier-thread-context";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import {
@@ -2006,35 +2009,19 @@ function useChatTileOpenAdmission(input: {
   readonly liveMoveKnown: boolean;
 }): { readonly parked: boolean; readonly evidence: ChatTileOpenEvidence } {
   const { epicId, chatId, tabHostId, hasLocalRecord, liveMoveKnown } = input;
-  // A CROSS-HOST live open (a connected peer host's chat, opened from the
-  // unified sidebar) may never get a local projection record at all - the
-  // chat lives in the owner host's registry, not this device's. The record
-  // gate exists only to close the local-first subscribe-first race, and that
-  // race is a same-host phenomenon: the chat was just created on the host
-  // that was active here. So the gate applies exactly when this tab bound
-  // the then-active host. Decided ONCE at mount (a `useState` initializer,
-  // never a reactive active-host read - tabs are bound to a host for life
-  // and must not change behavior when the active host swaps).
+  // A peer chat may never have a local record. Only same-host creation
+  // risks subscribing before the record arrives. Decide at mount because
+  // tabs keep their host even when the active host changes.
   const hostBinding = useHostBinding();
-  // The host whose PROJECTION this tile's record gate reads: the Epic
-  // session's (the canvas host), not the app-wide effective one this used to
-  // compare against. "Same host" here means "same as the projection", and
-  // that projection is the session's - which for the whole of a re-point in
-  // flight is not the effective host. The three record-gate readers
-  // (`tab-group-view`, the route sync, this) resolve the one identity.
+  // Use the session's projection host like tab-group-view and route sync.
+  // It can differ from the effective host during a re-point.
   const projectionHostId = useCanvasHostId();
   const [isCrossHostOpen] = useState(() => {
     // A null host id is ignorance (binding still resolving), not evidence of
     // a cross-host open - exempting on it would reopen the subscribe-first
     // race for every chat mounted during bootstrap. Only a KNOWN, different
     // host earns the exemption.
-    //
-    // RESOLVED against the directory, not the derived id alone, because that
-    // is what the active slot answered before P4.2 deleted it: a host whose
-    // row has not arrived was `null` here, and the ignorance arm above is
-    // written for exactly that state. Reading the bare id would promote
-    // "derived but unresolved" into KNOWN and start exempting chats a beat
-    // earlier than this gate was measured for.
+    // A derived id is still unresolved until its directory row arrives.
     const projectionEntry =
       hostBinding === null || projectionHostId === null
         ? null
@@ -2067,14 +2054,8 @@ function useChatTileOpenAdmission(input: {
   // Renderer parking: a parked epic holds no
   // `chat.subscribe`, because that subscription claims a VISIBLE lease on the
   // epic through the host's chat session and one survivor pins the slot.
-  //
-  // Folded into the existing readiness gate rather than added beside it: this
-  // argument already means "may this tile subscribe", and a parked epic is a
-  // reason it may not, in the same sense a missing record is. The registry
-  // also disposes this epic's sessions at park time - the two are not
-  // redundant, they are the release and the refusal to re-open: without this
-  // gate a tile still mounted at park time would re-acquire on its next
-  // render, immediately after the disposal.
+  // The registry releases sessions at park time. Without this gate,
+  // a still-mounted tile could reacquire one on its next render.
   const parked = useEpicParked(epicId);
   return {
     parked,
@@ -3207,11 +3188,8 @@ function useNoticeChatTitleKind(
   return listedKind === "chat" ? streamedKind : listedKind;
 }
 
-/**
- * Whether the notice speaks even with no computer connected. The message box
- * offers one by itself then, but a teammate's chat has no box.
- */
-function speaksWithNoComputer(copyFacts: {
+/** Whether another person owns the chat: neither the viewer nor a team environment. */
+function isTeammateChat(copyFacts: {
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
 }): boolean {
@@ -3269,8 +3247,8 @@ function usePoolChatReadOnlyNotice(input: {
       chatKind,
     });
   if (returning) return CHAT_COMPUTER_RETURN;
-  if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
-    return null;
+  // The message box offers a computer by itself, but a teammate's chat has none.
+  if (appHostId === POOL_HOST_ID && !isTeammateChat(copyFacts)) return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
@@ -3991,7 +3969,6 @@ function checkedLocateAnswer(
   return currentChatStream(poolStream) ? answer : LOCATE_WAITING;
 }
 
-/** A scroll request, and the session whose view it was made in. */
 interface IssuedScrollRequest {
   readonly request: ChatMessageScrollRequest;
   readonly session: StoreApi<ChatSessionState>;
@@ -4067,18 +4044,6 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
     props.cloudChat?.identity.ownerUserId ??
     null
   );
-}
-
-/** Whether a team environment owns the chat, by its session's owner where the tile names none. */
-function useIsTeamChat(
-  owner: TileChatOwner,
-  sessionOwnerUserId: string | null,
-): boolean {
-  const ownership = useTeamEnvironmentOwnership(
-    owner.userId ?? sessionOwnerUserId,
-    owner.hostId,
-  );
-  return ownership === "team";
 }
 
 /** The chat this view shows, for a move or a clone from `sourceHostId`. */
@@ -4576,7 +4541,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const viewHandle = view.handle;
   // The header's thread path is drawn only for the owner the session names.
   const sessionOwnerUserId = useStore(view.drawnSession, sessionSnapshotOwner);
-  const teamChat = useIsTeamChat(tileChatOwner, sessionOwnerUserId);
+  const chatOwner = useChatOwnerCopyFacts(
+    ownerUserId ?? sessionOwnerUserId,
+    tileChatOwner.hostId,
+    view.node.id,
+  );
   const readSessionOwnerUserId = useCallback(
     () => sessionSnapshotOwner(viewHandle.store.getState()),
     [viewHandle],
@@ -4738,12 +4707,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   });
   const pendingComposerInterviewBlockId =
     view.lower.interview.pending?.blockId ?? null;
-  // The composer + queue/pinned/agents/background dock now overlays the
-  // transcript instead of pushing it via flex height,
-  // so its reply stream can flow visually behind it. Measuring the whole
-  // overlay as one unit (rather than composer/queued-surface separately) is
-  // a deliberate scope narrowing: the composer and queued surface are not
-  // measured separately. `ChatTileOnScreen` measures it: a concealed tile
+  // Replies flow behind the dock. ChatTileOnScreen measures the entire
+  // overlay as one unit. A concealed tile
   // holds the height against its composer's focused-only banners, which drop
   // when it is concealed and return when it is shown; anything else the dock
   // gains or loses while concealed still moves it.
@@ -5439,7 +5404,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                           canSwitchView={courierChat}
                                           historyState={historyState}
                                           oldHistory={oldHistory}
-                                          teamChat={teamChat}
+                                          teamChat={chatOwner.environmentOwned}
+                                          teammateChat={isTeammateChat(
+                                            chatOwner,
+                                          )}
                                           workerSkillChanges={
                                             view.workerSkillChanges
                                           }
@@ -5586,9 +5554,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                */}
                               <FallbackRetryRow
                                 pending={view.lower.fallback.pending}
-                                // The tile's one routed client, already resolved above
-                                // for attachments. Re-resolving it would add a second
-                                // directory-query subscription for the same answer.
                                 client={tabHostClient}
                               />
                               <UnsentSendContext value={view.unsentSends}>
@@ -6046,9 +6011,6 @@ function useRecordLocalDraftOwner(
   }, [hostId, ownerUserId, proof, tile]);
 }
 
-// Aggregates the full chat-tile view model (session handle, ui reducer, derived
-// run/permission/handoff state). The branch count reflects the number of
-// independent UI concerns surfaced for one tile, not reducible nesting.
 // eslint-disable-next-line complexity
 function teardownSendRefusalReason(
   canAct: boolean,
@@ -6398,9 +6360,7 @@ function useComposerSettingsChange(input: {
  * Deliberately not gated on `canAct`: a viewer of someone else's chat can still
  * fork it (the fork dialog allows exactly that), and the side chat is the
  * viewer's own.
- *
- * A hook of its own because a callback keeps every value captured in the scope
- * it was made in: see `useChatForkActions`.
+ * Keep this hook separate to limit what its callback captures.
  */
 function useStartSideChatFromComposer(tile: {
   readonly epicId: string;
@@ -7501,10 +7461,8 @@ function useChatTileSessionViewModel(
       // background event's card holds back its ending while the host still
       // counts the chat as working.
       chatWorking: state.runStatus !== "idle",
-      // Binding identity for the in-transcript setup card (replaces the old
-      // strip's mount-time tuple): epic + chat owner route the retry mutation
-      // and scope the terminal-liveness query; `viewTabId` rides the synthetic
-      // segment for the focus-terminal path.
+      // The epic scopes terminal liveness. Retry also needs the chat owner.
+      // Use viewTabId to focus the terminal in the right tab.
       epicId: currentEpicId,
       ownerId: node.id,
       ownerKind: "chat",
@@ -7589,11 +7547,6 @@ function useChatTileSessionViewModel(
       handle.store.getState().setCurrentComposerSettings,
   });
 
-  // Single owner for the initial-chat-handoff state machine. Replaces
-  // five sibling effects that previously coordinated handoff failure
-  // detection, failed-send restoration, sending→consumed transitions
-  // (via acceptedActions or via persisted messages), and the
-  // waitingChat→sendMessage→markSending hop.
   // Read from the STORE at submit time, not from the projected boolean below.
   // The projection is a value from the last committed render and a ref of it is
   // the last committed effect; a stream transition to a non-bridging session
@@ -7668,11 +7621,8 @@ function useChatTileSessionViewModel(
       }),
     [activeHostId, currentEpicId, node.id, supplyMessageFiles, tabHostClient],
   );
-  // Declared HERE rather than beside its other readers further down: the
-  // initial-chat handoff driver below consumes it too, and a `const` used above
-  // its declaration is a TDZ error rather than a hoist. Nothing about the
-  // reasoning above changes with the position - it is still read at submit
-  // time, from the store.
+  // Define getDraftBlobBridgeSupported before this handoff driver,
+  // which also needs the store's answer at submit time.
   const waitingForFollowUps = useInitialChatHandoffDriver({
     handle,
     nodeId: node.id,
@@ -7895,14 +7845,8 @@ function useChatTileSessionViewModel(
     () => ({
       accessRole: state.access?.role ?? null,
       activeHostId,
-      // Restoring/reverting files while a turn is actively writing is unsafe,
-      // but that's a turn-scoped concern, same as the composer's Stop button -
-      // `runStatus` alone also reads non-idle during background-only phase
-      // (Bash `run_in_background` / a subagent / Monitor with no active
-      // turn), which restore/revert can't conflict with. Use the same
-      // narrowed value the Stop button uses instead of the raw one, or this
-      // would show "Wait for the active turn to finish" and block restore
-      // during a window where nothing is actually running against it.
+      // Restore and revert must not conflict with a writing turn. Use
+      // Stop's narrowed status so background-only work doesn't block them.
       activeTurnStatus: composerActiveTurnStatus,
       localSnapshotsClearedAt: localSnapshotClearMarker,
       restore: state.restore,
@@ -7968,14 +7912,9 @@ function useChatTileSessionViewModel(
     harnesses: displayCatalog,
   });
   const currentComposerSettings = keptPicks.forSend;
-  // The TILE-OWNED send paths (next step, implement-plan, inline edit)
-  // take the same permission clamp the composer's toolbar store applies, and
-  // this is where they get it. They do not go through that store - it belongs
-  // to the lower composer - so before this they sent `currentComposerSettings`
-  // raw: a chat retaining `auto` whose selected harness no longer advertises it
-  // submitted `permissionMode: "auto"` from these buttons while an ordinary
-  // composer send beside them was clamped to a supported mode. One chat, two
-  // answers, and the host refuses the button.
+  // Next steps, implement-plan and inline edits bypass the toolbar store.
+  // Apply its permission clamp here too, or a retained mode like Auto
+  // can be refused when the selected harness no longer supports it.
   //
   // Same three inputs the composer uses, read off what this tile already holds:
   // the row from the tab-host catalog, and the pair of proofs
@@ -8058,10 +7997,6 @@ function useChatTileSessionViewModel(
     () => ({
       harnessId: commandsHarnessId,
       profileId: commandsProfileId,
-      // `resolvedNextSendMentionRoots`, not the raw roots: on a folder-fallback
-      // chat the two differ, and the raw set opens a SECOND, narrower cache
-      // entry - losing the dedupe with the composer's own read and resolving
-      // against a catalog the composer never saw.
       workingDirectories: resolvedNextSendMentionRoots,
       agentSkills: {
         epicId: currentEpicId,
@@ -8142,13 +8077,8 @@ function useChatTileSessionViewModel(
   // REFERENCES those hashes, and only the park question cares whether the user
   // has typed.
   //
-  // Keyed by the mounted TILE, not the chat. `contentByHolder` is
-  // process-wide and the same chat can be open in several tiles, each with its
-  // own `activeInlineEdit` in its own reducer - so a chat-keyed holder had them
-  // share one slot. Unmounting a tile that never opened an edit then released
-  // the slot belonging to the tile that had one, and the next reconcile reaped
-  // bytes the surviving editor still names. Same reason the queue-edit
-  // saved-draft holder is keyed by `instanceId`.
+  // Key holders by tile instance. Several tiles can edit one chat, and
+  // unmounting one must not release another editor's image roots.
   useEffect(() => {
     const holderId = `inline-edit:${node.instanceId}`;
     if (activeInlineEdit !== null) {
@@ -8576,7 +8506,12 @@ function useChatTileSessionViewModel(
       const row = live.queue.items.find(
         (item) => item.queueItemId === folders.queueItemId,
       );
-      if (row === undefined || row.kind !== "prompt") return null;
+      if (
+        row === undefined ||
+        row.kind !== "prompt" ||
+        row.messageId !== folders.messageId
+      )
+        return null;
       const picked = readStagedWorktreeIntent(editKey);
       const rowIntent = row.worktreeIntent ?? null;
       const editedIntent = queuedRowWorktreeIntentAfterEdit(rowIntent, picked);
@@ -9118,6 +9053,89 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  // Durable settings sync: mirror composer selection changes onto the host's
+  // per-chat record so headless turns (incoming A2A messages) run on the
+  // freshly picked profile. Best-effort - an old host rejects the optional
+  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
+  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
+  // local chain) so a task-wide switch's sibling writes
+  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
+  // composer writes too, not just against each other.
+  const updateChatRunSettings = useEpicUpdateChatRunSettings();
+  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
+  const { chat: keptPicksChat } = keptPicks;
+  const persistChatRunSettings = useCallback(
+    (settings: ChatRunSettings): void => {
+      const { chat: writtenOver } = handle.store.getState();
+      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
+        epicId: currentEpicId,
+        chatId: node.id,
+        settings,
+      }).then((taken) => {
+        if (taken !== null)
+          useKeptPicksStore
+            .getState()
+            .writeTaken(keptPicksChat, writtenOver, taken);
+      });
+    },
+    [
+      currentEpicId,
+      handle.store,
+      keptPicksChat,
+      node.id,
+      updateChatRunSettingsMutateAsync,
+    ],
+  );
+  // The folder dialog asking about an edit's Save closes the moment the
+  // edit's row leaves the queue, saying why: nothing is left to save, and
+  // its Save button goes with it.
+  const closeTeardownForDepartedRow = useCallback(
+    (queueItemId: string): void => {
+      const armed = pendingSubmitRef.current;
+      if (armed === null) return;
+      const { folders } = armed.input.send;
+      if (folders.kind !== "queue-edit" || folders.queueItemId !== queueItemId)
+        return;
+      pendingSubmitRef.current = null;
+      armed.input.settle(false);
+      setTeardownDialog(null);
+      sayQueueEditDialogClosed(folders, handle.store.getState());
+    },
+    [handle.store],
+  );
+  const {
+    finishQueueEdit,
+    editQueuedItem,
+    cancelQueuedItem,
+    abortSteerQueuedItem,
+    cancelQueueEditMode,
+    reorderQueuedItem,
+    steerQueuedItemNow,
+    waitingSend,
+    handleComposerSettingsChange,
+    steerRestart,
+  } = useChatQueueActions({
+    chatActions,
+    handle,
+    nodeId: node.id,
+    tileInstanceId: node.instanceId,
+    replaceDraftContent,
+    clearDraftContent,
+    // A change is measured against the chat's own values: a pick made over the
+    // cloud's copy is one to it.
+    currentComposerSettings: ownComposerSettings,
+    nextStepSettings: sendNowSettings,
+    currentEpicId,
+    editingQueueItemId: uiState.editingQueueItemId,
+    activeEditingQueueItemId,
+    dispatchUi,
+    setEpicRunSettings,
+    persistChatRunSettings,
+    onEditedRowLeftQueue: closeTeardownForDepartedRow,
+    personWriteRefusal,
+    sendWaitsRefusal: sendNowRefusal,
+  });
+
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
@@ -9150,7 +9168,7 @@ function useChatTileSessionViewModel(
         if (!canAct || editSessionId === null || messageId === null) {
           return false;
         }
-        // Cmd+Enter in edit mode = save-and-steer (decision 14): the steer
+        // For `after_safe_point`, save the edit and steer. The steer
         // carries the settings and the host picks safe-point vs interrupt-restart
         // (any drift was already confirmed by the composer's steer dialog).
         // Plain Enter just saves the edit with its restamped settings.
@@ -9166,9 +9184,20 @@ function useChatTileSessionViewModel(
         // picks untouched.
         const queueItemId = activeEditingQueueItemId;
         const replyQuote = uiState.queueEditReplyQuote;
+        const address = { epicId: currentEpicId, chatId: node.id };
+        const before = readComposerDraftSnapshot(address);
         return submitThroughRebindGate({
           submit: input,
           dispatch: (message) => {
+            const live = readComposerDraftSnapshot(address);
+            if (
+              live.draftId !== before.draftId ||
+              live.draftEditId !== before.draftEditId ||
+              live.resetEpoch !== before.resetEpoch ||
+              live.revision !== before.revision ||
+              message.queueEdit?.current() === false
+            )
+              return false;
             const content = sendableOrTold(
               replyQuote === null
                 ? message.content
@@ -9207,7 +9236,8 @@ function useChatTileSessionViewModel(
               steerInitiatorId: node.instanceId,
             });
             if (actionId === null) return false;
-            dispatchUi({ type: "endQueueEdit" });
+            message.queueEdit?.clear();
+            finishQueueEdit();
             return true;
           },
           refusal: NO_LIVE_SEND_REFUSAL,
@@ -9235,7 +9265,9 @@ function useChatTileSessionViewModel(
       submitThroughRebindGate,
       canAct,
       chatActions,
-      dispatchUi,
+      finishQueueEdit,
+      currentEpicId,
+      node.id,
       node.instanceId,
       profile,
       handle.store,
@@ -9565,10 +9597,7 @@ function useChatTileSessionViewModel(
   // Implement-plan is a submit like any next-step, so it takes the SAME
   // eligibility rule at every point: the button (`canSend` below), this click
   // gate, and the consent dialog's deferred confirm (`nextStepSendRefusal`).
-  // A bare `canAct` here once let a click send over a blocking file-edit/tool
-  // approval that the composer and every next-step correctly refuse - and
-  // worse, made the deferred confirm refuse a send the immediate path
-  // allowed: one click, two behaviors.
+  // Checking canAct alone would bypass blocking approvals.
   const sendImplementPlanMessage = useCallback((): boolean => {
     if (!canSendNextStep) return false;
     if (userMessageSenderForProfile(profile) === null) return false;
@@ -9622,87 +9651,6 @@ function useChatTileSessionViewModel(
       sendImplementPlanMessage,
     ],
   );
-  // Durable settings sync: mirror composer selection changes onto the host's
-  // per-chat record so headless turns (incoming A2A messages) run on the
-  // freshly picked profile. Best-effort - an old host rejects the optional
-  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
-  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
-  // local chain) so a task-wide switch's sibling writes
-  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
-  // composer writes too, not just against each other.
-  const updateChatRunSettings = useEpicUpdateChatRunSettings();
-  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
-  const { chat: keptPicksChat } = keptPicks;
-  const persistChatRunSettings = useCallback(
-    (settings: ChatRunSettings): void => {
-      const { chat: writtenOver } = handle.store.getState();
-      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
-        epicId: currentEpicId,
-        chatId: node.id,
-        settings,
-      }).then((taken) => {
-        if (taken !== null)
-          useKeptPicksStore
-            .getState()
-            .writeTaken(keptPicksChat, writtenOver, taken);
-      });
-    },
-    [
-      currentEpicId,
-      handle.store,
-      keptPicksChat,
-      node.id,
-      updateChatRunSettingsMutateAsync,
-    ],
-  );
-  // The folder dialog asking about an edit's Save closes the moment the
-  // edit's row leaves the queue, saying why: nothing is left to save, and
-  // its Save button goes with it.
-  const closeTeardownForDepartedRow = useCallback(
-    (queueItemId: string): void => {
-      const armed = pendingSubmitRef.current;
-      if (armed === null) return;
-      const { folders } = armed.input.send;
-      if (folders.kind !== "queue-edit" || folders.queueItemId !== queueItemId)
-        return;
-      pendingSubmitRef.current = null;
-      armed.input.settle(false);
-      setTeardownDialog(null);
-      sayQueueEditDialogClosed(folders, handle.store.getState());
-    },
-    [handle.store],
-  );
-  const {
-    editQueuedItem,
-    cancelQueuedItem,
-    abortSteerQueuedItem,
-    cancelQueueEditMode,
-    reorderQueuedItem,
-    steerQueuedItemNow,
-    waitingSend,
-    handleComposerSettingsChange,
-    steerRestart,
-  } = useChatQueueActions({
-    chatActions,
-    handle,
-    nodeId: node.id,
-    tileInstanceId: node.instanceId,
-    replaceDraftContent,
-    clearDraftContent,
-    // A change is measured against the chat's own values: a pick made over the
-    // cloud's copy is one to it.
-    currentComposerSettings: ownComposerSettings,
-    nextStepSettings: sendNowSettings,
-    currentEpicId,
-    editingQueueItemId: uiState.editingQueueItemId,
-    activeEditingQueueItemId,
-    dispatchUi,
-    setEpicRunSettings,
-    persistChatRunSettings,
-    onEditedRowLeftQueue: closeTeardownForDepartedRow,
-    personWriteRefusal,
-    sendWaitsRefusal: sendNowRefusal,
-  });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
       if (!open) setForkTarget(null);
@@ -9843,17 +9791,10 @@ function useChatTileSessionViewModel(
   // pinned strip. Per-folder Environment config lives inside the selected
   // Workspace panel.
   //
-  // No Shells menu here any more (product decision, 2026-08-15): a shell's
-  // own start card in the transcript carries its live status and the door to
-  // its output, the Background strip lists what is running, and the output
-  // window is where a shell is stopped, started or deleted. A second index
-  // over the same shells crowded the composer without adding a capability.
-  // The compact chips close the left cell, hard against the context-usage
-  // cluster: they describe what this chat is DOING and come and go with it,
-  // and the host / workspace pickers ahead of them describe where it runs and
-  // must not shift under the pointer when a chip appears. That ordering lives
-  // inside `ChatDockWorkspaceControls`, which has a suite on it - this memo
-  // only keeps the node's identity still while a count moves.
+  // Avoid a second shell menu. Start cards link to output, Background
+  // lists running shells, and the output window manages them. Keep the
+  // host and workspace selectors first so changing chips do not shift
+  // them. Memoize this node across unrelated dock count changes.
   const workspaceControls = useMemo(
     () =>
       overCopy ? (
@@ -10241,6 +10182,27 @@ function useChatTileSessionViewModel(
     )
       ? chatActions.resumeQueue
       : null;
+  const editWaitingMessage = useCallback(
+    (item: OpenChatQueuedPromptItem) => {
+      const live = handle.store.getState();
+      if (
+        personWriteRefusal() !== null ||
+        queuedPromptHasBegun(live, item.messageId)
+      )
+        return;
+      const row = live.queue.items.find(
+        (candidate) => candidate.queueItemId === item.queueItemId,
+      );
+      if (
+        row?.kind !== "prompt" ||
+        row.delivery !== item.delivery ||
+        row.messageId !== item.messageId
+      )
+        return;
+      editQueuedItem(row);
+    },
+    [handle.store, personWriteRefusal, editQueuedItem],
+  );
   const lowerQueue = useMemo(
     () => ({
       editingItem: editingQueueItem,
@@ -10248,7 +10210,7 @@ function useChatTileSessionViewModel(
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
       value: panelQueue,
-      onEdit: editQueuedItem,
+      onEdit: editWaitingMessage,
       onCancel: cancelQueuedItem,
       onAbortSteer: abortSteerQueuedItem,
       onCancelEdit: cancelQueueEditMode,
@@ -10265,7 +10227,7 @@ function useChatTileSessionViewModel(
       queueEditWorkspace,
       legacyResume,
       panelQueue,
-      editQueuedItem,
+      editWaitingMessage,
       cancelQueuedItem,
       abortSteerQueuedItem,
       cancelQueueEditMode,
@@ -10458,9 +10420,7 @@ function useChatTileSessionViewModel(
     chatHostId,
     canUseSandboxSetup: lowerAccess.canAct && !isCopy,
     worktreeBinding: state.worktreeBinding,
-    // The title the tab strip shows. `node.name` is the tile's persisted
-    // opening-name snapshot, so a chat opened before its title was generated
-    // announced every finished turn as "Untitled agent" for the tile's life.
+    // Prefer the current title. node.name can predate title generation.
     taskTitle:
       projectedChatTitle ??
       (chatStateTitle.length > 0 ? chatStateTitle : node.name),
@@ -10673,6 +10633,8 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly oldHistory: ChatOldHistory | null;
   /** Whether a team environment owns the chat (`CourierTeamChatContext`). */
   readonly teamChat: boolean;
+  /** Whether another person owns the chat (`CourierTeammateChatContext`). */
+  readonly teammateChat: boolean;
   /** What the chat's workers changed, which `messages` hold. */
   readonly workerSkillChanges: WorkerSkillChangesByTurn;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
@@ -10907,9 +10869,11 @@ export function ChatSessionMessagesSurface(
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
       <CourierTeamChatContext value={props.teamChat}>
-        <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
-          {transcript}
-        </div>
+        <CourierTeammateChatContext value={props.teammateChat}>
+          <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
+            {transcript}
+          </div>
+        </CourierTeammateChatContext>
       </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );
@@ -11241,9 +11205,8 @@ function inheritedFolderLabel(
  *
  * Both readers of an unsettled chat's provider take this one answer: the lower
  * composer as its `fallbackSettingsSeed`, and the tile's own send paths through
- * `currentSettingsForChatTile`. They used to derive it separately, and the tile
- * won - it committed the remembered pair as the chat's live settings on mount,
- * which then outranked the composer's imported fallback from the next render on.
+ * `currentSettingsForChatTile`. A separate mount-time choice could
+ * commit remembered settings ahead of the imported fallback.
  */
 function fallbackSettingsSeedForChatComposer(input: {
   readonly epicRunSettings: ChatRunSettings | null;

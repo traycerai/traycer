@@ -7,9 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // bytes would mean doing destructive work for a dispatch that can only ever
 // report indeterminate.
 //
-// Post-cutover the run is `host/update-run.ts` and the first thing after the
-// stamper is `resolveUpdatePlan`, so that is the call these two suites stop
-// at - the same boundary `downloadAndStageHost` marked before the cutover.
+// Stop at resolveUpdatePlan, after the stamper and before staging.
 //
 // This suite uses the REAL `../host/update-dispatch-ack` module (unmocked) —
 // the claim under test is that an illegal nonce is refused by the actual
@@ -17,13 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // called. `host-update-dispatch-ack-wiring.test.ts` covers the wiring itself
 // (that the nonce reaches the installer at all) with the module mocked.
 
-// SANDBOXED HOST HOME. This suite keeps the REAL ACK module - that is its
-// whole point - and the cutover gave `host update` a failure-ACK path, so its
-// intentional plan error now reaches the real writer. Unsandboxed, the
-// positive control below wrote the developer's own
-// `~/.traycer/host/update-dispatch-ack.json` (observed once, with nonce
-// `nonce-abcdefgh` and reason `refused-unexpected`). The pid-metadata mock
-// does not isolate a WRITE; only the paths do.
+// The intentional plan failure reaches the real ACK writer. Isolate its
+// paths to protect the developer's host home. Mocking PID reads cannot
+// redirect writes.
 const currentHome = { value: "" };
 vi.mock("../../store/paths", async () => {
   const actual =
@@ -197,8 +191,6 @@ describe("buildHostUpdateCommand — illegal ack nonce refuses before anything i
       "stopped after the plan call was observed",
     );
     expect(mocks.resolveUpdatePlanMock).toHaveBeenCalledTimes(1);
-    // The failure ACK lands IN THE SANDBOX. Before the paths were sandboxed
-    // this exact assertion's write went to the operator's real host home.
     expect(await ackResult()).toEqual({
       kind: "no-attempt",
       reason: "refused-unexpected",

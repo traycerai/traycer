@@ -1,15 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandContext, CommandFn } from "../../runner/runner";
 
-// Ticket 07 §5.2.8 — the Commander → builder bridge for `--ack-nonce`.
-//
-// This file exists because the equivalent gap was a certified HIGH in Ticket 05
-// and must not be recreated. Every acceptance suite for a flag constructs the
-// builder DIRECTLY, which is the layer BELOW the wiring — so the one line that
-// maps a Commander option onto a builder argument had no detector at all.
-// Hard-coding those mappings to a constant left 83/83 green while the shipped
-// binary dropped the flag on the floor.
-//
+// Exercise the Commander bridge for --ack-nonce. Direct builder tests
+// cannot detect a missing option mapping.
 // Asserting the option EXISTS, or that `--help` mentions it, does not
 // discriminate: an option can parse perfectly and still never reach the
 // builder. What discriminates is capturing what the callback actually passes.

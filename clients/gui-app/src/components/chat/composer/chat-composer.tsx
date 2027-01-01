@@ -50,6 +50,8 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
+import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -477,6 +479,11 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  /** A folder question can delay dispatch beyond this editor's lifetime. */
+  readonly queueEdit?: {
+    readonly current: () => boolean;
+    readonly clear: () => void;
+  };
   readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
@@ -1283,12 +1290,9 @@ function ChatComposerImpl(
       sendDisabled,
       sendDisabledHint,
     });
-  // ONE value for both readers: the chain's `rateLimitVisible` below and the
-  // return banner, which OUTRANKS the advisory in that chain and so absorbs
-  // its sentence rather than silencing it (MF09). Withheld while the
-  // settled routing card in the transcript draws its own "Switch to…" for this
-  // account (clutter cuts, 2026-09-27) - the live routing cards are already
-  // handled by the chain below; that card is the one that lives outside it.
+  // The return banner outranks the advisory and includes its wording for
+  // the same provider and profile. Suppress both copies of the advisory
+  // when a settled routing card already offers this account's switch.
   const rateLimitAdvisory = useComposerRateLimitAdvisory({
     epicId: currentEpicId,
     chatId: taskId,
@@ -1470,8 +1474,7 @@ function ChatComposerImpl(
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, noteKey, repeatsRefusal } =
-    useSendNotice(sendDisabledNotice);
+  const sendNotice = useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
     submitDraft,
@@ -1589,6 +1592,9 @@ function ChatComposerImpl(
     });
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
@@ -1622,7 +1628,6 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       dismissLastSignIn?.();
-      if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
         return;
@@ -1640,7 +1645,6 @@ function ChatComposerImpl(
       dismissLastSignIn,
       maySubmit,
       onStartSandbox,
-      repeatsRefusal,
       setComposerExpanded,
       startsSandboxOnly,
       submitDraft,
@@ -1789,7 +1793,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={noteKey}
+            onKeyDownCapture={consumeHeldSubmit}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1817,6 +1821,8 @@ function ChatComposerImpl(
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
+                      onReplaceContent={replaceContent}
+                      locked={false}
                     />
                   }
                   editor={
@@ -1930,32 +1936,24 @@ function ChatComposerImpl(
   );
 }
 
-/**
- * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
- * joins, and whether the submit under way only repeats a refusal it has said.
- * A held Enter does: it asked at its first press, and its repeats would keep
- * the tooltip open and speak it over and over.
- */
-function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
-  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
-  /** Hears each key before the editor does. */
-  readonly noteKey: (event: ReactKeyboardEvent) => void;
-  readonly repeatsRefusal: () => boolean;
-} {
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
-  const keyRepeats = useRef(false);
-  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
-    keyRepeats.current = event.repeat;
-  }, []);
-  const repeatsRefusal = useCallback(
-    (): boolean => keyRepeats.current && tooltip.current !== null,
-    [],
-  );
-  return {
-    sendNotice: where === "tooltip" ? tooltip : null,
-    noteKey,
-    repeatsRefusal,
-  };
+  return where === "tooltip" ? tooltip : null;
+}
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
+    return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /**
@@ -2365,10 +2363,7 @@ function resolveSendBlockedHint(args: {
  * LEASE beside them, which goes through the session store and is refused by
  * `canSendAction` when `access.canAct !== true`. Nothing refuses the unary
  * verbs client-side, so this is the whole gate, and it has to be the real
- * capability. It used to be `onSubmitMessage !== null`, which is a constant:
- * the tile's `onSubmitMessage` is non-nullable and returns `false` on its own
- * `canAct` check, so a viewer — or an owner on a dropped chat stream — got
- * enabled buttons issuing actions the host cannot accept.
+ * capability.
  *
  * `sendDisabled`, not `sendBlocked`. `sendBlocked` widens the caller's flag
  * with reasons a fallback action is the ESCAPE from — the profile is disabled,

@@ -116,24 +116,17 @@ export interface FleetUpdateWireObservation {
 }
 
 /**
- * What the DURABLE RECORD on this machine establishes, for the host-down
- * window.
+ * Evidence available from local disk while the host is down.
  *
  * ## Why this is a second arm rather than a synthesized `operation`
  *
- * A `host.status` operation carries `liveness`, `execution`, busy counts and an
- * error — facts only a RUNNING host can report. The record establishes none of
- * them. Building an `operation` here would mean inventing those fields, and an
- * invented `liveness` is the difference between "an update is running" and "a
- * file says an update was running": exactly the fabrication the module header
- * forbids. So the arm carries only what the record actually says, and the
- * projector has a branch that knows it cannot ask liveness questions of it.
+ * A failed record can supply a cause, but cannot establish current execution,
+ * progress or busy counts. Liveness requires an independent holder probe.
  *
  * ## What it is NOT
  *
- * Not a substitute for a live read. A fresh wire observation always outranks
- * it ({@link preferLiveOverRecord}), because a running host reporting on itself
- * is strictly better evidence than a file describing what it last wrote.
+ * A fresh status read outranks a record because the host can report its
+ * current state ({@link preferLiveOverRecord}).
  */
 export interface FleetUpdateRecordObservation {
   readonly hostId: string;
@@ -277,13 +270,6 @@ export function isRecordObservation(
  * wire makes them independent: `percent`, `bytes` and `totalBytes` are each
  * separately nullable, and a host that streams an unsized body reports bytes
  * with no percentage at all.
- *
- * `indeterminate` therefore still carries its counters. The first shape of this
- * type dropped them — it treated "no percentage" as "nothing measured" — which
- * silently discarded a real `80 MB of 200 MB` and left the surface with an
- * anonymous moving bar. The bar's determinacy and the byte detail are two
- * different questions, and the contract asks for "real percentage/bytes when
- * known", not for one gated on the other.
  */
 export type FleetUpdateProgress =
   | { readonly kind: "none" }
@@ -331,44 +317,18 @@ export type FleetUpdateViewKind =
   | "complete"
   | "failed"
   /**
-   * The update LANDED and only the bookkeeping did not: the host is verified
-   * running the target, and the attempt record was never concluded.
-   *
-   * A success state, rendered without failure treatment, and the distinction it
-   * draws is not cosmetic. The CLI's verify loop breaks only on installed AND
-   * running both verified at the target with the process host-home-bound, so
-   * reaching the completion write at all PROVES the machine is serving the new
-   * version. When that write is then refused — a rejected intent, or a record
-   * path that cannot be written durably at all — the update is done and the
-   * only thing outstanding is a file. Saying "update failed" over a machine
-   * provably running the new version is false in every part.
-   *
-   * The CLI leaves the record alone on that path rather than stamping `failed`
-   * (the rule `AttemptRecordWriter.supersede()` established for its own sibling
-   * case, a target another actor outgrew: nothing failed, so `failed` is not
-   * stamped), which is exactly what leaves this state observable — an
-   * untouched verify-side record beside a healthy host at the target IS the
-   * signal. A stamped `failed` would have destroyed it.
-   *
-   * Terminal for this client's purposes: nothing is executing, so it holds no
-   * lifecycle gate and earns no fast poll. The next update run's reconciler
-   * concludes the record.
+   * Treat interrupted verification with the target running as success.
+   * The CLI verifies installed and running versions on the intended host
+   * before writing completion. A rejected or non-durable write can leave the
+   * record open without a failure stamp. The next update run reconciles it.
+   * No lifecycle gate or fast poll is needed for bookkeeping.
    */
   | "finalizing-record"
   /**
    * The host came up and ANSWERED — with a refusal. Bytes are installed at the
    * target, the process is serving, and it rejected the CLI's authenticated
-   * check, so verification never completed (Q19: two consecutive
-   * UNAUTHORIZED/FORBIDDEN frames end the verify loop and stamp a terminal
-   * record with code `host-refuses-rpc`).
-   *
-   * Distinct from all three of its neighbours, and each distinction is load-
-   * bearing. Not `complete`: nothing was verified. Not `finalizing-record`:
-   * that kind ASSERTS the update landed and says only the record is open,
-   * whereas landing is exactly what could not be established here. Not
-   * `failed`: a refusal is an answer from a running host, and dressing it in
-   * the destructive treatment is the Q11 defect arriving through a second
-   * door.
+   * check, so verification never completed. Two consecutive diagnoses of
+   * RPC refusal or sign-in rejection end verification with `host-refuses-rpc`.
    *
    * Diagnostic and repairable, like `unavailable`, and carries that kind's
    * affordance set rather than the failure arm's.
@@ -381,17 +341,9 @@ export type FleetUpdateViewKind =
  * WHERE in an attempt's history an observation sat — the two thirds of the
  * ordering key that are not the attempt's id.
  *
- * `host.status` calls `attemptId + generation + sequence` "the ordering key, in
- * full" (`protocol/src/host/status/contracts.ts`), and this view had been
- * carrying only the id. That was not a smaller version of the same fact: an
- * attempt can advance and park AGAIN under one id, so a view holding the id
- * alone cannot say which park it described. Keeping the pair here is what lets
- * a bound dispatch name the position the user was actually shown.
- *
- * Deliberately NOT merged into a single triple with `attemptId`. The id answers
- * "which attempt" and is what every existing consumer wants; the pair answers
- * "which position of it" and has exactly one consumer. Merging them would put
- * the id in two places on one object.
+ * An attempt can advance and park again under the same ID. Bind dispatch to
+ * the generation and sequence the user saw, keeping the ID separate to avoid
+ * storing it twice.
  */
 export interface FleetUpdateAttemptPosition {
   readonly generation: number;
@@ -437,25 +389,9 @@ export interface FleetUpdateView {
    * The phase we last actually OBSERVED, when `kind` has since decayed to
    * `unknown` — and `null` in every other case.
    *
-   * The invariant, which is what makes this safe to add beside `kind`:
-   * **`lastKnownKind !== null` implies `kind === "unknown"`.** It is never a
-   * second opinion about the present; it is the only opinion about the past,
-   * and it exists because the two were previously the same field and the past
-   * lost.
-   *
-   * Staleness used to overwrite the observed phase with `unknown` and drop it,
-   * while the comment beside that line promised a surface could still say "last
-   * seen preparing". Nothing could: the phase was gone by the time any consumer
-   * saw the view, so an offline row rendered a blank badge and the banner the
-   * generic "Update state unknown" — the required qualified state was not merely
-   * unrendered, it was unrepresentable.
-   *
-   * WHAT THIS MUST NOT DO. Every gate and every cadence decision reads `kind`,
-   * which is `unknown`, so a retained phase can neither hold a lifecycle gate
-   * nor earn the active poll. That is not an accident of the current consumers —
-   * it is the point. Reintroducing the lock through a retained `downloading`
-   * would be the stale-gate defect a second time, arriving through the fix for
-   * a different one.
+   * A non-null lastKnownKind requires kind === "unknown". Lifecycle gates
+   * and polling use the current kind. Polling also checks qualified. A
+   * retained phase must never block recovery or trigger fast polling.
    *
    * Surfaces MUST qualify it explicitly ("last seen …"). Rendering it bare is
    * indistinguishable from claiming it is current.
@@ -525,26 +461,13 @@ export interface FleetUpdateViewInput {
 /**
  * Projects an observation into the one view every surface renders from.
  *
- * The order of the guards is the contract, so it is worth reading as a
- * sequence rather than as a switch:
+ * Missing observations yield unknown. The record path has its own liveness
+ * rules. For null and none, check coarse progress before legacy parks.
+ * With neither signal, a fresh none yields idle and null stays unknown.
  *
- * 1. **No observation at all** → `unknown`. A cache-cold client knows nothing.
- * 2. **Stale observation** → `unknown`, but *qualified* and carrying the last
- *    phase, so a surface can say "last seen downloading" rather than going
- *    blank. A missed poll is not a state change on the host.
- * 3. **`operation === null`** → the coarse `updateProgress` view when the peer
- *    reported one, else the record-derived park ({@link legacyFactsView}),
- *    else `unknown`. This is the one that is easy to get
- *    wrong and expensive when wrong: for a REMOTE host on a per-host `manual`
- *    update policy this is potentially the indefinite steady state, not an
- *    upgrade transient. Reading it as "no update in progress" would show those
- *    users nothing during a real update, for as long as their host stayed on
- *    `@1.2`.
- * 4. **`kind: "none"`** → the coarse marker, else the record-derived park,
- *    else `idle`. The host looked and there is nothing.
- * 5. **`kind: "unavailable"`** → `unavailable`. Fail-closed evidence stays
- *    distinct from both "no attempt" and "failed".
- * 6. **`kind: "attempt"`** → liveness first, then phase.
+ * Stale wire phases become last-seen history. Unavailable records remain
+ * visible for repair. Nonfailed terminal attempts yield to outstanding parks.
+ * For fresh attempts, check refusal and liveness before trusting the phase.
  */
 export function projectFleetUpdateView(
   input: FleetUpdateViewInput,
@@ -554,37 +477,9 @@ export function projectFleetUpdateView(
     return UNKNOWN_FLEET_UPDATE_VIEW;
   }
 
-  // THE HOST-DOWN WINDOW. Handled before the wire arms
-  // because it answers a different question with different evidence, and the
-  // guards below all presuppose a peer that spoke.
-  //
-  // The record establishes that an attempt EXISTS and what phase it last
-  // reached. It establishes nothing about whether anything is still working on
-  // it — no liveness, no execution, no busy counts. So this projects the
-  // qualified-stale shape and NOT a live phase:
-  //
-  //   kind: "unknown"        - every gate and every cadence decision reads
-  //                            `kind`, and a host we cannot reach must hold no
-  //                            gate and earn no active poll.
-  //   lastKnownKind: <phase> - the phase is still the last thing we knew, and
-  //                            throwing it away would replace a qualified
-  //                            truth with nothing.
-  //
-  // That is exactly the distinction needed: "attempt progressing" is a
-  // live `kind`, "attempt exists, host unreachable" is `unknown` + a retained
-  // phase, so a surface renders "last seen preparing v2.0.0" rather than either
-  // a bare offline badge or a false claim of progress.
-  //
-  // `connected: false` is passed deliberately rather than threading
-  // `input.connected`: the only phase whose rendering depends on the client's
-  // vantage is `restarting`, and reading a record because the host is down IS
-  // the disconnected vantage. Passing `true` here would render `restarting`
-  // for a host that is not answering.
-  //
-  // THE ONE EXCEPTION is the probed live `restarting` below, and it is an
-  // exception to the paragraph above rather than to the module header: a
-  // holder probe is evidence, not an inference from the file's contents, so
-  // that arm is not "we do not know" dressed up as a phase.
+  // For a record, only a fresh holder probe can establish a live restart.
+  // Otherwise keep the last phase as history and use the disconnected
+  // view so a last-seen restart reads as reconnecting.
   if (isRecordObservation(observation)) {
     return recordObservationView(observation, nowMs);
   }
@@ -592,31 +487,12 @@ export function projectFleetUpdateView(
   const stale = nowMs > observation.freshUntilMs;
   const operation = observation.operation;
 
-  // THE PEER SAID NOTHING. Kept as its own branch, above and separate from
-  // `kind: "none"`, and deliberately NOT merged with it — the two look alike
-  // (both are "no attempt to show") and mean opposite things:
-  //
-  //   null        -> this peer is pre-@1.3. It cannot tell us about attempts at
-  //                  all. It may well be updating right now.
-  //   kind:"none" -> this peer CAN tell us, looked, and there is nothing.
-  //
-  // Collapsing them renders a mid-update remote host as "up to date". That is
-  // not a hypothetical: for a remote host on a per-host `manual` update policy
-  // administered from another machine, `null` is potentially the INDEFINITE
-  // steady state rather than an upgrade transient, so the wrong answer would
-  // persist for as long as that host stayed on @1.2.
-  //
-  // Written as two independent early returns rather than one guard with an
-  // inner ternary so that no single edit — a "simplification", a merged
-  // condition — can silently turn the first into the second.
+  // Keep null separate from none. A pre-@1.3 host cannot report attempts
+  // and may stay on that version indefinitely under manual updates.
+  // None means there is no attempt to show. An expired or superseded
+  // attempt can still be on disk.
   if (operation === null) {
-    // A pre-@1.3 peer cannot report an attempt, but it CAN report the coarse
-    // `updateProgress` marker (`host.status@1.1`), and for that cohort the
-    // marker is the only update signal there is. Consulted first: without it
-    // the landing banner and the host badges hid a live or failed legacy
-    // update on exactly the hosts that could say nothing finer. Only when the
-    // peer reported no marker either does this fall through to `unknown` -
-    // never `idle`, for the reasons above.
+    // The @1.1 progress marker can still report a legacy update or failure.
     const coarseView = coarseProgressView(observation, stale);
     if (coarseView !== null) return coarseView;
     // Same order as the `none` arm below: a park the RECORDS describe is
@@ -628,24 +504,12 @@ export function projectFleetUpdateView(
   }
 
   if (operation.kind === "none") {
-    // "No attempt record" is NOT "no update". The shipped legacy update path
-    // (`traycer host update`, every host while the executor cohort is shadow
-    // -disabled) writes no schema-v2 record at all; it reports through the
-    // coarse `updateProgress` marker, and a @1.3 host on that path answers
-    // `{kind:"none"}` here while `updateProgress` says `updating`. Reading
-    // the attempt alone rendered a live download → swap → restart as "Host is
-    // up to date" — on the very Overview whose Update now had just started it
-    // — which is the incident this branch was rewritten for. The coarse
-    // marker is consulted FIRST, and only its absence means quiet.
+    // The legacy updater can report progress without writing an attempt.
+    // Check its marker first so neither work nor failure is hidden.
     const coarseView = coarseProgressView(observation, stale);
     if (coarseView !== null) return coarseView;
-    // Then the parks the marker CANNOT carry. The legacy updater withdraws
-    // its marker when a busy host makes it stop, leaving either bytes
-    // installed under a host still running the old version, or a stage
-    // waiting for the host to go idle. Both are visible in the install and
-    // staged records and nowhere else, and reading the marker alone rendered
-    // them as "Host is up to date" - on an Overview whose header said rc.2
-    // and whose Installation card said rc.3.
+    // Busy hosts can lose the marker while installation or staging records
+    // still show work awaiting a restart or idle time.
     const parkedView = legacyFactsView(observation, stale);
     if (parkedView !== null) return parkedView;
     // A stale read of a quiet host is still unknown rather than idle: the
@@ -679,12 +543,6 @@ export function projectFleetUpdateView(
     };
   }
 
-  // THE ATTEMPT ARM, in its own function beside the other three
-  // (`coarseProgressView`, `legacyFactsView`, `recordObservationView`). It is
-  // the last arm that was still inline, and D-49's terminal fall-back is what
-  // made that worth changing: the rule is a statement about which LEG answers,
-  // so it belongs where the legs are chosen from rather than buried in the
-  // middle of the longest branch.
   return attemptOperationView({
     operation,
     observation,
@@ -794,13 +652,6 @@ function localLivenessProofHolds(
  * the cause the updater terminated the marker with — the health-check failure
  * that used to be invisible on a @1.3 peer, because the Overview only read the
  * coarse field for peers that could not report an attempt.
- *
- * The view the coarse `updateProgress` marker projects on its own, or `null`
- * when the peer reported no marker. Shared by the two arms that have no
- * attempt to read - a pre-@1.3 peer (`operation === null`) and a @1.3 peer
- * with no record (`kind: "none"`) - so the two cannot drift on how the legacy
- * path's only signal is rendered. A live phase from an attempt record always
- * outranks it; neither caller reaches here with one.
  */
 function coarseProgressView(
   observation: FleetUpdateWireObservation,
@@ -859,8 +710,6 @@ function legacyPark(facts: LegacyUpdateFacts): {
   readonly targetVersion: string;
   readonly blockingSessionCount: number | null;
 } | null {
-  // Debt outranks a staged wait: the installed bytes are the nearer fact,
-  // and a restart resolves the debt before any stage can matter.
   if (facts.activationDebt !== null) {
     return {
       kind: "waiting-to-activate",
@@ -904,13 +753,7 @@ function legacyFactsView(
 }
 
 /**
- * What a REPORTED attempt projects to: the phase, qualified by staleness and
- * by the host's own liveness conclusion — plus D-49's one exception, where a
- * terminal attempt steps aside for the record-derived parks.
- *
- * Extracted from {@link projectFleetUpdateView} so every arm is a named
- * function and the leg-selection rules read together. Behaviour is unchanged
- * by the extraction itself.
+ * Project the host's attempt using its freshness and liveness evidence.
  */
 function attemptOperationView(input: {
   readonly operation: Extract<HostStatusUpdateOperation, { kind: "attempt" }>;
@@ -919,53 +762,14 @@ function attemptOperationView(input: {
   readonly connected: boolean;
 }): FleetUpdateView {
   const { operation, observation, stale } = input;
-  // D-49: A TERMINAL attempt that is NOT `failed` does not occupy the
-  // operation slot for the purpose of the record-derived parks.
+  // A completed or superseded attempt may leave installed bytes awaiting a
+  // restart or staged bytes awaiting idle time. Check both parks here because
+  // the host may still report the terminal attempt. Preserve failed attempts
+  // for their cause and keep the original outcome when neither park applies.
   //
-  // The case is D-47's: another actor delivered the requested version and the
-  // host is not running it, so the executor ends the attempt `superseded` - no
-  // error, nothing owed on the attempt itself - while `install.json` names X
-  // and the runtime names Y. That IS an activation debt, and it is visible in
-  // the records and nowhere else. Without this the attempt arm takes the
-  // frame, `superseded` projects `idle`, `idle` is quiet, and the page says
-  // nothing at all after an "Updating…" toast: the user's last word on their
-  // own update is a sentence that turned out to be wrong.
-  //
-  // GUI-SIDE ON PURPOSE. The alternative was a host guarantee that terminal
-  // records stop appearing on `host.status`, and whether the host's
-  // `projectUpdateOperation` withholds them is a projection detail that can
-  // change under us. The debt sentence is derived from the RECORDS, so it has
-  // to be reachable whenever the records say debt - deciding it from the wire
-  // leg's phase instead is the same class of error.
-  //
-  // FALL-BACK, NOT REPLACEMENT: the substitution applies to THIS CHOICE only.
-  // With no park the attempt arm below still runs and still answers, so
-  // `superseded` keeps projecting `idle` and - the case that makes the
-  // distinction load-bearing - `complete` keeps projecting `complete`.
-  // Settings acknowledges that success; the landing banner omits it. Those
-  // presentation choices do not change what this projection knows.
-  //
-  // `failed` is excluded because its cause must render: it is the one terminal
-  // state with something to say that the records cannot say for it. And a park
-  // OUTRANKING a `complete` is deliberate rather than incidental - a completed
-  // attempt whose install record disagrees with the running version is exactly
-  // "delivered, not running it", which is the debt.
-  //
-  // BOTH parks, not just the debt one. `legacyPark` answers for the staged
-  // wait too, and it should: a terminal attempt does not make a stage stop
-  // waiting any more than it makes an install stop needing a restart. The
-  // records describe what is still owed; the attempt describes what is over.
-  //
-  // ABOVE the `stale` decay below, which is not the bypass it looks like:
-  // `legacyFactsView` decays on its own `stale` argument and returns the
-  // qualified `unknown` + `lastKnownKind` shape, never a live park. The
-  // reachable case is a STATUS read that aged while the INSTALLATION read
-  // stayed healthy (two independent legs - `legacyFacts` is nulled by
-  // `installationLive`, `stale` comes from the status observation's
-  // `freshUntilMs`), and there the retained phase becomes the park's kind
-  // rather than the attempt's `idle`. That is the same answer the identical
-  // records produce under `{kind:"none"}`, which is the point: the terminal
-  // attempt stops being the thing that decides.
+  // Installation and status reads age separately. Even if installation data
+  // is current, legacyFactsView retains only the last-seen park on stale
+  // status, just as it does for an explicit none.
   if (isTerminalPhase(operation.phase) && operation.phase !== "failed") {
     const parkedView = legacyFactsView(observation, stale);
     if (parkedView !== null) return parkedView;
@@ -991,12 +795,6 @@ function attemptOperationView(input: {
   } satisfies Pick<FleetUpdateView, "lastKnownKind" | "lastObservedAtMs">;
 
   if (stale) {
-    // The last phase, explicitly qualified, and now actually CARRIED rather
-    // than described in a comment. `kind` decays to `unknown` — every gate and
-    // every cadence decision reads it, and both must treat this host as one we
-    // know nothing current about — while `lastKnownKind` keeps the phase so a
-    // surface can say "last seen preparing v1.2.3" instead of dropping to a
-    // bare "offline" that loses everything we knew.
     return {
       ...base,
       kind: "unknown",
@@ -1010,27 +808,8 @@ function attemptOperationView(input: {
     };
   }
 
-  // Q19/Q23 — ABOVE the liveness arm, and the order is the point.
-  //
-  // A terminal `failed` record whose code says the host REFUSED the CLI's
-  // authenticated check. What is known: bytes installed at the target, the
-  // host came up and answered (a refusal is an answer), verification did not
-  // complete. So it is neither `complete` nor `failed`, and it must not reach
-  // Q11's state-derived route below either — `finalizing-record` asserts the
-  // update LANDED and says only the record is open, which is precisely the
-  // thing that could not be established here.
-  //
-  // Ordering it first makes that independent of how the two predicates happen
-  // to be written. `concludesAsFinalizingRecord` already refuses a `failed`
-  // phase, so today the routes cannot collide whatever their order — but that
-  // is a property of one predicate's phase set, not a guarantee, and the phase
-  // set is exactly the kind of thing a later change widens. Deciding by
-  // position costs nothing and cannot be widened out of.
-  //
-  // Rendering by CODE is right HERE and was not available to Q11: this is a
-  // terminal record carrying a named code that means one thing. Q11 had to be
-  // derived from state because the path that needed a code could not write
-  // one at all.
+  // A recorded refusal means verification never finished. Check it before
+  // inferring success from state, even if the eligible phases change.
   if (refusesAuthenticatedCheck(operation)) {
     return {
       ...base,
@@ -1043,27 +822,10 @@ function attemptOperationView(input: {
   // Liveness is the host's read-side conclusion joining the attempt lock's
   // holder, and a client cannot re-derive it — so it outranks the phase.
   if (operation.liveness === "interrupted") {
-    // BEFORE the failure below, because the same three facts describe two
-    // opposite outcomes and only the version tells them apart.
-    //
-    // An executor that died in `verifying` is ordinarily a failure: it was
-    // proving the new host healthy and never finished. But the CLI's verify
-    // loop breaks ONLY on installed and running both verified at the target,
-    // host-home-bound — so if the machine is now serving the target, the loop
-    // must have broken, and everything after it is bookkeeping. That is the
-    // refused completion write: the update landed, the record did not conclude,
-    // and the CLI deliberately leaves the record untouched rather than stamping
-    // `failed` over a healthy host.
-    //
-    // WHY THE VERSION IS THE DISCRIMINATOR AND NOT A CODE. The refusal has two
-    // causes — a `rejected` intent, and a `durability-unverified` write medium
-    // — and the second one cannot write anything at all, so no error code can
-    // exist on the path that needs it most. Both leave the identical shape on
-    // disk, which is what makes one rule cover both.
-    //
-    // Both halves come from the SAME `host.status` read (`hostVersion` beside
-    // `updateOperation`), so this can never pair a version from one instant
-    // with a phase from another.
+    // An unwritable record cannot carry a failure code. Both a rejected
+    // completion and a durability failure can leave verification open. Use
+    // the running version and phase from one status read to distinguish
+    // bookkeeping from a genuine interruption.
     if (concludesAsFinalizingRecord(operation, observation)) {
       return {
         ...base,
@@ -1138,14 +900,6 @@ const FINALIZING_RECORD_PHASES: ReadonlySet<HostUpdateAttemptPhase> =
  * non-terminal record would let a mid-flight attempt that happens to carry a
  * stale error jump to a terminal rendering.
  *
- * The code was a local literal here, justified by the CLI's
- * `UNCONDITIONALLY_STAMPED_FAILURE_CODES` living "in a package the renderer
- * cannot reach". That is true of the CLI and was never true of the module the
- * constant is now in: it is renderer-safe by design, and the import two lines
- * from the old literal already proved the renderer reaches it. The
- * justification was reasoning about the wrong package, so it is gone rather
- * than edited.
- *
  * Still a WIRE read, which the import does not change: `error.code` is a free
  * `string` on the schema, so this is a comparison against a value a writer
  * this reader predates may not send, not a narrowing of the record vocabulary.
@@ -1214,14 +968,7 @@ export function isQuietUpdateView(view: FleetUpdateView): boolean {
   );
 }
 
-/**
- * The ONE phase -> kind mapping. Both observation arms call it.
- *
- * Takes the phase rather than the operation precisely so the record arm can
- * reach it: a second copy of this switch is the duplicated-policy class this
- * epic keeps paying for, and here it would mean the banner and the badge could
- * disagree about what `restarting` looks like.
- */
+/** Share the phase mapping so record and wire views agree on restarts. */
 function phaseKind(
   phase: HostUpdateAttemptPhase,
   connected: boolean,
@@ -1293,12 +1040,6 @@ function projectProgress(
   // a bar frozen at 40% under "Waiting for work" reads as a stall.
   if (operation.execution !== "active") return { kind: "none" };
   const progress = operation.progress;
-  // Read ONCE, above the percentage branch, and carried into both arms. The
-  // three fields are independently nullable on the wire, so "no percentage"
-  // says nothing about whether bytes were measured — reading the counters
-  // inside the determinate arm only, as this did, threw away a complete
-  // `80 MB of 200 MB` because the host could not also express it as a
-  // fraction.
   const bytes = progress?.bytes ?? null;
   const totalBytes = progress?.totalBytes ?? null;
   if (progress === null || progress.percent === null) {
@@ -1346,29 +1087,10 @@ export function offersForceRestart(view: FleetUpdateView): boolean {
  * Whether an update is genuinely EXECUTING right now — the only thing that may
  * hold a page-wide lifecycle gate.
  *
- * This exists because the coarse `updateProgress` field cannot answer it, and
- * the difference is a shipped-defect-sized gap. The coarse derivation maps a
- * PARKED attempt (`waiting-for-work`, `waiting-to-activate`) to
- * `{state:"updating"}` — correctly, for its own purpose: bytes or an activation
- * really are still pending, and calling it `failed` would be worse. But a
- * consumer that reads "updating" as "a mutation is in flight, lock the page"
- * then locks it for the entire life of the park, and `waiting-to-activate` is
- * designed to survive a reboot and sit for a week.
- *
- * The result would be the exact inversion that must not happen: a parked
- * update disabling Restart, Diagnostics and the service verbs — while the
- * restart it is waiting for is the user's only way out. A banner may inform and
- * may offer **Force restart…**; it may never be the thing standing between a
- * person and their host.
- *
- * So: `execution === "active"` only. Parked is not executing. Terminal is not
- * executing. `unknown` is not executing either — and that last one is a
- * deliberate fail-OPEN rather than fail-closed, which is worth stating because
- * it inverts this codebase's usual instinct. The risk of leaving controls live
- * during an unobserved update is a refused or queued mutation; the risk of
- * locking them on a stale reading is a host nobody can recover, indefinitely,
- * with no way to clear it. Only the second is unrecoverable, so `unknown`
- * leaves the controls alone.
+ * A coarse updating marker can describe parked work that survives a reboot.
+ * Keep Restart available to finish activation. Unknown also fails open
+ * because a conflicting mutation can be refused or queued, while stale
+ * evidence could prevent recovery indefinitely.
  *
  * Note what this does NOT gate: starting a conflicting UPDATE. A parked attempt
  * absolutely should stop a second install being launched over it — that is the
@@ -1424,31 +1146,16 @@ export function holdsLifecycleGate(view: FleetUpdateView): boolean {
  * already know we cannot refresh — none of those justify polling a host every
  * two seconds, and doing so would be a retry storm.
  *
- * The coarse `updating` kind does not earn it either, and for the same
- * reason it does not hold the lifecycle gate: the marker proves a file
- * exists, not that anything is moving, and a marker left behind by a crashed
- * updater would otherwise keep one host on the 2s cadence for as long as any
- * surface observing it stays mounted. The `host.status` 10s baseline still
- * shows the card within one poll of a real legacy update.
- *
- * `finalizing-record` does not earn it either: nothing is moving, and nothing
- * ON THIS HOST will change the record — the reconciliation happens on the next
- * update RUN. Polling every two seconds would be a retry storm waiting for an
- * event that cannot arrive.
+ * The 10s host.status baseline covers legacy updates. As with the lifecycle
+ * gate, a lingering marker or a record awaiting the next update run gives
+ * no evidence that faster polling will find progress.
  */
 export function warrantsFastPoll(view: FleetUpdateView): boolean {
   if (view.qualified) return false;
   return kindWarrantsFastPoll(view.kind);
 }
 
-/**
- * Split from {@link warrantsFastPoll} so the qualified guard and the kind table
- * are separately legible — the same shape `host-option-model.ts` uses for its
- * badge words, and the same reason `phaseSentence` takes a kind rather than a
- * view. Kept as an exhaustive switch rather than a lookup table so that adding
- * a {@link FleetUpdateViewKind} still fails the BUILD until someone decides
- * what cadence it earns.
- */
+/** Require a polling decision at compile time for every new view kind. */
 const WARRANTS_FAST_POLL: Record<FleetUpdateViewKind, boolean> = {
   downloading: true,
   preparing: true,
@@ -1487,34 +1194,16 @@ function kindWarrantsFastPoll(kind: FleetUpdateViewKind): boolean {
  * rule looks equivalent and is not: the record is re-read on every tick, so its
  * `observedAtMs` is always newer, and a recency comparison would let it
  * outrank a perfectly good live read and permanently suppress real progress.
- * **No read time is an input here** — neither observation's `observedAtMs`
- * reaches this decision, and the clock is consulted only to ask whether the
- * wire read is still presentable and whether the record's own timestamp is
- * sane.
+ * Neither observation's observedAtMs decides precedence. The clocks check
+ * wire freshness, holder liveness and the record timestamp.
  *
  * ## Two instants, because those two questions are asked of different clocks
  *
- * `wireNowMs` is the instant the wire read was taken at — the query's
- * `dataUpdatedAt`. Measuring a wire read's own deadline against it is what
- * makes a HEALTHY read fresh by construction, which is the pre-existing
- * semantics and the only correct one: `observationFromCanonicalRead` already
- * folds the query's health into `freshUntilMs` and stamps an unhealthy read as
- * expired, so freshness is a health verdict and never a race against how long
- * the round trip took. Handing this a ticking clock instead — which is what
- * this function briefly did — means a single `host.status` round trip longer
- * than the fresh window demotes a live attempt to "last seen", drops the
- * page-wide lifecycle gate, and disengages the poll accelerator that was
- * keeping the wire caught up, on a host that is answering perfectly well and
- * is merely far away.
- *
- * `recordNowMs` is a renderer tick, and only the record's questions may use
- * it. The record's evidence expires on its own — a holder probe's proof lives
- * five seconds — while both timestamps that could age it stop advancing
- * exactly when it matters, so nothing but a clock that keeps running can
- * retire it. `recordTimestampIsSane` takes the tick for the same reason from
- * the other side: its tolerance is one second, so judging a current record
- * against a `dataUpdatedAt` frozen minutes ago would reject it as
- * "future-dated" for being what it is, current.
+ * See {@link LocalUpdateClock}. Wire freshness follows query health at
+ * dataUpdatedAt. A slow round trip must not release the lifecycle gate or
+ * slow polling. Use the renderer tick to expire holder proofs and check the
+ * one-second future tolerance. A frozen query timestamp would make current
+ * records look future-dated.
  *
  * What ORDERS the two once the wire is stale depends on whether they are even
  * talking about the same attempt:

@@ -59,7 +59,9 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { answersShown } from "@/lib/query/answers-shown";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
@@ -518,14 +520,28 @@ export function OrganizationProvider({
       sendCommand({ commandId: crypto.randomUUID(), action }),
     [sendCommand],
   );
+  // A drop on a sorted list leaves the task in Custom once its save is kept.
+  useLayoutEffect(
+    () =>
+      edits.onSortedDropKept((save) => {
+        useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+      }),
+    [edits],
+  );
   const saveBotOrder = useCallback(
-    (taskId: string, shown: BotOrderShown, entries: ReadonlyArray<string>) => {
+    (
+      taskId: string,
+      shown: BotOrderShown,
+      entries: ReadonlyArray<string>,
+      sorted: boolean,
+    ) => {
       const save: BotOrderSave = {
         taskId,
         commandId: crypto.randomUUID(),
         version: shown.version,
         entries,
         shownBefore: shown.entries,
+        sorted,
       };
       if (!edits.begin(save)) return null;
       void sendBotOrder({
@@ -733,13 +749,15 @@ function toastOrganizationFailure(
 }
 
 /**
- * Sends one Bots-order save and releases it at its answer, as the save
- * lifecycle in `organization-bot-order-edits.ts` says. The pool shows nothing
- * of a save, so any answer of its, taken or refused, is followed by one read
- * of the task's order, and the save is released once that read settles.
+ * Sends one Bots-order save and ends it as the save lifecycle in
+ * `organization-bot-order-edits.ts` says. The pool shows nothing of a save, so
+ * any answer of its, taken or refused, is followed by one read of the task's
+ * order, and the save is released once that read settles and the page has
+ * heard its answer.
  * `viaPool` says whether the pool takes the command; read before the send and
  * again at the answer, either saying so is enough. A save the host took is
- * kept for its failure.
+ * kept for its failure and released by the view that shows it; one it refused
+ * is released here.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
@@ -765,10 +783,17 @@ async function sendBotOrder(input: {
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
+    // The page hears of the read's answer in a later turn. The held order
+    // goes once it has, so the served order that takes its place is the
+    // answer's, never the one from before the drop.
+    await answersShown();
+    if (taken) edits.kept(save);
+    edits.release(save);
   } else if (taken) {
     edits.acknowledged(save);
+  } else {
+    edits.release(save);
   }
-  edits.release(save);
 }
 
 /**

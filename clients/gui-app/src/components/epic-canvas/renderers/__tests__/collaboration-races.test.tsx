@@ -7,19 +7,13 @@ import {
   type EditorHandoff,
 } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
 
-function body(value: string, wrap: boolean) {
+function body(value: string) {
   const doc = new Y.Doc();
   const fragment = doc.getXmlFragment("default");
   const paragraph = new Y.XmlElement("paragraph");
   const text = new Y.XmlText(value);
   paragraph.insert(0, [text]);
-  if (wrap) {
-    const quote = new Y.XmlElement("blockquote");
-    quote.insert(0, [paragraph]);
-    fragment.insert(0, [quote]);
-  } else {
-    fragment.insert(0, [paragraph]);
-  }
+  fragment.insert(0, [paragraph]);
   const awareness = new Awareness(doc);
   return { doc, fragment, text, awareness };
 }
@@ -61,8 +55,8 @@ async function open(first: {
 }
 
 it("keeps a candidate edit emitted synchronously during outgoing cursor teardown", async () => {
-  const first = body("Old", false);
-  const next = body("Next", false);
+  const first = body("Old");
+  const next = body("Next");
   const { hook, editor, handoff } = await open(first);
   const proposal = handoff.prepareInstall(next);
   if (proposal === null) throw new Error("No proposal");
@@ -103,8 +97,8 @@ it("keeps a candidate edit emitted synchronously during outgoing cursor teardown
 });
 
 it("withdraws successor presence when a failed installation is rebuilt and closed", async () => {
-  const first = body("Old", false);
-  const next = body("Next", false);
+  const first = body("Old");
+  const next = body("Next");
   const { hook, editor, handoff } = await open(first);
   const proposal = handoff.prepareInstall(next);
   if (proposal === null) throw new Error("No proposal");

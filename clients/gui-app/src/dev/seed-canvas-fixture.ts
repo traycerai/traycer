@@ -1,12 +1,8 @@
 /**
  * Deterministic canvas fixture seeding, for evaluation and development only.
  *
- * WHY THIS EXISTS. Sprints 04 and 05 could not measure the Sprint 01/02
- * regression matrices, because the certified fixture - tiles at 192.3 / 130 /
- * 101.1px in an overflowing strip - was built from incidental live content that
- * no longer exists on any machine. A survey of six windows found three epics
- * with exactly one openable row each. The gap was never a product defect; it
- * was that the fixture could not be reconstructed.
+ * WHY THIS EXISTS. Reproduce unequal tile widths and strip overflow
+ * independently of the openable rows in a live window.
  *
  * WHY IT COMPOSES STATE DIRECTLY. Every affordance-level route is capped:
  * `openBlankTabInPane` re-activates rather than inserting when the active tab
@@ -129,13 +125,8 @@ function seededRef(index: number, hostId: string): EpicCanvasTileRef {
 }
 
 /**
- * Does every seeded ref survive serialize -> parse unchanged?
- *
- * A builder that reports a property it has not shown survives serialization is
- * reporting the SEED, not the fixture. This caught nothing when it was a
- * one-off check for `name`; as a standing check it catches ANY field a schema
- * hard-codes on parse - including fields only the builder reports, which
- * nothing else could disagree with.
+ * Verify that each tile reparses with its original name. A schema that
+ * replaces the title can change the width even if the seed looks right.
  */
 export interface RoundTripReport {
   readonly ok: boolean;
@@ -167,7 +158,7 @@ let preSeedSnapshot: EpicCanvasState | null = null;
 let seededTabId: string | null = null;
 
 /**
- * Strip scroll offsets at seed time, keyed by group id.
+ * Strip scroll offsets at seed time, in left-to-right order.
  *
  * `EpicCanvasState` is `{ root, activePaneId, tilesByInstanceId, sizesByGroupId }`
  * - scroll position is NOT in it. It is DOM state on the strip element. So
@@ -187,8 +178,7 @@ let preSeedScrollByIndex: readonly number[] = [];
  *
  * Keyed by position, not group id, because seeding REGENERATES group ids - a
  * capture keyed by id matches nothing at teardown, and an empty restore map
- * reads exactly like a clean restore. That is how the first version of this
- * reported success having restored nothing.
+ * looks like a clean restore.
  */
 function readScrollLefts(): readonly number[] {
   return [
@@ -243,9 +233,7 @@ function paneReports(tabId: string): readonly SeededPaneReport[] {
   const canvas = readCanvas(tabId);
   if (canvas === null || canvas.root === null) return [];
   const out: SeededPaneReport[] = [];
-  // `TileGroup` is N-ary (`children`), not binary - recursing into `first` /
-  // `second` finds nothing at all and reports "built 0 panes" for a canvas that
-  // plainly has some.
+  // Walk the children array so groups with more than two panes are covered.
   const walk = (node: TileLayoutNode): void => {
     if (node.kind === "pane") {
       out.push({ paneId: node.id, tileIds: [...node.tabInstanceIds] });
@@ -280,11 +268,7 @@ function fingerprintOf(tabId: string): string {
     .join(" | ");
 }
 
-/**
- * Build the fixture. Returns a report rather than a boolean: a builder that
- * says "done" without saying what it built is the shape that let a four-group
- * fixture pass for a two-group one across a whole sprint.
- */
+/** Report the actual pane layout so callers can detect an unexpected split. */
 export function seedCanvasFixture(
   tabId: string,
   spec: SeedFixtureSpec,
@@ -323,26 +307,16 @@ export function seedCanvasFixture(
     preSeedScrollByIndex = readScrollLefts();
   }
 
-  // Reset to an empty canvas FIRST, so the result depends on the spec and not
-  // on what happened to be there. Seeding on top of residue is why an earlier
-  // run produced four panes squeezed to 118px each: the tiles were right and
-  // the strip was too narrow to overflow, missing the point - the
-  // same spec must yield the same fingerprint from any starting state.
-  // Safe because `preSeedSnapshot` above is what teardown restores.
+  // Start empty for reproducible pane widths and overflow. Teardown restores
+  // the original snapshot.
   useEpicCanvasStore.setState((state) => ({
     ...state,
     canvasByTabId: { ...state.canvasByTabId, [tabId]: createEmptyCanvas() },
   }));
 
-  // Ordering matters, and both halves were bugs.
-  //
-  // `openTile` / `openTileInPane` FILL IN PLACE when the target pane's active
-  // tab is blank - browser new-tab semantics (`actions.ts:568-593`). Every
-  // seeded ref IS blank, because titles are how widths are set, so eight opens
-  // through that path replace each other and leave exactly one tile: the LAST.
-  // `openTileInBackgroundTab` appends unconditionally, so it is the only path
-  // that accumulates - but it returns state unchanged on a null root, so the
-  // FIRST tile still has to go through `openTile` to seed the root pane.
+  // Background opens need an existing pane. Create the root with
+  // openTileInTab, then append the other workspace files in the background
+  // to keep the first tile active.
   //
   // And the split has to come AFTER the source tiles exist, or it produces an
   // empty pane and there is nothing to overflow.
@@ -423,9 +397,8 @@ export interface TeardownReport {
   /**
    * Scroll is NOT restored here. Teardown reinstates the pre-seed
    * `EpicCanvasState`, and React re-renders the pre-seed panes on a LATER tick
-   * - so writing scrollLeft on this tick would address the SEEDED strips, which
-   * is the split-before-tiles ordering bug in a different costume. The driver
-   * calls `restoreSeededScroll()` once the structural restore has rendered.
+   * so writing scrollLeft here would target the seeded strips. Call
+   * restoreSeededScroll() after the structural restore renders.
    */
   readonly scrollPending: number;
 }
@@ -503,22 +476,13 @@ export function restoreSeededScroll(): ScrollRestoreReport {
 }
 
 /**
- * Seed HEADER tabs, for the Sprint 01 (E7.1) regression set.
- *
  * Header tabs are PROJECTED (`use-header-tabs.ts`) from
  * `canvasStore.openTabOrder` + `tabsById`, so seeding them is the same store
  * composition the canvas fixture already uses - an `EpicViewTab` carries a
  * `name`.
  *
  * Header width follows tab count and the strip's responsive width limits,
- * not title length. The original E7.1 measurements used a 120px minimum;
- * measureHeaderTabs reads the rendered widths under the current limits.
- * This fixture therefore controls count rather than title length.
- *
- * This exists because E7.1 cannot otherwise be a REGRESSION test: Sprint 01
- * certified on 4 tabs at 191px and 5 plain tabs at 185.9px, and the live header
- * is 180.8 / 400.4 / 180.8. Grading the Sprint 01 matrix on that shape would be
- * a new measurement against an old baseline.
+ * so vary the count and use measureHeaderTabs to read rendered widths.
  */
 export interface HeaderSeedReport {
   readonly ok: boolean;
@@ -588,7 +552,7 @@ export function seedHeaderTabs(
 }
 
 /**
- * Mint a DRAFT header tab, for E7.1's detach epic-vs-draft row.
+ * Seed a draft tab for comparisons with epic tab detachment.
  *
  * Drafts are projected from a different store than epic tabs
  * (`useLandingDraftStore.drafts`, see `use-header-tabs.ts`), so the epic-tab
@@ -638,8 +602,7 @@ export function teardownDraftTabs(): number {
  * later sessions with no memo to restore from - and there they are invisible
  * contamination: they look like ordinary epic tabs.
  *
- * This is the payoff of naming what you write. `seed-header-` is a namespace,
- * so contamination is removable by inspection rather than by remembering.
+ * The seed-header- prefix identifies fixture tabs even after reload.
  */
 export interface PurgeReport {
   readonly removed: readonly string[];
@@ -731,9 +694,8 @@ export interface SeedMeasurement {
  * Live geometry after the render settles. When overflow is required, fail
  * unless some strip overflows by at least twice its widest tile.
  *
- * Separate from `seed()` because `seed()` returns on the same tick it mutates
- * the store: any DOM measured there is the PREVIOUS layout, which reads exactly
- * like the current one and is the sprint's recurring defect in miniature.
+ * Measure after rendering. On the seeding tick the DOM still reflects the
+ * previous layout.
  */
 export function measureSeededFixture(
   tabId: string,

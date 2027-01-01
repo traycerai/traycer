@@ -2,14 +2,9 @@
  * The creation surfaces' door to the open-epic store's pending-creation
  * registry (`stores/epics/open-epic/pending-chat-creations.ts`).
  *
- * Two free functions rather than a hook, because the surfaces that need them
- * are inside mutation callbacks and command actions, not render bodies - and
- * because the registry is addressed by `epicId`, which every one of those
- * callers already carries on the request it is sending.
- *
- * A NO-OP when the named epic has no live session. That is the honest answer:
- * with nothing projecting that epic there is no table to make the chat visible
- * in, and the create is not a session-lifecycle event.
+ * Mutation callbacks and commands can pass epicId outside render.
+ * Created-here tracking runs even without a live session. Only projection
+ * needs an open epic.
  */
 import {
   forgetChatCreatedHere,

@@ -824,7 +824,7 @@ jobs:
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
-            /^scripts\/(vitest-run-temp|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
+            /^scripts\/(vitest-run-temp|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
             /^clients\/desktop\/src\/electron-main\/browser-view\/storage\/browser-(desktop-identity|saved-logins)\.ts$/ ||
             /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store|logger)\.ts$/ ||
             /^protocol\/src\/(crypto\/ml-dsa65|host\/browser\/contracts)\.ts$/ ||

@@ -350,17 +350,9 @@ function lastPathSegment(path: string): string {
 /**
  * The Environment dialog's "Repository defaults" section plus the
  * "single-picker opt-in draft replacement" offer that can follow a save.
- * Extracted from `WorktreeScriptsDialogBody` to keep this branching (whether
- * to render at all, whether to offer regeneration) out of that already-large
- * function's complexity count - `summary.isGitRepo`, the just-saved state,
- * and the offer's visibility are all local to this one concern.
  *
- * Non-Git folders contractually have no repository override (the contract:
- * "Non-Git folders have no repository override and use the global
- * fallback") - never render an editor that could offer to write one, and
- * never let a stale/vanished-checkout `updated: false` response (handled
- * inside `RepoBranchPrefixSection` itself) reach this far in the first
- * place for a folder this component already knows isn't git.
+ * Non-Git folders use the global fallback. Hide the override editor
+ * before it can offer a write for a known non-repository.
  */
 function RepositoryDefaultsSlot(props: {
   readonly workspacePath: string;

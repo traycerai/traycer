@@ -88,7 +88,6 @@ function forwarded(
   };
 }
 
-/** A relayed display of a browser request raised by chat "bot". */
 function forwardedBrowserRequest(
   sender: HostNotificationChatSender | null,
 ): NotificationForegroundDisplay {
@@ -117,7 +116,6 @@ function openTask(): void {
   ]);
 }
 
-/** The toast's icon, which must exist. */
 async function requiredToastIcon(title: string): Promise<Element> {
   const icon = await toastIcon(title);
   if (icon === null) throw new Error(`toast "${title}" has no icon`);

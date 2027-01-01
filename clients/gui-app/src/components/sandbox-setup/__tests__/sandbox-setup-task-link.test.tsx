@@ -130,10 +130,6 @@ function taskLinkTree() {
   );
 }
 
-function renderTaskLink() {
-  return render(taskLinkTree());
-}
-
 describe("SandboxSetupTaskLink", () => {
   it("opens the latest permitted setup task and uses its ListTaskLight title", async () => {
     const [olderId, latestId] = sandboxSetupOfferCards.linked.setupEpicIds;
@@ -148,7 +144,7 @@ describe("SandboxSetupTaskLink", () => {
       [olderId],
       "denied",
     );
-    const { rerender } = renderTaskLink();
+    const { rerender } = render(taskLinkTree());
     const initialReadCount = state.received.length;
     act(() => {
       state.effectiveHostId = "effective-host-after";
@@ -160,9 +156,7 @@ describe("SandboxSetupTaskLink", () => {
       rerender(taskLinkTree());
     });
 
-    expect(
-      await screen.findByRole("button", { name: "Open task" }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Open task" });
     expect(state.received.length).toBeGreaterThan(initialReadCount);
     expect(
       state.received.every((read) => read.clientHostId === "tab-fixed-host"),
@@ -197,7 +191,7 @@ describe("SandboxSetupTaskLink", () => {
     state.tasksById.set(latestId, {
       epic: { light: { title: "Latest setup" } },
     });
-    renderTaskLink();
+    render(taskLinkTree());
 
     fireEvent.click(await screen.findByRole("button", { name: "Open task" }));
 
@@ -224,11 +218,9 @@ describe("SandboxSetupTaskLink", () => {
       [olderId, latestId],
       "gone",
     );
-    renderTaskLink();
+    render(taskLinkTree());
 
-    expect(
-      await screen.findByRole("button", { name: "Original offer" }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Original offer" });
     expect(screen.queryByRole("button", { name: "Open task" })).toBeNull();
     expect(state.opened).toEqual([]);
   });

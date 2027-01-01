@@ -13,6 +13,7 @@ function save(taskId: string, commandId: string): BotOrderSave {
     version: "3",
     entries: ["me:b", "me:a"],
     shownBefore: ["me:a", "me:b"],
+    sorted: false,
   };
 }
 
@@ -120,11 +121,8 @@ describe("createBotOrderEdits lifecycle", () => {
 
   it("awaits the registered reader and resolves immediately without one", async () => {
     const edits = createBotOrderEdits();
-    let resolveRead: (() => void) | undefined;
-    const readResult = new Promise<void>((resolve) => {
-      resolveRead = resolve;
-    });
-    const read = vi.fn(() => readResult);
+    const readResult = Promise.withResolvers<void>();
+    const read = vi.fn(() => readResult.promise);
     const releaseReader = edits.registerRead(["task-a", "task-b"], read);
     let completed = false;
     const pendingRead = edits.read("task-b").then(() => {
@@ -133,9 +131,7 @@ describe("createBotOrderEdits lifecycle", () => {
 
     expect(read).toHaveBeenCalledOnce();
     expect(completed).toBe(false);
-    const finish = resolveRead;
-    if (finish === undefined) throw new Error("expected read resolver");
-    finish();
+    readResult.resolve();
     await pendingRead;
     expect(completed).toBe(true);
 
@@ -145,11 +141,8 @@ describe("createBotOrderEdits lifecycle", () => {
 
   it("keeps a pending read across reset and ignores its old save release", async () => {
     const edits = createBotOrderEdits();
-    let resolveRead: (() => void) | undefined;
-    const pendingRead = new Promise<void>((resolve) => {
-      resolveRead = resolve;
-    });
-    edits.registerRead(["task-a"], () => pendingRead);
+    const pendingRead = Promise.withResolvers<void>();
+    edits.registerRead(["task-a"], () => pendingRead.promise);
     const oldSave = save("task-a", "command-old");
     edits.shown(["task-a"]);
     edits.begin(oldSave);
@@ -158,9 +151,7 @@ describe("createBotOrderEdits lifecycle", () => {
     edits.reset();
     const current = save("task-a", "command-new");
     edits.begin(current);
-    const finish = resolveRead;
-    if (finish === undefined) throw new Error("expected read resolver");
-    finish();
+    pendingRead.resolve();
     await read;
     edits.release(oldSave);
 
@@ -269,5 +260,52 @@ describe("createBotOrderEdits lifecycle", () => {
     expect(edits.failed(current.commandId)).toBe(false);
     await edits.read("task-a");
     expect(reads).toBe(1);
+  });
+});
+
+describe("createBotOrderEdits after the host took a save", () => {
+  const sorted: BotOrderSave = { ...save("task-a", "command-a"), sorted: true };
+
+  function taken() {
+    const edits = createBotOrderEdits();
+    edits.shown(["task-a"]);
+    edits.begin(sorted);
+    edits.acknowledged(sorted);
+    return edits;
+  }
+
+  it("holds it through views that don't show it", () => {
+    const edits = taken();
+
+    edits.settle(view([order("task-a", "3", sorted.shownBefore)], [], []));
+    edits.settle(view(undefined, [], []));
+
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(sorted);
+    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(sorted.entries);
+  });
+
+  it.each([
+    [
+      "shows it",
+      view([order("task-a", "3", sorted.entries)], [], []),
+      ["task-a"],
+    ],
+    ["serves a newer version", view([order("task-a", "4", [])], [], []), []],
+    ["no longer serves the task", view([], [], []), []],
+    [
+      "reports it failed",
+      view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
+      [],
+    ],
+  ])("releases it in one update when a view %s", (_how, next, custom) => {
+    const edits = taken();
+    const listener = vi.fn<() => void>();
+    edits.subscribe(listener);
+
+    edits.settle(next);
+
+    expect(listener).toHaveBeenCalledOnce();
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+    expect([...edits.getSnapshot().custom]).toEqual(custom);
   });
 });

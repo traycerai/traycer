@@ -193,9 +193,7 @@ async function expectNoChangedNotice(): Promise<void> {
 
 async function openHistoryTab(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("tab", { name: "History" }));
-  expect(
-    await screen.findByText("No changes in the last 30 days."),
-  ).toBeTruthy();
+  await screen.findByText("No changes in the last 30 days.");
 }
 
 /** The tab is behind the dialog that opened over it, so hidden from roles. */
@@ -595,9 +593,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
 
     ask("never-listed", { kind: "skill" });
 
-    expect(
-      await screen.findByRole("tab", { name: /^History/, selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("tab", { name: /^History/, selected: true });
     await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -759,9 +755,7 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
 
     askHistoryOf("notes", "notes-gone");
 
-    expect(
-      await screen.findByRole("tab", { name: /^History/, selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("tab", { name: /^History/, selected: true });
     await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });

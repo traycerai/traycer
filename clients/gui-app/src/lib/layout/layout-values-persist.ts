@@ -21,29 +21,12 @@ import type { ReadingDensity } from "@/lib/layout/reading-density";
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * The override delta as some build of the app wrote it, key by key against
- * this build's unions.
+ * Validate each stored override against this build's renderable values.
+ * Reading only known keys ignores retired regions without a migration.
  *
- * Re-derived rather than shallow-merged for the reason every resolver in this
- * app is: each value picks a branch on a render path, so a hand-edited
- * `"compact"` on a row that only hides would ask a leaf for a shape it has no
- * case for.
- *
- * Re-deriving is also what makes a RETIRED region cost nothing: the table
- * below names this build's regions, so a key it has never heard of - an
- * `agent` override written before L-136 deleted that region - is simply not
- * read. No migration, no discard pass, no version.
- *
- * **It does not minimize against the base preset, deliberately** (L-133). The
- * delta is what the USER PICKED, not what happens to differ from whichever
- * density is current, and those are two different facts: a pick that the
- * current preset already makes is invisible today and is the user's answer
- * again the moment they switch preset. Minimizing here is what made choosing a
- * density silently destroy every per-region change that density happened to
- * agree with - unrecoverably on the Settings page, which has no Undo (L-108).
- * "Changed" is measured by DIFFERENCE instead, where it always was
- * (`layout-diff.ts`), so a redundant pick costs a few stored bytes and nothing
- * else: no dot, no revert, no count and no analytics property.
+ * Keep explicit picks even when they match the preset so reloading
+ * preserves the user's choices. layout-diff.ts compares values for
+ * change indicators, counts and reverts.
  */
 export function resolvePersistedOverrides(value: unknown): LayoutOverrides {
   return resolveOverrides(value, null);
@@ -292,8 +275,6 @@ function contextUsagePatch(value: unknown): Partial<ContextUsageValues> {
     // An empty selection is not a state the pinned strip has - it would draw
     // an empty row - so it resolves to no override at all.
     ...(pinnedFields.length === 0 ? {} : { pinnedFields }),
-    // A `compactButton` an earlier build stored is not read: the button is
-    // gone, and a key this table does not name costs nothing (see above).
   };
 }
 

@@ -6,11 +6,7 @@ import {
   useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
-/**
- * The eye at the top of the New task screen: it shows the view new bots start
- * in, as the eye before it is chosen and as the labelled pill after, and a
- * click flips the default kept on this device.
- */
+// The starting view for new bots is local to this device.
 
 afterEach(() => {
   cleanup();

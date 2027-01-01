@@ -5,30 +5,9 @@ import {
 import type { TimerHandle } from "../host-transport/timer-handle";
 
 /**
- * THE per-lease reconnect engine (connection-registry §6, redesign P4.1).
- *
- * The audit found thirteen independent client retry mechanisms. Three of them
- * existed only because stream ownership was scattered across stores and hooks,
- * so each owner grew its own pacing:
- *
- *  - **R9** stream-client rebuild backoff, duplicated in the app-wide stream
- *    provider and the per-host binding hook;
- *  - **R10** terminal-close reopen scheduler, constructed independently by
- *    four notification/activity stores;
- *  - **R12** chat-session wake retry, with its own private episode window.
- *
- * They are not merged into one shared timer - that would be a behavior change,
- * and a bad one: a notifications close would pace an agent-activity reopen,
- * and two hosts' failures would pace each other. What is unified is OWNERSHIP.
- * One engine per host lease hands out independent LANES, so the policy - the
- * constants, the streak rules, the terminal-close classification, the episode
- * window - exists once and is reached one way, while each stream still fails
- * and recovers on its own schedule.
- *
- * That is what makes the acceptance checkable: "exactly one reconnection
- * policy per transport kind" is a statement about where the policy LIVES, and
- * the probe that keeps it honest re-scatters ownership (giving each store its
- * own engine) and must fail.
+ * One reconnect engine per host lease owns rebuild pacing and terminal
+ * reopen policy. Keep timers and streaks independent so each stream
+ * recovers without waiting for another stream or host.
  */
 
 // ---------------------------------------------------------------------------
@@ -232,10 +211,8 @@ export interface HostReconnectEngine {
     isReopenable: (reason: StreamCloseReason | null) => boolean,
   ) => ReopenLane;
   /**
-   * R12's episode gate, owned here so there is ONE wake-episode window rather
-   * than a private `Map` inside the chat-session subscriber. `key` scopes the
-   * episode to whatever the caller retries (a chat-session handle); the
-   * WINDOW is the engine's.
+   * The engine sets the wake window. Each caller supplies the object
+   * to deduplicate retries for, such as a chat-session handle.
    *
    * Returns true when this caller may attempt a retry for this wake, and
    * stamps the episode. False means a sibling pulse of the same physical wake
@@ -352,22 +329,9 @@ export function createHostReconnectEngine(): HostReconnectEngine {
 }
 
 /**
- * The PROCESS-scoped engine, for the reconnect subjects that are genuinely not
- * host-scoped (redesign P4.1, ruling D1).
- *
- * R12's chat-session wake retry is the case this exists for: a
- * `ChatSessionStoreHandle` carries no `hostId`, and the wake subscriber walks
- * the module-global chat-session registry deduping per HANDLE, process-wide.
- * Scoping its episode window per host would change which retries coalesce on a
- * wake - a behavior change this consolidation is not allowed to make - and
- * would mean threading a host id onto the chat store's public shape to buy
- * nothing the acceptance asks for.
- *
- * So: **"collapsed into the per-lease reconnect engine" is true of R9 and R10,
- * and deliberately NOT of R12.** What R12 gets is the fold that actually
- * mattered - one `WAKE_RETRY_EPISODE_MS`, one claim/query API, its private
- * bookkeeping deleted - with the instance scoped to its own subject. Ownership
- * is unified; the scope follows the subject rather than the sentence.
+ * Chat-session handles may lack a serving host. The subscriber walks the
+ * process-wide registry and deduplicates retries per handle. A per-host
+ * window would change which retries coalesce on the same wake.
  */
 let processEngine: HostReconnectEngine | null = null;
 

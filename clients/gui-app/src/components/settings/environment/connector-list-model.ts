@@ -970,7 +970,6 @@ function catalogueCategory(catalogueId: string | null): string {
   );
 }
 
-/** Whether a search finds something by any of its words. */
 export function matchesSearch(
   search: string,
   words: readonly string[],

@@ -461,16 +461,12 @@ describe("tab recovery through the command coordinator", () => {
     ]);
     expect(useTabsStore.getState().activeItemId).toBe(tabItemId(refA));
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(taskB);
-    expect(
-      useLandingDraftStore.getState().drafts.map((item) => item.id),
-    ).toContain(draftId);
     const restoredDraft = useLandingDraftStore
       .getState()
       .drafts.find((item) => item.id === draftId);
     if (restoredDraft === undefined) {
       throw new Error("expected the restored draft to remain in the store");
     }
-    expect(restoredDraft.id).toBe(draftId);
     expect(restoredDraft.closed).toBe(false);
     expect(restoredDraft.content.type).toBe("doc");
   });
@@ -838,7 +834,6 @@ describe("tab recovery through the command coordinator", () => {
     tabCommandCoordinator.restoreClosedHeaderTabs(entry.items, null);
 
     expect(useTabsStore.getState().items).toEqual([newSplit, tabItem(refA)]);
-    expect(useTabsStore.getState().items[0]).toEqual(newSplit);
   });
 
   it("restores an empty opposite split side", () => {
@@ -863,7 +858,6 @@ describe("tab recovery through the command coordinator", () => {
     tabCommandCoordinator.restoreClosedHeaderTabs(entry.items, null);
 
     expect(useTabsStore.getState().items).toEqual([split]);
-    expect(useTabsStore.getState().items[0]).toEqual(split);
   });
 
   it("keeps an intentional empty draft split peer during task recovery", () => {

@@ -42,13 +42,8 @@ export const PICKER_REASONING_LEADER_INDEX_LIMIT = 9;
 const CANVAS_TAB_LEADER_INDEX_LIMIT = 9;
 
 /**
- * Digit a single-digit leader badge must display for `index`, matching the
- * `digitToIndex` convention in `lib/keybindings/dispatch.ts` and the
- * identical mapping in `use-picker-leader-scope.ts`: physical "1"-"9" reach
- * indexes 0-8, and physical "0" reaches index 9 - the 10th and last slot
- * `SINGLE_DIGIT_LEADER_INDEX_LIMIT` allows. Every badge gated by that limit
- * must render through this helper rather than a plain `index + 1`, or its
- * 10th entry advertises an untypable "10".
+ * Match dispatch and picker shortcuts. Keys 1–9 select indices 0–8 and
+ * 0 selects index 9. Using index + 1 would advertise an untypable "10".
  */
 export function singleDigitLeaderDigitFor(index: number): string {
   return index === SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1
@@ -65,11 +60,9 @@ export interface LeaderState {
   readonly altHeld: boolean;
   /** True while the ⌘⇧ profile-digit owner is qualified and visible. */
   readonly modShiftHeld: boolean;
-  /** Scope id that owns the visible `mod` hint, or null. */
+  /** Each owner ID is null unless its corresponding hint is visible. */
   readonly modOwnerScopeId: string | null;
-  /** Scope id that owns the visible `alt` hint, or null. */
   readonly altOwnerScopeId: string | null;
-  /** Scope id that owns the visible `modShift` hint, or null. */
   readonly modShiftOwnerScopeId: string | null;
 }
 
@@ -90,13 +83,8 @@ export function useLeaderState(): LeaderState {
 }
 
 /**
- * Returns `modifier` when the visible hint for that modifier is owned by
- * `scopeId` and the index is within the supplied limit; null otherwise. The
- * single primitive every leader-badge consumer is built on. Generic over the
- * specific dimension `M` so each caller below gets back exactly the literal
- * type it passed in (e.g. `"alt" | null`), not the full three-member
- * `LeaderModifier` union - callers that only ever bind `mod`/`alt` (epic tabs,
- * settings) don't have to account for a `modShift` value they can never see.
+ * Show a held modifier only for its owning scope and below any index cap.
+ * Preserve its literal type so callers need handle only their own modifier.
  */
 function useLeaderModifierForScope<M extends LeaderModifier>(
   scopeId: string,
@@ -167,10 +155,6 @@ export function useSettingsLeaderModifierForIndex(index: number): "alt" | null {
   );
 }
 
-/**
- * Primary-leader badge for the model picker's provider rail. Lights up only
- * while the picker scope owns `mod` (i.e. the picker is open).
- */
 export function usePickerProviderLeaderForIndex(index: number): "mod" | null {
   return useLeaderModifierForScope(
     LEADER_SCOPE_MODEL_PICKER,

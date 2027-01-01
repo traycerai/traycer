@@ -1,12 +1,8 @@
 /**
  * The approval card's time-dependent copy, as pure functions.
  *
- * Split out of the queue component because these are the parts worth driving
- * at an exact elapsed value - 14 s versus 16 s versus 31 s - and a rung that
- * only exists inside a component is a rung testable only through a clock. A
- * module that exports a component may export nothing else anyway
- * (`react(only-export-components)`), so the ladder could not have lived beside
- * it.
+ * Test exact elapsed thresholds without driving a component clock.
+ * `react(only-export-components)` keeps these exports out of the component.
  */
 import { formatMessageTime } from "@/lib/relative-time";
 
@@ -38,15 +34,9 @@ const JUDGE_CAP_RUNG_SECONDS = 30;
  * changes how often anyone reaches this rung. The client cannot read that
  * constant, so moving it means moving this sentence.
  *
- * **PER CHECK, and one at a time - the two halves that make the number true.**
- * This used to read "Up to 2 minutes", which is a promise about the total wait
- * that the cap does not make: the constant bounds one stage-2 CALL, while this
- * row's counter runs from `approval.requestedAt`, and the judge's per-chat
- * queue admits one call at a time (`AutoJudgeService`'s own note: parallel tool
- * calls become N stage budgets, serially). A row third in line can therefore
- * sit here well past two minutes having been told it would not. Naming the
- * queue is what keeps the number honest AND explains the counter the user is
- * watching climb - the same fact the 15 s rung was already chosen to expose.
+ * The two-minute cap bounds one stage-2 call. `AutoJudgeService` runs one
+ * call per chat at a time, so the counter from `approval.requestedAt`
+ * includes queue time and can exceed the cap.
  *
  * The alternative - showing the real deadline - needs the stage's own start on
  * the wire; `reviewing` carries only the stage name today.
@@ -114,7 +104,6 @@ export const JUDGE_FIX_IN_SETTINGS_LABEL = "Fix in Permissions ▸ Judge";
 export const JUDGE_NO_VERDICT_HUMAN_LINE =
   "The judge reviewed this but didn't reach a verdict, so it's asking you instead.";
 
-/** The judge was still working when its budget ran out. */
 export const JUDGE_OUT_OF_TIME_HUMAN_LINE =
   "The judge didn't finish in time, so it's asking you instead.";
 
@@ -125,7 +114,6 @@ export const JUDGE_OUT_OF_TIME_HUMAN_LINE =
 const JUDGE_INSTRUCTIONS_MOVED_HUMAN_LINE =
   "You sent a new message while the judge was checking this, so it's asking you instead.";
 
-/** The workspace moved under the judge's allow. */
 const JUDGE_WORKSPACE_MOVED_HUMAN_LINE =
   "The workspace changed while the judge was checking this, so it's asking you instead.";
 
@@ -394,8 +382,7 @@ const DAY_MS = 86_400_000;
  *
  * The card itself is durable - `ensurePendingApproval` persists it and the
  * released `approval.requested` block is journaled, so a resubscribe snapshot
- * carries it - and `requestedAt` has always been on the wire. What was missing
- * is that the row rendered it and showed nothing from it.
+ * carries the original `requestedAt`.
  */
 export function approvalWaitLine(input: {
   readonly requestedAt: number;

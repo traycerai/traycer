@@ -104,6 +104,10 @@ export const useSettingsOpenIntentStore = create<SettingsOpenIntentState>(
  */
 export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   const { section, tab, draft } = opts;
+  // Keep this visit across modal-to-tab promotion, which remounts the panel.
+  const credits = opts.credits ?? null;
+  if (useSettingsScopeStore.getState().credits !== credits)
+    useSettingsScopeStore.setState({ credits });
   const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
   const scope = useSettingsHostScopeStore.getState();
   if (section === "providers" || section === "shell") {
@@ -263,6 +267,8 @@ export function useSettingsSectionDeparture(
   useLayoutEffect(() => {
     if (previous.current === "providers" && section !== "providers")
       retireProviderDestination();
+    if (previous.current === "credits" && section !== "credits")
+      useSettingsScopeStore.setState({ credits: null });
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
       if (intent !== null && (intent.review !== null || intent.page !== null))

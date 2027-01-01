@@ -57,12 +57,8 @@ const ANCHOR_Y: Record<ToasterAnchor, "top" | "bottom"> = {
 };
 
 /**
- * Picks the least-overlapping of sonner's six fixed anchors against the
- * live registered tile rects, per invariant 10. Starts from the app
- * default and only moves off it when the default's prospective rect (at
- * `toasterSize`, the toaster's own last-measured rect) overlaps a tile;
- * when every anchor overlaps something, it keeps the default rather than
- * picking an arbitrary "least-bad" one - invariant 2 still applies there.
+ * Choose the first anchor in preference order that clears every tile.
+ * Keep the default if they all overlap.
  *
  * `toasterSize` is `null` before the toaster has ever measured itself
  * (nothing has shown yet) - with no known size there is nothing sound to

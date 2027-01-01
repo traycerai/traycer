@@ -55,19 +55,8 @@ import {
 
 const EMPTY_PLUGINS: readonly ProviderPlugin[] = [];
 
-/**
- * Shown for every provider whose contract sets `traycerSessionToolsNotice`
- * (amp and cursor today). There used to be two strings selected by
- * `providerId === "cursor"`, which was the tail of a redundancy: cursor's
- * contract ALREADY sets the flag (`contract-registry/cursor.ts`), so the id
- * arms could never change what rendered - only which sentence did. Two
- * sentences for one flag is how the flag stops being the thing that decides,
- * and the next provider to set it would have got amp's copy anyway.
- *
- * The wording is the union of what both said that the user can act on. Cursor's
- * old copy also asserted "listing is read-only", which its `addModes:
- * ["read-only"]` already renders on screen without being told.
- */
+// Use the provider contract's traycerSessionToolsNotice flag so new
+// providers get the same warning without a provider ID check.
 const SESSION_TOOLS_NOTICE =
   "Plugin tools may not appear in Traycer-launched sessions. They load for this provider's own CLI, but not for the session stream Traycer drives.";
 
@@ -378,12 +367,6 @@ function ProviderPluginsTabBody({
           listOnly={!canEdit}
         />
       ) : null}
-      {/*
-       * `sessionNotice` is now the whole gate: `sessionNoticeFor` returns null
-       * unless the contract sets `traycerSessionToolsNotice`, so the separate
-       * `showSessionNotice` flag (which also special-cased cursor by id) would
-       * only re-ask a question the notice already answers.
-       */}
       <PluginsNotices
         sessionNotice={sessionNotice}
         reloadHint={reloadHint}

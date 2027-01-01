@@ -23,12 +23,8 @@ describe("released floor production module", () => {
       SERVES_EVERY_INSTALLED_MAJOR,
     );
 
-    // Latest advertised major for list is 2 (native projections), at minor 2
-    // (which carries both the `browser.human.needed` arm and the durable-home
-    // selector - see the contract's merge note); major 1 remains registered
-    // for the frozen all/unread bridge, and 2.0/2.1 stay installed so an older
-    // peer negotiates down to one of them, but optional capability manifests
-    // always advertise the method's latest major AND minor.
+    // Advertise the latest major and minor. Older installed versions,
+    // including the frozen all/unread bridge, remain available to peers.
     expect(split.optionalManifest).toMatchObject({
       "host.notifications.list": { major: 2, minor: 8 },
       "host.notifications.markRead": { major: 1, minor: 0 },

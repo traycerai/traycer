@@ -20,12 +20,7 @@ import {
   type UpdateContenderOutcome,
 } from "../contender";
 
-// Admission x record-shape table. Every cell is a LITERAL, written out by
-// hand and never derived from a production helper: the point is that any
-// change to what an existing admission does over any record shape reddens a
-// named cell. `lifecycle-teardown-maintenance` was added additively; its rows
-// live in their own describe so the existing rows can be run alone against the
-// pre-change `contender.ts`.
+// Use literal cells so a production helper cannot change its own oracle.
 
 type Cell = "ran" | "yield" | "refuse" | "record-fail-closed";
 

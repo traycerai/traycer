@@ -131,11 +131,8 @@ export type A2aReviewQueueView =
       readonly revision: string;
     };
 
-/**
- * Whether `pages` are the queue as the cloud last stated it: each holds a
- * successful answer, none is being read again, and each starts where the one
- * before it ends (`contiguous`). Only then may a row's absence mean it left.
- */
+/** Infer departure from absence only on contiguous, successfully loaded
+ * pages with no fetch in progress. */
 export function a2aReviewPagesAuthoritative(
   pages: ReadonlyArray<A2aReviewListPageState>,
   contiguous: boolean,

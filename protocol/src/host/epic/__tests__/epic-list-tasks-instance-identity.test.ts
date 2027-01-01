@@ -6,23 +6,9 @@ import {
   listTasksResponseSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
 
-/**
- * Hard invariant for the partial CloudData → protocol migration:
- *
- *   latest hostRpcRegistry["epic.listTasks"] contract
- *
- * must wire the canonical `listTasks*` schema instances exported from
- * `unary-schemas` - not merely equal shapes. Referential equality
- * (Object.is / `toBe`) catches an accidental future redefinition: if someone
- * re-declares `listTasksRequestSchema` locally, the structural test would
- * still pass, but this one will fail.
- *
- * The cloud-side (`cloudDataRpcRegistry["task.list"]`) reuse of these same
- * instances is guaranteed by construction - the cloud registry imports them
- * directly from `@traycer/protocol/host/epic/unary-schemas` - and is
- * covered on the consumer side, so protocol's own tests stay within the
- * protocol package.
- */
+// Cloud task.list and host epic.listTasks share the canonical schemas.
+// Identity catches copies that structural checks would miss. Cloud reuse
+// is tested in the consumer package.
 describe("epic.listTasks instance identity", () => {
   // The LATEST installed minor, which `@1.13` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived

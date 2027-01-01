@@ -16,13 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 
-// `buildCliUpgradeCommand` used to fall back to staging in
-// `mktemp(tmpdir())` when the install directory wasn't writable, then
-// download a full binary before discovering publication couldn't
-// possibly succeed (atomic publish means creating a file NEXT TO the
-// live binary) - leaking a downloaded executable and a temp dir on
-// every retry. The fix refuses immediately after resolving the asset,
-// BEFORE any download, with `E_CLI_UPGRADE_REPLACE_FAILED`.
+// Atomic publication must create a file beside the live binary.
+// Refuse before downloading so retries cannot leak staged executables.
 //
 // `fetchCliVersions` and `downloadToFile` are mocked to avoid the
 // network (and so the test can assert `downloadToFile` was never

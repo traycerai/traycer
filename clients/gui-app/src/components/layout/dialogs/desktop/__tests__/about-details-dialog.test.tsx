@@ -93,11 +93,7 @@ describe("<AboutDetailsDialog />", () => {
     });
     // Awaited inside `act` rather than followed by a `findByRole`: the copied
     // label reverts on a real 1500ms timer (`useClipboardCopy`'s `resetMs`),
-    // and a polling query racing that timer is a flake on a loaded runner -
-    // it failed exactly once, in a combined run, and passed alone. Flushing
-    // the clipboard promise and React's commit here settles the button's name
-    // before the timer is even queued, so the assertion below is synchronous
-    // and has no window to lose.
+    // and a polling query can race that timer on a loaded runner.
     await act(async () => {
       fireEvent.click(copyButton);
       // The clipboard write is already resolved, so one turn of the microtask

@@ -23,9 +23,6 @@ declare global {
     };
     __spanHeld?: Array<{
       readonly key: string;
-      readonly generation: number;
-      readonly candidate: number;
-      readonly remainder: number;
     }>;
     __spanMounted?: HTMLElement[];
   }
@@ -83,7 +80,7 @@ test("a fresh range wakes a settled reader without changing the mounted rows or 
       )
         return;
       if (node.scrollHeight - node.clientHeight - node.scrollTop <= 1)
-        window.__spanHeld?.push({ key, generation, candidate, remainder });
+        window.__spanHeld?.push({ key });
     });
   });
   await page.evaluate(() => window.__spanReview?.start());

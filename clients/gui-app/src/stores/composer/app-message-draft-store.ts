@@ -34,7 +34,6 @@ import {
 interface AppMessageDraft {
   readonly appName: string;
   readonly revision: number;
-  /** The draft before the app's text, which Discard puts back. */
   readonly before: {
     readonly content: JsonContent;
     readonly selection: DraftSelection | null;

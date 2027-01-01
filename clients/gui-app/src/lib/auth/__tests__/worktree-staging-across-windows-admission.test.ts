@@ -1,9 +1,3 @@
-/**
- * Worktree staging is an account record in main. Each window shows its own
- * copy, sends named operations, and takes in the record main serves. These
- * tests drive real windows on one main process and end on what a reopened
- * window, or a fresh main process, reads.
- */
 import { describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
 

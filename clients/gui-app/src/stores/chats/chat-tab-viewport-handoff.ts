@@ -1,7 +1,6 @@
 /**
- * Compatibility seam for canvas actions that already flush chat view ids.
- * Registrations and storage now belong to the global capture registry, so
- * chat and non-chat structural handoffs have one authority.
+ * Canvas actions flush chat view ids through the same capture registry
+ * that owns registrations and storage for other views.
  */
 import {
   flushLiveReadingPositionViews,

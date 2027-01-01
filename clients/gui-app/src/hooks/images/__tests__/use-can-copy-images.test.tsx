@@ -11,9 +11,8 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useCanCopyImages } from "@/hooks/images/use-can-copy-images";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
-function withHost(host: IRunnerHost | null) {
+function withHost(host: IRunnerHost) {
   return function Wrapper(props: { readonly children: ReactNode }): ReactNode {
-    if (host === null) return props.children;
     return (
       <RunnerHostProvider runnerHost={host}>
         {props.children}
@@ -44,9 +43,7 @@ describe("useCanCopyImages", () => {
     // honour the write. Reading absence of a host as absence of the capability
     // would silently strip Copy from every leaf surface that mounts without
     // one.
-    const { result } = renderHook(() => useCanCopyImages(), {
-      wrapper: withHost(null),
-    });
+    const { result } = renderHook(() => useCanCopyImages());
 
     expect(result.current).toBe(true);
   });

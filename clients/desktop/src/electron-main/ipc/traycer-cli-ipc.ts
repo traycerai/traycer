@@ -174,29 +174,14 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
   // driving the install pipeline explicitly; it must never implicitly install
   // the host.
   //
-  // The CLI in THIS repo no longer needs the flag - `host status` is now
-  // observational by construction (audit finding CLI-001) and the token
-  // survives only as a hidden deprecated no-op. But `runTraycerCliJson`
-  // resolves the binary through `discoverCli()` (manifest → PATH → bundled),
-  // which is explicitly NOT version-matched with this app -
-  // `runBundledTraycerCliJson` is the version-matched one. So a Desktop build
-  // carrying this commit can still drive a CLI from BEFORE it, and that CLI
-  // will happily download the host, register its service and start it in
-  // response to a status read unless the flag is passed.
-  //
-  // Dropping the flag is therefore safe in exactly one skew direction and
-  // unsafe in the other. Keeping it is safe in both: a new CLI ignores it, an
-  // old CLI obeys it.
+  // `discoverCli()` can select a manifest or PATH binary before the bundle.
+  // Keep `--no-bootstrap` for CLIs that provision the host on a status read.
+  // The bundled CLI ignores it.
   bridge.handleInvoke(RunnerHostInvoke.traycerHostStatus, async () => {
     return runTraycerCliJson(["host", "status", "--no-bootstrap"]);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.traycerConfigShellGet, async () => {
-    // `config shell get` is now a runner-aware command (Native Packaging
-    // legacy-JSON migration). The shared NDJSON envelope means we use
-    // `runTraycerCliJson` here so the helper unwraps `result.data` for
-    // the renderer - no more plain-JSON compatibility path on this
-    // surface.
     return runTraycerCliJson(["config", "shell", "get"]);
   });
 
@@ -338,9 +323,6 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(RunnerHostInvoke.traycerConfigEnvList, async () => {
-    // `config env list` is now a runner-aware command (Native Packaging
-    // legacy-JSON migration). See traycerConfigShellGet above for the
-    // rationale - same migration, same call shape.
     return runTraycerCliJson(["config", "env", "list"]);
   });
 

@@ -51,8 +51,6 @@ describe("<HostDoctorIssueCard /> command", () => {
   );
 });
 
-// "Update service" (`service-refresh`) - the `host service refresh` doctor
-// fix. Same card, a different issue shape.
 const serviceRefreshIssue: HostDoctorIssue = {
   code: "HOST_SERVICE_DEFINITION_STALE",
   severity: "warning",

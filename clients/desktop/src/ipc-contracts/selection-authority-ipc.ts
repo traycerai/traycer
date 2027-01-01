@@ -1,23 +1,7 @@
 /**
- * Desktop IPC binding for the selection-authority contract (D16). Revision 9,
- * settled by the P1.0 design review (nine rounds). The transport-agnostic core
- * lives in `@traycer-clients/shared/host-selection/selection-authority-contract`;
- * this module settles how it rides the runner-host IPC surface, following
- * the ownership-claim pattern (`electron-main/ipc/ownership-ipc.ts`,
- * `electron-preload/ownership-bridge.ts`).
- *
- * Channel names (P1.1 registers these in `ipc-channels.ts` - the one channel
- * module - alongside the handlers; recorded here as the settled contract,
- * not as a second registry; the eventual entries should be type-linked to
- * these maps):
- *
- *   sync    runnerHost:sync:selectionAttachSeq
- *   invoke  runnerHost:selection:attach
- *   invoke  runnerHost:selection:reportEvidence
- *   invoke  runnerHost:selection:refreshFleet
- *   event   runnerHost:event:selection:selectionChanged
- *   event   runnerHost:event:selection:leasesChanged
- *   event   runnerHost:event:selection:reattachRequired
+ * Desktop IPC binding for the shared selection-authority contract in
+ * `@traycer-clients/shared/host-selection/selection-authority-contract`.
+ * See `SelectionAuthorityChannels` in `ipc-channels.ts` for the wire names.
  *
  * Binding rules (what IPC adds on top of the core contract):
  *

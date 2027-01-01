@@ -31,7 +31,7 @@ describe("<RootErrorBoundary />", () => {
       </RootErrorBoundary>,
     );
 
-    expect(screen.getByTestId("ok-child")).toBeTruthy();
+    screen.getByTestId("ok-child");
     expect(screen.queryByTestId("app-error-screen")).toBeNull();
   });
 
@@ -48,7 +48,7 @@ describe("<RootErrorBoundary />", () => {
       </RootErrorBoundary>,
     );
 
-    expect(screen.getByTestId("app-error-screen")).toBeTruthy();
+    screen.getByTestId("app-error-screen");
     expect(consoleError).toHaveBeenCalled();
   });
 
@@ -145,14 +145,10 @@ describe("<RootErrorBoundary />", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Send report" }));
 
-    expect(
-      await screen.findByText(
-        "Your report could not be sent. Nothing was lost - it is still here.",
-      ),
-    ).not.toBeNull();
-    expect(screen.getByTestId("app-error-screen")).not.toBeNull();
-    expect(
-      screen.getByRole("heading", { name: "Report an issue" }),
-    ).not.toBeNull();
+    await screen.findByText(
+      "Your report could not be sent. Nothing was lost - it is still here.",
+    );
+    screen.getByTestId("app-error-screen");
+    screen.getByRole("heading", { name: "Report an issue" });
   });
 });

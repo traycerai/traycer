@@ -1,3 +1,4 @@
+import { occupyChatDraft } from "@/stores/chats/pending-queue-moves";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
@@ -44,6 +45,7 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
+  hostHeldImageHashes,
   clearHostHeldImageHashes,
   setHostHeldImageHashes,
 } from "@/lib/composer/host-held-image-hashes";
@@ -54,6 +56,7 @@ import {
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
+import { moveToComposer } from "./queue-move-to-composer";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import {
@@ -162,7 +165,6 @@ function waitingPromptItem(
   return item;
 }
 
-/** Whether a frame about the item may be sent now. */
 function canActOnWaitingItem(
   state: ChatSessionState,
   queueItemId: string,
@@ -173,10 +175,6 @@ function canActOnWaitingItem(
   );
 }
 
-/**
- * Whether this chat can answer a waiting message's question at all: it is
- * connected, may act, and a turn runs that is not stopping.
- */
 function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
   return (
     state.connectionStatus === "open" &&
@@ -355,6 +353,8 @@ const EDITED_ROW_REMOVED_NOTICE =
   "This message was removed before your edit was saved. Your changes are in the composer.";
 
 interface QueuedEditDraftSnapshot {
+  readonly releaseDraft: () => void;
+  readonly inherited: readonly string[];
   readonly hadDraft: boolean;
   readonly content: JsonContent;
   readonly selection: { readonly from: number; readonly to: number } | null;
@@ -444,6 +444,7 @@ export interface ChatQueueActionsResult {
   readonly editQueuedItem: (item: OpenChatQueuedPromptItem) => void;
   readonly cancelQueuedItem: (item: OpenChatQueuedItem) => void;
   readonly abortSteerQueuedItem: (item: OpenChatQueuedPromptItem) => void;
+  readonly finishQueueEdit: () => void;
   readonly cancelQueueEditMode: () => void;
   readonly reorderQueuedItem: (
     item: OpenChatQueuedItem,
@@ -505,7 +506,6 @@ export function useChatQueueActions(
     personWriteRefusal,
     sendWaitsRefusal,
   } = input;
-  // The draft row is this chat's in this task.
   const draftAddress = useMemo(
     () => ({ epicId: currentEpicId, chatId: nodeId }),
     [currentEpicId, nodeId],
@@ -618,34 +618,18 @@ export function useChatQueueActions(
    * document hands back a hash-only draft that can no longer be resolved.
    */
   const savedDraftHolderId = `queue-edit-saved-draft:${tileInstanceId}`;
-  // Released on unmount too - a tile closed mid-queue-edit would otherwise pin
-  // those bytes for the life of the renderer.
-  useEffect(
-    () => () => {
-      releaseComposerContentImageRoots(savedDraftHolderId);
-      endDraftAside(savedDraftHolderId);
-    },
-    [savedDraftHolderId],
-  );
+  // Save, Cancel and row departure write the ordinary draft first. An
+  // unmount or a side question leaves the current row as it was. In every
+  // case a confirmed Move outlives the pencil and goes to the shared row.
+  const dropQueuedEditSnapshot = useCallback((): void => {
+    const snapshot = queuedEditRestoreDraftRef.current;
+    queuedEditRestoreDraftRef.current = null;
+    snapshot?.releaseDraft();
+    releaseComposerContentImageRoots(savedDraftHolderId);
+    endDraftAside(savedDraftHolderId);
+  }, [savedDraftHolderId]);
 
-  /**
-   * The ONLY place the saved-draft ref is dropped, and it always releases the
-   * root with it.
-   *
-   * Written as one function on purpose. The two were separate, and the discard
-   * effect below cleared the ref without releasing - so a SUCCESSFUL queue-edit
-   * save left the discarded draft's image hashes rooted for the life of the
-   * mounted tile. Any future path that drops this snapshot has to come through
-   * here, which is what stops the next one from forgetting.
-   */
-  const dropQueuedEditSnapshot =
-    useCallback((): QueuedEditDraftSnapshot | null => {
-      const snapshot = queuedEditRestoreDraftRef.current;
-      queuedEditRestoreDraftRef.current = null;
-      releaseComposerContentImageRoots(savedDraftHolderId);
-      endDraftAside(savedDraftHolderId);
-      return snapshot;
-    }, [savedDraftHolderId]);
+  useEffect(() => dropQueuedEditSnapshot, [dropQueuedEditSnapshot]);
 
   const restoreQueuedEditDraft = useCallback((): void => {
     // Peek at the snapshot WITHOUT dropping it. Both branches below do their
@@ -675,6 +659,7 @@ export function useChatQueueActions(
     // these hashes by the time the hold is released. There is never a moment
     // when no root names them. Releasing first would open exactly the window a
     // debounced reconcile runs in.
+    setHostHeldImageHashes(nodeId, null, snapshot.inherited);
     replaceDraftContent(draftAddress, snapshot.content, snapshot.selection);
     dropQueuedEditSnapshot();
   }, [
@@ -704,14 +689,20 @@ export function useChatQueueActions(
     [nodeId],
   );
 
+  const moveQueuedItem = useCallback(
+    (item: OpenChatQueuedPromptItem) => {
+      chatActions.queueCancel({
+        queueItemId: item.queueItemId,
+        move: moveToComposer(draftAddress, item.message.content),
+      });
+    },
+    [chatActions, draftAddress],
+  );
+
   const editQueuedItem = useCallback(
     (item: OpenChatQueuedPromptItem): void => {
       if (item.delivery === "same_turn") {
-        const actionId = chatActions.queueCancel(item.queueItemId);
-        if (actionId === null) return;
-        inheritQueuedItemImageCustody(item.message.content);
-        replaceDraftContent(draftAddress, item.message.content, null);
-        dispatchUi({ type: "endQueueEdit" });
+        moveQueuedItem(item);
         return;
       }
       // A reply's quote is not the person's to edit: the composer gets what
@@ -729,6 +720,12 @@ export function useChatQueueActions(
           draftAddress,
         );
         const snapshot = {
+          releaseDraft: occupyChatDraft(draftAddress),
+          inherited: draft
+            ? blobHashesFromContent(draft.content).filter((hash) =>
+                hostHeldImageHashes(nodeId, null).has(hash),
+              )
+            : [],
           hadDraft: draft !== undefined,
           content: draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
           selection: draft?.selection ?? null,
@@ -758,7 +755,8 @@ export function useChatQueueActions(
       });
     },
     [
-      chatActions,
+      moveQueuedItem,
+      nodeId,
       dispatchUi,
       draftAddress,
       inheritQueuedItemImageCustody,
@@ -796,11 +794,18 @@ export function useChatQueueActions(
       const kept =
         replyQuote === null ? edited : withHeldReplyQuote(replyQuote, edited);
       if (snapshot.hadDraft) {
-        replaceDraftContent(
-          draftAddress,
-          appendBelow(kept, snapshot.content.content ?? []),
+        const below = snapshot.content.content ?? [];
+        const joined = appendBelow(kept, below);
+        const inherited = new Set([
+          ...hostHeldImageHashes(nodeId, null),
+          ...snapshot.inherited,
+        ]);
+        setHostHeldImageHashes(
+          nodeId,
           null,
+          blobHashesFromContent(joined).filter((hash) => inherited.has(hash)),
         );
+        replaceDraftContent(draftAddress, joined, null);
       } else if (kept !== edited) {
         replaceDraftContent(draftAddress, kept, null);
       }
@@ -816,6 +821,7 @@ export function useChatQueueActions(
       dropQueuedEditSnapshot,
       handle.store,
       onEditedRowLeftQueue,
+      nodeId,
       replaceDraftContent,
       restoreQueuedEditDraft,
     ],
@@ -823,11 +829,7 @@ export function useChatQueueActions(
 
   useEffect(() => {
     if (editingQueueItemId === null) {
-      // The SUCCESSFUL-SAVE path (and the switch into the `same_turn` branch).
-      // The saved draft is deliberately discarded here - the queued item took
-      // its place and the composer has already been cleared - but the discard
-      // still has to release the root, or those hashes stay live for the life
-      // of this tile with nothing able to restore them.
+      // Side questions end editing without saving this row.
       dropQueuedEditSnapshot();
       return;
     }
@@ -871,6 +873,14 @@ export function useChatQueueActions(
     },
     [chatActions],
   );
+
+  // The submitter has already cleared or detached the accepted edit. A
+  // second clear here could retire the new desktop draft identity.
+  const finishQueueEdit = useCallback(() => {
+    if (queuedEditRestoreDraftRef.current?.hadDraft) restoreQueuedEditDraft();
+    else dropQueuedEditSnapshot();
+    dispatchUi({ type: "endQueueEdit" });
+  }, [dispatchUi, dropQueuedEditSnapshot, restoreQueuedEditDraft]);
 
   const cancelQueueEditMode = useCallback((): void => {
     restoreQueuedEditDraft();
@@ -1278,6 +1288,7 @@ export function useChatQueueActions(
     editQueuedItem,
     cancelQueuedItem,
     abortSteerQueuedItem,
+    finishQueueEdit,
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,

@@ -166,32 +166,12 @@ export async function uninstallHost(
   // The schema-v2 attempt record (`update-attempt.json`) describes an update
   // OF the install just removed, and it is the one piece of install-scoped
   // state that lives beside `install/` rather than inside it. Left behind,
-  // a parked or interrupted attempt outlives everything it could resume
-  // against and keeps refusing the maintenance admissions that follow: the
-  // next `host install` / desktop activation met a park for a host that no
-  // longer existed and failed closed on it.
-  //
-  // Dropped through the caller's handle-bound discard, NOT an `rm` here.
-  // `store.ts` forbids a raw delete on purpose: an unlink checks nothing at
-  // the point of the write, and a handle can outlive its lock without anyone
-  // releasing it (a contender that proved the PUBLISHED holder dead breaks the
-  // lock and takes it, notifying nobody), so an uninstall that lost its lock
-  // would unlink the NEW owner's live attempt. Under the root maintenance
-  // lease the published holder is the supervisor child, not this process, so
-  // that was reachable while this uninstall ran perfectly healthy; the lease
-  // now publishes the executing process across an in-process action. The
-  // discard additionally takes the mutation lease and checks ownership
-  // immediately before the unlink. The lock FILE stays: it is the caller's
-  // live handle, not evidence.
-  // A failure here PROPAGATES, unlike the best-effort removals above. Those
-  // leave litter; this one leaves the exact defect this seam exists to
-  // prevent - a valid nonterminal record standing in a host home whose
-  // install is gone, refusing the next install's admission. Reporting a
-  // successful uninstall while that record survives is the silent version of
-  // the original bug, so the uninstall fails loudly instead.
-  //
-  // Safe to propagate for the ordinary case: `removeRecordFile` unlinks with
-  // `force`, so an absent record is a successful discard, not an error.
+  // a parked or interrupted attempt can block the next install or activation.
+  // A contender can break a dead holder's lock without notifying the caller,
+  // so a stale handle could delete the new owner's attempt. Use the caller's
+  // discard to check ownership under the mutation lease just before unlinking.
+  // Keep the caller's live lock file. An absent record is fine, but propagate
+  // discard errors because a surviving record can block admission.
   if (opts.discardAttemptRecord !== null) {
     await verify();
     await opts.discardAttemptRecord();
@@ -214,13 +194,9 @@ export async function uninstallHost(
     // state. We don't blow away ~/.traycer/host/ wholesale because
     // the dev environment's install lives under it.
     //
-    // The log is ROTATED, not deleted. `make dev-desktop` runs
-    // `host uninstall --all` on every Ctrl-C teardown, so deleting here meant
-    // the session you most wanted to investigate was routinely gone before you
-    // could read it. Rotating still clears the live log (a purge that leaves an
-    // orphan behind is its own surprise) while shifting the host's own two
-    // generations (`host.log.1`, `host.log.2`) the way its logger does, so
-    // they cannot accumulate.
+    // `make dev-desktop` runs `host uninstall --all` on Ctrl-C. Rotate the
+    // live log through the host logger's two generations so the last session
+    // remains available for diagnosis without unbounded accumulation.
     await removeHostPidMetadataForPurgeWithVerifier(
       opts.environment,
       logger,

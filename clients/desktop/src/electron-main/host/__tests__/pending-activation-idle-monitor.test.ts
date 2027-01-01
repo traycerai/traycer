@@ -392,18 +392,10 @@ describe("createPendingActivationIdleMonitor", () => {
   });
 
   describe("an attempt superseded while it reads", () => {
-    function deferred<T>() {
-      let resolve!: (value: T) => void;
-      const promise = new Promise<T>((r) => {
-        resolve = r;
-      });
-      return { promise, resolve };
-    }
-
     it("a tick suspended in the probe does not activate after disarm()", async () => {
       const monitor = build();
       await monitor.arm(null);
-      const gate = deferred<HostBusyVerdict>();
+      const gate = Promise.withResolvers<HostBusyVerdict>();
       probe.mockImplementationOnce(() => gate.promise);
       await ticks(1);
       expect(probe).toHaveBeenCalledTimes(2);
@@ -416,7 +408,7 @@ describe("createPendingActivationIdleMonitor", () => {
     });
 
     it("a tick suspended in getStatus() does not activate after disarm()", async () => {
-      const gate = deferred<HostControllerStatus>();
+      const gate = Promise.withResolvers<HostControllerStatus>();
       let statusCalls = 0;
       const hostController: PendingActivationIdleMonitorHostController = {
         getStatus: () => {
@@ -445,7 +437,7 @@ describe("createPendingActivationIdleMonitor", () => {
     });
 
     it("an arm() suspended in the probe resolves not-activated after disarm() and starts no timer", async () => {
-      const gate = deferred<HostBusyVerdict>();
+      const gate = Promise.withResolvers<HostBusyVerdict>();
       probe.mockImplementationOnce(() => gate.promise);
       const monitor = build();
       const arming = monitor.arm(null);

@@ -226,8 +226,6 @@ function MentionChipIcon({
       />
     );
   }
-  // A chat mention of the open task wears its mark; a terminal or a chat from
-  // another task keeps the static node icon.
   if (mention.contextType === "chat" && mention.chatId !== null) {
     return (
       <ChatMentionChipIcon epicId={mention.epicId} chatId={mention.chatId} />
@@ -257,11 +255,7 @@ function MentionChipIcon({
   return <File className={MENTION_ICON_CLASS} aria-hidden />;
 }
 
-/**
- * A chat mention's icon in a plain-text sent message: the mark its chat wears
- * when the mention names a chat of the task open here, matching
- * `ComposerMentionDecorator`.
- */
+/** Avoid resolving foreign chat ids against the open task's marks. */
 function ChatMentionChipIcon(props: {
   readonly epicId: string;
   readonly chatId: string;

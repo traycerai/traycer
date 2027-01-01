@@ -64,7 +64,7 @@ import {
  *   the shared success-only path and leave the center closed. A V1 click
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
- * - A chat link: `useChatLinkOpening` takes it.
+ * - A task or chat link: `useChatLinkOpening` takes it.
  * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
@@ -99,19 +99,15 @@ export function NotificationFocusBridge(): null {
     (state) => state.contextMetadata?.userId ?? null,
   );
   const isForSignedIn = isPushForAccount(press, signedInUserId);
-  const { chatLink, connectorLink, parsed } = splitPress(
+  const { taskOrChat, connectorLink, parsed } = splitPress(
     isForSignedIn === false ? UNKNOWN_PRESS : press,
   );
-  useChatLinkOpening(notificationEvent, chatLink, activate);
+  useChatLinkOpening(notificationEvent, taskOrChat, activate);
   useConnectorLinkOpening(notificationEvent, connectorLink, activate);
-  // Read unconditionally at the top level (Rules of Hooks) even though it is
-  // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =
     parsed?.kind === "v1" ? parsed.envelope.originHostId : null;
   const originHostEntry = useHostDirectoryEntry(candidateOriginHostId ?? "");
-  // Same top-level-read pattern as `originHostEntry` above, for the
-  // activation-completed analytics call in the V1 branch below - a legacy
-  // click carries no feed identity and is intentionally left unanalyzed.
+  // Legacy clicks lack the feed identity used for activation analytics.
   const candidateFeedId =
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
@@ -227,13 +223,11 @@ export function NotificationFocusBridge(): null {
 
 /** A link opens through its own hook; `parsed` holds any other press. */
 function splitPress(press: ParsedNotificationActivationPayload | null) {
+  const link = press !== null && "link" in press ? press.link : null;
   return {
-    chatLink: press?.kind === "chatLink" ? press.link : null,
-    connectorLink: press?.kind === "connectorLink" ? press.link : null,
-    parsed:
-      press?.kind === "chatLink" || press?.kind === "connectorLink"
-        ? null
-        : press,
+    taskOrChat: link?.kind === "connectorLink" ? null : link,
+    connectorLink: link?.kind === "connectorLink" ? link : null,
+    parsed: press !== null && "link" in press ? null : press,
   };
 }
 
@@ -387,11 +381,7 @@ function useOccurrenceReadDelivery(
 }
 
 /**
- * DERIVATION, not the coarse bit. A `true` here reroutes a click that was
- * already made into the "originating host is unavailable" centre instead of
- * opening what the person asked for, so it must not fire on the cloud merely
- * failing to read liveness — that turned a healthy approval prompt into a dead
- * end for as long as one degraded Redis read persisted.
+ * An inconclusive liveness read must not block a usable route.
  *
  * Routable therefore means "the transport would attempt this", which is exactly
  * `dialableHostEndpoint`: `indeterminate` dials, a CONFIRMED refusal

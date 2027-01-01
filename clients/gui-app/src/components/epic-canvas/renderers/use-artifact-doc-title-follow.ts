@@ -69,12 +69,7 @@ function readArtifact(
   };
 }
 
-/**
- * Trailing debounce for the authoritative `epic.renameArtifact` persist. The
- * local Y.Doc rename below is applied per doc change so the tab / sidebar
- * title tracks typing live; the RPC only needs to land once the title
- * settles.
- */
+/** Wait for heading edits to settle before persisting the artifact rename. */
 const RENAME_PERSIST_DEBOUNCE_MS = 800;
 
 /**
@@ -236,23 +231,18 @@ function owedAtStart(
  * `# ` heading renames the artifact, so the canvas tab / sidebar / breadcrumb
  * title mirrors what the author typed instead of staying "New spec".
  *
- * The title follows the doc while it is empty, still the create-flow default
- * ("New <kind>"), or equal to the heading's previous value (i.e. it was
- * derived from the doc). An explicit rename (sidebar inline rename, another
- * client) breaks the link: the follow check fails from then on, so a
- * deliberate title is never clobbered by body edits. Deleting the heading
- * keeps the last title - an artifact never renames to empty.
+ * Follow titles that are empty, default or equal to the previous heading.
+ * Keep other titles and never clear the title when the heading disappears.
  *
  * Scope guards: only artifact kinds (spec/ticket/story/review), only
  * `createdManually` records (agent-created artifacts have authored titles),
  * and only for editors (the local rename action and the RPC both reject
  * viewers anyway).
  *
- * Write path matches the sidebar rename: local Y.Doc rename (live title
- * everywhere + host stream sync), tab-ref name snapshot, then the
- * authoritative `epic.renameArtifact` RPC debounced behind typing and flushed
- * on unmount. The rename touches only artifact metadata - never the body
- * fragment - so it cannot re-trigger the editor update this hook listens to.
+ * Debounce metadata writes so typing does not trigger a rename per edit.
+ * Update the tab after commit. Leave the body alone to avoid triggering
+ * another editor update. Cleanup can flush pending work on a writable
+ * session or carry it to a successor.
  *
  * The tile follows one artifact: the first the task shows it live, through
  * the projection or the index lane, whether or not anyone types, kept

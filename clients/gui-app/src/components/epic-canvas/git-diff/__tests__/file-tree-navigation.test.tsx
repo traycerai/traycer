@@ -205,9 +205,7 @@ describe("<FileTree /> nested focus navigation", () => {
    * retargets to the host, so that climb finds nothing scrollable and claims
    * the gesture - which is what left the tree unscrollable on device.
    *
-   * This pins the attribute, NOT the scrolling: whether a finger scrolls is a
-   * touch-arbitration question that jsdom cannot answer, and the earlier
-   * attempt to settle it with `scrollTop` is precisely what missed the bug.
+   * jsdom can check the attribute but cannot arbitrate touch gestures.
    */
   it("marks the tree wrapper as not a drawer-drag surface", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");

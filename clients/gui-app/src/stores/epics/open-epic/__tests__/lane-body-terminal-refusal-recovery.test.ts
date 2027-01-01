@@ -3,22 +3,9 @@
  *
  * ## The defect this pins
  *
- * A terminal `unavailable` means "no further frames on THIS subscription". The
- * adapter records it and stops (`artifact-lane-adapter.ts`: "the consumer
- * reattaches with a new adapter if it still wants the body") - but nothing was
- * the consumer. Two locks on the same door:
- *
- *   1. Main's only re-drive for an awaiting body is
- *      `retryBodiesWhoseRoomBecameReady`, gated on the room reading `"ready"` -
- *      the outcome only a working lane produces. A refused room reads
- *      `"unavailable"` forever, so the gate is circular.
- *   2. Even a `ready`-independent trigger lands on `ensureAttached`'s
- *      `existing.authorityEpoch === authorityEpoch` early return, because the
- *      terminally-finished lane is never removed from `open`. Only `closeLane`
- *      deletes, and nothing called it on a terminal frame.
- *
- * So the tile sits on `"unavailable"` for the life of the session even after the
- * host would gladly serve the body, and only a fresh mount ever heals it.
+ * A terminal refusal ends the subscription. Waiting for ready would
+ * require frames it cannot deliver. Keeping the finished lane open would
+ * also block same-epoch reattachment on reconnect.
  *
  * ## The contract, which is what this encodes
  *
@@ -129,7 +116,6 @@ interface RefusalRig {
   reconnect(): Promise<void>;
   /** A control frame at an UNCHANGED epoch - a push, and nothing more. */
   pushUnchangedWorld(): Promise<void>;
-  /** A control frame naming a NEW epoch. */
   announceNewEpoch(): Promise<void>;
   /** The host serves the body on whichever lane is currently open. */
   seed(authorityEpoch: string): Promise<void>;
@@ -205,10 +191,8 @@ function createRefusalRig(): RefusalRig {
     },
     async mountTile(): Promise<() => void> {
       const state = handle.store.getState();
-      // TWO leases, as `CollabTileBody` takes: the fragment hook and the
-      // awareness hook. Held for the whole test - the point is recovery WITHOUT
-      // a fresh acquire, so a release here would hand the fix a stimulus the
-      // contract already permits.
+      // Hold the fragment and awareness leases throughout recovery.
+      // Reacquiring would itself permit another attempt.
       const releaseFragment = state.acquireArtifactBodyLease(ARTIFACT);
       const releaseAwareness = state.acquireArtifactBodyLease(ARTIFACT);
       await settle();
@@ -229,9 +213,7 @@ function createRefusalRig(): RefusalRig {
       await settle();
     },
     async pushUnchangedWorld(): Promise<void> {
-      // A control frame at the SAME epoch, twice, with a field varied so each
-      // one really does publish a projection. This is the stimulus that must
-      // change nothing.
+      // Toggle dirty so both unchanged-epoch snapshots publish.
       liveStatus().onSnapshot(statusSnapshot(EPOCH, true), true);
       await settle();
       liveStatus().onSnapshot(statusSnapshot(EPOCH, false), true);
@@ -288,41 +270,29 @@ describe("a body lane the host terminally refuses", () => {
       rig.handle.store.getState().getArtifactBodyAvailability(ARTIFACT),
     ).toBe("unavailable");
 
-    // THE EDGE. The subscription's world is gone, so the refusal it carried is
-    // spent - and the tile is still mounted, so the body is still wanted.
     await rig.reconnect();
     expect(rig.subscribeCount()).toBe(2);
 
-    // ...and the reattached lane must actually be wired through: the host
-    // serves, and the body reaches the store with no second acquire anywhere.
     await rig.seed(EPOCH);
     expect(
       rig.handle.store.getState().getArtifactBodyAvailability(ARTIFACT),
     ).toBe("ready");
     const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
     if (fragment === null) throw new Error("expected a materialized fragment");
-    // The bytes really crossed - an empty fragment would satisfy a null check.
+    // A non-null fragment could still be empty.
     expect(fragment.toJSON()).toContain("hello");
 
     release();
   });
 
   it("reattaches once on an authority-epoch change", async () => {
-    // GREEN BEFORE THE FIX, and kept as a guard rather than a demonstration.
-    // This edge already worked: a lane built under a superseded epoch fails
-    // `existing.authorityEpoch === authorityEpoch`, so the corpse was closed
-    // and rebuilt whether or not anyone had noticed it was finished. What the
-    // fix could plausibly BREAK is exactly this - a refusal set that outlived
-    // the epoch it was issued under would newly suppress a rebuild that has
-    // always happened. That is what this holds down.
+    // A refusal must expire with the epoch that issued it.
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const release = await rig.mountTile();
     await rig.refuse();
     expect(rig.subscribeCount()).toBe(1);
 
-    // The other edge the contract names, and a different mechanism: the lane
-    // the refusal was issued on was built under an epoch nobody is serving now.
     await rig.announceNewEpoch();
     expect(rig.subscribeCount()).toBe(2);
 
@@ -335,10 +305,6 @@ describe("a body lane the host terminally refuses", () => {
   });
 
   it("does not reattach while the world is unchanged", async () => {
-    // THE NEGATIVE, and the half that keeps the fix honest: a host that said no
-    // must not be re-asked because a projection flushed. Without this a fix
-    // could satisfy every case above by reattaching on any push, which is a
-    // dial per projection against a host that is steadily refusing.
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const release = await rig.mountTile();
@@ -357,9 +323,7 @@ describe("a body lane the host terminally refuses", () => {
   });
 
   it("waits for the NEXT edge when the reattached lane is refused again", async () => {
-    // One re-drive per edge, not a retry loop that an edge merely starts. A
-    // host that refuses on reconnect is asked again on the reconnect after
-    // that, and at no point in between.
+    // Each reconnect permits one attempt, even if it fails.
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const release = await rig.mountTile();

@@ -37,7 +37,6 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
 }));
 
 /**
- * Spies standing in for the two controller entry points the bridge calls.
  * `importOriginal` keeps every other export (`getEpicSessionController`, the
  * singleton itself) real: `epic-parking-open-tabs.ts` calls
  * `getEpicSessionController()` at MODULE IMPORT time (it subscribes to the
@@ -140,8 +139,6 @@ describe("<EpicSessionControllerBridge /> under React StrictMode", () => {
       await Promise.resolve();
     });
 
-    // The fix must not break the ordinary teardown: exactly one uninstall,
-    // matching the environment that was actually live.
     expect(controllerSpies.uninstall).toHaveBeenCalledTimes(1);
     expect(controllerSpies.uninstall).toHaveBeenCalledWith(lastInstalled);
   });

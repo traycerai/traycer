@@ -11,14 +11,7 @@ import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import type { SegmentTodoItem } from "@/stores/composer/chat-store";
 
-/**
- * The dock's pinned Todo panel (L-97).
- *
- * `ChatPinnedStack` itself is gone: it was the pre-dock wrapper and had no
- * production caller left once `ChatLowerDock` took over the frame. How the
- * Todo and Changed files panels stack inside that frame is
- * `chat-lower-dock.test.tsx`'s; this file owns the Todo panel's own content.
- */
+// Test panel content here. chat-lower-dock.test.tsx covers panel stacking.
 describe("the dock's pinned Todo panel", () => {
   afterEach(() => {
     cleanup();

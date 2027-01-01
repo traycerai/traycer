@@ -34,25 +34,13 @@ type ScriptReviewSaveState = "idle" | "saving" | "saved";
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 
 /**
- * The agreed setup/teardown editor surface, shared by Settings ▸ Worktrees and
- * the composer's Environment footer. It owns presentation + the save-feedback
- * animation only - it persists NOTHING. Each caller wires `onSave` to its own
- * behavior (Settings stashes the reviewed scripts for its delete flow; the
- * composer stages them onto the worktree intent or writes them via
- * `setRepoScripts`). The dialog is always-open while mounted; the caller mounts
- * it conditionally and reacts to `onOpenChange(false)`.
+ * Shared setup and teardown editor. Callers own persistence through onSave
+ * and unmount on onOpenChange(false). The dialog stays open while mounted.
  */
 export function ScriptsReviewDialog(props: {
   readonly title: string;
   readonly description: string;
-  /**
-   * `null` to omit the path block entirely - the "Worktree environment"
-   * dialog drops it for a staged new-branch target, since the branch name it
-   * would show is now redundant with Branch naming's own effective-branch
-   * preview. One slot
-   * instead of two independently-nullable `pathLabel`/`pathValue` props: the
-   * two were never set or omitted independently, so the type says so.
-   */
+  /** Omit label and value together if the branch preview repeats the name. */
   readonly path: { readonly label: string; readonly value: string } | null;
   readonly scriptSeed: RepoScriptsSeed | null;
   // Hide fields until the first seed without interrupting Branch naming.
@@ -60,19 +48,11 @@ export function ScriptsReviewDialog(props: {
   // While the seed is unavailable an error replaces the spinner. A resolved
   // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
-  // Explanatory caption for the scripts section (e.g. where this save
-  // targets) - relocated here from the old top-level `description` so that
-  // prop can carry the dialog-wide framing text instead. `null` for callers
-  // that don't need it.
+  // Pass null when the scripts section needs no caption of its own.
   readonly scriptsNote: string | null;
   readonly inUseNote: string | null;
-  // Visually separate "Branch naming" section (the Environment dialog's
-  // layered branch-prefix setting), rendered BELOW the scripts section once
-  // this is non-null - scripts stay first in the information hierarchy.
-  // When present, the scripts block also gains a "Setup & teardown scripts"
-  // eyebrow. `null` for callers that never show it (e.g. the Settings ▸
-  // Worktrees delete-review flow, which reuses this same presentational shell
-  // as a single, unlabeled section).
+  // Branch naming follows scripts when present. Only then does the scripts
+  // section need its own heading.
   readonly repositoryDefaultsSlot: ReactNode | null;
   readonly testId: string;
   // Footer action label (idle state only - a successful save always shows

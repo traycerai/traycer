@@ -7,10 +7,7 @@ import type {
   WebSocketMessageEvent,
   WebSocketOpenEvent,
 } from "@traycer/protocol/host-transport/websocket";
-import type {
-  ConnectionManifest,
-  HostResponseFrame,
-} from "@traycer/protocol/framework/ws-protocol";
+import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import {
   ANSWERS_AT_ONCE,
   FRESH_HOST_TOKEN,
@@ -82,9 +79,8 @@ class UnarySocket implements WebSocketLike {
 
 export class UnaryDoor {
   readonly opens: UnaryOpenSeen[] = [];
-  /** The answer to the held, expired token; by open index, else `expired`. */
+  /** The default answer to the held, expired token. */
   expired: DoorScript = ANSWERS_AT_ONCE("token-expired");
-  readonly expiredAt = new Map<number, DoorScript>();
   /** The answer to the open of this index, whatever token it presents. */
   readonly openAt = new Map<number, DoorScript>();
   /** The answer to the placeholder an open with no token presents. */
@@ -97,8 +93,6 @@ export class UnaryDoor {
   serve: (method: string, params: unknown) => unknown = () => {
     throw new Error("no unary read was expected");
   };
-  responseError: HostResponseFrame["error"] = null;
-  closeBeforeOpen: (index: number) => string | null = () => null;
   /** Every frame the host read, on any connection, as it came off the wire. */
   readonly frames: string[] = [];
   /** The manifest the host's `openAck` serves, from the one the open asked. */
@@ -115,11 +109,6 @@ export class UnaryDoor {
     method: string,
     openIndex: number,
   ) => Reading | "drop" | null = () => null;
-  /** Answers of this method wait for `hold`: the request is on the wire, unanswered. */
-  holdMethod: string | null = null;
-  hold: Promise<void> | null = null;
-  private readonly sockets: UnarySocket[] = [];
-  private readonly requested = new Map<string, Deferred>();
   private made = 0;
   private readonly opened = new Map<number, Deferred>();
   private readonly refused = new Map<number, Deferred>();
@@ -131,13 +120,8 @@ export class UnaryDoor {
 
   accept(): WebSocketLike {
     const socket = new UnarySocket(this.made, this);
-    this.sockets.push(socket);
     this.made += 1;
-    const closeReason = this.closeBeforeOpen(socket.index);
-    queueMicrotask(() => {
-      if (closeReason === null) socket.fireOpen();
-      else socket.fireClose(1006, closeReason);
-    });
+    queueMicrotask(() => socket.fireOpen());
     return socket;
   }
 
@@ -163,21 +147,6 @@ export class UnaryDoor {
     return this.latch(index, this.refused).promise;
   }
 
-  /** Settles when the host has read a request of this method. */
-  whenRequested(method: string): Promise<void> {
-    let latch = this.requested.get(method);
-    if (latch === undefined) {
-      latch = deferred();
-      this.requested.set(method, latch);
-    }
-    return latch.promise;
-  }
-
-  /** The token's end passes on connection `index`: the host closes it, `token_expired`. */
-  cut(index: number): void {
-    this.sockets[index]?.fireMessage(refusalFrame("token-expired"));
-  }
-
   private latch(index: number, book: Map<number, Deferred>): Deferred {
     let latch = book.get(index);
     if (latch === undefined) {
@@ -195,8 +164,6 @@ export class UnaryDoor {
     if (frame.kind === "request") {
       const method = String(frame.method);
       this.requests.push({ index: socket.index, method });
-      void this.whenRequested(method);
-      this.latchOf(method).settle();
       const cut = this.cutAfterRequest(method, socket.index);
       // Never inside the client's own `send`: a host answers a later turn.
       void (async (): Promise<void> => {
@@ -210,17 +177,13 @@ export class UnaryDoor {
           socket.fireClose(1006, "connection lost");
           return;
         }
-        if (this.hold !== null && this.holdMethod === method) await this.hold;
         socket.fireMessage({
           kind: "response",
           requestId: frame.requestId,
           method: frame.method,
           schemaVersion: frame.schemaVersion,
-          result:
-            this.responseError === null
-              ? this.serve(method, frame.params)
-              : null,
-          error: this.responseError,
+          result: this.serve(method, frame.params),
+          error: null,
         });
       })();
     }
@@ -256,18 +219,10 @@ export class UnaryDoor {
     })();
   }
 
-  private latchOf(method: string): Deferred {
-    void this.whenRequested(method);
-    const latch = this.requested.get(method);
-    if (latch === undefined) throw new Error("latch missing");
-    return latch;
-  }
-
   private scriptFor(index: number, token: unknown): DoorScript {
     const named = this.openAt.get(index);
     if (named !== undefined) return named;
-    if (token === this.expiredHeld)
-      return this.expiredAt.get(index) ?? this.expired;
+    if (token === this.expiredHeld) return this.expired;
     if (token === NO_HOST_TOKEN_PROBE) return this.probe;
     if (token === STORED_SIGN_IN) return this.signIn;
     if (token === FRESH_HOST_TOKEN) return this.fresh;

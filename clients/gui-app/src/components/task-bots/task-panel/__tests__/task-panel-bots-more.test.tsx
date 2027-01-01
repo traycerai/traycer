@@ -39,7 +39,6 @@ const TAB_ID = "bots-more-tab";
 function mount(
   showWorkers: boolean,
   size: "icon-sm" | "icon-sm-touch" | "icon-xs",
-  shown: boolean,
 ) {
   return render(
     <TooltipProvider>
@@ -48,7 +47,6 @@ function mount(
         tabId={TAB_ID}
         showWorkers={showWorkers}
         size={size}
-        shown={shown}
       />
     </TooltipProvider>,
   );
@@ -67,7 +65,7 @@ describe("BotsMore", () => {
     { label: "Workers in 3D", node: makeBotsDepthTileRef(EPIC_ID) },
     { label: "Office", node: makeCommGraphTileRef(EPIC_ID) },
   ])("opens $label in the tab that owns the press", async ({ label, node }) => {
-    mount(false, "icon-sm-touch", true);
+    mount(false, "icon-sm-touch");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     expect(screen.queryByRole("menuitem", { name: "Collapse all" })).toBeNull();
@@ -92,7 +90,7 @@ describe("BotsMore", () => {
   });
 
   it("offers Collapse all only with Show workers and disables it when no row is open", async () => {
-    mount(true, "icon-sm-touch", true);
+    mount(true, "icon-sm-touch");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
@@ -107,7 +105,7 @@ describe("BotsMore", () => {
 
   it("runs Collapse all only when a stored row is open", async () => {
     mocks.openCount = 1;
-    mount(true, "icon-sm", true);
+    mount(true, "icon-sm");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     await user.click(screen.getByRole("menuitem", { name: "Collapse all" }));
@@ -120,17 +118,10 @@ describe("BotsMore", () => {
     { size: "icon-sm-touch" as const, className: "min-h-[44px]" },
     { size: "icon-xs" as const, className: "size-6" },
   ])("uses the requested $size footprint", ({ size, className }) => {
-    mount(false, size, true);
+    mount(false, size);
     expect(
       screen.getByRole("button", { name: "More for bots" }).className,
     ).toContain(className);
-  });
-
-  it("keeps the hidden heading slot at its requested size until the task is shown", () => {
-    mount(true, "icon-sm", false);
-    const slot = document.querySelector('[data-slot="button"].invisible');
-    expect(slot?.className).toContain("size-7");
-    expect(screen.queryByRole("button", { name: "More for bots" })).toBeNull();
   });
 
   it("does not subscribe to task visibility or viewport while workers toggle", async () => {
@@ -140,7 +131,7 @@ describe("BotsMore", () => {
       shownSpy.mockRestore();
       viewportSpy.mockRestore();
     });
-    const result = mount(false, "icon-sm", true);
+    const result = mount(false, "icon-sm");
     const renderState = (showWorkers: boolean) => (
       <TooltipProvider>
         <BotsMore
@@ -148,7 +139,6 @@ describe("BotsMore", () => {
           tabId={TAB_ID}
           showWorkers={showWorkers}
           size="icon-sm"
-          shown
         />
       </TooltipProvider>
     );

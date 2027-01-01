@@ -107,14 +107,9 @@ export function CommandSegment(props: CommandSegmentProps) {
       </TooltipWrapper>
       {/* Elapsed, then the pulse, then the outcome - the same trailing cluster
           `GenericToolHeader` and the subagent rows build, so a mixed group lines
-          its right edge up. The counter used to sit in the streaming footer,
-          which gave a running command a second row holding nothing but "37s":
-          commands report no progress, so the footer existed only to carry it.
-
-          Only while it runs. A settled row shows no total, which is unchanged -
-          the counter only ever existed while streaming - and is a density call
-          for a list of finished rows, NOT a deferral to the group header, whose
-          summary carries a duration for thinking alone.
+          its right edge up. Reserve the footer for progress. Omit settled
+          times for density. Only thinking gets a duration in the settled
+          group summary.
 
           `data-find-skip` because it is inside the row's find anchor now, and
           the projection indexes the command, not the ticking digits. */}

@@ -417,11 +417,8 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           layout="bare"
           className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[calc(100vw-2rem)] max-w-lg overflow-hidden"
           onOpenAutoFocus={(event) => event.preventDefault()}
-          // The editor is where this list keeps focus while it is open, so
-          // focus arriving there is not leaving. A toast worked from the
-          // keyboard returns focus to it when it goes (sonner refocuses
-          // whatever held focus before), and that closed the list right after
-          // its Undo put the row back.
+          // Keep the restored draft visible if focus returns to the editor
+          // after a keyboard Undo on a toast.
           onFocusOutside={(event) => {
             if (editorRef.current?.hasFocus() === true) event.preventDefault();
           }}
@@ -493,11 +490,8 @@ function isPlainPrintableKeydown(event: KeyboardEvent): boolean {
 
 /**
  * The letters the open list owns while a row is highlighted. Everything else
- * printable closes the list and reaches the still-focused editor, which is how
- * the prompt stash behaved and why typing never got trapped behind it.
- * `useBareKeyClaimer` arbitrates WHO answers a claimed letter; this predicate
- * is what stops the close-on-printable branch from firing first,
- * which is precisely the bug a hardcoded `d` left in the stash.
+ * printable closes the list and reaches the focused editor. Check claimed
+ * letters before closing so useBareKeyClaimer can route them.
  *
  * Read from `key`, not `code`, on purpose: these are accelerators on the
  * VISIBLE labels beside each row, so the character the reader's layout

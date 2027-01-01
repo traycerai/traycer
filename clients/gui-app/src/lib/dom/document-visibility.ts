@@ -11,8 +11,8 @@
  * minimised or hidden window as `"hidden"` there too, and a covered one on
  * macOS. Electron updates it on occlusion only there: on Windows and Linux a
  * covered window stays `"visible"` until it is minimised or hidden. While a
- * browser tile's WebRTC video plane keeps throttling off (#1613,
- * `lib/browser-view/tiles/desktop-background-rendering.ts`), DOM visibility
+ * browser tile's WebRTC video plane keeps throttling off
+ * (`lib/browser-view/tiles/desktop-background-rendering.ts`), DOM visibility
  * stays visible and only main can still report minimise/hide.
  *
  * Two questions, so two answers:

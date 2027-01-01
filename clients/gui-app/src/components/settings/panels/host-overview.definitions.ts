@@ -482,7 +482,6 @@ export const HOST_OVERVIEW_TABS = [
 
 export type HostOverviewTab = (typeof HOST_OVERVIEW_TABS)[number];
 
-/** The tab the page opens on. */
 export const DEFAULT_HOST_OVERVIEW_TAB: HostOverviewTab = "overview";
 
 export function isHostOverviewTab(
@@ -491,11 +490,6 @@ export function isHostOverviewTab(
   return HOST_OVERVIEW_TABS.some((tab) => tab === value);
 }
 
-/**
- * Tab names the page no longer has as separate tabs, and the tab that now
- * answers each. Status routes to Updates and Secrets to Diagnostics;
- * Installation, Costs, Sandbox and Access live on Overview.
- */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
     ["installation", "overview"],
@@ -506,10 +500,7 @@ const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
     ["access", "overview"],
   ]);
 
-/**
- * The tab an open intent's `tab` selects: one of the page's tabs, a retired
- * name's replacement, or `null` for any other name, which moves nothing.
- */
+/** An unknown tab returns null so the current selection stays put. */
 export function hostOverviewTabForIntent(
   value: string | null,
 ): HostOverviewTab | null {

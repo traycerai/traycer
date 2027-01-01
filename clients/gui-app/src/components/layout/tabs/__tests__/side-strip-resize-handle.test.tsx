@@ -1,9 +1,4 @@
 /**
- * The vertical strip's width handle on the shared pointer machine: the
- * width follows the pointer toward the content on either edge, the arrow keys
- * mirror with the edge, a drag from the rail that ends short stays on it,
- * double-click resets, and the stored width stays inside its range.
- *
  * The snap point's live layout, its commit and the width easing on a crossing
  * are `side-tab-strip.test.tsx`'s, through the real strip and its real easing.
  */
@@ -246,9 +241,8 @@ describe("SideStripResizeHandle", () => {
       String(SIDE_STRIP_MAX_WIDTH_PX),
     );
 
-    // Settling now WRITES the released width (F9), so the strip measures
-    // 400px here, not the original 240px: this lands at 150px, above the
-    // snap point but below the minimum.
+    // The last release set the width to 400px, so dragging back 250px
+    // lands at 150px, above the snap point but below the minimum.
     drag(handle, 500, 250);
     release(handle, 250);
     expect(useSideTabStripStore.getState()).toMatchObject({

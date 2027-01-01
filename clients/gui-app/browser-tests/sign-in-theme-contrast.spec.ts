@@ -52,9 +52,7 @@ const EXEMPT: readonly RegExp[] = [
   /^link-code-signin-notice p /,
 ];
 
-// The states the fixture can show that carry text to read. `splash` is the
-// eleventh: it covers the page while it plays, so there is nothing under it to
-// read, and the fixture still lists it.
+// Skip splash because it covers the page and hides the text being measured.
 const MEASURED_STATES = [
   "desktop-rest",
   "desktop-device",

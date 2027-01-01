@@ -22,14 +22,8 @@
  * `electron` and `electron-updater`, and these rules are exactly the part that
  * deserves to be table-tested without either.
  *
- * THE RELEASE-LINE VOCABULARY IS NOT DEFINED HERE. "Is this a canonical
- * `X.Y.Z-rc.N`" and "are these two versions on one line" are the same questions
- * the CLI's catalog defaulting asks, and a second copy of that predicate is
- * precisely the drift the shared module exists to prevent - so they are
- * imported from `@traycer-clients/shared/host-version/release-line`, the same
- * boundary `electron-main/host` already reads its comparator from. What lives
- * here is only what is genuinely Desktop policy: which mode those facts imply,
- * and what a mode change is allowed to disturb.
+ * Use the CLI's canonical RC predicate to avoid classifying a version
+ * as a release candidate in only one client.
  */
 import {
   isCanonicalReleaseCandidate,
@@ -113,21 +107,3 @@ export function isSelectableCandidate(input: {
       isSameReleaseLine(input.installedVersion, input.candidateVersion))
   );
 }
-
-/**
- * PERSISTED INTENT AND EFFECTIVE MODE ARE STILL TWO THINGS, and
- * `performChannelChange` keeps them ordered as two - but under the derivation
- * above they cannot come apart, so nothing here decides between them.
- *
- * `resolveUpdateChannelMode(true, …)` is always `explicit-prerelease` and
- * `resolveUpdateChannelMode(false, …)` never is, so any request that moves the
- * saved preference necessarily moves the mode. A helper that answered "did the
- * effective mode change" would have exactly one possible answer, and the branch
- * consuming it would be unreachable - which is why neither exists.
- *
- * The distinction still matters to a reader, and to whoever extends this: if a
- * future mode is selectable under BOTH preference values, the persist step and
- * the transition choreography must be split at the call site (see the note in
- * `performChannelChange`), because the destructive half is only ever warranted
- * by a change in which candidates the updater would select.
- */

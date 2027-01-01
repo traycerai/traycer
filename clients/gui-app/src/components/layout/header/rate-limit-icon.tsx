@@ -242,10 +242,8 @@ function usageButtonLook(
 /**
  * The reading over live data, through the status bar's own selector: the
  * same providers in the same order, the same hidden providers, the same limits
- * and the same checked accounts. The tab strip used to read a fixed pair of its
- * own, so every one of those settings did nothing while the reading lived
- * there. Split from the trigger so the hooks are mounted only when this subtree
- * is bound to the host being displayed - see `scopedToOwnHost` above.
+ * and the same checked accounts. Keep the hooks separate from the trigger
+ * so they mount only under the displayed host's binding (scopedToOwnHost).
  *
  * Every form owns its fetching the way the status bar's cluster does, the
  * phone header's glyph included: the phone footer is opt-in and off by

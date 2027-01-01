@@ -37,7 +37,7 @@
  * MESSAGES FLY BETWEEN SEATS, never between bodies. An envelope aimed at
  * wherever a character happens to be standing lands in an empty chair the
  * moment that character is walking in or away at reception, so both endpoints
- * are the agents' DESKS and anyone an envelope touches is seated first.
+ * are the agents' effective seats, even while they hurry back.
  */
 import type {
   CommGraphPulse,
@@ -154,10 +154,8 @@ const WALK_TILES_PER_SECOND = 3;
  */
 const ARRIVAL_TILES_PER_SECOND = 8;
 /**
- * A message is waiting: whoever it is to or from RUNS. This is what replaced
- * snapping an agent into its chair the instant a pulse touched it - a character
- * teleporting mid-stride reads as a rendering glitch, while the same character
- * sprinting back reads as the office noticing.
+ * A message sends eligible walkers running to their seats. Snapping them there
+ * mid-stride would look like a rendering glitch.
  */
 const HURRY_TILES_PER_SECOND = 14;
 /**
@@ -262,9 +260,7 @@ const ENVELOPE_HIT_PADDING = 2;
  * something that actually happened to them: a status that stopped being idle,
  * a message, a summons to reception, an archival, playback starting, going
  * invisible - or the camera leaving, which ends a chain at its next linger.
- * There is deliberately no COOLDOWN after one: it existed to keep the floor
- * looking populated, and a floor of people sitting perfectly still is the
- * thing this is for.
+ * There is no cooldown so the floor stays lively.
  *
  * What bounds it instead is `MAX_CONCURRENT_ERRANDS` and the rect the last
  * frame drew, which cost the liveliness nothing because nobody is watching the
@@ -294,16 +290,13 @@ const VISIT_LINGER_MIN_MS = 3_000;
 const VISIT_LINGER_SPREAD_MS = 2_000;
 /** A corridor spot is one leg of a stroll: stand, then move on to the next. */
 const STROLL_PAUSE_MS = 2_000;
-/** How many corridor spots one stroll takes in before it counts as done. */
 const STROLL_MIN_LEGS = 2;
 const STROLL_LEG_SPREAD = 3;
 /** Lounging on the sofa: long, because a sofa that is a pause reads as a queue. */
 const SOFA_LINGER_MIN_MS = 6_000;
 const SOFA_LINGER_SPREAD_MS = 6_000;
-/** Looking in at somebody else's room, and looking down the stairwell. */
 const PEEK_LINGER_MS = 2_000;
 const STAIRS_LINGER_MS = 3_000;
-/** A go on the arcade cabinet, and how often its screen flashes while played. */
 const ARCADE_LINGER_MIN_MS = 5_000;
 const ARCADE_LINGER_SPREAD_MS = 4_000;
 const ARCADE_SPARKLE_GAP_MS = 2_000;
@@ -348,7 +341,6 @@ const READ_LINGER_MIN_MS = 8_000;
 const READ_LINGER_SPREAD_MS = 6_000;
 const READ_THOUGHT_CYCLE_MS = 3_000;
 const READ_THOUGHT_ON_MS = 1_500;
-/** A stint on a treadmill, and how fast the walking frames alternate on it. */
 const TREADMILL_LINGER_MIN_MS = 6_000;
 const TREADMILL_LINGER_SPREAD_MS = 5_000;
 const TREADMILL_FRAME_MS = 200;
@@ -378,17 +370,13 @@ const PAPER_MISS_OFFSET = 6;
 /** The can hangs at the character's right hand, beside the body. */
 const WATERING_CAN_X_OFFSET = 10;
 const WATERING_CAN_Y_OFFSET = 14;
-/** How often two agents in one conversation swap who is talking. */
 const CHAT_ALTERNATE_MS = 900;
 /**
  * How often a seated idle agent does something small at its own desk, and the
  * spread over which that gap varies per agent.
  *
- * SHORTER THAN THE ERRAND THRESHOLD, deliberately. A desk filler used to be
- * what the floor did while the two agents allowed out at once were away; now
- * everybody leaves, so the only time an idle agent is in its chair at all is
- * the few seconds between falling idle and standing up. A gap longer than that
- * window is a feature that never fires.
+ * Keep this gap shorter than the errand threshold so the filler can run before
+ * the agent leaves its chair.
  */
 const FILLER_GAP_MIN_MS = 1_500;
 const FILLER_GAP_SPREAD_MS = 2_000;
@@ -434,8 +422,7 @@ const ERRAND_WEIGHTS: Readonly<Record<OfficeErrandTargetKind, number>> = {
   whiteboard: 1,
   plant: 1,
   stairs: 1,
-  // The game room is worth crossing the floor for, and the table most of all:
-  // it is the only errand two agents play TOGETHER.
+  // Favor the game room, especially the shared ping-pong table.
   pingpong: 3,
   arcade: 2,
 };
@@ -572,11 +559,7 @@ function targetOfSpot(spot: OfficeErrandSpot): OfficeErrandTarget {
   };
 }
 
-/**
- * Something small a seated idle agent does at its own desk. Errands move two
- * people at a time and the rest of the floor would sit perfectly still without
- * these - which is the exact complaint that started all of this.
- */
+/** A small movement while seated and idle. */
 type OfficeFillerKind = "look" | "stretch" | "spin";
 
 interface OfficeFiller {
@@ -607,7 +590,7 @@ interface OfficeCharacter {
   path: ReadonlyArray<OfficeTilePos>;
   pathIndex: number;
   walkPhaseMs: number;
-  /** Scene time spent seated and idle; drives the sleep bubble. */
+  /** Scene time spent seated and idle toward the errand threshold. */
   idleMs: number;
   bubble: TransientBubble | null;
   sparkleMs: number;
@@ -987,7 +970,6 @@ function withinTileRect(bounds: OfficeTileRect, tile: OfficeTilePos): boolean {
   );
 }
 
-/** How long a filler of this kind runs, once started. */
 function fillerDurationMs(kind: OfficeFillerKind): number {
   if (kind === "look") return FILLER_LOOK_MS;
   if (kind === "stretch") return FILLER_STRETCH_MS;
@@ -1016,7 +998,6 @@ function fillerPoseOf(
       facing: FILLER_SPIN_FACINGS[step % FILLER_SPIN_FACINGS.length],
     };
   }
-  // Looking around: left, then right, then back to the screen.
   if (elapsed < FILLER_LOOK_STEP_MS) return { pose: "stand", facing: "left" };
   if (elapsed < FILLER_LOOK_STEP_MS * 2) {
     return { pose: "stand", facing: "right" };
@@ -1244,7 +1225,6 @@ interface CachedOverhang {
   readonly px: number;
 }
 
-/** What a floor was asked for: the plan, the band, and the rectangle of it. */
 function floorKeyOf(
   layoutVersion: number,
   lod: OfficeLod,
@@ -1304,8 +1284,8 @@ function deepestByOwner(
  *
  * The depth a whole seat box may claim, because it is the only one every part
  * of that seat is at least as deep as. Anything more is a foreground part's
- * depth applied to ground the foreground part does not cover - which is how a
- * desk's back used to beat a character standing over it.
+ * depth applied to ground it does not cover. A desk's back could then win over
+ * a character standing there.
  */
 function shallowestByOwner(
   entries: ReadonlyArray<OfficeWorldDrawable>,
@@ -1529,7 +1509,6 @@ function sameEntries<K, V>(
   );
 }
 
-/** What a scene with no layout answers with: a frame of nothing, at no size. */
 function emptyFrame(): OfficeFrame {
   return {
     size: { width: 0, height: 0 },
@@ -1603,7 +1582,6 @@ function rectsOverlap(a: OfficeRect, b: OfficeRect): boolean {
   );
 }
 
-/** The rect grown by the cull margin on every side. */
 function grownBy(rect: OfficeRect, margin: number): OfficeRect {
   return {
     x: rect.x - margin,
@@ -1694,15 +1672,9 @@ export class OfficeScene {
    * to that first draft. Once the feed settles, the office is owed a plan that
    * seats everybody anew, and no OTHER trigger makes one.
    *
-   * So settling is a trigger of its own (see `adoptLayout`), and it fires at
-   * most ONCE per scene. A latch rather than an edge because the question is
-   * "has this office ever been planned from a settled feed", which a
-   * reconnect's second replay does not re-open, nor a computer whose messages
-   * come later: re-shuffling a settled office would be the same defect in
-   * reverse, and whoever they show belongs elsewhere is the view's to say. A
-   * scene whose FIRST sync is already settled needs nothing extra - its
-   * ordinary first plan is the settled one - so the latch sets and no second
-   * plan is owed.
+   * Latch the first settled sync. If it is the first sync, the ordinary plan
+   * already suffices. Reconnects and late messages must not trigger another
+   * fresh seating plan.
    */
   private feedSettled = false;
   private pulse: CommGraphPulse | null = null;
@@ -1895,18 +1867,12 @@ export class OfficeScene {
     const outgoingStatuses = this.statusById;
     this.statusById = input.statusById;
     this.openRequestsByReceiver = input.openRequestsByReceiver;
-    // CAPTURED BEFORE `playing` IS OVERWRITTEN, and that is not a style
-    // preference. `this.playing` is assigned on the very next line, so the
-    // natural spelling of this transition - `input.playing && !this.playing` -
-    // beside the reads below is ALWAYS FALSE, and the playback leg of the
-    // settlement would be silently dead while every test still passed.
+    // Capture suppression before overwriting `playing` or a transition into
+    // playback would go unnoticed.
     const wasSuppressed = this.motionSuppressed();
     this.playing = input.playing;
-    // Every transition is read BEFORE the new values it compares against are
-    // stored - `wasSuppressed` above the `playing` assignment, these two above
-    // theirs - and none fires on the first sync: there is nothing in flight to
-    // end, and no provisional floor to replace, since the first plan is made
-    // from whatever this input carries, settled or not.
+    // Read transitions before storing the inputs. On first sync there is no
+    // motion to settle or provisional plan to replace.
     const motionJustReduced = input.reducedMotion && !this.reducedMotion;
     const rewound = this.cursorRewoundBy(input);
     const settling = input.feedSettled && !this.feedSettled && !firstSync;
@@ -1956,41 +1922,19 @@ export class OfficeScene {
     this.endCancelledErrands();
     // NO CIVIC WALK SURVIVES A SUPPRESSED SYNC, whichever pass made it.
     //
-    // The settlement at the top of this method only ever catches walks
-    // already in flight from an EARLIER sync: it runs before every pass that
-    // can create one. Each creator was therefore gated on its own, and
-    // `spawnAtDoor` was missed - it routes a readmitted agent from the door
-    // to its EFFECTIVE seat, which may be a held civic chair, and consults
-    // nothing.
-    //
-    // Stated once here instead, after the last creator that can leave a HELD
-    // CIVIC route ungated. That is the claim this placement needs, and it is
-    // narrower than "the last route builder in the method", which is not
-    // true of this line. The rest of the class, and why none of them leaves
-    // such a route behind:
-    //
-    // - `walkTo` (so `returnToDesk`) yields no path under suppression;
-    // - `startCivicWalk` seats the body with `seatInstantlyAt`;
-    // - `startQueueWalk` targets the counter, which is never a civic seat;
-    // - `startLeaving`, from `sendArchivedHome`, targets the archive door,
-    //   and the civic pass has already ended a departing agent's claim, so
-    //   by this line it is releasing or gone;
-    // - `applyPulse` runs AFTER this line and can reach `walkTo` through
-    //   `startHurry`/`returnToDesk`, but that path is itself gated, so the
-    //   later call cannot reopen what this one settled;
-    // - `startErrand` builds from ticks rather than from a sync, and a civic
-    //   holder is non-idle, so `errandMustEnd` refuses it in any case.
-    //
+    // The earlier settlement only catches walks already in flight.
+    // `spawnAtDoor` can send a readmitted agent to a held civic chair during
+    // this sync. Settle after the last unguarded route to such a seat.
+    // `startCivicWalk` seats instantly and `walkTo` yields no path under
+    // suppression, even for a later pulse. Queue and archive walks target the
+    // counter and exit. Errands start on ticks and require idle agents.
     // On `motionSuppressed()` rather than on the transition into it: a sync
     // taken IN a suppressed mode owes the same stillness as the sync that
     // entered one.
     //
     // Before the dispatch below, which asks who is still on their feet - so it
     // reads the settled floor it already sees for the two gated creators.
-    //
-    // The scope comes free from the predicate: an ordinary readmitted agent
-    // holds no civic claim, so `walkingToCivicSeat` leaves it walking in from
-    // the door exactly as before.
+    // This pass leaves ordinary arrivals alone. They have no civic claim.
     if (this.motionSuppressed()) this.settleCivicWalks();
     // LAST, after all three passes and after the errand-end loop, because
     // every one of them is something a dispatch reads. A police car asks who
@@ -2076,8 +2020,7 @@ export class OfficeScene {
       }),
       lod,
     );
-    // Culled ONCE and shared. The overlay reads the same characters the actors
-    // do, so a non-overview frame no longer walks the population twice.
+    // Share one culling pass between actors and the non-overview overlay.
     const characters = this.charactersIn(rect);
     const overlay =
       lod === 0 ? this.buildEnvelopes() : this.buildOverlay(rect, characters);
@@ -2618,13 +2561,8 @@ export class OfficeScene {
    * sets facing, `seated` and the errand fields and never touches `col`/`row`.
    * That is right for a character the walk has already delivered, whose tile
    * is the chair's by the time it arrives - and wrong for every instant path,
-   * where nothing moved it. `buildActors` paints `footOf(character)`, so
-   * settling without moving left the actor sitting at its desk while the book,
-   * `whereabouts` and `locate` all named the bed.
-   *
-   * `walkTo` has always done this for the rehome - its no-route branch sets
-   * the goal tile before `returnToDesk` falls through to `settleInChair`. This
-   * is that same step for the seat walks, which had no equivalent.
+   * where nothing moved it. `buildActors` paints `footOf(character)`, so set
+   * the goal tile first as `walkTo` does when there is no route.
    */
   private seatInstantlyAt(character: OfficeCharacter, seat: OfficeSeat): void {
     character.col = seat.chairTile.col;
@@ -2676,7 +2614,6 @@ export class OfficeScene {
     character.errandLegs = 0;
     character.throwsLeft = 0;
     character.rallying = false;
-    // Arrived: the hurry is over because the thing it was for has happened.
     character.hurrying = false;
     // HOME, so a reserve it was releasing is free NOW rather than whenever the
     // next input happens to arrive. `vacated` only acts on a claim already in
@@ -2708,19 +2645,9 @@ export class OfficeScene {
     character.queueTile = null;
     character.waitMs = 0;
     character.hurrying = false;
-    // AND THE STROLL IT WAS ON IS OVER, which is a claim about THIS route and
-    // not about the class. There is no invariant that a route change nulls the
-    // target: of the six creators that lay a path - `spawnAtDoor`,
-    // `walkTo`, `startLeaving`, `startQueueWalk`, `startCivicWalk` and
-    // `startErrand` - `walkTo` touches it on neither exit, its caller
-    // `returnToDesk` keeps it through a successful walk BY DESIGN (see
-    // `claimedSpotKeys`), and `startErrand` sets one. What is true here is
-    // narrower: a departure is not an errand return, so the bench it strolled
-    // to is nothing it will ever reach, and a reader looking for walkers by
-    // their targets must not find this one - measured: an archived agent that
-    // had strolled to a bench was sent BACK TO ITS DESK by the bench's new
-    // claimant, replacing its walk to the door, and with no further sync the
-    // body never left.
+    // Clear a departing agent's stroll target or a new bench claimant can send
+    // it back to its desk and prevent departure. A walk home can keep its
+    // target for `claimedSpotKeys`.
     character.errandTarget = null;
   }
 
@@ -2733,14 +2660,9 @@ export class OfficeScene {
    * it is the whole of being archived. Every view that plans no civic rooms
    * keeps the entrance, which is what it always used.
    *
-   * FLOOR, THEN BUILDING - the same sentence `seatPoolAdmits` reads for a civic
-   * seat, and for the same reason. `floors` is one entry per STOREY in the
-   * oblique views (Towers at 309 agents has 65 of them) and only the PLAZA
-   * storey carries civic rooms, so reading the agent's own storey alone found no
-   * archive on any other storey and fell through to that storey's stairwell
-   * lobby. Measured: in Towers an archived agent walked to (1,18) while its
-   * building's records door stood at (0,17), reachable in sixteen steps from its
-   * desk - it left by the wrong door on every storey but one, in both plazas.
+   * Search the floor first, then its building, as for civic seats. In oblique
+   * views only the plaza storey has civic rooms. Stopping at another storey
+   * would send the agent to its stairwell lobby.
    *
    * AND THE HOST IS A WALL, which is why this scans its own building rather than
    * every floor: hosts are separate buildings with no walkable route between
@@ -2802,14 +2724,8 @@ export class OfficeScene {
   /**
    * A CRASHED AGENT GOES TO THE INFIRMARY, NOT TO THE COUNTER.
    *
-   * This read `attention || failure`, because before there was an infirmary the
-   * counter was the only place an office could send somebody who needed help.
-   * Now `failure` has somewhere of its own to be, and sending it to both would
-   * be two summonses for one agent - it would queue at reception, get a bed
-   * from `updateCivicClaims`, and walk out of the queue again on the next sync.
-   *
-   * What is left at the counter is `attention`: a person is needed, which is
-   * what a front desk is for.
+   * Reserve reception for `attention`. Sending `failure` here too would queue
+   * the agent before `updateCivicClaims` gives it a bed.
    */
   private needsReception(agentId: string): boolean {
     const status = this.statusOf(agentId);
@@ -2869,8 +2785,8 @@ export class OfficeScene {
     // of one building derives its queue from the building's own column and
     // plaza row, so floor 0's slot 0 and floor 1's slot 0 are the same
     // coordinate - the same aliasing the errand-spot index already dedupes by
-    // tile. Counting per floor handed that one tile to two agents and stood
-    // them inside each other. The per-floor cursor stays, because a floor's
+    // tile. A per-floor claim could double-book it. Keep a cursor per floor
+    // because each floor's
     // tiles are still its own list in its own order; what is global is the
     // claim, and `queueOrder` is already one order by arrival.
     const slots = new Map<string, OfficeTilePos>();
@@ -2999,20 +2915,9 @@ export class OfficeScene {
    * never a restriction on it. Two agents on one host with one want therefore
    * draw from the identical set of beds.
    *
-   * This was keyed per `(floor, kind)`, which is the same thing only where
-   * every storey has its own ward - the Floor, one host and one storey, where
-   * the two keys are indistinguishable. Wherever one plaza ward serves a
-   * building, three crashers on three storeys formed three one-element queues,
-   * and `civicArrivalOrder` concatenates per-key lists in `characters` order:
-   * arrival order kept inside each key and thrown away across them, so a freed
-   * bed went to whoever sorted first in character order. Keying at the pool's
-   * granularity makes key and pool one-to-one, preserving arrival order.
-   *
-   * A FLOOR KEY IS NOT EVEN STABLE FOR ONE AGENT ACROSS ITS OWN CLAIM, which
-   * is the sharper form of the same point: `effectiveSeat` moves
-   * `floorIndexOfAgent` to the plaza the moment the agent sits, so a bedded
-   * agent's key silently migrated to the plaza's. A host key is stable by
-   * construction, because every storey of a building answers the same host.
+   * Per-storey queues would lose arrival order across the building. The host
+   * key also stays stable when `effectiveSeat` moves an agent's floor index to
+   * the plaza.
    */
   private civicOrder = new Map<string, string[]>();
 
@@ -3027,21 +2932,16 @@ export class OfficeScene {
   /**
    * WHO WANTS A ROOM, and the order in which they asked - per `(host, kind)`.
    *
-   * "Who started needing this first" is not recoverable from the statuses,
-   * which say only who needs one now, so the order is KEPT rather than
-   * re-derived: an agent that has been waiting keeps its place, one that has
-   * stopped asking is dropped from it, and newcomers within a single sync break
-   * their tie by id so the order is still a function of the data.
+   * Statuses cannot tell who asked first. Keep waiting agents in order, drop
+   * those no longer asking and sort same-sync newcomers by id.
    *
    * The whole list is built before any seat is handed out. Serving as the scan
    * goes would let the first agent in canonical order take a bed the queue it
    * belongs to had not been assembled for yet, which is the reception queue's
    * own reason for the same shape.
    *
-   * Separated from the claiming below because they answer different questions -
-   * this one is bookkeeping over statuses, that one hands out seats and starts
-   * walks - and because the pair together read past what the complexity budget
-   * allows for one method.
+   * Separating queue bookkeeping from claiming and starting walks keeps
+   * the claiming method within its complexity limit.
    */
   private civicArrivalOrder(): {
     readonly wantById: ReadonlyMap<string, OfficeSeatWant>;
@@ -3099,9 +2999,8 @@ export class OfficeScene {
     //
     // UNDER AN INSTANT MODE, that is - reduced motion, or any suppressed
     // motion, where the walk home is resolved inside this pass and `vacated`
-    // runs before the allocation below. With motion on, 2b's rule holds
-    // instead: this pass only ENDS the claim, the reservation survives while
-    // the body is still in the seat, and the seat frees when the walk ends.
+    // runs before allocation. With motion on, ending the claim keeps the seat
+    // reserved until the walk ends.
     // The block at the foot of this loop says where each walk ends.
     for (const agentId of this.seats.knownAgentIds()) {
       // ANY held claim, not only a civic one. A cubby agent on a wake reserve
@@ -3128,8 +3027,7 @@ export class OfficeScene {
       // `vacated` is only ever called by a character arriving somewhere - so a
       // claim ended for an agent that no longer exists would sit in
       // `releasing` with nothing able to finish it, and its bed or chair would
-      // stay in `occupancy()` for the life of the scene. Measured: the seat
-      // was still held after six syncs and sixteen hundred ticks.
+      // stay in `occupancy()` for the life of the scene.
       if (character === undefined) {
         this.seats.vacated(agentId);
         continue;
@@ -3147,12 +3045,8 @@ export class OfficeScene {
       //
       // Both keep their walk. The claim is ended either way, which is the part
       // that is this pass's business, and the seat frees when the walk ends.
-      //
-      // AND THAT PROMISE HAS TO BE KEPT ON BOTH BRANCHES. `leaving` keeps it
-      // through `depart()`, which ends the claim and vacates. The queue walk
-      // ends at the counter, where nothing was freeing anything: the seat
-      // stayed in `occupancy()` for as long as the agent stood there, and a
-      // competing crasher could not have it until the attention cleared.
+      // `depart()` frees the seat for a departing agent. Free it at the counter
+      // for a queued one so others need not wait for attention to clear.
       if (character.errand === "leaving") continue;
       if (this.inReceptionQueue(character)) {
         // ALREADY AT THE COUNTER, so the walk is over and there is no arrival
@@ -3220,16 +3114,9 @@ export class OfficeScene {
    * loop; an eviction deferred to a tick would leave one frame - the frame a
    * reduced-motion sync paints immediately - with both characters drawn sitting
    * on the bench. Nothing is left to observe by the time this returns.
-   *
-   * IT ASKS THE BOOK, NOT THE PASS, and the first form of this did the opposite:
-   * it took the seat the claiming loop had just handed out and looked for a
-   * stroll on that. A sync makes claims in more than one way - `recomputeClaims`
-   * rebuilds them and rehome seats their holders before this pass runs at all,
-   * and the pass then SKIPS an agent whose claim already matches what it wants -
-   * so a bench claimed by a recompute never reached the eviction and kept its
-   * duplicate. Reading the book covers every route to a claim, including ones
-   * added later, because it asks the only question that matters: does this bench
-   * now belong to somebody else.
+   * Read the seat book because recomputed claims can already be in force. The
+   * claiming pass skips matching claims, but those benches must also evict
+   * strollers.
    */
   private yieldStrollsOnTakenSeats(): void {
     for (const character of this.characters.values()) {
@@ -3276,11 +3163,7 @@ export class OfficeScene {
     // agent's desk, still drawn, and still showing the crashed monitor that is
     // the whole reason it is in the infirmary. The reception queue, which is
     // the other summons, sets no handover for exactly the same reason.
-    //
-    // Setting one here cost two visible things, both caught by cases: the
-    // crashed screen vanished from the desk the moment its owner lay down,
-    // and the desk stopped being painted at all, which the plan-perf
-    // denominator counts.
+    // The painted desk also counts toward the plan performance measurement.
     if (this.motionSuppressed()) {
       this.seatInstantlyAt(character, seat);
       return;
@@ -3338,8 +3221,8 @@ export class OfficeScene {
     if (!this.characters.has(pulse.toAgentId)) return;
     // The DESK sends and the desk receives, so an agent caught mid-floor does
     // not have to be anywhere for the flight to be correct. What it does is
-    // HURRY: cancel whatever it was doing and run for its chair. Snapping it
-    // there instead - which this replaced - read as the sprite teleporting.
+    // HURRY back if eligible. Snapping to the chair would look like
+    // teleporting.
     this.startHurry(pulse.fromAgentId);
     this.startHurry(pulse.toAgentId);
     if (this.reducedMotion) {
@@ -3365,9 +3248,6 @@ export class OfficeScene {
    * The envelope has landed on the receiver's DESK. If its owner is in the
    * chair, that is an acknowledgement now; if not, the message sits on the desk
    * as one more item on the pile and is acknowledged the moment they sit.
-   *
-   * Which is what a message actually is - waiting work, not a thing that can
-   * only exist while someone is looking at it.
    */
   private deliver(agentId: string, pulseKind: CommGraphPulseKind): void {
     const character = this.characters.get(agentId);
@@ -3410,8 +3290,7 @@ export class OfficeScene {
     character.filler = null;
     if (character.seated) return;
     // A LATCH, not a window: the hurry lasts until the chair is reached, not
-    // until the envelope lands. Dropping back to a stroll partway across the
-    // floor - which is what tying it to the flight did - reads as a stutter.
+    // until the envelope lands. Slowing partway reads as a stutter.
     character.hurrying = true;
     // Already headed for the chair: a re-path would only restart the walk.
     if (this.walkingToOwnChair(character)) return;
@@ -3425,10 +3304,8 @@ export class OfficeScene {
    * `walkTo` starts from `startTileOf`, the ROUNDED tile, so a second call
    * throws away the fraction of a tile the walk has earned; at three tiles a
    * second a 100ms tick earns 0.3 of one, and a caller that runs on every sync
-   * never lets the walk finish at all. `startHurry` has kept this since it was
-   * written - "a re-path would only restart the walk" - and the bench eviction
-   * is the second caller that has to, so the three modes are named here once
-   * instead of in two lists that can drift.
+   * can prevent arrival. Keep one list of modes for `startHurry` and bench
+   * eviction so they agree on which walks to preserve.
    *
    * `arriving` sits with the two returns because it is the same walk, from the
    * floor's door rather than from an errand.
@@ -3591,19 +3468,10 @@ export class OfficeScene {
     settling: boolean,
   ): void {
     const inForce = this.layoutOrNull;
-    // SEVEN triggers and no others. No plan at all; an ARRIVAL; a non-empty
-    // shortfall, because an agent the book could not seat is a question only
-    // the next plan can answer; somebody who came to another seat than the one
-    // that is still theirs; a view that says somebody belongs elsewhere, a new HQ,
-    // a team that is now named, or whoever would come to a desk that is another
-    // team's by now; fewer desks than there should be to spare,
-    // which a wider window can ask for too; and the feed settling under a
-    // provisional floor, once per scene, because that floor was planned from
-    // messages that were still arriving and nothing else would ever replace it.
-    // Never a status flip on its own or an activity change: each of those moves
-    // lights, not desks - and the last trigger is no way back in for them,
-    // because `sync` latches it on the one transition the feed has to report and
-    // never opens it again.
+    // A shortfall needs a new plan. Even a wider window can require more spare
+    // desks. A status or activity change alone updates lights without moving
+    // desks. `sync` latches settlement once to replace a provisional floor
+    // planned from incomplete messages.
     const shortfall = this.seats.needsCapacity();
     const facts = this.factsAbout(agents);
     const replan =
@@ -3625,24 +3493,13 @@ export class OfficeScene {
     // contract is that a status flip planned with the previous layout
     // preserves seats - so a settle that passed them would ask the planner to
     // preserve the very floor it exists to replace, and the planner would
-    // oblige. A floor planned from messages that had not arrived is a first
-    // draft, nobody has been promised its seats, and the chip has been saying
-    // `Catching up…` over it the whole time. It also grew storey by storey
-    // under the people it had, so it is far taller than an office for all of
-    // them is. Only its size stays, as the least the new one has: `draft`.
-    //
-    // What that costs is a real re-layout: the seat book reports everyone the
-    // new plan seats elsewhere and `rehomeCharacters` walks them there, which
-    // is the office filling in while the chip is still up.
+    // oblige. Pass the provisional layout as `draft` so views can keep its
+    // size without having to preserve seats. The seat book reports changes
+    // so `rehomeCharacters` can move the occupants.
     const planned = this.view.plan({
       ...facts,
-      // THE FOUR STABILITY INPUTS, and a settle passes none of them.
-      // All four matter: every view has its own layer that
-      // honours what it is handed (the oblique recipe copies the previous
-      // packing's assignments and skips whoever is already placed, City
-      // honours `previous.seatIdByAgentId`, Mission control pins the previous
-      // desks), so a settle that let any one of them through would re-derive
-      // the provisional floor it exists to discard.
+      // Clear all four stability inputs on settlement. Each view can preserve
+      // provisional assignments through its own packing or desk rules.
       occupancy: settling ? NO_OCCUPANCY : this.seats.occupancy(),
       placesHad: settling
         ? NO_PLACES
@@ -3666,11 +3523,8 @@ export class OfficeScene {
     this.applyShift(planned.shiftFromPrevious, projectorBefore);
     // FRESH on the settle, for the same reason the plan above was made from
     // scratch: a book that kept its seats against a plan made without them
-    // would be the office, and the plan decoration. The quiet stack's cubby
-    // ids outlive a re-plan, so `"keep"` left agents sitting in cubbies this
-    // plan gave nobody - and the seats it did give them went unclaimed, which
-    // put their owners in the shortfall and planned the floor again on every
-    // sync after.
+    // would override the plan. Cubby IDs survive replanning, so keeping them
+    // could leave assigned seats unclaimed and trigger a shortfall every sync.
     const moved = this.seats.adopt(
       planned,
       agents.map((agent) => agent.id),
@@ -3685,7 +3539,6 @@ export class OfficeScene {
     );
   }
 
-  /** Whether somebody who is there has work that calls for a desk. */
   private isAtWork(agentId: string): boolean {
     const agent = this.agentById.get(agentId);
     return (
@@ -3696,7 +3549,6 @@ export class OfficeScene {
     );
   }
 
-  /** Whether it is a desk they want, and not a bed, a chair or the counter. */
   private wantsDesk(agentId: string): boolean {
     return (
       this.isAtWork(agentId) &&
@@ -3717,7 +3569,6 @@ export class OfficeScene {
     return owed;
   }
 
-  /** What the office has to say at this position, in this window. */
   private factsAbout(agents: ReadonlyArray<OfficeAgentInput>): OfficeFacts {
     return {
       agents,
@@ -3810,7 +3661,6 @@ export class OfficeScene {
     return seatIds;
   }
 
-  /** Whoever's effective seat is not the one they had when `before` was taken. */
   private changedSeats(
     before: ReadonlyMap<string, string | null>,
   ): ReadonlyArray<string> {
@@ -3964,25 +3814,10 @@ export class OfficeScene {
   }
 
   /**
-   * What a mode that stills motion owes the walks already in flight.
-   *
-   * The flag governs what STARTS; what is already crossing the floor has to be
-   * told. A person who just asked for less motion should not watch the
-   * envelope and the walk they asked to skip play out for another few seconds.
-   *
-   * AND THE SAME IS TRUE OF PLAYBACK AND A PAUSED CURSOR, which is why the
-   * second trigger is the whole of `motionSuppressed()` and not reduced motion
-   * alone. The gates on `startCivicWalk` and `walkTo` only decide what BEGINS;
-   * a walker already crossing the floor when playback starts was never offered
-   * to them, so it kept walking - and "during playback and at a paused cursor
-   * nobody walks" was false for exactly that agent.
-   *
-   * `settleMotion` is the whole answer and needs no help: it puts a walker on
-   * the LAST TILE OF ITS PATH and runs the arrival branch, and for a seat walk
-   * that tile IS `seat.chairTile`, because that is what the walk pathed to.
-   * Measured against the projected chair rect - it lands on it exactly. A
-   * second instant placement beside it would be a second way to reach the same
-   * two numbers.
+   * Start guards cannot stop existing motion. Reduced motion must settle
+   * everything, including envelopes. Entering playback or pausing the cursor
+   * must settle civic walks. `settleWalks` runs arrival at the last path tile,
+   * already the chair for a seat walk.
    */
   private settleForStilledMotion(
     motionJustReduced: boolean,
@@ -4020,14 +3855,8 @@ export class OfficeScene {
    * `errand` says how a walk was STARTED, and two different starts reach the
    * same place: `startCivicWalk` labels its route `civic-out`, and a REHOME to
    * a seat the recompute just granted goes through `returnToDesk`, which
-   * labels it `returning`. Reading the label settled the first and walked
-   * straight past the second.
-   *
-   * The comparison is not a new notion of "civic walker" invented for the
-   * settle - `rehomeCharacters` already asks exactly this, `destinationOf`
-   * against `seat.chairTile`, to decide whether a moved agent is already
-   * heading for its seat. All this adds is `civicClaimOf` to say which seats
-   * count.
+   * labels it `returning`. Match the destination against the chair as
+   * `rehomeCharacters` does to cover both routes.
    *
    * `civicClaimOf` is HELD-only, and that is load-bearing rather than
    * incidental: an agent whose claim has gone `releasing` is walking HOME, and
@@ -4038,17 +3867,8 @@ export class OfficeScene {
     if (this.seats.civicClaimOf(character.agentId) === null) return false;
     const seat = this.seats.effectiveSeat(character.agentId);
     if (seat === null) return false;
-    // DEFENSIVE, and measured to be so: no case reddens without this
-    // comparison, because a held civic claimant cannot today be walking
-    // anywhere else. `mayStartErrand` refuses an agent whose `errandMustEnd`
-    // is true, and that is true for every status but `idle`, while a civic
-    // want needs `failure` or `awaiting` - so a claim holder never strolls.
-    // The one other walk it could be on is the walk HOME, and that begins by
-    // ending the claim, which takes `civicClaimOf` to null above.
-    //
-    // Kept anyway, because it is what makes this predicate locally true: the
-    // alternative asks the reader to reconstruct both of those arguments from
-    // two other files before believing `civicClaimOf` alone is safe.
+    // Verify the destination locally even though civic holders cannot start
+    // idle errands and the walk home ends the claim first.
     const destination = this.destinationOf(character);
     return (
       destination.col === seat.chairTile.col &&
@@ -4081,11 +3901,8 @@ export class OfficeScene {
    */
   private dropTransientMotion(): void {
     this.envelopes = [];
-    // A vehicle is live-only motion as much as either of these: the road the
-    // cursor lands on is a road with nothing on it, not one carrying a trip
-    // from the present the scrub just left.
+    // Vehicles and paper balls are also live motion. A rewind discards them.
     this.vehicles = [];
-    // Thrown balls are live-only motion too; a historical floor has none.
     this.paperBalls = [];
     for (const character of this.characters.values()) {
       character.pending = [];
@@ -4113,11 +3930,10 @@ export class OfficeScene {
   /**
    * Who gets a vehicle this sync, if anybody.
    *
-   * THE GATES, in the order the plan states them, because the order is the
-   * rule: the four that silence the layer outright, then the viewport, then
-   * coalescing, then the cap. Each is cheaper than the one after it, and each
-   * failure is a DROP rather than a queue - the room still receives its agent,
-   * and only the show is skipped.
+   * Check the four global gates before the viewport, then coalesce before
+   * applying the cap. A refusal drops the trip without affecting the agent's
+   * room assignment.
+   * Check cheaper conditions first to avoid unnecessary work.
    *
    * The seed at the first sync, at a scrub and at a settle is not a gate but
    * a definition:
@@ -4132,11 +3948,8 @@ export class OfficeScene {
     readonly settling: boolean;
   }): void {
     const { firstSync, outgoing, rewound, settling } = args;
-    // The seed is the RETURN, not a stored map: the next sync's outgoing
-    // statuses are this sync's incoming ones either way, so declining to
-    // dispatch here is the whole of "an agent already in `attention` when the
-    // scene opened, or when the cursor landed, did not enter anything".
-    //
+    // On first sync, rewind or settlement, return without dispatching. The
+    // current statuses become the next sync's baseline.
     // A SETTLE IS THE THIRD OF THESE, and for the same reason rather than a
     // new one. The diff a settle produces is between a PROVISIONAL set of
     // statuses and the settled set that replaced it, so the agents it reports
@@ -4172,23 +3985,9 @@ export class OfficeScene {
     // room's ambulance, and a full road is exactly the state it most needs to
     // do that from. Bailing out here would make the replacement unreachable in
     // the one case it exists for.
-    //
-    // What a full road looks like is this room's OWN van plus one other
-    // vehicle - a van for a different infirmary, or a police car. It is never
-    // two van trips for this room THAT CAN STILL TAKE A RIDER: coalescing keys
-    // on (kind, room), so a second crash here joins the standing trip rather
-    // than parking beside it.
-    //
-    // The qualifier is load-bearing and was not always true. Since `standingFor`
-    // began excluding a departing trip, one room can briefly hold two vans - one
-    // pulling away, one arriving to replace it - because a van past the kerb is
-    // no longer something a newcomer can join. That pair is legal, and is what
-    // "allows a departing and arriving trip for one room to share the road"
-    // pins. Read this paragraph as a statement about who can be joined, not as
-    // a cap of one van per room.
-    //
-    // The loop is bounded by the transitions in one sync, and every call below
-    // is map lookups, so what this costs is not the population.
+    // Only one trip per kind and room can take riders. A departing van can
+    // share the road with its replacement because it cannot take new riders.
+    // This loop visits only the transitions for this sync.
     for (const agentId of entered) {
       this.dispatchFor(agentId, crashes);
     }
@@ -4239,9 +4038,7 @@ export class OfficeScene {
    * One agent that just entered a summoning status, turned into a trip - or
    * into nothing, which is the common answer.
    *
-   * WHAT THIS PAIR IS NOT is a queue. Every early return here drops the
-   * trigger: there is no pending list, no retry on the next sync, and no
-   * memory that a vehicle was ever owed. That is what bounds the layer.
+   * Drop rejected triggers without queueing or retrying on the next sync.
    */
   private dispatchFor(
     agentId: string,
@@ -4311,22 +4108,15 @@ export class OfficeScene {
   }
 
   /**
-   * The engine, which REPLACES this room's ambulances rather than parking
-   * beside them.
-   *
-   * The vans go first and the cap is tested after they have gone, so the
-   * engine can never lose its slot to the two vehicles it is superseding -
-   * which is the one case where a dropped trigger would read as a bug rather
-   * than as the budget working.
+   * The engine replaces joinable ambulances for its room. Check capacity after
+   * removal so the vehicles it replaces cannot block it.
    */
   private summonFireEngine(
     room: OfficeCivicRoom,
     kerbTile: OfficeTilePos,
     agentId: string,
   ): void {
-    // NAMES what it supersedes and removes nothing itself. `summon` owns the
-    // order, because the order is the contract: the van comes off the road
-    // only once the trip replacing it is certain to happen.
+    // Let `summon` remove vans only once their replacement is certain.
     // ONLY THE VANS THAT ARE STILL COMING. A departing van is past the kerb
     // and on its way out; pulling it off the road mid-exit is the same vanish
     // the viewport gate above exists to prevent, and it has nothing left to
@@ -4375,9 +4165,8 @@ export class OfficeScene {
   /**
    * Put a vehicle on the road for this room, or join the one already there.
    *
-   * COALESCED ON THE ROOM, not on the agent's floor: in the views whose civic
-   * rooms live on a plaza storey, a crash on the seventh floor and a crash on
-   * the second are the same infirmary's business and must be the same trip.
+   * Coalesce trips of the same kind by room across storeys. A departing
+   * vehicle cannot take new riders.
    */
   private summon(args: {
     readonly kind: OfficeVehicleKind;
@@ -4388,11 +4177,8 @@ export class OfficeScene {
      * Trips this one SUPERSEDES: the engine's room's ambulance, and empty for
      * everything else.
      *
-     * Passed in rather than removed by the caller, because the order is the
-     * whole contract and a caller that destroys first cannot be given it.
-     * Every gate that can refuse this trip answers BEFORE anything comes off
-     * the road, and the riders of whatever is taken are inherited rather than
-     * dropped.
+     * Pass trips in so the viewport check precedes removal and replacements
+     * inherit the riders. Test capacity after freeing the replaced slots.
      */
     readonly replaces: ReadonlyArray<OfficeVehicle>;
   }): void {
@@ -4411,8 +4197,7 @@ export class OfficeScene {
     // THE VIEWPORT COMES BEFORE THE COALESCE, which is the rules' own
     // precedence and not a detail: a join is a dispatch that happens to land
     // on a trip already running, so an offscreen one has to be refused like
-    // any other. Behind this gate, a newcomer nobody can see was restarting a
-    // surviving trip's wait from offscreen.
+    // any other. Otherwise an unseen rider could restart the wait.
     if (!this.tileInLastViewRect(kerbTile)) return;
     const standing = this.standingFor(kind, room.civicRoomId);
     if (standing !== undefined) {
@@ -4491,9 +4276,8 @@ export class OfficeScene {
    * Their riders are still walking to the room - an agent halfway to a bed
    * does not stop being owed a wait because the van that came for it was
    * replaced by an engine - so the caller hands them to whatever takes its
-   * place. Dropping them was worth a finding: the engine counted only the
-   * agent that tripped the threshold, found it settled, and left after the
-   * four second minimum while the inherited riders were still crossing.
+   * place. Otherwise the engine could leave after the four-second minimum
+   * while inherited riders are still walking.
    */
   private clearReplaced(
     replaces: ReadonlyArray<OfficeVehicle>,
@@ -4535,10 +4319,8 @@ export class OfficeScene {
   /**
    * Every vehicle, one tick on.
    *
-   * Arrive, wait, depart, gone. No walkability, no path search and no
-   * per-vehicle state beyond the phase and its elapsed time: position is a
-   * function of how long this phase has run, which is what makes a trip replay
-   * identically from the same tick sequence.
+   * Elapsed time sets position along each leg. Replaying the same ticks
+   * also needs the same joins and rider arrivals to reproduce the wait.
    */
   private advanceVehicles(dtMs: number): void {
     if (this.vehicles.length === 0) return;
@@ -4649,14 +4431,9 @@ export class OfficeScene {
    * takes its storey with it - and it can also RENUMBER the floor the trip is
    * serving without moving anything: a floor index is a position in the host-id
    * ordering, so one lexically earlier host appearing makes storey 0 into storey
-   * 1. An index alone cannot tell those apart, and read X's stable room ids made
-   * the difference visible - a dispatch for the renamed room now coalesces onto
-   * the standing trip, whose index then pointed at ANOTHER HOST's floor: the
-   * kerb lookup found no room, the frame stopped drawing the van, the next tick
-   * removed it, and the rider it had just absorbed never got its trip. Before
-   * those ids the room id changed too, so the coalesce missed and a second van
-   * was dispatched - the old trip was still lost, which is the half of this that
-   * is older than the ids.
+   * 1. The room id stays stable even when its old index points to another
+   * host. A trip that accepts new riders by room id still needs the right
+   * kerb.
    *
    * So the index is validated against the room and re-found when it has moved,
    * which is also what carries a trip already on the road onto its host's new
@@ -4666,9 +4443,7 @@ export class OfficeScene {
    */
   private floorOfVehicle(vehicle: OfficeVehicle): OfficeFloor | null {
     const floors = this.currentLayout.floors;
-    // The TYPE says an index is always a floor, which is why the range question
-    // is asked of the LENGTH: comparing the element against `undefined` is a
-    // condition the compiler can see is never true.
+    // Check length because indexed access is typed as a defined floor.
     if (vehicle.floorIndex < floors.length) {
       const cached = floors[vehicle.floorIndex];
       if (this.civicRoomOn(cached, vehicle.civicRoomId) !== null) return cached;
@@ -4732,20 +4507,13 @@ export class OfficeScene {
   ): OfficeFacing {
     const tiles = road.tiles;
     const next = index + step;
-    // OFF THE END OF THE ROAD IS NOT A DIRECTION. There is no next tile to
-    // take a bearing from, so the vehicle keeps the one it has - answering
-    // `right` here turned every van to face right as it ran out of road.
+    // Keep the current bearing when there is no next segment.
     if (next < 0 || next >= tiles.length || index === next) return current;
     const here = this.footPoint(tiles[index].col, tiles[index].row);
     const there = this.footPoint(tiles[next].col, tiles[next].row);
     if (there.x > here.x) return "right";
     if (there.x < here.x) return "left";
-    // A PURELY VERTICAL SEGMENT IS NOT A DIRECTION EITHER, which is what the
-    // doc above has always claimed and what this line did not do. Every road
-    // at this base is a straight run in `+col`, so no plan reaches it yet -
-    // but `OfficeRoad` is a polyline and the isometric lanes are promised, and
-    // on those a leg that projects straight down would have snapped a van to
-    // `right` mid-drive.
+    // A vertically projected segment has no new horizontal bearing either.
     return current;
   }
 
@@ -4797,10 +4565,8 @@ export class OfficeScene {
    * The agent on the OTHER side of this one's table, if somebody has taken it.
    *
    * The two are at one table when they stand at spots that name the same
-   * FIXTURE. That used to be read off the geometry - same kind, same row -
-   * which is true of this floor plan and of no other: an oblique storey puts
-   * two tables of one kind on one row, and an isometric one puts the two ends
-   * of a table on different rows entirely.
+   * fixture. Matching kind and row can combine different tables on an oblique
+   * floor or split one isometric table across rows.
    */
   private rallyPartnerOf(character: OfficeCharacter): OfficeCharacter | null {
     const target = character.errandTarget;
@@ -4932,8 +4698,7 @@ export class OfficeScene {
     // PROJECT the mid-point, don't add `OFFICE_TILE / 2` after projecting the
     // corner: on an affine (Campus/City) projector the two differ, and the flat
     // offset lands the centre eight world pixels off the tile it belongs to -
-    // the same trap `footPoint` documents. Equal to the old form on the
-    // axis-aligned projectors, correct on the isometric ones.
+    // the same trap `footPoint` documents.
     return this.point(tile.col + 0.5, tile.row + 0.5);
   }
 
@@ -5174,11 +4939,8 @@ export class OfficeScene {
    * Somewhere to be next: a free spot if the floor has one, and a corridor tile
    * to stroll between if it does not.
    *
-   * The fallback is the whole reason an agent never has to go back to its desk.
-   * A floor with more idle agents than spots used to put the surplus back in
-   * their chairs, which is exactly the still office this replaced; now they walk
-   * the corridors instead, and a corridor tile is claimed like any spot so two
-   * of them never stand in the same place.
+   * Claim corridor tiles exclusively so agents can keep moving without
+   * overlapping when all spots are taken.
    */
   private nextErrandFor(
     character: OfficeCharacter,
@@ -5265,11 +5027,8 @@ export class OfficeScene {
    * Whether this spot is one THIS agent has any business at: its own storey,
    * and then whoever the plan says the spot is FOR.
    *
-   * The rule used to be read off the kind - a bin belongs to the cabin it
-   * stands in, a peek is somebody else's door - which is a fact about this one
-   * floor plan wearing the costume of a fact about errands. A plaza plant
-   * belongs to no cabin and a leads-only board belongs to a class of agent,
-   * and neither can be said in kinds without the scene learning view names.
+   * A plaza plant can belong to no cabin and a board to leads only. The
+   * fixture kind alone cannot express these rules across views.
    */
   private spotSuitsAgent(
     character: OfficeCharacter,
@@ -5402,10 +5161,6 @@ export class OfficeScene {
       if (colleague === undefined || !colleague.seated) continue;
       const status = this.statusOf(seated.agentId);
       if (status !== "idle" && status !== "working") continue;
-      // Under the colleague's OWN chair, which is what makes a visit read as
-      // two people talking rather than as a queue at one tile. The room's
-      // `visitTile` is the fallback for a view whose chairs have nothing
-      // walkable under them.
       const tile = this.visitTileNear(seated.seat, room);
       if (tile === null) continue;
       const key = tileKeyOf(tile);
@@ -5532,23 +5287,13 @@ export class OfficeScene {
   }
 
   /**
-   * The linger is over, so the NEXT errand begins - from here, not from the
-   * desk. Chaining is the rule: an idle agent has nothing to go back for, and a
-   * walk home between every two errands was what made the floor look like it
-   * was commuting rather than living.
-   *
-   * A stroll is the one errand with several legs, because standing in one
-   * corridor and turning round is not a stroll. Only a floor with nowhere left
-   * to go at all puts somebody back in a chair.
+   * Chain errands from the current spot to avoid needless walks home. A
+   * corridor stroll can take several legs. Return to the desk if no next
+   * destination works.
    */
   private finishLinger(character: OfficeCharacter): void {
-    // WHERE A CHAIN ENDS. An errand leads into the next one for as long as its
-    // agent stays idle, which is what keeps a live floor from emptying back
-    // into its chairs - but a chain is a START like any other, and one that
-    // never asked again would mean an agent that got up once while the camera
-    // was on it walks for the rest of the session wherever the camera goes.
-    // Off the rect it goes home instead, which is the same ending it takes on
-    // a floor with nowhere left to go.
+    // Check visibility at each linger so a chain cannot run indefinitely after
+    // the camera moves away.
     if (!this.inLastViewRect(character)) {
       this.returnToDesk(character);
       return;
@@ -5780,11 +5525,9 @@ export class OfficeScene {
   }
 
   /**
-   * How a seated character SITS, which is what its status looks like from
-   * behind. The precedence is the status precedence, unchanged: a crashed
-   * screen outranks a raised hand outranks a wait, and anything the record
-   * says is actually happening - a turn, a background turn - outranks all of
-   * them, because a typing body is the more informative reading.
+   * At a desk, typing conveys a working or background turn. The status
+   * chosen by `statusFor` already gives failures, requests for attention
+   * and waits priority over typing.
    */
   private poseFor(character: OfficeCharacter): OfficeCharacterPose {
     if (!character.seated) {
@@ -5797,8 +5540,6 @@ export class OfficeScene {
       if (this.onTreadmill(character)) {
         return this.walkingPose(character.agentId, TREADMILL_FRAME_MS);
       }
-      // On foot but with nothing left to walk: standing at a spot or in the
-      // queue.
       if (character.pathIndex >= character.path.length) return "stand";
       return Math.floor(character.walkPhaseMs / WALK_FRAME_MS) % 2 === 0
         ? "walk1"
@@ -6076,14 +5817,11 @@ export class OfficeScene {
     // A DESK WHOSE OWNER IS IN THE WARD still belongs to that owner, and still
     // shows what its owner's screen is doing. This is the same answer the
     // handover below gives for an agent mid-walk, for the same reason: the
-    // agent exists, it is simply not sitting here. Without it a crashed agent's
-    // monitor stops being crashed the instant it lies down - and the desk stops
-    // being painted at all, which is a workstation blinking out of the office
-    // and a seat the plan-perf denominator counts but the painter never emits.
+    // agent exists elsewhere. Keep the crashed monitor visible and the desk
+    // in the painted desk count.
     //
     // Not a cubby: the quiet stack's slot is not furniture with a front to
-    // draw, and it is meant to go the moment its occupant walks out of it
-    // (F19).
+    // draw, and it is meant to go the moment its occupant walks out of it.
     if (seat.kind !== "cubby" && this.seats.civicClaimOf(assignee) !== null) {
       return assignee;
     }
@@ -6178,7 +5916,6 @@ export class OfficeScene {
     );
   }
 
-  /** What one desk LOOKS like right now, as the painter needs to see it. */
   private deskStateOf(seated: SeatedAgent): OfficeDeskState {
     const agentId = seated.agentId;
     // An empty desk: the painter draws the furniture and nothing personal.
@@ -6270,8 +6007,7 @@ export class OfficeScene {
     }
     // A spot's art has no state at all - it is the layout, the spot and the
     // band - so it is cached by the band alone and thrown away with the plan
-    // that made it. The cache is the SPOTS THE RECT TOUCHES, not the floor's,
-    // so it is bounded by the viewport like everything else here.
+    // that made it.
     for (const spot of this.spotsIn(rect)) {
       const spotKey = tileKeyOf(spot.approachTile);
       const cachedSpot = this.spotPropCache.get(spotKey);
@@ -6296,10 +6032,8 @@ export class OfficeScene {
     const pips: OfficeDrawable[] = [];
     for (const character of characters) {
       const status = this.statusOf(character.agentId);
-      // The tile's centre, PROJECTED - project `(col + 0.5, row + 0.5)` rather
-      // than the corner plus a flat `OFFICE_TILE / 2`, which on the affine
-      // Campus/City projectors shifts every pip eight world pixels off its tile
-      // and past the edge of its own hit box. See `tileCenter`.
+      // Project the midpoint as in `tileCenter` so pips stay inside their hit
+      // boxes even on affine projectors.
       const center = this.point(character.col + 0.5, character.row + 0.5);
       pips.push({
         kind: "pip",
@@ -6313,7 +6047,6 @@ export class OfficeScene {
     return pips;
   }
 
-  /** Whoever in the rect is not in their own chair - the culled set, as promised. */
   private awayAgentIdsAmong(
     characters: ReadonlyArray<OfficeCharacter>,
   ): ReadonlySet<string> {
@@ -6406,8 +6139,6 @@ export class OfficeScene {
   }
 
   /**
-   * The vehicles on screen, as drawables.
-   *
    * ONE DRAWABLE EACH and no hit region: a vehicle names nobody, and the
    * agents it came for are already targets in their own right. It is culled on
    * its foot point like everything else in a frame, so a trip that continues
@@ -6485,10 +6216,7 @@ export class OfficeScene {
   /**
    * The seat's own dimming for a quiet occupant, or `null` where none applies.
    *
-   * Four conditions, and each excludes a case the view would not want dimmed:
-   * the seat has to declare one, the character has to be IN it rather than
-   * walking over it, the status has to be idle, and the lod has to be one that
-   * draws characters at all - at overview a pip carries the state on its own.
+   * Overview uses a pip to show state, so dimming does not apply there.
    */
   private seatIdleAlphaOf(
     character: OfficeCharacter,
@@ -6689,9 +6417,6 @@ export class OfficeScene {
       return "bubble-attention";
     }
     if (status === "awaiting") return "bubble-awaiting";
-    // Standing at the board is thinking out loud; talking to somebody is the
-    // same bubble, alternating so only one of the pair holds it at a time.
-    // Looking in at somebody else's door is the same shape of thought.
     const errandBubble = this.errandBubbleFor(character);
     if (errandBubble !== null) return errandBubble;
     return this.chatBubbleFor(character);
@@ -6802,9 +6527,8 @@ export class OfficeScene {
    * So the painter is asked - the depth scale is its own - and its answer is
    * BELIEVED, `null` included. `null` means the seat's furniture is not its own
    * (Campus's bench is the courtyard's fixture, drawn for nobody) and the
-   * occupant is hit through its own body; falling back to the desk here would put
-   * the box in front of a character it is painted behind, which is the whole
-   * defect, three districts away from the thing being clicked.
+   * occupant is hit through its own body. A desk fallback could put the seat
+   * ahead of a nearer character.
    *
    * A painter that answers NOTHING - the oblique one, which paints its own civic
    * seats - keeps the owner's props, because there its civic art IS its own and
@@ -6970,7 +6694,6 @@ export class OfficeScene {
     return ordered;
   }
 
-  /** The cabin a seat stands in, by the id the plan put on the seat. */
   private roomOfSeat(seat: OfficeSeat): OfficeRoom | null {
     const roomId = seat.roomId;
     if (roomId === null) return null;
@@ -7109,19 +6832,9 @@ export class OfficeScene {
         // Headed for the counter or a ward, or out of room there: no claim yet,
         // and the civic pass has let go of one from an earlier wake.
         //
-        // WANTING A BED OR A CHAIR IS ENOUGH - the wake pass is not for an agent
-        // the civic pass is handling, whether or not that pass found it a seat.
-        //
-        // Two things go wrong without this, and the second is the worse:
-        // an agent whose civic claim came back empty is the WARD being full,
-        // not the office being short of desks, so waking it here takes a desk
-        // shortfall and asks the planner to grow the storey on a status flip -
-        // which `shortfall: "none"` exists to prevent. And the release: the
-        // civic pass has just ended this agent's wake desk and started it
-        // walking home, so re-claiming that same desk here - on this very sync,
-        // since `claim` reactivates a releasing claim of the matching kind -
-        // undoes the release, and does it again on every sync. The agent never
-        // leaves the desk it is supposed to be leaving.
+        // Skip desk claims even if the ward is full. Recording a desk shortfall
+        // could grow the floor on a status change. Reclaiming a releasing desk
+        // here would also undo the civic pass's release on every sync.
         continue;
       } else {
         this.releaseClaim(agentId, assigned);
@@ -7146,8 +6859,6 @@ export class OfficeScene {
     layout: OfficeLayout,
     character: OfficeCharacter,
   ): string {
-    // The counter people queue at IS the help desk, so it is called that
-    // wherever it is named - there was never a second reception.
     if (this.inReceptionQueue(character)) return "Help desk";
     if (character.errand === "arriving" || character.errand === "leaving") {
       return "Lobby";
@@ -7176,7 +6887,6 @@ export class OfficeScene {
     );
   }
 
-  /** The civic room a seat belongs to, or `null` for a seat that names none. */
   private civicRoomOfSeat(
     layout: OfficeLayout,
     seat: OfficeSeat,

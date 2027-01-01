@@ -176,28 +176,17 @@ export function useTaskProfileRateLimitSwitch(input: {
       if (epicId === null) return;
       for (const chat of affected) {
         if (chat.chatId === chatId) continue;
-        // Narrow profile-only update: the host patches its own authoritative
-        // persisted tuple (and, for a warm session, moves queued prompts and
-        // a not-yet-spawned parked turn with it). Deliberately NOT a
-        // client-side `{ ...chat.settings, profileId }` rebuild - the store
-        // projection can lag the sibling's real settings, and re-persisting
-        // a stale full tuple just to move the profile is exactly the
-        // subset-field misuse `epic.updateChatRunSettings` v1.1 forbids.
+        // Persist only the profile. The host patches authoritative settings and
+        // moves queued prompts and unstarted parked work in warm sessions.
+        // Sending the full projected tuple could overwrite newer settings.
         updateChatProfileMutate({
           epicId,
           chatId: chat.chatId,
           profileId: nextProfileId,
         });
-        // Warm sessions re-seed their composer toolbar from
-        // `currentComposerSettings`, so an open sibling tile reflects the
-        // switch immediately instead of stomping it on its next send. This is
-        // local display state, not a wire persist.
-        //
-        // Peeked on THIS TAB'S host, which is also the host the registry
-        // candidates were filtered by: the sibling being
-        // re-seeded is by construction a chat of this tab's host, and a
-        // same-id chat on another host is a different agent whose composer
-        // must not be touched by this switch.
+        // Update local toolbar state so a warm sibling keeps the switch on its
+        // next send. Scope by tab host because identical chat ids elsewhere can
+        // belong to other agents.
         const warmSession = getChatSessionRegistry().peek(
           epicId,
           chat.chatId,

@@ -43,19 +43,6 @@ const FIRST_USAGE: ConnectorUsageResponse = {
   ],
 };
 
-interface Deferred {
-  readonly promise: Promise<void>;
-  readonly resolve: () => void;
-}
-
-function deferred(): Deferred {
-  let resolve = (): void => undefined;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 class UsageClient implements BotConnectorSettingsClient {
   readonly requests: string[] = [];
   private identity: BotConnectorSignIn | null = {
@@ -64,7 +51,7 @@ class UsageClient implements BotConnectorSettingsClient {
     credential: 1,
   };
   private readonly listeners = new Set<() => void>();
-  gate: Deferred | null = null;
+  gate: PromiseWithResolvers<void> | null = null;
   taskAccess = true;
 
   setSignIn(value: BotConnectorSignIn | null): void {
@@ -141,7 +128,7 @@ function mountHook(environmentId: string | null, servicesFetching: boolean) {
 
 describe("useConnectorUsageQuery", () => {
   it("returns loading only while an enabled usage read is fetching", async () => {
-    const gate = deferred();
+    const gate = Promise.withResolvers<void>();
     client.gate = gate;
     const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(client.requests).toHaveLength(1));
@@ -169,7 +156,7 @@ describe("useConnectorUsageQuery", () => {
     const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(result.current).toEqual(FIRST_USAGE));
 
-    const gate = deferred();
+    const gate = Promise.withResolvers<void>();
     client.gate = gate;
     const supersededRefresh = refreshConnectorUsage(queryClient);
     await waitFor(() => expect(result.current).toBe("loading"));
@@ -194,7 +181,7 @@ describe("useConnectorUsageQuery", () => {
   });
 
   it("rejects a late usage answer after sign-in access is revoked", async () => {
-    const gate = deferred();
+    const gate = Promise.withResolvers<void>();
     client.gate = gate;
     const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(client.requests).toHaveLength(1));

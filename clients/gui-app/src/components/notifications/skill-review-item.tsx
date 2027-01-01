@@ -16,11 +16,6 @@ import {
 import { NotificationRowControlButton } from "@/components/notifications/notification-row";
 import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
-/**
- * A change waiting for this person's decision, as one of the bell's rows: the
- * skill, what the change does, who asked and when. Pressing it opens its
- * review.
- */
 export function SkillReviewItem(props: {
   readonly request: SkillReviewRequest;
   readonly onReview: (request: SkillReviewRequest) => void;
@@ -126,7 +121,6 @@ function ReviewRow(props: {
     props.onMarkRead();
   };
   return (
-    // Inset from the feed's divided slot, so the pressable card floats in it.
     <div className="px-2 py-1">
       {/* The feed's arrow-key stop is the row, as on a notification's row,
         and Enter there opens it; the row itself is not a control. */}

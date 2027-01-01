@@ -4,39 +4,16 @@
  *
  * ## Why this file exists
  *
- * The constant is read back by the budget's own suite
- * (`landing-image-budget.test.ts`), which is right for what those cases assert -
- * the RELATIONSHIP between the charge and admission - and useless for the value
- * itself: a case that computes `BUDGET - CEILING` moves with the ceiling and
- * passes at any number. The only cases that constrain the number at all do it
- * implicitly, through `13 * CEILING > BUDGET`, which is a lower bound and says
- * nothing about an upper one.
+ * Admission tests read the ceiling back, so their boundary moves with it.
  *
- * That is not hypothetical. An OSS merge substituted the paste ceiling
- * (`PREPARED_IMAGE_MAX_BYTES`, 3.75 MiB) for the real bound here, and every
- * test that read the constant back stayed green; what reddened was the
- * implicit `13 ×` arithmetic in four unrelated DRIVE RED cases, which reads as
- * those cases breaking rather than as the constant being wrong.
+ * Overflow at 13 images gives only a lower bound.
  *
  * ## What the constant has to be
  *
- * The largest blob any writer can land, because `rootByteCost` charges an
- * unmeasured resident root exactly this much - "the most it could possibly be
- * costing". Under-stating it admits more than `LANDING_IMAGE_BUDGET_BYTES` of
- * real bytes on a cold start, when EVERY root is unmeasured.
- *
- * The writers do not share one ceiling, which is the whole difficulty:
- *
- *  - paste / drop / structured-paste ingest / browser-annotation and
- *    canvas-annotation crops all
- *    prepare under `PREPARED_IMAGE_POLICY` and land at most
- *    `PREPARED_IMAGE_MAX_BYTES`;
- *  - the legacy-stash migration writes the old blob straight through with no
- *    ceiling of its own, so its bound is the STASH policy's - and that policy
- *    keeps an animated GIF/WebP verbatim up to `LEGACY_STASH_IMAGE_MAX_BYTES`,
- *    because an animation cannot be re-encoded frame-faithfully;
- *  - the cross-partition move re-writes bytes an earlier writer already
- *    admitted, so it cannot raise the bound.
+ * On cold start rootByteCost uses the per-image ceiling when neither a measured
+ * nor a positive declared size is available. Undercharging risks exceeding the
+ * budget. See WRITERS for the bounds. Legacy animations can exceed the paste
+ * limit because re-encoding can lose frames.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,36 +56,17 @@ function productionSources(): string[] {
 }
 
 /**
- * Every production module that imports the `startImageWrite` BINDING from the
- * store, or `startImageWrites`, which begins an operation that stores its
- * images more than once.
- *
- * Keyed on the import rather than on the call text for two reasons. A write's
- * `.put(` is indistinguishable by text from any other `put`, and the name
- * appears inside comments and doc examples that do not call it. And the
- * import is what a new writer cannot avoid writing: there is no way to begin
- * a write without naming it here.
- *
- * The `^import` anchor is what keeps a commented-out import from counting: this
- * repo writes block comments with a leading ` * `, so a statement at column
- * zero is a real one.
+ * Scan column-zero named imports of startImageWrite and startImageWrites.
+ * A bare put call is ambiguous, and indented comment examples should not
+ * count. This assumes the repository's usual import and comment style.
+ * Writers must import the binding directly for this scan to find them.
  *
  * ## Why `startImageRestore` callers are not in this population
  *
- * They also write bytes into the partition (cloud draft recovery, the draft
- * blob transport, the stash restore, tab recovery), and they are deliberately
- * out of scope for the CEILING. A restore only stores bytes whose SHA-256
- * already matches a hash some document names, so it re-materializes a blob one
- * of the writers below already minted rather than minting a new one - it cannot
- * introduce a size that none of these ceilings allowed. It is the same argument
- * `landing-image-move.ts` carries in the list, and the reason its `bound` is
- * not its own number.
- *
- * Their transport caps are looser than this ceiling (cloud recovery refuses
- * above `MAX_RENDERED_PAYLOAD_BYTES`, 16 MiB), which is an outer bound on the
- * FETCH and not a claim that blobs that size exist. If a writer is ever added
- * that mints a blob larger than every ceiling here, it is the writer that has
- * to appear below, not the re-materializer.
+ * Restores verify the bytes against the image hash named by the document.
+ * This reproduces an existing image, like a cross-partition move.
+ * Their looser fetch caps (16 MiB for cloud recovery) do not bound new
+ * images. Add any new source of larger blobs to WRITERS.
  */
 function actualImageWriters(): string[] {
   const importsStartImageWrite =
@@ -190,35 +148,15 @@ describe("the landing per-image ceiling bounds every writer", () => {
   });
 
   it("the two bounds really do disagree, so the max above is doing work", () => {
-    // The control. If the two ever converge, every assertion above passes with
-    // either constant and this file silently stops testing anything - the exact
-    // shape that let the substitution through. Then the `max` is redundant and
-    // this file should be re-derived, not deleted.
-    //
-    // #1979 deleted the prompt stash, which is where the larger of the two came
-    // from. It did NOT retire the bound: that change MIGRATES existing stash
-    // entries into start-page drafts, and `landing-image-import.ts` writes those
-    // blobs through an image write verbatim. So the ceiling is still 5 MiB and still
-    // earns it - but for a population that only shrinks, which is why the
-    // constant is named for the legacy data rather than for a live policy.
+    // If the bounds converge, substituting the paste limit becomes invisible.
+    // Migration still writes legacy stash blobs verbatim.
     expect(LEGACY_STASH_IMAGE_MAX_BYTES).not.toBe(
       PREPARED_IMAGE_POLICY.byteCeiling,
     );
   });
 
   it("names every image writer, so a new writer cannot be added silently", () => {
-    // A source enumeration rather than a type, because there is nothing in the
-    // type system that says "this function's argument is bounded". A new
-    // writer with a larger ceiling would raise the bound and nothing else in
-    // the tree would notice; this reds until it is added to WRITERS with its
-    // ceiling named.
-    //
-    // The enumeration runs over the TREE, not over `WRITERS`. Asserting that
-    // each declared path begins a write only proves the list contains no
-    // strangers - it is satisfied by a list of one, and says nothing about the
-    // writer somebody adds next week, which is the entire population this file
-    // exists to bound. The set has to be built from source and compared both
-    // ways.
+    // Types impose no byte bound. Compare both ways to catch new writers.
     const store = readSource("src/lib/composer/landing-image-store.ts");
     expect(store).toContain("export function startImageWrite(");
 
@@ -228,15 +166,8 @@ describe("the landing per-image ceiling bounds every writer", () => {
   });
 
   it("the enumeration discriminates - it is not matching every file it reads", () => {
-    // The control this file needs, and the one its previous version lacked: an
-    // enumeration that accidentally matched everything, or nothing, would still
-    // satisfy a set comparison written against whatever it returned that day.
-    //
-    // `cloud-draft-image-recovery.ts` is the sharpest negative available. It
-    // genuinely writes bytes into this partition, and it imports
-    // `startImageRestore` from the very same module - so a predicate keyed on
-    // the module path or on any prefix of the binding name would pull it in.
-    // Only one keyed on the exact write bindings leaves it out.
+    // Recovery imports from the same store and writes bytes, so matching
+    // just the module path or a binding prefix would wrongly include it.
     const recovery = "src/lib/drafts/cloud-draft-image-recovery.ts";
     expect(readSource(recovery)).toContain("startImageRestore");
     expect(actualImageWriters()).not.toContain(recovery);

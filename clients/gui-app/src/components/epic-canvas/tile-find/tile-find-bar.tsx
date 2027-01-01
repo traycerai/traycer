@@ -115,9 +115,7 @@ export function TileFindBar(props: TileFindBarProps) {
     (event: ChangeEvent<HTMLInputElement>) => {
       const nextQuery = event.target.value;
       setQuery(tileInstanceId, nextQuery);
-      // Always cancel any in-flight debounce so the latest query wins. Chat
-      // debounces non-empty queries; every other tile kind (and an emptied
-      // query, which clears instantly) searches immediately.
+      // Always cancel any in-flight debounce so the latest query wins.
       cancelPendingSearch();
       if (debounceSearch && nextQuery.length > 0) {
         searchDebounceRef.current = window.setTimeout(() => {

@@ -5,14 +5,9 @@ import type { EpicSyncPillState } from "@/lib/epic-sync-pill-state";
 /**
  * How long the host↔cloud link may be down before the pill says so.
  *
- * A collab socket drop is routinely recovered inside this window: the
- * provider re-dials after 1 s, and a fresh backend instance answers auth and
- * sync a few seconds later (a probe against production measured ~7 s from
- * open to `synced`). Painting amber for that interval taught users that the
- * product's connection was broken while, for the states this window covers,
- * the work was already on the host and replayed on reconnect - and during a
- * backend incident it did so several times a minute. Past this window the
- * outage is real enough to name.
+ * Give the provider time to reconnect and sync before showing an outage.
+ * One production probe took about 7 s from open to synced. During a
+ * brief drop the host can replay saved work.
  *
  * The window is a delay on NAMING an outage, never on warning about work at
  * risk; {@link CLOUD_LINK_DOWN_STATES} is where that distinction is drawn and
@@ -50,10 +45,7 @@ const CLOUD_LINK_DOWN_STATES: ReadonlySet<EpicSyncPillState> =
  * The members of {@link CLOUD_LINK_DOWN_STATES} that may never be quieted, no
  * matter how young the outage is.
  *
- * The test is not "how bad does this look" but "is this verdict's copy the only
- * thing telling the user to do, or not do, something that protects their work".
- * Both members fail it, in different ways, and their indicators say so in
- * plain words:
+ * Keep instructions that protect work visible immediately.
  *
  * - `offlineWithUnsavedChanges` - "Keep this window open." It is
  *   `deriveEpicSyncPillState`'s divergence arm: renderer-only work still
@@ -67,13 +59,8 @@ const CLOUD_LINK_DOWN_STATES: ReadonlySet<EpicSyncPillState> =
  *   attached to a remote host is not the process showing the pill. Quieting
  *   it invites the one shutdown that can interrupt persistence.
  *
- * What is left graceable is the flap this hook exists for: `connecting` /
- * `reconnecting` mean the CLOUD leg is coming up while the transport is open
- * and nothing anywhere is outstanding - an idle Epic during a backend
- * crash-loop derives exactly that, since a clean aggregate dirty bit sends the
- * ladder to `linkComingUpState` rather than to `offlineWithHostPending`.
- * `offlineChangesSavedLocally` is the strongest durability claim in the union
- * and is today unreachable from the deriver.
+ * Connecting, reconnecting and confirmed local saves can wait because
+ * their messages require no protective action.
  */
 const NEVER_QUIET_STATES: ReadonlySet<EpicSyncPillState> =
   new Set<EpicSyncPillState>([
@@ -81,14 +68,7 @@ const NEVER_QUIET_STATES: ReadonlySet<EpicSyncPillState> =
     "offlineWithHostPending",
   ]);
 
-/**
- * Whether the cloud leg is down right now - the OUTAGE CLOCK's predicate.
- *
- * Deliberately separate from {@link isCloudOnlyOutage}: this one decides
- * whether the outage is still running, that one decides whether we may be
- * quiet about it. Collapsing the two is the defect this split exists to
- * prevent.
- */
+/** Track the whole cloud outage even while a risk warning is visible. */
 export function isCloudLinkDown(
   state: EpicSyncPillState,
   hostTransportStatus: StreamConnectionStatus,
@@ -115,22 +95,11 @@ export function isCloudOnlyOutage(
  * no durability claim (that is `synced`'s alone), and it is exactly what the
  * ladder derives for pending work with no cloud evidence.
  *
- * Two predicates, not one, and the split is the whole point:
- *
- * - {@link isCloudLinkDown} runs the CLOCK. It stays true across every verdict
- *   one outage produces, so the window is measured from when the cloud leg
- *   actually went down. Only a real recovery, or a host-link drop, resets it -
- *   in the render phase, so a recovery never paints one stale amber frame.
- * - {@link isCloudOnlyOutage} decides whether we may be QUIET this frame.
- *   `offlineWithUnsavedChanges` is excluded, so it shows through immediately
- *   while the clock underneath it keeps running.
- *
- * Collapsing them is a live defect, not a tidiness question: during a sustained
- * outage every keystroke briefly derives `offlineWithUnsavedChanges`, so a
- * shared predicate would cancel the timer and clear the latch on each edit, and
- * the host's ack a moment later would start a fresh 15 s of quiet. A
- * continuously-edited Epic would then never reach amber, no matter how long the
- * outage lasted.
+ * Run the clock with {@link isCloudLinkDown} and decide whether to quiet
+ * this frame with {@link isCloudOnlyOutage}. Otherwise each keystroke's
+ * unsaved state and acknowledgement could restart the 15 s grace forever.
+ * Clear the sustained flag during render when the cloud recovers or the
+ * host link drops, so the old warning never flashes on recovery.
  */
 export function useCloudLinkGrace(
   derived: EpicSyncPillState,

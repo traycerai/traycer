@@ -94,9 +94,7 @@ function terminalWorkspaceLeaf(props: {
       // explain to anyone, and it must give the same answer the tile's own
       // dial will give a moment later.
       if (liveEntry === null || dialableHostEndpoint(liveEntry) === null) {
-        // Silent refusal used to look like a broken row - the palette entry
-        // that offered this launch a moment ago went stale between listing
-        // and selection (host dropped its lease, session died).
+        // A listed host can lose its lease or session before selection.
         toast(
           `Can't create a terminal on ${hostNameFromLabel(liveEntry?.label ?? null, target.hostId)} right now - it's not reachable.`,
         );
@@ -613,11 +611,8 @@ export function useTerminalsOpenerItems(
             taskHome,
           }),
         },
-        // `terminal.list` is issued against the epic's host client
-        // (`hostClient` above) - there is no cross-host terminal listing
-        // today, so every session here IS already on `defaultHostId`. A badge
-        // can never legitimately apply until that plumbing exists (flagged
-        // back as a scope limitation - inventing it is a separate, larger change).
+        // The epic's host client lists only its own sessions, so there is
+        // no cross-host badge.
         null,
       );
     });

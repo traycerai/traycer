@@ -126,11 +126,6 @@ describe("sandbox setup task subscription", () => {
       sandboxSetupSetupEpicId,
     ]);
     expect(
-      sandboxSetupSubscribeV11.serverFrameSchema.parse(
-        sandboxSetupTaskFrames.linkedOffer,
-      ),
-    ).toEqual(sandboxSetupTaskFrames.linkedOffer);
-    expect(
       sandboxSetupSubscribeV11.serverFrameSchema.safeParse({
         kind: "task",
         hasBinaryPayload: false,

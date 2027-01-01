@@ -193,12 +193,8 @@ export interface VoiceSessionState {
    * turn, or queues, as that box last said.
    */
   readonly steersByDefault: boolean;
-  /**
-   * The sign-in now current, as an opaque count: it moves only when the
-   * signed-in identity is retired (a confirmed sign-out or a switch of
-   * account), never on an unverified session, a failed sign-out or a
-   * replacement of the same account's credentials. In memory only.
-   */
+  /** In-memory generation for the current sign-in. See the bearerAccountOf
+   * listener below for bearer loss and account changes. */
   readonly signIn: number;
   /**
    * The sign-in the last call was placed under. What it leaves (its line,
