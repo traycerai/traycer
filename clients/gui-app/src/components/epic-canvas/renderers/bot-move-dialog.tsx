@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -34,10 +33,6 @@ import type {
   ChatRecordRefs,
 } from "@/stores/epics/open-epic/chat-record-refs";
 import { isConcreteChatHostId } from "@/lib/chats/chat-tab-ownership";
-import { readCachedCloudChatsForTask } from "@/lib/chats/cloud-chat-list-cache";
-import { statedCloudChatPublicId } from "@/lib/chats/held-chat-public-id";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { displayTitle } from "@/lib/display-title";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -503,7 +498,6 @@ function RunMove({
   const { epicId } = source;
   const bot = job.id === source.chatId;
   const handle = useMaybeOpenEpicHandle();
-  const queryClient = useQueryClient();
   const sourceHost = useHostOptions().hosts.find(
     (h) => h.hostId === job.source,
   );
@@ -532,22 +526,16 @@ function RunMove({
         source,
         state.chatRecordRefs.byKey,
       );
-      const cloud = readCachedCloudChatsForTask(
-        queryClient,
-        epicId,
-        handle ? getEpicSessionHandleHostId(handle) : null,
-      );
       if (
         stay === "conflict" ||
         row.pendingMove ||
-        (stay && stay.ownerHostId !== expected) ||
-        cloudDisagrees(subject, source, expected, cloud)
+        (stay && stay.ownerHostId !== expected)
       )
         return unconfirmed;
       if (expected === target.hostId) return confirmArrival(row, subject, stay);
       return checkDeparture(row, subject, epicId, stay);
     },
-    [epicId, handle, queryClient, source, target.hostId],
+    [epicId, handle, source, target.hostId],
   );
 
   const { move, moving } = useChatMove({
@@ -683,8 +671,8 @@ function taskStays(
 
 type Placement = NumberedChatStay | "conflict" | null;
 
-// A tab staying put says nothing about whether another computer took this
-// chat. Compare numbered stays at the point of use, after any wake or read.
+// The cloud list refreshes on acceptance, before the handoff can finish.
+// It has no epoch to compare with the task records or destination snapshot.
 function currentPlacement(
   job: Job,
   source: ChatOfferSource,
@@ -716,22 +704,6 @@ const unconfirmed = {
   kind: "unconfirmed",
   reason: "Couldn’t confirm where this chat is.",
 } as const;
-
-function cloudDisagrees(
-  job: Job,
-  source: ChatOfferSource,
-  host: string,
-  cloud: readonly CloudChatSummary[] | undefined,
-) {
-  const publicId = job.id === source.chatId ? source.publicId : null;
-  return cloud?.some(
-    (chat) =>
-      chat.identity.chatId === job.id &&
-      chat.identity.ownerUserId === job.owner &&
-      !hasConflictingChatPublicIds(publicId, statedCloudChatPublicId(chat)) &&
-      chat.ownerHostId !== host,
-  );
-}
 
 function sameChat(job: Job, source: ChatOfferSource, row: ChatProjection) {
   if (row.userId !== job.owner || !row.ownedByViewer) return false;

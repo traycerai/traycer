@@ -16,7 +16,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -57,7 +61,10 @@ import {
 } from "@/lib/chats/chat-live-move-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
-import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import {
+  resolveCurrentChatOwnerHostId,
+  settleClosedChatMoves,
+} from "@/lib/chats/chat-tab-ownership";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -1296,7 +1303,7 @@ describe("moving a bot and selected threads", () => {
         ),
       }));
     }
-    return { rows, publish, thread, reportOwner };
+    return { rows, publish, thread, reportOwner, task };
   }
   function tick(name: string) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
@@ -1712,29 +1719,106 @@ describe("moving a bot and selected threads", () => {
       expect(screen.getByText("Moved 0 of 2 chats")).toBeTruthy();
     },
   );
-  it("stops before sending when the cloud and task disagree", async () => {
+  function reportCloud(ownerHostId: string) {
+    const queryKey = cloudChatListQueryKey({
+      hostId: TARGET_HOST_ID,
+      viewerUserId: VIEWER_ID,
+      taskId: CHAT.epicId,
+    });
+    const list = {
+      chats: [
+        {
+          identity: {
+            taskId: CHAT.epicId,
+            chatId: CHAT.chatId,
+            ownerUserId: harness.owner,
+          },
+          ownerHostId,
+          isOwnedByViewer: true,
+        },
+      ],
+    };
+    queryClient.setQueryData(queryKey, list);
+    return { queryKey, list };
+  }
+  it.each(["open tab", "closed tab", "newer source"])(
+    "checks an accepted team move while the cloud list still names the source (%s)",
+    async (evidence) => {
+      harness.owner = TEAM_ENVIRONMENT_ID;
+      harness.directory = [
+        teamComputer(SOURCE_HOST_ID, TEAM_ID),
+        teamComputer(TARGET_HOST_ID, TEAM_ID),
+      ];
+      harness.bindings.clear();
+      request
+        .mockResolvedValueOnce({
+          ...ACCEPTED,
+          ownerUserId: TEAM_ENVIRONMENT_ID,
+        })
+        .mockResolvedValue({ ...ready, ownerUserId: TEAM_ENVIRONMENT_ID });
+      const { task, reportOwner } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 0));
+      const { queryKey, list } = reportCloud(SOURCE_HOST_ID);
+      // Acceptance patches the list, but its immediate refresh can reach
+      // the server before the handoff. Nothing refreshes it on arrival.
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        staleTime: Infinity,
+        queryFn: () => Promise.resolve(list),
+      });
+      const seen: string[] = [];
+      const unsubscribe = observer.subscribe(({ data }) => {
+        if (data) seen.push(data.chats[0].ownerHostId);
+      });
+      onTestFinished(unsubscribe);
+      start();
+      await screen.findByText("Still checking");
+      await waitFor(() => expect(seen.at(-1)).toBe(SOURCE_HOST_ID));
+      expect(seen).toContain(TARGET_HOST_ID);
+      act(() => reportOwner(SOURCE_HOST_ID, 0));
+      expect(screen.getByText("Still checking")).toBeTruthy();
+      expect(moves()).toHaveLength(1);
+      if (evidence === "open tab") {
+        const live = getChatLiveMove(CHAT.epicId, CHAT.chatId);
+        if (!live?.accepted) throw new Error("missing accepted move");
+        act(() => settleChatLiveMoveFromStream(live, null));
+      } else {
+        act(() => {
+          if (evidence === "newer source") reportOwner(SOURCE_HOST_ID, 2);
+          else reportOwner(TARGET_HOST_ID, 1);
+          settleClosedChatMoves(
+            CHAT.epicId,
+            task.store.getState().chatRecordRefs.byKey,
+            VIEWER_ID,
+          );
+        });
+      }
+      const result = await screen.findByText(/^Moved \d of 3 chats$/);
+      if (evidence === "newer source") {
+        expect(result.textContent).toBe("Moved 0 of 3 chats");
+        expect(moves()).toHaveLength(1);
+      } else {
+        expect(result.textContent).toBe("Moved 3 of 3 chats");
+        expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+      }
+    },
+  );
+  it("can move back from a confirmed stay while the list still shows the previous computer", async () => {
+    confirmSource();
     const { reportOwner } = setup();
     act(() => reportOwner(SOURCE_HOST_ID, 7));
-    queryClient.setQueryData(
-      cloudChatListQueryKey({
-        hostId: TARGET_HOST_ID,
-        viewerUserId: VIEWER_ID,
-        taskId: CHAT.epicId,
-      }),
-      {
-        chats: [
-          {
-            identity: {
-              taskId: CHAT.epicId,
-              chatId: CHAT.chatId,
-              ownerUserId: VIEWER_ID,
-            },
-            ownerHostId: "third",
-            isOwnedByViewer: true,
-          },
-        ],
-      },
+    reportCloud(TARGET_HOST_ID);
+    request.mockResolvedValueOnce({ ...ready, ownerEpoch: 8 });
+    fireEvent.click(button("Move bot only"));
+    expect((await screen.findByText(/^Moved \d of 1 chat$/)).textContent).toBe(
+      "Moved 1 of 1 chat",
     );
+    expect(moves()).toHaveLength(1);
+  });
+  it("starts from the task record even before the first move when the list names another computer", async () => {
+    const { reportOwner } = setup();
+    act(() => reportOwner(SOURCE_HOST_ID, 7));
+    reportCloud("third");
     expect(
       resolveCurrentChatOwnerHostId({
         queryClient,
@@ -1744,13 +1828,13 @@ describe("moving a bot and selected threads", () => {
         staleHostId: SOURCE_HOST_ID,
       }),
     ).toBe("third");
+    request
+      .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 })
+      .mockResolvedValue(ready);
     start();
-    await screen.findByText("Moved 0 of 3 chats");
-    queryClient.clear();
-    act(() => reportOwner(TARGET_HOST_ID, 6));
-    fireEvent.click(button("Try again"));
-    expect(button("Move bot and 2 threads")).toBeTruthy();
-    expect(request).not.toHaveBeenCalled();
+    const result = await screen.findByText(/^Moved \d of 3 chats$/);
+    expect(result.textContent).toBe("Moved 3 of 3 chats");
+    expect(moves()).toHaveLength(3);
   });
   it("does not treat a ready reply older than the confirmed source as a settled move", async () => {
     confirmSource();
