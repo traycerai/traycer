@@ -1315,6 +1315,7 @@ import {
   epicStateSubscribeV111,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
+  epicStateSubscribeV22,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -17952,10 +17953,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     // cursor is never accepted on it. Clients need the index lane to use @2.
     // Keep serving @1 alongside it.
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: epicStateSubscribeV20 },
         1: { contract: epicStateSubscribeV21 },
+        2: { contract: epicStateSubscribeV22 },
       },
     },
   },

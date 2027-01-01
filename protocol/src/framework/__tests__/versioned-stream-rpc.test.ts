@@ -112,6 +112,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // RESTATED rather than derived, deliberately: this file is the
     // change-detector for the line set, so deriving it from the registry would
     // assert the registry against itself.
+    expect(hostStreamRpcRegistry["epic.state.subscribe"][2].latestMinor).toBe(
+      2,
+    );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     expect(
