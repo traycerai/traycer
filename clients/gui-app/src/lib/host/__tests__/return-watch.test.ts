@@ -351,7 +351,7 @@ it("watches an admitted computer before the list can establish absence", async (
       1,
       view,
     )?.();
-    expect(directory.knownHostIds()).toBeNull();
+    expect(directory.completeHostIds()).toBeNull();
     expect(sessions.acquired).toEqual([SANDBOX]);
   } finally {
     issue.finish();

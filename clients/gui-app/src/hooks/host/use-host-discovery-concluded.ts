@@ -102,7 +102,7 @@ export function useHostRowsIncomplete(
   const binding = useHostBinding();
   const read = useCallback(
     (directory: HostDirectoryService) => {
-      const ids = directory.knownHostIds();
+      const ids = directory.completeHostIds();
       if (ids === null || rows === undefined) return true;
       const heldIds = new Set(rows.map((row) => row.hostId));
       return ids.some((id) => !heldIds.has(id));

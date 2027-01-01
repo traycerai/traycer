@@ -1,32 +1,10 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
-/** Model only knownHostIds and onChange from the bound host directory. */
-class FakeAccountDirectory {
-  private hostIds: readonly string[] | null;
-  private readonly listeners = new Set<() => void>();
-
-  constructor(hostIds: readonly string[] | null) {
-    this.hostIds = hostIds;
-  }
-
-  knownHostIds(): readonly string[] | null {
-    return this.hostIds;
-  }
-
-  onChange(listener: () => void): { dispose: () => void } {
-    this.listeners.add(listener);
-    return { dispose: () => this.listeners.delete(listener) };
-  }
-
-  /** Settles the fleet with a host list, firing every subscriber. */
-  settle(hostIds: readonly string[]): void {
-    this.hostIds = hostIds;
-    for (const listener of this.listeners) listener();
-  }
-}
-
-const directoryRef = vi.hoisted((): { value: FakeAccountDirectory | null } => ({
+const directoryRef = vi.hoisted((): { value: HostDirectoryService | null } => ({
   value: null,
 }));
 
@@ -46,7 +24,9 @@ const HOST_A = "host-a";
 describe("useAccountActivityCoverage", () => {
   afterEach(() => {
     cleanup();
+    directoryRef.value?.dispose();
     directoryRef.value = null;
+    clearHostKeyPinStore();
     __resetAgentActivityStoreForTests();
   });
 
@@ -55,24 +35,25 @@ describe("useAccountActivityCoverage", () => {
     expect(result.current).toBe("indeterminate");
   });
 
-  it("moves from indeterminate to covered when the directory settles, pinning the onChange subscription", () => {
-    // A narrow (non-fleet-spanning) plane that covers its own host - the
-    // discriminating input, since it answers `indeterminate` until the
-    // directory names HOST_A as known, then `covered` once it does.
-    __setHostAgentActivityHealthForTests(HOST_A, {
-      connectionStatus: "open",
-      servedBy: "local",
-      cloudSyncStatus: null,
-      stateFrameSeenThisEpoch: true,
-    });
-    const directory = new FakeAccountDirectory(null);
+  it("waits for complete coverage even when every known host reports activity", async () => {
+    // Individual frames for every known ID still cannot cover an incomplete list.
+    for (const id of [HOST_A, "blocked"]) {
+      __setHostAgentActivityHealthForTests(id, {
+        connectionStatus: "open",
+        servedBy: "local",
+        cloudSyncStatus: null,
+        stateFrameSeenThisEpoch: true,
+      });
+    }
+    const { directory, listing } = await startColdDirectory(HOST_A, "blocked");
     directoryRef.value = directory;
 
     const { result } = renderHook(() => useAccountActivityCoverage());
     expect(result.current).toBe("indeterminate");
 
-    act(() => {
-      directory.settle([HOST_A]);
+    listing.removeBlocked();
+    await act(async () => {
+      await directory.refresh();
     });
 
     expect(result.current).toBe("covered");

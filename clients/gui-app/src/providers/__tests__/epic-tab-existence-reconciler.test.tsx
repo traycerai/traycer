@@ -975,7 +975,7 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
     const directory = getHostBindingSnapshot()?.directory;
     if (!directory) throw new Error("Expected the mounted directory");
     expect(directory.awaitsFirstListing()).toBe(false);
-    expect(directory.knownHostIds()).toBeNull();
+    expect(directory.completeHostIds()).toBeNull();
     expect(directory.snapshot().map((row) => row.hostId)).toEqual([
       localSnapshot.hostId,
     ]);

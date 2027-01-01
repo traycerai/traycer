@@ -407,7 +407,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       expect(directory.snapshot().map((row) => row.hostId)).toEqual([
         "other-host",
       ]);
-      expect(directory.knownHostIds()).toBeNull();
+      expect(directory.completeHostIds()).toBeNull();
       renderTile(directory.snapshot());
       expect(testState.closedNotification).not.toHaveBeenCalled();
       expect(screen.queryByText(/permanently closed/)).toBeNull();

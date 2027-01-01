@@ -71,7 +71,7 @@ vi.mock("@/lib/host", () => ({
   useHostCompatibility: () => ({ status: "compatible" }),
   useHostBinding: () => ({
     directory: {
-      knownHostIds: () => [directoryEntry.hostId],
+      completeHostIds: () => [directoryEntry.hostId],
       onChange: () => ({ dispose: () => undefined }),
     },
   }),

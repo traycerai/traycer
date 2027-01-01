@@ -3218,7 +3218,7 @@ describe("scoped directory", () => {
       const answer = await peer.accept([first]);
       peer.finish();
       expect(answer.kind).toBe("complete");
-      expect(directory.knownHostIds()).toBeNull();
+      expect(directory.completeHostIds()).toBeNull();
       await vi.advanceTimersByTimeAsync(0);
       expect(counts).toEqual(["unknown"]);
     },
@@ -3228,12 +3228,13 @@ describe("scoped directory", () => {
     const { directory, list, login } = await open(null);
     await list([], false);
     expect(directory.getCardinality()).toBe("unknown");
-    expect(directory.knownHostIds()).toBeNull();
+    expect(directory.knownHostIds()).toEqual([]);
+    expect(directory.completeHostIds()).toBeNull();
     const counts: string[] = [];
     directory.onChange(() => counts.push(directory.getCardinality()));
     await list([], true);
     expect(counts).toEqual(["zero"]);
-    expect(directory.knownHostIds()).toEqual([]);
+    expect(directory.completeHostIds()).toEqual([]);
     login.abort();
     expect(directory.getCardinality()).toBe("unknown");
   });
@@ -3359,6 +3360,6 @@ describe("scoped directory", () => {
     await list([], true);
     await stale.accept([first]);
     stale.finish();
-    expect(directory.knownHostIds()).toEqual([]);
+    expect(directory.completeHostIds()).toEqual([]);
   });
 });

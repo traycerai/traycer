@@ -1058,11 +1058,18 @@ export class HostDirectoryService implements IHostDirectoryService {
     );
   }
 
-  /**
-   * Read the listing flag and IDs together. Before the registry answers,
-   * local or remembered rows cannot establish which machines exist.
-   */
+  /** IDs already known to this account, including blocked slots and members
+   * awaiting a decision. Only a current row can supply a route. */
   knownHostIds(): readonly string[] | null {
+    const rows = this.listedEntries();
+    if (rows === null) return null;
+    const ids = new Set(rows.map((entry) => entry.hostId));
+    for (const id of this.listedIds) ids.add(id);
+    return [...ids];
+  }
+
+  /** Read coverage and rows together before acting on the whole fleet. */
+  completeHostIds(): readonly string[] | null {
     if (!this.hasSettledFleet()) return null;
     return this.snapshot().map((entry) => entry.hostId);
   }

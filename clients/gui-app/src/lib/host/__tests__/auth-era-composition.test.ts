@@ -357,6 +357,13 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
 }));
 
+vi.mock("@/hooks/environment/use-environment-host-names", () => ({
+  useEnvironmentHostNames: () => () => null,
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
+}));
+
 const built: Composition[] = [];
 
 function buildComposition(hasLocalHost: boolean | undefined): Composition {
@@ -841,6 +848,60 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     displayName: "Old",
   };
 
+  it("keeps a transferred computer known while recognizing removal beside a blocked row", async () => {
+    const { renderHook } = await import("@testing-library/react");
+    const { useHostGone } =
+      await import("@/hooks/chats/use-chat-move-destinations");
+    const { useHistoryComputers } =
+      await import("@/components/epics/use-history-computers");
+    const { useOpenConnectComputer } =
+      await import("@/hooks/host/use-open-connect-computer");
+    const { useAddHostDialogStore } =
+      await import("@/stores/settings/add-host-dialog-store");
+    const moved = { ...office, hostId: "moved" };
+    const removed = { ...office, hostId: "host-0123abcdef" };
+    const blocked = { ...office, hostId: "blocked", publicKey: "invalid" };
+    const session = await desktopWindow(false, [office, moved, removed]);
+    const { directory, answer, auth } = session;
+    answer([office, moved, blocked]);
+    await directory.refresh();
+    answer([
+      office,
+      { ...moved, owner: { kind: "team", id: "team", name: "Team" } },
+      blocked,
+    ]);
+    await auth.fetchRegisteredHosts(
+      auth.currentAuthEra(),
+      "registry-query:user-action",
+    );
+    const visible = directory.snapshot();
+    expect(visible.map((row) => row.hostId)).toEqual([office.hostId]);
+
+    settings.value = session;
+    const hook = renderHook(() => ({
+      gone: useHostGone(removed.hostId),
+      history: useHistoryComputers(visible, [moved.hostId, removed.hostId]),
+      connect: useOpenConnectComputer(),
+    }));
+    try {
+      const { gone, history, connect } = hook.result.current;
+      expect(gone).toBe(true);
+      expect(history(removed.hostId)).toEqual({
+        name: "Removed …abcdef",
+        removed: true,
+      });
+      expect(history(moved.hostId).removed).toBe(false);
+      connect();
+      expect(new Set(useAddHostDialogStore.getState().knownHostIds)).toEqual(
+        new Set([office.hostId, moved.hostId, blocked.hostId]),
+      );
+    } finally {
+      hook.unmount();
+      useAddHostDialogStore.getState().closeDialog();
+      settings.value = null;
+    }
+  });
+
   it.each([false, true])(
     "settles an omitted computer beside a blocked one (previously listed %s)",
     async (seen) => {
@@ -896,6 +957,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       true,
     );
     expect(directory.hasSettledOmission(c.hostId)).toBe(false);
+    expect(directory.knownHostIds()).toContain(c.hostId);
     await releaseCorrection();
     const changed = vi.fn();
     const subscription = directory.onChange(changed);
