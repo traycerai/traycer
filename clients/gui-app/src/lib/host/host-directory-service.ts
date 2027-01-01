@@ -75,7 +75,7 @@ const FAILED_READ_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
 interface DiscoverySnapshot {
-  readonly omissions: AbortSignal | undefined;
+  readonly listedIds: ReadonlySet<string>;
   readonly observed: boolean;
   readonly concluded: boolean;
   readonly identity: string | null;
@@ -222,6 +222,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     readonly read: number;
   } | null = null;
   private view: DirectoryView | null = null;
+  private listedIds: ReadonlySet<string> = new Set();
   private viewNotice: number | undefined;
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
@@ -601,8 +602,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     return !this.hasLocalHost && !this.hasObservedRemoteListing;
   }
 
-  /** A missing row is conclusive only for a current, explicit absence.
-   * Legacy shells have no scoped decision and keep their first-list rule. */
+  /** A row can be missing from the UI while still listed or awaiting a
+   * decision from another reader. Legacy shells keep their first-list rule. */
   hasSettledOmission(hostId: string): boolean {
     if (!this.view) {
       if (
@@ -616,7 +617,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     return (
       identity !== null &&
       this.lastCommitIdentity === identity &&
-      this.view.lookup(hostId).kind === "absent"
+      !this.listedIds.has(hostId)
     );
   }
 
@@ -1443,15 +1444,29 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private replaceView(view: DirectoryView | null): void {
-    this.view?.coverageLost?.removeEventListener("abort", this.queueViewCheck);
+    if (this.view?.kind === "complete")
+      this.view.coverageLost?.removeEventListener("abort", this.queueViewCheck);
     if (this.viewNotice !== undefined) {
       window.clearTimeout(this.viewNotice);
       this.viewNotice = undefined;
     }
     this.view = view;
-    view?.coverageLost?.addEventListener("abort", this.queueViewCheck, {
-      once: true,
-    });
+    // An excluded read can omit an existing member even from its slots.
+    // Notify when that changes, including when the visible rows stay equal.
+    const ids = new Set(view?.ids);
+    if (view) {
+      for (const [id] of view.membership.entries) ids.add(id);
+    }
+    const previous = this.lastEmittedDiscovery?.listedIds;
+    this.listedIds =
+      previous?.size === ids.size &&
+      Array.from(ids).every((id) => previous.has(id))
+        ? previous
+        : ids;
+    if (view?.kind === "complete")
+      view.coverageLost?.addEventListener("abort", this.queueViewCheck, {
+        once: true,
+      });
   }
 
   // Lookup fences a lost admission immediately. Give the same read a chance
@@ -2061,19 +2076,11 @@ export class HostDirectoryService implements IHostDirectoryService {
     };
   }
 
-  // A blocked row can change which omissions are known without changing
-  // the displayed entries or the fleet count.
-  private get partialCoverage(): AbortSignal | undefined {
-    const signal =
-      this.view?.kind === "partial" ? this.view.coverageLost : undefined;
-    return signal?.aborted ? undefined : signal;
-  }
-
   private emit(): void {
     const snapshot = this.snapshot();
     this.lastEmittedSnapshot = snapshot;
     this.lastEmittedDiscovery = {
-      omissions: this.partialCoverage,
+      listedIds: this.listedIds,
       observed: this.hasObservedRemoteListing,
       concluded: this.hasConcludedDiscovery(),
       identity: this.concludedUnderIdentity,
@@ -2098,7 +2105,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   private emitIfSnapshotChanged(): void {
     if (
       this.lastEmittedSnapshot !== null &&
-      this.lastEmittedDiscovery?.omissions === this.partialCoverage &&
+      this.lastEmittedDiscovery?.listedIds === this.listedIds &&
       hostDirectorySnapshotsEqual(this.lastEmittedSnapshot, this.snapshot())
     ) {
       return;
@@ -2213,6 +2220,7 @@ function bootingLocalEntry(twin: HostDirectoryEntry): LocalHostDirectoryEntry {
     hostId: twin.hostId,
     label: twin.label,
     observedAt: twin.observedAt,
+    withheld: twin.withheld,
     kind: "local",
     owner: twin.owner ?? null,
     websocketUrl: null,

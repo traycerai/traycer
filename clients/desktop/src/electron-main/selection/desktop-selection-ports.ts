@@ -435,15 +435,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     login.coverageLost = (revision) => {
       if (!active() || login.authority.signal.aborted) return;
       this.publication.verifiedAt = null;
-      if (
-        this.currentSnapshot.registryComplete ||
-        this.currentSnapshot.hosts.some(
-          (row) =>
-            row.kind !== "local" &&
-            this.view?.lookup(row.hostId).kind !== "present",
-        )
-      )
-        this.publish();
+      if (this.currentSnapshot.registryComplete) this.publish();
       if (!active() || login.authority.signal.aborted) return;
       this.broadcast({ identityKey, coverageLost: revision });
     };

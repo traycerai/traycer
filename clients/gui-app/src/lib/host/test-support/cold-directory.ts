@@ -45,6 +45,9 @@ export function coldDirectory(available: string, blocked: string) {
   };
   return {
     fetch,
+    withholdOnlyLabel: () => {
+      rows = [{ ...row, publicKey: "invalid" }];
+    },
     removeBlocked: () => {
       rows = [row];
     },

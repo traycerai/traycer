@@ -127,8 +127,6 @@ export class DesktopListings implements NativeHostListings {
     directory: DesktopDirectory,
     signal: AbortSignal,
   ) {
-    const coversOmissions =
-      directory.complete || directory.coversOmissions === true;
     const revision = directory.coverageRevision ?? 0;
     this.advanceCoverage(revision);
     const coverageLost =
@@ -161,7 +159,7 @@ export class DesktopListings implements NativeHostListings {
       };
       if (!access()) return { kind: "withdrawn" };
       if (!decision || decision.kind === "absent")
-        return coversOmissions && !coverageLost.aborted
+        return directory.complete && !coverageLost.aborted
           ? { kind: "absent" }
           : { kind: "withheld", reason: "unknown" };
       const row = rows.get(id);
@@ -219,13 +217,7 @@ export class DesktopListings implements NativeHostListings {
                 ? response.hosts
                 : null,
           }
-        : {
-            kind: "partial",
-            membership: directory.membership,
-            coverageLost: coversOmissions ? coverageLost : undefined,
-            lookup,
-            ids,
-          },
+        : { kind: "partial", membership: directory.membership, lookup, ids },
     );
   }
 }

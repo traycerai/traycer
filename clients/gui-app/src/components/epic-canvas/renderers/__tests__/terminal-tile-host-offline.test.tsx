@@ -425,6 +425,29 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     }
   });
 
+  it("does not close a saved terminal when only a withheld label remains", async () => {
+    const { listing, directory } = await startColdDirectory(
+      "other-host",
+      "blocked",
+    );
+    boundDirectory = directory;
+    try {
+      listing.withholdOnlyLabel();
+      await directory.refresh();
+      expect(directory.snapshot()).toMatchObject([
+        { hostId: "other-host", withheld: true },
+      ]);
+      renderTile(directory.snapshot());
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+      expect(screen.queryByText(/permanently closed/)).toBeNull();
+    } finally {
+      cleanup();
+      boundDirectory = null;
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
   it("posts once for an omitted computer even when another computer is blocked", async () => {
     const { directory } = await startColdDirectory("other-host", "blocked");
     boundDirectory = directory;

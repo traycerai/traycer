@@ -3323,7 +3323,19 @@ describe("scoped directory", () => {
       label: twin.displayName,
       observedAt,
       websocketUrl: null,
+      withheld: true,
     });
+    const verdict = (hostId: string) =>
+      hostDirectoryVerdict({
+        hostId,
+        directory: directory.snapshot(),
+        directoryLoading: false,
+        hasReadySession: false,
+        poolRestartExpected: false,
+        listingUnsettled: !directory.hasSettledOmission(hostId),
+      }).status;
+    expect(verdict("other")).toBe("host-starting");
+    expect(verdict(twin.hostId)).toBe("checking");
     runnerHost.setLocalHost(localSnapshot);
     expect(directory.getLocalEntry()?.owner).toEqual(owner);
     era.identity = "bob";

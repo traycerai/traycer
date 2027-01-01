@@ -192,7 +192,6 @@ export function registeredHostList(
     directory: {
       membership: view.membership,
       coverageRevision: view.coverageRevision,
-      coversOmissions: view.coverageLost?.aborted === false,
       complete: view.kind === "complete" && !!view.enumerate(),
       decisions,
     },

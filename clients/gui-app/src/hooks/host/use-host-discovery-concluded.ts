@@ -78,8 +78,8 @@ export function useAwaitsFirstListing(): boolean {
 }
 
 /**
- * A query may still be catching up. A partial directory can prove an
- * individual absence even when it cannot enumerate the fleet.
+ * A missing query row may still be on its way, withheld from display,
+ * or awaiting a decision from another reader.
  */
 export function useHostListingUnsettled(hostId: string): boolean {
   const binding = useHostBinding();
