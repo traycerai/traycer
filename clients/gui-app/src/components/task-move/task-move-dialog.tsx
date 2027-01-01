@@ -421,16 +421,33 @@ function changeBotChoice(
   const tick = [...privateTicked].find((id) => moveChatKey(id) === key);
   const offline = { ...current.offline };
   const prior = Object.keys(offline).find((id) => moveChatKey(id) === key);
-  const refusedLeave = prior !== undefined && offline[prior] === "leave";
   if (prior !== undefined) delete offline[prior];
-  if (action === "sync" || (action === "leave" && tick === undefined)) {
-    offline[chatId] = action;
-  } else {
-    if (tick !== undefined) privateTicked.delete(tick);
-    else if (action === "toggle") privateTicked.add(chatId);
-    if (action === "undo" && refusedLeave) offline[chatId] = "refused";
-  }
+  if (action === "sync" || action === "leave") offline[chatId] = action;
+  if (action !== "sync" && tick !== undefined) privateTicked.delete(tick);
+  else if (action === "toggle") privateTicked.add(chatId);
   return { ...current, offline, privateTicked };
+}
+
+function stillRefusedLeaves(
+  refused: ReadonlySet<string>,
+  answer: TaskMovePreviewRead | undefined,
+  reason: MoveReason | null,
+  pendingOrFailed: boolean,
+): ReadonlySet<string> {
+  if (
+    !refused.size ||
+    pendingOrFailed ||
+    (reason?.kind === "blocked" && reason.code === "check-failed") ||
+    answer?.kind !== "preview" ||
+    answer.preview.refusals.length
+  )
+    return refused;
+  const remaining = new Set<string>();
+  for (const blocker of answer.preview.blockingChats) {
+    const id = moveChatKey(blocker.chatId);
+    if (blocker.reason === "owner-clash" && refused.has(id)) remaining.add(id);
+  }
+  return remaining.size === refused.size ? refused : remaining;
 }
 
 function useMoveChoicesDraft(draftKey: string): {
@@ -577,13 +594,18 @@ function useReviewedMove(
   {
     moveId,
     refreshFailed,
-  }: { readonly moveId: string; readonly refreshFailed: boolean },
+    refusedLeaves,
+  }: {
+    readonly moveId: string;
+    readonly refreshFailed: boolean;
+    readonly refusedLeaves: ReadonlySet<string>;
+  },
 ) {
   const reads = useTaskMoveReads(target, accept !== null);
   const { inputs } = reads;
   const pendingPersonal = accept !== null && !target.environmentId;
   const { draftPlan, previewQuery, answer, facts } = usePreviewedFacts(
-    inputs,
+    { ...inputs, refusedLeaves },
     choices,
     pendingPersonal,
     target.taskId,
@@ -638,6 +660,7 @@ function useReviewedMove(
     reads,
     checking,
     previewQuery,
+    answer,
     reason,
     now: facts.now,
     move,
@@ -703,6 +726,10 @@ function TaskMoveOverviewDialog(props: {
   const [mintedMoveId] = useState(() => crypto.randomUUID());
   const moveId = acceptContext?.moveId ?? mintedMoveId;
 
+  // The dialog is keyed by task and destination. Only choices belong in the saved draft.
+  const [refusedLeaves, setRefusedLeaves] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [refreshFailed, setRefreshFailed] = useState(false);
   const {
     pendingPersonal,
@@ -714,9 +741,11 @@ function TaskMoveOverviewDialog(props: {
     checking,
     shownOverview,
     previewQuery,
+    answer: previewAnswer,
   } = useReviewedMove(target, acceptContext, choices, {
     moveId,
     refreshFailed,
+    refusedLeaves,
   });
 
   const pathname = useRouterState({
@@ -749,6 +778,19 @@ function TaskMoveOverviewDialog(props: {
       return fresh;
     },
   });
+  const remaining = stillRefusedLeaves(
+    refusedLeaves,
+    previewAnswer,
+    reason,
+    [
+      rechecking,
+      checking,
+      reads.failed,
+      reads.recheckingSources,
+      previewQuery.isFetching,
+    ].some(Boolean),
+  );
+  if (remaining !== refusedLeaves) setRefusedLeaves(remaining);
   const { reset, isPending } = send;
   const checkAgain = useCallback(() => {
     if (isPending) return;
@@ -877,6 +919,14 @@ function TaskMoveOverviewDialog(props: {
           })
         }
         onTakeBack={(chatId) => {
+          const key = moveChatKey(chatId);
+          if (
+            Object.entries(choices.offline).some(
+              ([id, answer]) => answer === "leave" && moveChatKey(id) === key,
+            )
+          ) {
+            setRefusedLeaves(new Set(refusedLeaves).add(key));
+          }
           updateChoices((current) => changeBotChoice(current, chatId, "undo"));
           checkAgain();
         }}

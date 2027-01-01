@@ -7,7 +7,7 @@ import type { MoveChat } from "@/lib/task-move/task-move-facts";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -449,6 +449,7 @@ describe("task move review", () => {
     ["hidden", "mine-first", null],
     ["held private", "mine-first", null],
     ["at target", "mine-first", null],
+    ["at target leftover tick", "mine-first", null],
     ["private worker", "other-first", null],
   ] as const;
 
@@ -469,7 +470,9 @@ describe("task move review", () => {
       ...INPUTS.chats[1],
       title: "Other bot",
       hostId: LAPTOP,
-      ownerUserId: kind === "at target" ? INPUTS.environmentId : "user-priya",
+      ownerUserId: kind.startsWith("at target")
+        ? INPUTS.environmentId
+        : "user-priya",
       chatId: workers || kind === "held private" ? "other-root" : "chat-twin",
       isPrivate: kind === "hidden",
     };
@@ -487,9 +490,10 @@ describe("task move review", () => {
         ])
       : roots;
     const hidden: MoveChat[] = kind === "hidden" ? [other] : [];
+    const extra = kind === "hidden" ? [INPUTS.chats[3]] : [];
     harness.inputs = {
       ...INPUTS,
-      chats: chats.filter((chat) => !hidden.includes(chat)),
+      chats: [...chats.filter((chat) => !hidden.includes(chat)), ...extra],
     };
     const held = new Set(kind === "held private" ? ["chat-twin"] : []);
     harness.taskMove.mockImplementation((call) => {
@@ -507,11 +511,15 @@ describe("task move review", () => {
       .getState()
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
-        privateTicked: new Set(mine.isPrivate ? [mine.chatId] : []),
+        privateTicked: new Set(
+          mine.isPrivate || kind === "at target leftover tick"
+            ? [mine.chatId]
+            : extra.map((chat) => chat.chatId),
+        ),
         offline: answer ? { [mine.chatId]: answer } : {},
       });
     mount();
-    return mine;
+    return { mine, hidden, held };
   }
 
   function reopenAfterMakingPrivate(mine: MoveChat) {
@@ -525,11 +533,82 @@ describe("task move review", () => {
     openReview();
   }
 
+  async function startClashMove(user: UserEvent): Promise<TaskMovePlan> {
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByTestId("task-move-start"));
+    const [call] =
+      harness.taskMove.mock.calls.find(([request]) => request.op === "start") ??
+      [];
+    if (call?.op !== "start") throw new Error("move did not start");
+    return call.body.plan;
+  }
+
+  it.each([
+    "clean preview",
+    "failed check",
+    "different task",
+    "different team",
+  ])("offers Leave for a new destination clash after a %s", async (step) => {
+    const user = userEvent.setup();
+    const { mine, hidden, held } = mountClash("hidden", "mine-first", null);
+    const check = async () => {
+      await user.click(screen.getByRole("button", { name: "Check again" }));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    };
+    await user.click(
+      await screen.findByRole("radio", { name: /Leave with me/ }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Take it back" }),
+    );
+    await screen.findByText("Make yours private");
+    const twins = hidden.splice(0);
+    if (step === "failed check") {
+      harness.refreshDestinationSetup.mockResolvedValueOnce(false);
+      await check();
+      await screen.findByText("We couldn’t check this move");
+      hidden.push(...twins);
+      await check();
+      await screen.findByText("Make yours private");
+      hidden.length = 0;
+    }
+    if (step === "different task" || step === "different team") {
+      act(() =>
+        useTaskMoveDialogStore.getState().openOverview({
+          taskId: step === "different task" ? "task-2" : "task-1",
+          taskTitle: "Another move",
+          environmentId:
+            step === "different team" ? "env-other" : INPUTS.environmentId,
+          teamName: "Test team",
+        }),
+      );
+      held.add(mine.chatId);
+      act(openReview);
+    } else {
+      await check();
+      await screen.findByRole("radio", { name: /Leave with me/ });
+      held.add(mine.chatId);
+      await check();
+    }
+    await screen.findAllByText(/identity is already in use/);
+    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    expect(await startClashMove(user)).toMatchObject({
+      leaveChatIds: [mine.chatId],
+      privateChatIds: ["c-scratch"],
+      cloudCopyChatIds: [],
+    });
+  });
+
   it.each(clashCases)(
     "%s clash, %s, answer %s has a way out",
     async (kind, order, answer) => {
       const user = userEvent.setup();
-      const mine = mountClash(kind, order, answer);
+      const { mine } = mountClash(kind, order, answer);
       if ((kind === "root" && answer) || kind === "hidden") {
         if (kind === "hidden") {
           await user.click(
@@ -571,20 +650,18 @@ describe("task move review", () => {
             screen.getByRole("radio", { name: /Leave with me/ }),
           );
       }
-      await waitFor(() =>
-        expect(screen.getByTestId("task-move-start")).toHaveProperty(
-          "disabled",
-          false,
-        ),
-      );
-      await user.click(screen.getByTestId("task-move-start"));
-      const [call] =
-        harness.taskMove.mock.calls.find(
-          ([request]) => request.op === "start",
-        ) ?? [];
-      if (call?.op !== "start") throw new Error("move did not start");
-      expect(call.body.plan).toMatchObject({
-        leaveChatIds: ["worker", "at target"].includes(kind)
+      if (kind === "at target leftover tick") {
+        const draft = useTaskMoveDialogStore
+          .getState()
+          .draftsByKey.get(moveDraftKey("task-1", INPUTS.environmentId));
+        expect(draft?.privateTicked.has(mine.chatId)).toBe(false);
+      }
+      expect(await startClashMove(user)).toMatchObject({
+        leaveChatIds: [
+          "worker",
+          "at target",
+          "at target leftover tick",
+        ].includes(kind)
           ? [mine.chatId]
           : [],
         privateChatIds: [],

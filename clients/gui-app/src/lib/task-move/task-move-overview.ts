@@ -66,6 +66,7 @@ export interface TargetOption {
 }
 
 export interface OfflineChoiceItem {
+  readonly isPrivate: boolean;
   readonly chatId: string;
   readonly title: string;
   readonly computerLabel: string;
@@ -693,6 +694,7 @@ function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
     return [
       {
         chatId: root.chatId,
+        isPrivate: root.isPrivate,
         title: root.title,
         computerLabel: labels.get(hostId) ?? "a computer",
         publishedAt: root.publishedAt,

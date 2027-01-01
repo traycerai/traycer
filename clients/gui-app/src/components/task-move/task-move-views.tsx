@@ -636,7 +636,9 @@ function OverviewBody(props: {
               key={choice.chatId}
               choice={choice}
               onAnswer={(answer) =>
-                actions.onOfflineAnswer(choice.chatId, answer)
+                answer === "leave" && choice.isPrivate
+                  ? actions.onTogglePrivate(choice.chatId)
+                  : actions.onOfflineAnswer(choice.chatId, answer)
               }
             />
           ))}

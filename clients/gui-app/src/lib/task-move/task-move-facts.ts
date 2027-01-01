@@ -115,10 +115,7 @@ export interface TargetComputer {
 export interface MoveChoices {
   /** `null` lets the review choose the default computer. */
   readonly targetHostId: string | null;
-  /** A refused Leave stays unavailable while this root still clashes. */
-  readonly offline: Readonly<
-    Partial<Record<string, "sync" | "leave" | "refused">>
-  >;
+  readonly offline: Readonly<Partial<Record<string, "sync" | "leave">>>;
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
 }
@@ -140,6 +137,8 @@ export interface MoveDestinationAccess {
 }
 
 export interface MoveInputs {
+  /** Folded root IDs whose Leave answer was ambiguous in this attempt. */
+  readonly refusedLeaves?: ReadonlySet<string>;
   readonly direction: MoveDirection;
   /** Destination team name, or `"Personal"` for `team-to-person`. */
   readonly teamName: string;
@@ -753,12 +752,9 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
   );
   const ticked = new Set([...choices.privateTicked].map(moveChatKey));
   const answers = new Map<string, "sync" | "leave">();
-  const refused = new Set<string>();
   for (const [chatId, answer] of Object.entries(choices.offline)) {
     const id = moveChatKey(chatId);
-    if (answer === "refused") {
-      if (resolved.clashes.has(id)) refused.add(id);
-    } else if (answer) {
+    if (answer) {
       answers.set(id, answer);
       if (answer === "leave") ticked.delete(id);
     }
@@ -774,6 +770,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       if (selected(root) && members.some(isOff))
         offIds.add(moveChatKey(root.chatId));
   }
+  const refused = inputs.refusedLeaves ?? new Set<string>();
   const reviewed = trees.map(({ root, members }): MoveTree => {
     const atTarget = root.ownerUserId === destinationId;
     const problems = members.flatMap(
