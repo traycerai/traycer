@@ -283,6 +283,25 @@ describe("host activation-defer command", () => {
     },
   );
 
+  it.each(["unreadable", "malformed"])(
+    "preserves the wait when the remote answer is %s",
+    async (kind) => {
+      const parked = await seedPark("resume-apply", "automatic");
+      const file = join(fixture.hostHome, "update-latest-answer.json");
+      if (kind === "unreadable") await mkdir(file);
+      else await writeFile(file, "{");
+      await buildHostActivationDeferCommand(
+        parked.identity,
+        parked.installGeneration,
+        "automatic-apply",
+      )(commandContext());
+      expect(await readUpdateAttemptRecord(fixture.hostHome)).toMatchObject({
+        kind: "valid",
+        value: { phase: "waiting-for-work" },
+      });
+    },
+  );
+
   it("withdraws the same automatic wait when a reader briefly holds the lock", async () => {
     const parked = await seedPark("resume-apply", "automatic");
     const lockPath = updateAttemptLockPath(fixture.hostHome);

@@ -428,7 +428,7 @@ export async function parkStagedApply(
 
 // A remote Update now uses the automatic CLI trigger. The host retains
 // its choice even after the service has cleared the answered request.
-async function requestedByHost(
+async function preserveHostRequest(
   home: string,
   park: HostUpdateAttemptRecord,
 ): Promise<boolean> {
@@ -436,24 +436,36 @@ async function requestedByHost(
     const raw: unknown = JSON.parse(
       await readFile(join(home, "update-latest-answer.json"), "utf8"),
     );
-    const { choice } = z
+    const requestId = z
+      .string()
+      .regex(/^latest:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+    const { request, choice } = z
       .object({
         version: z.literal(1),
-        choice: z.object({
-          request: z
-            .string()
-            .regex(/^latest:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i),
-          targetVersion: z.string(),
-          attemptId: z.string().min(1).nullable(),
-        }),
+        request: requestId.nullable(),
+        choice: z
+          .object({
+            request: requestId,
+            targetVersion: z.string().min(1),
+            attemptId: z.string().min(1).nullable(),
+          })
+          .optional(),
       })
       .parse(raw);
+    if (choice === undefined) return request === null;
+    if (request !== null && request !== choice.request) return true;
     return (
       choice.targetVersion === park.targetVersion &&
       (choice.attemptId === null || choice.attemptId === park.attemptId)
     );
-  } catch {
-    return false;
+  } catch (error) {
+    // Only a missing file proves absence. Losing the read must never
+    // cancel a remote request, even if the setting was saved locally.
+    return !(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOENT"
+    );
   }
 }
 
@@ -482,7 +494,7 @@ export function retireLocalActivationPark(
           mode === "automatic-apply" &&
           (context.activeAttempt?.trigger !== "automatic" ||
             context.activeAttempt.phase !== "waiting-for-work" ||
-            (await requestedByHost(
+            (await preserveHostRequest(
               hostHomeDir(environment),
               context.activeAttempt,
             )))

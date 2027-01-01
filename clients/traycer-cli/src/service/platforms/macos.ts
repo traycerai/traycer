@@ -3644,10 +3644,14 @@ async function relaunchServiceAfterRestart(
       stop.macosRawCooperativeStop !== true &&
       desktopAgent === null
     ) {
-      // An inconclusive ownership probe must not redirect the restart to
-      // the CLI job after we stopped the login item's child.
-      desktopAgent = await probeDesktopAgentOwnership(label, run);
-      if (desktopAgent === null) throw updateShutdownDeferred();
+      // The login item owned the supervisor we stopped. Wait through
+      // transient launchctl failures without falling back to the CLI job.
+      const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
+      while (desktopAgent === null) {
+        if (performance.now() >= deadline) throw updateShutdownDeferred();
+        await sleep(BOOTOUT_JOB_POLL_MS);
+        desktopAgent = await probeDesktopAgentOwnership(label, run);
+      }
     }
     if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
       throw updateShutdownDeferred();

@@ -1263,17 +1263,13 @@ export async function commitInstallFromSource(
       onSwappedIn,
     });
   } catch (cause) {
-    // An older Mac supervisor exits cleanly after a restart request. If the
-    // old tree survived or was restored, launchd needs an explicit start.
-    if (
-      opts.lifecycle?.macRestartAroundSwap &&
-      previous !== null &&
-      !isLostMutationAuthority(cause)
-    ) {
-      const restored = await readHostInstallRecord(opts.environment).catch(
-        () => null,
-      );
-      if (restored?.installId === previous.installId) {
+    if (!opts.lifecycle?.macRestartAroundSwap || isLostMutationAuthority(cause))
+      throw cause;
+    const installed = await readHostInstallRecord(opts.environment).catch(
+      () => null,
+    );
+    if (installed?.installId !== record.installId) {
+      if (previous !== null && installed?.installId === previous.installId) {
         await opts.lifecycle
           .restartAfterAbortedSwap()
           .catch((error: unknown) => {
@@ -1282,8 +1278,11 @@ export async function commitInstallFromSource(
             });
           });
       }
+      throw cause;
     }
-    throw cause;
+    // The rename committed before cleanup failed. Run the same start
+    // barrier as a clean swap before reporting the original failure.
+    hookFailure ??= cause;
   }
   opts.onCommitted();
   logger.info("Host install atomic swap completed", {
