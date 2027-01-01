@@ -72,6 +72,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 vi.mock("@/components/settings/move-sheet", () => ({ MoveSheet: () => null }));
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
+  usePickedTeam: () => null,
 }));
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,

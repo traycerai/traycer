@@ -1,8 +1,8 @@
 import { useContext, type ReactNode } from "react";
 import { HOST_KIND_WORDS } from "@traycer/protocol/host/host-status";
 import {
-  useMissingTeamLabel,
-  usePickedTeamLabel,
+  TEAM_UNAVAILABLE,
+  usePickedTeam,
 } from "@/components/settings/environment/team-pick-label";
 import {
   useHostScope,
@@ -53,11 +53,9 @@ function PhoneScopeLine(props: {
   readonly host: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environmentId = pick.kind === "team" ? pick.environmentId : "";
-  const teamLabel = usePickedTeamLabel(environmentId);
-  const missingLabel = useMissingTeamLabel(environmentId);
+  const team = usePickedTeam(pick.kind === "team" ? pick.environmentId : null);
   let environment: ReactNode = "Personal";
-  if (pick.kind === "unresolved") {
+  if (pick.kind === "unresolved" || team?.kind === "loading") {
     environment = (
       <AgentSpinningDots
         className={undefined}
@@ -68,15 +66,8 @@ function PhoneScopeLine(props: {
     );
   } else if (pick.kind === "local") {
     environment = pick.hostName;
-  } else if (pick.kind === "team") {
-    environment = teamLabel ?? missingLabel ?? (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-        tone="muted"
-      />
-    );
+  } else if (team !== null) {
+    environment = team.kind === "named" ? team.name : TEAM_UNAVAILABLE;
   }
   return (
     <p

@@ -160,7 +160,7 @@ vi.mock("@/components/settings/move-sheet", () => ({
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
   useInvitedTeamName: () => null,
-  useMissingTeamLabel: () => null,
+  usePickedTeam: () => null,
 }));
 // The Skills entry's count reads the skill store on the person's sign-in,
 // which this suite does not mount.

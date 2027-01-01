@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import {
+  creditsAuth,
+  makeCreditsQueryClient,
+} from "@/components/settings/panels/__tests__/credits-auth-fixture";
+import { ACME } from "@/components/settings/panels/__tests__/credits-environment-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 interface ScopeReads {
@@ -12,6 +18,8 @@ interface ScopeReads {
   hostLabel: string;
   vanishedName: string | null;
   shownFromRow: boolean;
+  /** The environment list is the real read, over the sign-in fixture. */
+  realList: boolean;
 }
 
 const reads = vi.hoisted((): ScopeReads => ({
@@ -22,7 +30,19 @@ const reads = vi.hoisted((): ScopeReads => ({
   hostLabel: "No host",
   vanishedName: null,
   shownFromRow: false,
+  realList: false,
 }));
+
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { creditsAuth } =
+    await import("@/components/settings/panels/__tests__/credits-auth-fixture");
+  return {
+    ...actual,
+    useHostBinding: () =>
+      reads.realList ? { auth: creditsAuth } : actual.useHostBinding(),
+  };
+});
 
 vi.mock("@/components/settings/use-settings-anchor-reveal", () => ({
   useSettingsAnchorReveal: () => undefined,
@@ -72,24 +92,18 @@ vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
   useEnvironmentPick: () => reads.environment,
 }));
 
-vi.mock("@/hooks/environment/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async (original) => {
+  const actual =
+    await original<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >();
   const { useQuery } = await import("@tanstack/react-query");
-  return {
-    useEnvironmentListQuery: (enabled: boolean | "at-once") =>
-      useQuery({
-        queryKey: ["phone-scope-environment-list"],
-        queryFn: () =>
-          Promise.resolve({
-            environments: [
-              {
-                environmentId: "team-1",
-                ownerKind: "organization",
-                label: "Acme",
-              },
-            ],
-          }),
-        enabled: enabled !== false,
-        initialData: {
+  // `realList` is set before the first render and held for the whole case.
+  const useStandInList = (enabled: boolean | "at-once") =>
+    useQuery({
+      queryKey: ["phone-scope-environment-list"],
+      queryFn: () =>
+        Promise.resolve({
           environments: [
             {
               environmentId: "team-1",
@@ -97,8 +111,25 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
               label: "Acme",
             },
           ],
-        },
-      }),
+        }),
+      enabled: enabled !== false,
+      initialData: {
+        environments: [
+          {
+            environmentId: "team-1",
+            ownerKind: "organization",
+            label: "Acme",
+          },
+        ],
+      },
+    });
+  return {
+    useEnvironmentListQuery: (enabled: boolean | "at-once") => {
+      const useList = reads.realList
+        ? actual.useEnvironmentListQuery
+        : useStandInList;
+      return useList(enabled);
+    },
   };
 });
 
@@ -208,6 +239,7 @@ beforeEach(() => {
   reads.hostLabel = "No host";
   reads.vanishedName = null;
   reads.shownFromRow = false;
+  reads.realList = false;
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     writable: true,
@@ -234,6 +266,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setPhoneLayoutOnly(false);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     writable: true,
@@ -276,15 +309,14 @@ describe("SettingsPanelForSection phone scope line", () => {
         queryKey: ["phone-scope-environment-list"],
       });
 
-    // The line reads the list for the team's name and for its absence.
-    await waitFor(() => expect(environmentList()?.getObserversCount()).toBe(2));
+    await waitFor(() => expect(environmentList()?.getObserversCount()).toBe(1));
     expect(scopeLine().textContent).toBe("Acme › tgill-mbp · Computer");
 
     reads.shownFromRow = true;
     view.rerender(<SettingsPanelForSection section="host" />);
 
     expect(scopeLine().textContent).toBe("tgill-mbp · Computer");
-    expect(environmentList()?.getObserversCount()).toBe(2);
+    expect(environmentList()?.getObserversCount()).toBe(1);
   });
 
   it("says Unavailable for a picked team the list answered without", async () => {
@@ -297,6 +329,42 @@ describe("SettingsPanelForSection phone scope line", () => {
       ),
     );
   });
+
+  it.each([
+    {
+      list: "could not be read",
+      answer: () => Promise.resolve({ kind: "unavailable" as const }),
+      line: /^Unavailable › tgill-mbp · Computer$/,
+    },
+    {
+      list: "is still loading",
+      answer: () => Promise.withResolvers<{ kind: "unavailable" }>().promise,
+      // The spinner draws braille frames.
+      line: /^[\u2800-\u28ff]+ › tgill-mbp · Computer$/,
+    },
+  ])(
+    "names a picked team while the environment list $list",
+    async ({ answer, line }) => {
+      reads.realList = true;
+      reads.environment = { kind: "team", environmentId: ACME.environmentId };
+      creditsAuth.listEnvironments.mockReset();
+      creditsAuth.listEnvironments.mockImplementation(answer);
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "u1", userName: "Ada", email: "ada@example.com" },
+          { userId: "u1", username: "ada" },
+          [],
+        );
+      const queryClient = makeCreditsQueryClient();
+      renderSectionWithQueryClient("host", queryClient);
+
+      await waitFor(() =>
+        expect(creditsAuth.listEnvironments).toHaveBeenCalled(),
+      );
+      await waitFor(() => expect(scopeLine().textContent).toMatch(line));
+    },
+  );
 
   it("shows the environment and host on Hosts and Worktrees in phone layout", () => {
     const localPick: EnvironmentPick = {
