@@ -254,7 +254,7 @@ const RELEASE_WAIT_MS = 3_000;
 const PACK_POLL_MS = 2_000;
 /** How often the host may answer "still starting" before this side gives up. */
 const STILL_STARTING_CAP = 12;
-/** Under the host's 3-minute rolling deadline for a paste-code sign-in. */
+/** Under the host's 3-minute rolling sign-in deadline. */
 const KEEPALIVE_INTERVAL_MS = 60_000;
 
 const INTERRUPTED_EXIT_CODE = 130;
@@ -567,24 +567,18 @@ async function runLogin(
       ? acceptPastedCode(ctx, io, providerId, heldProfileId, interrupt)
       : null;
     announce(ctx, io, state, answer, stopPaste !== null);
-    // The computer ends a sign-in early when nobody is watching it: one that
-    // takes a pasted code, and one that gave no link or code to show (Devin).
-    const nothingToShow =
-      (answer.url ?? null) === null && (answer.userCode ?? null) === null;
     // Ticks stop and a touch still in flight is aborted the moment the wait
     // settles, so no call outlives the outcome and holds the process open.
     const touches = new AbortController();
-    const keepalive = !(acceptsPastedCode || nothingToShow)
-      ? null
-      : setInterval(() => {
-          void callHostRpcWithDispatch(
-            "providers.touchLogin",
-            { providerId, profileId: heldProfileId },
-            { ...PLAIN_DISPATCH, signal: touches.signal },
-          ).catch(() => undefined);
-        }, KEEPALIVE_INTERVAL_MS);
+    const keepalive = setInterval(() => {
+      void callHostRpcWithDispatch(
+        "providers.touchLogin",
+        { providerId, profileId: heldProfileId },
+        { ...PLAIN_DISPATCH, signal: touches.signal },
+      ).catch(() => undefined);
+    }, KEEPALIVE_INTERVAL_MS);
     const stopKeepalive = (): void => {
-      if (keepalive !== null) clearInterval(keepalive);
+      clearInterval(keepalive);
       touches.abort();
     };
     // The profile this sign-in is for. A wait for running readers moves the

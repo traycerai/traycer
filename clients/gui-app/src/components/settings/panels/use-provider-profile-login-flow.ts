@@ -374,7 +374,7 @@ const CODE_PASTE_RESTART_LIMIT_MESSAGES: Record<CodePasteRestartCause, string> =
  *  rolling kill timer while still bounding call frequency during sustained
  *  typing. */
 const CODE_PASTE_TOUCH_THROTTLE_MS = 45_000;
-const CODE_PASTE_KEEPALIVE_INTERVAL_MS = 60_000;
+const LOGIN_KEEPALIVE_INTERVAL_MS = 60_000;
 
 type AwaitLoginResult = ResponseOfMethod<
   HostRpcRegistry,
@@ -1974,22 +1974,13 @@ export function useProviderDestinationLoginFlow(
       attemptPasteEvidence?.version ?? null,
     );
 
-  const keepAlive =
-    codePasteEnabled || (!waitingForReaders && waitsWithNothingToShow(state));
-
-  // Keep the provider child alive throughout the browser-approval leg. Users
-  // may spend several minutes in account pickers or 2FA before interacting
-  // with the fallback field; field-only touches would let the host's rolling
-  // deadline expire first. The host's hard cap still bounds an abandoned but
-  // open flow, while leaving `waiting` synchronously clears this interval.
+  // A link or device code says what to display, not how long the host
+  // will wait. Renew until the sign-in ends or only readers remain.
   useEffect(() => {
-    if (state.kind !== "waiting" || !keepAlive) return;
-    const intervalId = window.setInterval(
-      touch,
-      CODE_PASTE_KEEPALIVE_INTERVAL_MS,
-    );
+    if (state.kind !== "waiting" || waitingForReaders) return;
+    const intervalId = window.setInterval(touch, LOGIN_KEEPALIVE_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
-  }, [keepAlive, state.kind, touch]);
+  }, [state.kind, touch, waitingForReaders]);
 
   // Keep verifying an accepted code while waiting for the exchange,
   // except when waiting for readers.
@@ -2026,16 +2017,6 @@ export function useProviderDestinationLoginFlow(
       touch,
     },
   };
-}
-
-/**
- * Devin opens its page itself and gives no link or code. The host ends such a
- * sign-in early unless somebody is watching it.
- */
-function waitsWithNothingToShow(state: ProviderProfileLoginFlowState): boolean {
-  return (
-    state.kind === "waiting" && state.url === null && state.userCode === null
-  );
 }
 
 export function providerLoginDestinationSupported(
