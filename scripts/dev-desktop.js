@@ -34,8 +34,8 @@
 //     renderer port — a fixed port would make every worktree but the first
 //     fail outright) + tails `~/.traycer/host/dev-runs/<slot>/host.log` under
 //     `concurrently`.
-//   - On Ctrl-C, runs `traycer host uninstall --all` so this run's dev
-//     install + service are gone. `~/.traycer/` user data is preserved (no
+//   - Ctrl-C ends work in this slot and removes its service and install.
+//     `~/.traycer/` user data is preserved (no
 //     --purge); any production host/CLI state in the prod slot, and any other
 //     run's dev-runs/<slot>, are never touched.
 
@@ -505,8 +505,17 @@ function createHostRegistryClient(registry, environment) {
   return registry.createDefaultRegistryClient(environment, null);
 }
 
-function buildHostUninstallArgs() {
-  return ["run", CLI_ENTRY, "host", "uninstall", "--all"];
+// Before the host publishes its PID, only the slot's service manager
+// can stop a child that is still starting.
+function uninstallDevHost(slotEnv, run) {
+  for (const command of [
+    ["host", "service", "uninstall"],
+    ["host", "uninstall", "--all", "--force"],
+  ]) {
+    const status = run(["run", CLI_ENTRY, ...command], slotEnv);
+    if (status !== 0) return `${command.join(" ")} failed (exit ${status})`;
+  }
+  return null;
 }
 
 function runCli(args, env) {
@@ -723,13 +732,9 @@ async function main() {
     entries: buildDevDesktopEntries(hostLog, slot, port),
     cwd: REPO_ROOT,
     onTeardown: async () => {
-      // Deregister the dev host + service. Leaves ~/.traycer/ user data
-      // (credentials, config) intact; the production slot was never touched.
-      const code = runCli(buildHostUninstallArgs(), slotEnv);
-      if (code !== 0) {
-        console.warn(
-          `[dev-desktop] traycer host uninstall --all failed (exit ${code})`,
-        );
+      const failure = uninstallDevHost(slotEnv, runCli);
+      if (failure !== null) {
+        console.warn(`[dev-desktop] ${failure}`);
       } else {
         log("dev host + service deregistered via CLI");
       }
@@ -748,7 +753,7 @@ module.exports = {
   createHostRegistryClient,
   buildHostInstallArgs,
   buildHostInstallFromArgs,
-  buildHostUninstallArgs,
+  uninstallDevHost,
   buildDevDesktopEntries,
   buildDevDesktopSlotEnv,
   createTeardown,

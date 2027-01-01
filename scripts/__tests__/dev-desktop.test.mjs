@@ -49,14 +49,22 @@ describe("dev-desktop CLI argv construction", () => {
     ]);
   });
 
-  it("`host uninstall` carries --all so the dev service is deregistered", () => {
-    expect(devDesktop.buildHostUninstallArgs()).toEqual([
-      "run",
-      CLI_ENTRY,
-      "host",
-      "uninstall",
-      "--all",
+  it("stops the selected service before removing a starting or busy dev host", () => {
+    const slotEnv = { DEV_DESKTOP_SLOT: "example-slot" };
+    const run = vi.fn(() => 0);
+    expect(devDesktop.uninstallDevHost(slotEnv, run)).toBeNull();
+    expect(run.mock.calls).toEqual([
+      [["run", CLI_ENTRY, "host", "service", "uninstall"], slotEnv],
+      [["run", CLI_ENTRY, "host", "uninstall", "--all", "--force"], slotEnv],
     ]);
+  });
+
+  it("keeps the install when stopping the service fails", () => {
+    const run = vi.fn(() => 1);
+    expect(
+      devDesktop.uninstallDevHost({ DEV_DESKTOP_SLOT: "example-slot" }, run),
+    ).toBe("host service uninstall failed (exit 1)");
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("`--release <version>` parses; omitted argv resolves to null (latest)", () => {
