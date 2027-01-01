@@ -58,6 +58,15 @@ import {
   type ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 
+const nativeSave = vi.hoisted(() =>
+  vi.fn<
+    typeof import("@/lib/files/save-blob-to-disk").saveBlobToDiskWithAdmission
+  >((blob, name) => {
+    saves.push(blob);
+    saveNames.push(name);
+    return Promise.resolve({ name, path: null });
+  }),
+);
 const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
@@ -83,11 +92,7 @@ vi.mock("pdfmake/build/vfs_fonts", () => ({
 }));
 vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
-  saveBlobToDiskWithAdmission: (blob: Blob, name: string) => {
-    saves.push(blob);
-    saveNames.push(name);
-    return Promise.resolve({ name, path: null });
-  },
+  saveBlobToDiskWithAdmission: nativeSave,
 }));
 
 const ROOT = "root-spec";
@@ -99,6 +104,7 @@ afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
   saves.length = 0;
   saveNames.length = 0;
+  nativeSave.mockReset();
   createPdf.mockClear();
   notify.mockClear();
   success.mockClear();
@@ -651,6 +657,35 @@ it.each(["whole", "paged"] as const)(
     expect(notify).not.toHaveBeenCalled();
   },
 );
+
+it("shows no notification when the native save of a partial export is cancelled", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: false },
+  ]);
+  rig.stream.serveBodies((body) => body.emitDoc("The parent document"));
+  nativeSave.mockResolvedValueOnce(null);
+
+  const completed = rig.nextExportResult();
+  act(() => rig.start());
+  expect(await act(() => completed)).toBe("success");
+
+  expect(nativeSave).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Blob),
+    "Plan.zip",
+    null,
+    expect.objectContaining({ requireSameViewer: true }),
+  );
+  expect(warn).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
 
 it("skips the unsaved archive entry and writes an empty saved document and an unflagged one", async () => {
   const rig = await exportRig("paged", {

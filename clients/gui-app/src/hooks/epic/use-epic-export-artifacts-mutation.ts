@@ -262,6 +262,7 @@ async function exportLatestFromHost({
         fileSave,
         {
           signal: abort.signal,
+          requireSameViewer: true,
           check: () => {
             check();
             abort.signal.throwIfAborted();
@@ -423,7 +424,7 @@ function useWholeListExport(source: "host" | "recovery") {
                   output.blob,
                   output.suggestedName,
                   fileSave,
-                  admission,
+                  { ...admission, requireSameViewer: true },
                 ),
                 artifactCount: serialized.length,
                 skipped: 0,

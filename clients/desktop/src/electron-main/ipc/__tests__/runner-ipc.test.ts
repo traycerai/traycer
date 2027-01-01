@@ -1,3 +1,4 @@
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { restoreRunnerHostErrors } from "../../../renderer-shell/restore-runner-host-errors";
 import { EventEmitter } from "node:events";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
@@ -2946,6 +2947,164 @@ describe("RunnerIpcBridge", () => {
     await rm(dir, { recursive: true, force: true });
     bridge.dispose();
   });
+
+  it.each([
+    { change: "sign-out", guard: true, writes: false },
+    { change: "account switch", guard: true, writes: false },
+    { change: "switch back", guard: true, writes: false },
+    { change: "renewal", guard: true, writes: true },
+    { change: "sign-out", guard: false, writes: true },
+  ] as const)(
+    "handles a native file save during $change (viewer guard: $guard)",
+    async ({ change, guard, writes }) => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const signingKey = createSigningKey("kid-export-viewer", "bearer");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jwksResponse([signingKey.publicJwk])),
+      );
+      const owner = "export-owner";
+      const token = signingKey.sign(
+        userBearerClaims(owner, Date.now() + 60_000),
+      );
+      const credentials = new EventEmitter<{
+        discarded: [RemovedAccountCredentials];
+      }>();
+      const authTokenStore = Object.assign(
+        new FakeAuthTokenStore(async () => null),
+        {
+          onCredentialDiscarded(
+            listener: (removed: RemovedAccountCredentials) => void,
+          ) {
+            credentials.on("discarded", listener);
+            return () => {
+              credentials.off("discarded", listener);
+            };
+          },
+          async deleteIfToken(
+            expectedToken: string,
+          ): Promise<"deleted" | "kept"> {
+            if (expectedToken !== token) return "kept";
+            credentials.emit("discarded", {
+              accountId: owner,
+              token,
+              legacyEmail: "viewer@example.com",
+            });
+            return "deleted";
+          },
+        },
+      );
+      const windowRegistry = new FakeWindowRegistry();
+      windowRegistry.add("window-a", 101, buildWindow());
+      windowRegistry.add("window-b", 202, buildWindow());
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore,
+        windowRegistry,
+        ownership: new EpicWindowOwnership(null),
+        perWindowState: new PerWindowState(null),
+        authSession: new DesktopAuthSession(),
+        quitState: undefined,
+      });
+      const dir = await mkdtemp(join(tmpdir(), "traycer-export-save-"));
+      const target = join(dir, "Artifacts.zip");
+      onTestFinished(async () => {
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      });
+      bridge.install();
+
+      const saveFile = ipcMainState.handlers.get(RunnerHostInvoke.fileSave);
+      const setSession = ipcMainState.handlers.get(
+        RunnerHostInvoke.authSessionSet,
+      );
+      const discardToken = ipcMainState.handlers.get(
+        RunnerHostInvoke.authTokenStoreDeleteIfToken,
+      );
+      if (
+        saveFile === undefined ||
+        setSession === undefined ||
+        discardToken === undefined
+      )
+        throw new Error("Expected native save and auth IPC handlers");
+
+      const signIn = (window: number, userId: string, bearer: string) => {
+        const snapshot: DesktopAuthSessionSnapshot = {
+          status: "signed-in",
+          token: bearer,
+          profile: { userId, userName: "Viewer", email: "viewer@example.com" },
+          credentialVersion: 0,
+        };
+        return setSession(sender(window), snapshot);
+      };
+      await expect(signIn(101, owner, token)).resolves.toMatchObject({
+        outcome: "accepted",
+      });
+
+      const shown = Promise.withResolvers<void>();
+      const picker = Promise.withResolvers<{
+        canceled: boolean;
+        filePath: string;
+      }>();
+      vi.mocked(dialog.showSaveDialog).mockImplementationOnce(() => {
+        shown.resolve();
+        return picker.promise;
+      });
+      const result = saveFile(sender(101), {
+        name: "Artifacts.zip",
+        type: "application/zip",
+        bytes: new Uint8Array([1, 2, 3]).buffer,
+        ...(guard && { requireSameViewer: true }),
+      });
+
+      await shown.promise;
+      try {
+        if (change === "sign-out") {
+          await expect(discardToken(sender(202), token)).resolves.toBe(
+            "deleted",
+          );
+        } else {
+          if (change !== "renewal") {
+            const other = "other-viewer";
+            const otherToken = signingKey.sign(
+              userBearerClaims(other, Date.now() + 60_000),
+            );
+            await expect(signIn(202, other, otherToken)).resolves.toMatchObject(
+              { outcome: "accepted" },
+            );
+          }
+          if (change !== "account switch") {
+            const renewed = signingKey.sign(
+              userBearerClaims(owner, Date.now() + 120_000),
+            );
+            await expect(signIn(202, owner, renewed)).resolves.toMatchObject({
+              outcome: "accepted",
+            });
+          }
+        }
+      } finally {
+        picker.resolve({ canceled: false, filePath: target });
+      }
+
+      if (writes) {
+        await expect(result).resolves.toEqual({
+          name: "Artifacts.zip",
+          path: target,
+        });
+        await expect(readFile(target)).resolves.toEqual(Buffer.from([1, 2, 3]));
+      } else {
+        await expect(result).resolves.toBeNull();
+        await expect(readFile(target)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+    },
+  );
 
   it("returns null when the native save dialog is cancelled", async () => {
     const mod = await import("../register-runner-ipc");

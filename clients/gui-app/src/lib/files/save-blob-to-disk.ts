@@ -191,6 +191,7 @@ export function saveBlobToDisk(
 export interface SaveAdmission {
   readonly signal: AbortSignal;
   readonly check: () => void;
+  readonly requireSameViewer?: true;
 }
 
 async function writePickedFile(
@@ -232,6 +233,7 @@ export async function saveBlobToDiskWithAdmission(
       name: suggestedName,
       type: blob.type,
       bytes,
+      ...(admission?.requireSameViewer && { requireSameViewer: true }),
     });
   }
 

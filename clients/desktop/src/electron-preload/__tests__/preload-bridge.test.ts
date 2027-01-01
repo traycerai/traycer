@@ -795,12 +795,14 @@ describe("preload new-capability wiring", () => {
         name: "diagram.png",
         type: "image/png",
         bytes,
+        requireSameViewer: true,
       }),
     ).resolves.toBe("/tmp/materialized-drop.png");
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.fileSave, {
       name: "diagram.png",
       type: "image/png",
       bytes,
+      requireSameViewer: true,
     });
 
     await bridge.fileDrops.openSavedFile("/tmp/saved/diagram.png");

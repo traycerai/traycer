@@ -103,6 +103,25 @@ describe("saveBlobToDiskWithAdmission", () => {
     expect(saves).toHaveLength(1);
   });
 
+  it("passes the viewer guard to the native writer when requested", async () => {
+    const { host, saves } = shellHost();
+    const blob = new Blob(["zip"], { type: "application/zip" });
+
+    await saveBlobToDiskWithAdmission(blob, "Epic.zip", host, {
+      ...admission(),
+      requireSameViewer: true,
+    });
+
+    expect(saves).toEqual([
+      {
+        name: "Epic.zip",
+        type: "application/zip",
+        bytes: await blob.arrayBuffer(),
+        requireSameViewer: true,
+      },
+    ]);
+  });
+
   it("opens no writable and writes nothing when admission is lost while the picker is open", async () => {
     const picker = Promise.withResolvers<{
       name: string;

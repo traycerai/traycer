@@ -320,6 +320,12 @@ describe("useEpicRecoveryExportArtifacts", () => {
       archive: true,
       archiveTitle: "Spec",
     });
+    expect(saveBlobToDiskWithAdmission).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Blob),
+      "export.md",
+      null,
+      expect.objectContaining({ requireSameViewer: true }),
+    );
     // One pick, two files: the event counts what the archive holds.
     expect(track).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.ArtifactExported,

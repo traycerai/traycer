@@ -1,3 +1,4 @@
+import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
 import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
@@ -123,7 +124,10 @@ import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-c
  * can call them unconditionally without platform-specific branches.
  */
 export function registerPlatformIpc(
-  bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId">,
+  bridge: Pick<
+    RunnerIpcBridge,
+    "handleInvoke" | "resolveSenderWindowId" | "authSession"
+  >,
 ): void {
   bridge.handleInvoke(RunnerHostInvoke.hostPqKeySignalsSnapshot, () =>
     snapshotHostPqKeySignals(),
@@ -200,11 +204,25 @@ export function registerPlatformIpc(
     RunnerHostInvoke.fileSave,
     async (event, input: unknown): Promise<FileSaveResult | null> => {
       const file = parseFileSaveInput(input);
-      const filePath = await pickSavePath(event.sender, file.name, file.type);
-      if (filePath === null) return null;
-      await writeFile(filePath, Buffer.from(new Uint8Array(file.bytes)));
-      savedFilePaths.add(filePath);
-      return { name: path.basename(filePath), path: filePath };
+      const auth = bridge.authSession;
+      const viewer = file.requireSameViewer
+        ? auth.get().profile?.userId
+        : undefined;
+      let viewerChanged = false;
+      // A later sign-in cannot revive a save from the viewer who left.
+      const observeViewer = (snapshot: DesktopAuthSessionSnapshot): void => {
+        viewerChanged ||= snapshot.profile?.userId !== viewer;
+      };
+      if (file.requireSameViewer) auth.on("change", observeViewer);
+      try {
+        const filePath = await pickSavePath(event.sender, file.name, file.type);
+        if (filePath === null || viewerChanged) return null;
+        await writeFile(filePath, Buffer.from(new Uint8Array(file.bytes)));
+        savedFilePaths.add(filePath);
+        return { name: path.basename(filePath), path: filePath };
+      } finally {
+        if (file.requireSameViewer) auth.off("change", observeViewer);
+      }
     },
   );
 
@@ -866,7 +884,12 @@ function parseFileSaveInput(input: unknown): FileSaveInput {
   if (!(bytes instanceof ArrayBuffer)) {
     throw new Error("file.save requires ArrayBuffer bytes");
   }
-  return { name, type, bytes };
+  return {
+    name,
+    type,
+    bytes,
+    ...(input.requireSameViewer === true && { requireSameViewer: true }),
+  };
 }
 
 interface ClipboardImageInput {

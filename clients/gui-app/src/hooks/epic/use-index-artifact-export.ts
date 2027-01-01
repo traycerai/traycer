@@ -263,6 +263,7 @@ async function exportWithAuthority(
         fileSave,
         {
           signal: abort.signal,
+          requireSameViewer: true,
           check: () => {
             abort.signal.throwIfAborted();
             if (!authority.isCurrent())
