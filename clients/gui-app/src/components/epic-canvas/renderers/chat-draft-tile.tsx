@@ -25,6 +25,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { traycerProfileIdForAccount } from "@traycer/protocol/host/traycer-account-profile";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   WorktreeBindingWorkspaceMode,
@@ -142,6 +143,7 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useWritePress,
@@ -246,6 +248,7 @@ import { buildOptimisticWorkspaceBindingRows } from "@/lib/worktree/optimistic-b
 import { readSeededLaunchWorkspace } from "@/lib/worktree/seeded-launch-worktree-intent";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { traycerAccountLabel } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   selectComposerDraft,
@@ -254,11 +257,14 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
+  payerShownByDefault,
+  runHistoryOverride,
   showsAnotherPick,
   withoutDefaultAccount,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
@@ -289,6 +295,8 @@ import {
   editChatDraft,
   editedDraft,
   readChatDraft,
+  picksTraycerPayer,
+  sentTraycerPayer,
   recordDraftPick,
   saveChatDraftLater,
   setChatDraftChatId,
@@ -1961,7 +1969,7 @@ function useDraftToolbar(input: {
     hostClient,
   });
   const handleBotSettingsChange = useCallback(
-    (settings: ChatRunSettings): void => {
+    (settings: ChatRunSettings, accountPicked: boolean): void => {
       const latest = useChatDrafts.getState().get(initial.id);
       if (
         latest !== undefined &&
@@ -1970,10 +1978,13 @@ function useDraftToolbar(input: {
         return;
       }
       setPendingBotSettings(settings);
-      void recordDraftPick(initial, {}, settings).catch(saveFailed);
+      void recordDraftPick(initial, {}, settings, accountPicked).catch(
+        saveFailed,
+      );
     },
     [initial, saveFailed],
   );
+  const sentPayer = sentTraycerPayer(draft);
   const toolbarStore = useComposerToolbarStore(
     null,
     seedSource,
@@ -1989,8 +2000,15 @@ function useDraftToolbar(input: {
       stagedSurfaceKey: null,
       sendsToRestingSandbox: false,
       defaultsSignedOutAccount: defaultsAccount,
+      sentPayer:
+        sentPayer === null ? null : traycerProfileIdForAccount(sentPayer),
     },
   );
+  // A payer the person picked is asked about when it is gone, never replaced.
+  const payerPicked = picksTraycerPayer(draft);
+  useLayoutEffect(() => {
+    if (payerPicked) toolbarStore.getState().setAccountChosen(true);
+  }, [payerPicked, toolbarStore]);
   const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
     defaultsAccount && active,
@@ -2017,6 +2035,7 @@ function useDraftToolbar(input: {
           initial,
           pick,
           withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
+          toolbar.accountChosen,
         ).catch(saveFailed);
       },
     });
@@ -2029,6 +2048,20 @@ function useDraftToolbar(input: {
     carriedSettingsPending,
     defaultAccountReady,
   };
+}
+
+/** Whether the computer has the chat: one started with settings keeps them. */
+async function holdsChat(
+  client: HostClient<HostRpcRegistry>,
+  chat: { readonly epicId: string; readonly chatId: string },
+): Promise<boolean> {
+  const { settings } = await client.request("epic.getChatRunSettings", chat);
+  return settings !== null;
+}
+
+/** Who pays can be known only from the bot's settings, where a chat names it. */
+function useWaitsForBot(hostId: string | null, away: boolean): boolean {
+  return useNamesTraycerAccounts(hostId) !== false || away;
 }
 
 /** What of the agent shown holds Send, and the reason to say. */
@@ -2345,6 +2378,23 @@ function DraftSandboxLine(props: {
   );
 }
 
+/** What the draft's first Send runs on, and what that replaces. */
+function firstSendRun(
+  toolbar: ComposerToolbarStoreState,
+  settingsPending: boolean,
+) {
+  // Until the bot's settings are read, the agent shown is a default's.
+  if (settingsPending) return { showsAnotherPick: false, shownPayer: null };
+  return {
+    showsAnotherPick: showsAnotherPick(toolbar),
+    shownPayer: payerShownByDefault(toolbar),
+    run: {
+      sent: buildChatRunSettings(toolbar),
+      picked: runHistoryOverride(toolbar),
+    },
+  };
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2525,6 +2575,7 @@ function DraftEditor(props: {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
+  const waitsForBot = useWaitsForBot(activeHostId, place.away);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !agentGate.accountPending,
@@ -2537,7 +2588,7 @@ function DraftEditor(props: {
   const mayLaunch = [
     launchReady,
     !agentGate.packBlocked,
-    !(place.away && settingsPending),
+    !(waitsForBot && settingsPending),
   ].every(Boolean);
   const canSubmit = readyToSend({
     draft,
@@ -2733,8 +2784,7 @@ function DraftEditor(props: {
       await sendChatDraft(current, {
         content: written,
         settings,
-        // Until the bot's settings are read, the agent shown is a default's.
-        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
+        ...firstSendRun(toolbarState, settingsPending),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
@@ -2744,6 +2794,11 @@ function DraftEditor(props: {
           laterEdit(current, latest, destination),
         readLaterText: laterTextReader(current.id),
         onFlushError: saveFailed,
+        chatWasMade: (chatId) => {
+          if (!hostClient || !currentTarget(submitHostId))
+            throw new Error("the computer is not connected");
+          return holdsChat(hostClient, { epicId, chatId });
+        },
         dispatch: async (request) => {
           dispatch.started = true;
           const targetHostId = request.hostId;
@@ -2835,6 +2890,8 @@ function DraftEditor(props: {
       pickerStore.getState().knownSlashCommands,
     );
     const current = captureOpeningPress(null);
+    const toolbar = toolbarStore.getState();
+    const settings = buildChatRunSettings(toolbar);
     const accepted =
       !held &&
       sendsAsQueueOwner(hostClient, userId) &&
@@ -2843,7 +2900,7 @@ function DraftEditor(props: {
         {
           content,
           attachments: [],
-          settings: buildChatRunSettings(toolbarStore.getState()),
+          settings,
           deliveryPolicy: "after_turn",
           restore: { content: typed, browserAnnotations: [] },
           restartConfirmed: false,
@@ -2859,6 +2916,7 @@ function DraftEditor(props: {
       toast.info("You can send once your first message is delivered");
       return;
     }
+    recordModelStandIn(sentTo.chatId, settings, runHistoryOverride(toolbar));
     if (local.read() !== typed) return;
     writeLaterText(draft.id, EMPTY_BOX);
     editorRef.current?.resetContent(EMPTY_BOX, null);
@@ -2870,6 +2928,7 @@ function DraftEditor(props: {
   const banner = (
     <DraftNotice
       draft={draft}
+      settingsPending={settingsPending}
       problem={problem}
       retry={isMobile ? () => phoneLandingPress(submit) : submit}
       canRetry={canSubmit}
@@ -2970,7 +3029,6 @@ function DraftEditor(props: {
             // The message drawn above the box has its captures.
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
-            locked={sent}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
             replaceContent={(content) =>
               editorRef.current?.changeAttachments(content)
@@ -3278,7 +3336,6 @@ function DraftAttachments({
   draft,
   captures,
   content,
-  locked,
   remove,
   replaceContent,
   saveFailed,
@@ -3286,7 +3343,6 @@ function DraftAttachments({
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
-  locked: boolean;
   remove: (id: string) => void;
   replaceContent: (content: JsonContent) => void;
   saveFailed: () => void;
@@ -3334,20 +3390,30 @@ function DraftAttachments({
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
       onReplaceContent={replaceContent}
-      locked={locked}
+      // Once the draft is sent, the box holds the next message.
+      locked={false}
       comments={{
         records: captures,
         remove: removeCaptures,
         imageFetcher: fetcher,
         sessionObjectUrl,
-        opensIn: { epicId: draft.epicId, onOpen: null },
+        opensIn: { epicId: draft.epicId, covers: [] },
       }}
     />
   );
 }
 
+function SentPayer(props: { readonly draft: ChatDraft }) {
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const payer = sentTraycerPayer(props.draft);
+  return payer === null ? null : (
+    <>Paid by {traycerAccountLabel(payer, teams)}. </>
+  );
+}
+
 function DraftNotice({
   draft,
+  settingsPending,
   problem,
   retry,
   canRetry,
@@ -3357,6 +3423,7 @@ function DraftNotice({
   moving,
 }: {
   draft: ChatDraft;
+  settingsPending: boolean;
   problem: string | null;
   retry: () => void;
   canRetry: boolean;
@@ -3407,6 +3474,10 @@ function DraftNotice({
         </div>
       ))}
       {issue ? <>{issue.message} </> : null}
+      {/* The box says who pays, once it has settings to show. */}
+      {issue?.retryable === true && settingsPending ? (
+        <SentPayer draft={draft} />
+      ) : null}
       {issue?.code === "local-store-unavailable" ? (
         <Button
           onClick={() =>

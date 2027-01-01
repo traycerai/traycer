@@ -28,11 +28,13 @@ import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
   CANCEL,
+  CHANGE_WHO_PAYS,
   CHOOSE_ANOTHER_HOST,
   RETRY,
   awakePriceDollars,
   costLine,
   hoverTodayCost,
+  TEAM_NO_LONGER_PAYS_CLAUSE,
   teamPossessive,
   KEPT_UNTIL_YOU_DESTROY_IT,
   LESS_THAN_A_CENT_SO_FAR,
@@ -49,6 +51,7 @@ import {
   sandboxStoppedUnexpectedly,
   sentenceCase,
   type SandboxConfigurationCopy,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 
 /**
@@ -82,6 +85,8 @@ export type SandboxPageConfiguration =
       readonly teamId: string;
       readonly teamName: string;
       readonly environmentId: string | null;
+      /** As `StageConfiguration.paysForOwn`. */
+      readonly paysForOwn?: true;
     };
 
 /** What the page keeps a configuration's own view under. */
@@ -728,17 +733,19 @@ function idleMinutesOf(summary: SandboxSummary): number {
 }
 
 /**
- * Whose credits ran out: the person's own on Personal, the team's on a
- * team's sandbox, whoever woke it last. The out-of-credits badge sits beside
- * the state.
+ * Whose credits ran out: those of the person or the team that pays, whoever
+ * woke it last; `null` names nobody. The out-of-credits badge sits beside the
+ * state.
  */
 export function sandboxFrozenCause(
-  configuration: SandboxPageConfiguration,
+  credits: SandboxConfigurationCopy | null,
 ): string {
-  if (configuration.kind === "personal") {
+  if (credits === null) return "The credits ran out.";
+  if (credits.kind === "personal") {
     return "Your credits ran out.";
   }
-  return `${teamPossessive(configuration.teamName)} credits ran out.`;
+  if (credits.paysForOwn) return `${teamPaysForIt(credits.teamName)}.`;
+  return `${teamPossessive(credits.teamName)} credits ran out.`;
 }
 
 /** Never the person's own top-up for a team's sandbox: only the team's Admin may buy its credits. */
@@ -1398,6 +1405,8 @@ export interface SandboxRowStatusInput {
   } | null;
   /** Whose credits pay for it; `null` while that is not known. */
   readonly credits: SandboxPageConfiguration | null;
+  /** The person is no longer in the team that pays for it. */
+  readonly payerLost: boolean;
   readonly viewerUserId: string | null;
   readonly now: number;
 }
@@ -1458,6 +1467,14 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
     };
   }
   const next = rowNextLine(input);
+  if (sandboxPayerChangeDue(summary, input.payerLost)) {
+    return {
+      dot: "warning",
+      state: plain(restingWord(input)),
+      next,
+      role: null,
+    };
+  }
   if (sandboxPublicState(summary) === "frozen") {
     return {
       dot: "warning",
@@ -1481,14 +1498,17 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
   if (summary.state === "awake") return awakeStatus(input, next);
   return {
     dot: "resting",
-    state: plain(
-      summary.state === "stopped"
-        ? stoppedLead(summary, input.viewerUserId)
-        : hostSandboxStateWord(summary.state),
-    ),
+    state: plain(restingWord(input)),
     next,
     role: null,
   };
+}
+
+function restingWord(input: SandboxRowStatusInput): string {
+  const { summary } = input;
+  return summary.state === "stopped"
+    ? stoppedLead(summary, input.viewerUserId)
+    : hostSandboxStateWord(summary.state);
 }
 
 function movingStatus(
@@ -1554,6 +1574,8 @@ const NEXT_SHELL_STARTS_IT = "The next shell starts it";
 function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   const { summary, now } = input;
   if (summary.state === "destroying") return null;
+  if (sandboxPayerChangeDue(summary, input.payerLost))
+    return warning(TEAM_NO_LONGER_PAYS_CLAUSE);
   if (summary.frozen) return frozenNextLine(input);
   if (summary.withdrawalEndsAt !== null && summary.destroyAt === null) {
     return plain(withdrawnLine(summary.withdrawalEndsAt));
@@ -1572,11 +1594,50 @@ function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   return kept === null ? null : plain(sentenceCase(kept));
 }
 
-/** A team's row says whose credits ran out; any other, when it is removed. */
+/**
+ * Whether a resting sandbox waits for its owner to change who pays: the team
+ * that did no longer does, so no wake can start it. An awake one keeps its own
+ * words until it is asleep, where the change is allowed.
+ */
+export function sandboxPayerChangeDue(
+  summary: SandboxSummary,
+  payerLost: boolean,
+): boolean {
+  return payerLost && sandboxPayerChangeable(summary.state);
+}
+
+/**
+ * The word beside the state of a frozen sandbox, `null` for one that is not: it
+ * is out of credits, unless its team stopped paying, which is said instead.
+ */
+export function sandboxFrozenWord(
+  sandbox: {
+    readonly state: HostSandboxState | null;
+    readonly frozen: boolean;
+  },
+  payerLost: boolean,
+): string | null {
+  if (!sandbox.frozen) return null;
+  return payerLost &&
+    (sandbox.state === null || sandboxPayerChangeable(sandbox.state))
+    ? TEAM_NO_LONGER_PAYS_CLAUSE
+    : HOST_FROZEN_WORD;
+}
+
+/** Who pays changes only while the sandbox is asleep, so no run is split. */
+export function sandboxPayerChangeable(state: HostSandboxState): boolean {
+  return state === "suspended" || state === "stopped";
+}
+
+/** A row a team pays for says so; any other, when it is removed. */
 function frozenNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   const { summary, credits } = input;
   if (credits?.kind === "team") {
-    return plain(`${teamPossessive(credits.teamName)} credits ran out`);
+    return plain(
+      credits.paysForOwn
+        ? teamPaysForIt(credits.teamName)
+        : `${teamPossessive(credits.teamName)} credits ran out`,
+    );
   }
   if (summary.frozenAt !== null) {
     return plain(removedLine(frozenDestroyAt(summary.frozenAt), input.now));
@@ -1642,6 +1703,7 @@ export type SandboxRowAction =
   | "retry-applying"
   | "repair-setup"
   | "add-credits"
+  | "change-payer"
   | "open-tab"
   | "open-terminal"
   | "rename"
@@ -1791,6 +1853,7 @@ const SANDBOX_ROW_ACTION_LABEL = {
   "retry-applying": "Retry applying",
   "repair-setup": "Repair setup",
   "add-credits": "Add credits ↗",
+  "change-payer": `${CHANGE_WHO_PAYS}…`,
   "open-tab": "New task here",
   "open-terminal": "Open terminal",
   rename: "Rename",
@@ -1906,6 +1969,7 @@ export function sandboxRowMenu(input: {
     });
   return [
     take([
+      "change-payer",
       ...(input.addCredits === "before-retry"
         ? (["add-credits"] as const)
         : []),

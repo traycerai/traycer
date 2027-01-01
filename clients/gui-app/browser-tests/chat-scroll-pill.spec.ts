@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
-import { expectAtRest, startTimeline } from "./support/chat-scroll-oracle";
+import {
+  expectAtRest,
+  settle,
+  startTimeline,
+  transcriptMounted,
+} from "./support/chat-scroll-oracle";
 
 /**
  * The "Scroll to end" pill clicked while detached about 1500px above the
@@ -103,7 +108,8 @@ for (const stream of STREAMS) {
     page,
   }) => {
     await page.goto(fixture("chat-scroll-model"));
-    await nextFrames(page, 30);
+    await transcriptMounted(page);
+    await settle(page, 12);
     await expect
       .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
       .toBe("following-end");

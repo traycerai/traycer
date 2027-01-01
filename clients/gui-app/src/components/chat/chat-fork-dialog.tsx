@@ -100,8 +100,10 @@ import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-worksp
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import {
   chipModelName,
+  runHistoryOverride,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import {
   CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
@@ -134,6 +136,7 @@ import {
   pickedRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
+  pressedCreateAccount,
   readStagedSandbox,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -957,6 +960,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       const operation = takeOperation === null ? null : takeOperation();
       const settings = pickedRunSettings(toolbarStore.getState());
       const settingsKey = JSON.stringify(settings);
+      const pressedAccount = pressedCreateAccount(staged);
 
       // Check the selected model and credits before creating or waking the sandbox.
       return stagedSignInCheck
@@ -991,6 +995,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             if (!decision.effects.includes("handoff")) return;
             const handed = handPendingSandboxSend({
               fromSurfaceKey: forkSurfaceKey,
+              pressedAccount,
               epicId,
               request: {
                 kind: "fork",
@@ -1167,6 +1172,12 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               source: "direct_ui",
               include_history: true,
             });
+            if (result.refusal === undefined)
+              recordModelStandIn(
+                result.chatId,
+                settings,
+                runHistoryOverride(toolbar),
+              );
             if (target.carriesComposerDraft && result.refusal === undefined)
               // The dialog belongs to the source chat's tile, so the fork is
               // made in the source chat's task.

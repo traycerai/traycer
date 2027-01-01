@@ -1,3 +1,5 @@
+import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { useRunnerTraycerRemoved } from "@/hooks/runner/use-runner-traycer-removed";
 import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
@@ -365,8 +367,17 @@ function useEmptyAccountLocalRecoveryZone(
       staleTime: 30_000,
     }),
   );
+  const removal = useRunnerHostRemovalStateQuery({
+    enabled: management !== null && emptyAccountLocalRecovery,
+  });
+  const removed = useRunnerTraycerRemoved();
   if (!emptyAccountLocalRecovery || management === null) return null;
-  if ((installedRecord.data ?? null) === null) return null;
+  if (
+    (installedRecord.data ?? null) === null &&
+    !removal.data?.removalIncomplete &&
+    removed === null
+  )
+    return null;
   return <LocalRecoveryDangerZone />;
 }
 

@@ -1557,6 +1557,12 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // `host uninstall` starts nothing but refuses a desktop request over
         // a host a person started in a terminal, so it carries the flag too.
         "traycer host uninstall --lifecycle-origin",
+        // The in-app removal's own steps: the check its dialog reads, the stop
+        // before a packaged Mac removes the login item, and the uninstall that
+        // must not stop a host that appeared since.
+        "traycer host status --removal-check",
+        "traycer host uninstall --prepare-removal",
+        "traycer host uninstall --require-stopped",
         "traycer host free-port-and-restart --lifecycle-origin",
         // The host process a Desktop force restart was confirmed for: the
         // restart, and the takeover its re-register fallback reaches, refuse

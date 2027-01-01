@@ -102,7 +102,7 @@ const NOT_HERE_CODES: ReadonlySet<string> = new Set([
 
 /** The refusals explained by their code alone, each with the line its notice shows under the first. */
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
-  ["skill_reviewer_only", "Only an admin can do this."],
+  ["skill_reviewer_only", "Only an admin or editor can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
   ["skill_reads_only", "Only admins and editors change skills."],
   [

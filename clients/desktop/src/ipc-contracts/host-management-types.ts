@@ -46,6 +46,7 @@ export type {
   MutationOutcome,
   MutationProgress,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,

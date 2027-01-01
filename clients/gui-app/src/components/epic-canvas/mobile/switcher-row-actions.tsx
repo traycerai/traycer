@@ -86,10 +86,7 @@ import type { SwitcherRowMenuHandle } from "@/components/epic-canvas/mobile/swit
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
-import {
-  findOpenArtifactInTab,
-  findOpenTileInTab,
-} from "@/stores/epics/canvas/canvas-selectors";
+import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -572,17 +569,12 @@ function SwitcherRowActionsBody(
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasTabFocusTarget,
   );
-  // Deleting/closing an item that is open must also close its canvas tile, or
-  // the single mobile tile view would keep rendering a now-dead tile.
-  const closeOpenTile = useCallback(() => {
-    const found =
-      kind === "artifact"
-        ? findOpenArtifactInTab(tabId, nodeId)
-        : findOpenTileInTab(tabId, {
-            id: nodeId,
-            type: kind,
-            hostId: mutationHostId,
-          });
+  const closeOpenTerminalTile = useCallback(() => {
+    const found = findOpenTileInTab(tabId, {
+      id: nodeId,
+      type: "terminal",
+      hostId: mutationHostId,
+    });
     if (found === null) return;
     navigateNested(
       epicId,
@@ -593,7 +585,6 @@ function SwitcherRowActionsBody(
     );
   }, [
     epicId,
-    kind,
     mutationHostId,
     nodeId,
     navigateNested,
@@ -635,7 +626,7 @@ function SwitcherRowActionsBody(
     epicId,
     tabId,
     artifactId: nodeId,
-    onDeleted: closeOpenTile,
+    navigateNested,
   });
   useOverlayAnchorHold(
     renameOpen || renameSent || confirmOpen || shareOpen || deleteBusy,
@@ -649,9 +640,9 @@ function SwitcherRowActionsBody(
   // parity), closing the open tile first so the action is mount-independent.
   const closeTerminal = useCallback(() => {
     if (killTerminal.isPending) return;
-    closeOpenTile();
+    closeOpenTerminalTile();
     killTerminal.mutate({ sessionId: nodeId });
-  }, [closeOpenTile, killTerminal, nodeId]);
+  }, [closeOpenTerminalTile, killTerminal, nodeId]);
 
   const isTerminal = kind === "terminal";
 

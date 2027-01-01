@@ -93,6 +93,11 @@ import {
   wakeSandboxOnPickWithOutcome,
 } from "@/lib/sandboxes/sandbox-wake";
 import { authQueryKeys } from "@/lib/query-keys";
+import {
+  memberWithoutPersonalCredits,
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 function sandboxOption(
@@ -395,6 +400,61 @@ describe("wakeSandboxOnPick", () => {
     // Only the starter refreshed the directory.
     expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      "denied",
+      "Your seat on this team is waiting on payment.",
+      "Your seat on this team is waiting on payment.",
+    ],
+    [
+      "unverified",
+      null,
+      "Traycer couldn't check the credits. Try again in a moment.",
+    ],
+  ] as const)(
+    "sends a private team's wake despite an empty personal balance and reports %s",
+    async (reason, message, description) => {
+      chooseAcme();
+      signInForWakeTerms();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const summary = sandboxSummaryFixture({
+        state: "suspended",
+        payerTeamId: ACME_ACCOUNT.teamId,
+      });
+      const entry = sandboxHostEntry(HOST_ID, null);
+      binding.directory.findById.mockReturnValue(entry);
+      queryClient.setQueryData(
+        authQueryKeys.user(binding.auth),
+        memberWithoutPersonalCredits(),
+      );
+      queryClient.setQueryData(
+        sandboxQueryKeys.list(binding.auth, WAKE_TERMS_VIEWER),
+        { sandboxes: [summary] },
+      );
+      binding.auth.listSandboxes.mockImplementation(listOf(summary));
+      binding.auth.runSandboxVerb.mockResolvedValue({
+        ...refusal(402, "insufficient_credit"),
+        message,
+        reason,
+        creditSource: "team-allowance",
+      });
+      const outcome = await wakeSandboxOnPickWithOutcome(
+        pickerSandboxOption(summary, entry, false),
+        null,
+      );
+      expect(outcome).toMatchObject(
+        message === null
+          ? { kind: "credit-gate", unverified: true }
+          : { kind: "credit-gate", message },
+      );
+      expect(mocks.toastWarning).toHaveBeenCalledExactlyOnceWith(
+        "This sandbox can't be woken",
+        { description },
+      );
+    },
+  );
 
   it("names the credit shortfall rounded up, and none when the gate sent none", async () => {
     const binding = createFakeSandboxBinding();

@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -7,7 +8,6 @@ import {
   credentialsWrite,
   errorCode,
   fileMtimeMsOrZero,
-  isDiskFullError,
   recordCredentialsSave,
   recordCredentialsCommitFailure,
   waitForCredentialsFileRetry,

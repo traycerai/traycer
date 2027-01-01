@@ -36,6 +36,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -90,6 +94,7 @@ import type {
   NotificationForegroundDisplay,
   NotificationShowOutcome,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
@@ -98,6 +103,7 @@ import type {
   IHostTray,
   IFileDropHost,
   FleetRefreshOutcome,
+  FileSaveRequest,
   IFileSaveHost,
   IHostLifecycleHost,
   IMigrationHost,
@@ -139,7 +145,6 @@ import type {
   DisplaySnapshot,
   DisplayTopology,
   FileDownloadUrlInput,
-  FileSaveInput,
   FileSaveResult,
   InstalledFont,
   PendingCertificateError,
@@ -360,6 +365,11 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -611,7 +621,7 @@ export interface DesktopFileDropsBridge {
   }): Promise<string>;
   copyTemporaryFiles(paths: readonly string[]): Promise<readonly string[]>;
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
-  saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
+  saveFile(input: FileSaveRequest): Promise<FileSaveResult | null>;
   openSavedFile(path: string): Promise<void>;
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
 }
@@ -648,6 +658,7 @@ export interface DesktopHostManagementBridge extends Pick<
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
   uninstallHost(input: { readonly all: boolean }): Promise<HostUninstallResult>;
+  checkTraycerRemoval(): Promise<TraycerRemovalCheck>;
   uninstallTraycer(): Promise<TraycerUninstallResult>;
   getRemovalState(): Promise<HostRemovalState>;
   clearRemoval(): Promise<void>;
@@ -1690,6 +1701,13 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SkillsRequestResult> {
     return this.bridge.skillsRequest(bearerToken, route, body);
   }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return this.bridge.a2aReviewRequest(bearerToken, route, body);
+  }
 
   getSandboxCosts(
     bearerToken: string,
@@ -2101,6 +2119,7 @@ function buildDesktopHostManagement(
         }),
     installVersion: (pin, force) => managementBridge.installVersion(pin, force),
     uninstallHost: (input) => managementBridge.uninstallHost(input),
+    checkTraycerRemoval: () => managementBridge.checkTraycerRemoval(),
     uninstallTraycer: () => managementBridge.uninstallTraycer(),
     getRemovalState: () => managementBridge.getRemovalState(),
     clearRemoval: () => managementBridge.clearRemoval(),

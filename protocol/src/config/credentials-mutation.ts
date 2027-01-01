@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -9,7 +10,6 @@ import {
 import {
   credentialsWrite,
   errorCode,
-  isDiskFullError,
   withCredentialsWrites,
   type CredentialsWriteContext,
   fileMtimeMsOrZero,

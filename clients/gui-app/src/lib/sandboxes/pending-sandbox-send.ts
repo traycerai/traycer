@@ -10,6 +10,7 @@ import { ownValue } from "@/lib/own-value";
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
@@ -42,7 +43,10 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4 } from "uuid";
-import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import {
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 export { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 export { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -107,6 +111,7 @@ import {
   type PreparedSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
+import { noteSentCanvas } from "@/lib/persist/sent-canvas";
 import {
   desktopUndeliveredSends,
   desktopPendingLandingReturn,
@@ -180,6 +185,7 @@ import {
   placementPickedSince,
   type ReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
@@ -353,9 +359,13 @@ export interface PendingSandboxSendInput {
   readonly fromSurfaceKey: string;
   /** An admitted landing send can transfer only the stage it checked. */
   readonly expectedStage?: StagedSandbox;
+  /** `pressedCreateAccount`, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly stageCurrent?: () => boolean;
   readonly unwindCurrent?: () => boolean;
   readonly recoveryCurrent?: () => boolean;
+  /** Whether the sending composer itself says when main may still hold the message. */
+  readonly reportsRecovery?: () => boolean;
   /** A synchronous, callback-free check of the captured source and write lifetime. */
   readonly landingSourceCurrent?: () => boolean;
   readonly capturePreConsumeUnwind?: (
@@ -672,6 +682,9 @@ function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
       // A composer whose stage did not come back cannot say so.
       if (
         notify &&
+        // A composer that reports this itself shows that main may still hold
+        // the message. The toast's retry would contradict it.
+        context.input.reportsRecovery?.() !== true &&
         readStagedSandbox(context.input.fromSurfaceKey) !== context.stage
       )
         notifyHandFailure(context.input.request.kind);
@@ -725,7 +738,8 @@ function abandonHand(context: HandContext, notify: boolean): null {
   }
   forgetPendingSandboxSendHanded(context.id);
   context.ownership.release();
-  if (notify && !context.guarded) notifyHandFailure(context.input.request.kind);
+  if (notify && !context.guarded && context.input.reportsRecovery?.() !== true)
+    notifyHandFailure(context.input.request.kind);
   return null;
 }
 
@@ -795,6 +809,7 @@ function publishHandedSendUnchecked(
       sendTaken: true,
       openTerminal: input.request.kind === "terminal",
     },
+    pressedAccount: input.pressedAccount,
     restoreCurrent: context.guarded
       ? () =>
           input.unwindCurrent?.() === true &&
@@ -1405,6 +1420,12 @@ export function handPendingSandboxSend(
   const published = publishHandedSend(context);
   if (published === null) return null;
   if (handPublicationRefused(context)) return abandonHand(context, true);
+  const { request } = input;
+  if (desktopLandingSends() && request.kind === "message")
+    noteSentCanvas(
+      pendingSandboxSendMessageId(context.id),
+      request.browserAnnotations ?? [],
+    );
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured))
     return abandonHand(context, false);
@@ -2485,16 +2506,14 @@ export type ReturnedSandboxPick =
       readonly target: Extract<StagedSandboxTarget, { kind: "existing" }>;
     };
 
-/** Only an unanswered create carries its original task back to Drafts. */
+/** Only an unanswered create carries what it was sent with back to Drafts. */
 export function returnedDestination(
   pick: ReturnedSandboxPick,
 ): ReturnedSandbox {
   return {
     target: pick.target,
     clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    ...(pick.kind === "stage" && pick.createTaskId !== undefined
-      ? { createTaskId: pick.createTaskId }
-      : {}),
+    ...(pick.kind === "stage" ? stagedCreateOrigin(pick) : {}),
   };
 }
 
@@ -2598,9 +2617,7 @@ export function stagedSandboxDestination(
     return {
       target,
       clientRequestId,
-      ...(clientRequestId !== null && stage.createTaskId !== undefined
-        ? { createTaskId: stage.createTaskId }
-        : {}),
+      ...(clientRequestId === null ? {} : stagedCreateOrigin(stage)),
     };
   }
   return {

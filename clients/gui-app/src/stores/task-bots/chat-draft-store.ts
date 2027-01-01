@@ -10,6 +10,8 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   laterTextAfterRemoval,
@@ -33,6 +35,7 @@ import {
 import { markDraftOnSandbox } from "@/stores/host/in-use-sandboxes";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import type { SentRun } from "@/stores/composer/model-stand-in-store";
 
 interface DraftBody {
   content: JsonContent;
@@ -46,6 +49,11 @@ interface DraftBody {
   crops: AnnotationImageAtom[];
   files: LocalDraftFile[];
   settings: ChatRunSettings | null;
+  /**
+   * Whether the person picked the account the draft is on. Absent for one
+   * shown by default, and in a draft saved by an earlier build.
+   */
+  accountPicked?: boolean;
   workspace: LandingDraftWorkspaceSnapshot | null;
   overrides: ChatRunSettingsOverrideValues;
   overrideMask: ChatSettingsOverrideMask;
@@ -109,6 +117,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     /** The box as it was sent. `undefined` in a draft an earlier build sent. */
     typed?: JsonContent;
     files: LocalDraftFile[];
+    /** `undefined` until the thread's settings are read, and in earlier builds. */
+    run?: SentRun;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
@@ -299,13 +309,21 @@ export async function recordDraftPick(
   draft: ChatDraft,
   pick: Partial<ChatRunSettings>,
   settings: ChatRunSettings,
+  accountPicked: boolean,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
     if (current.submission !== null || current.destination !== null) {
       return current;
     }
+    // A refusal that let the draft be changed was of the account it had.
     if (!current.thread) {
-      return { ...current, revision: current.revision + 1, settings };
+      return {
+        ...current,
+        revision: current.revision + 1,
+        settings,
+        accountPicked,
+        issue: null,
+      };
     }
     const overrideMask = { ...current.overrideMask };
     for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -316,22 +334,52 @@ export async function recordDraftPick(
       revision: current.revision + 1,
       // What the toolbar shows again when the bot has no settings to give.
       settings,
+      accountPicked,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
+      issue: null,
     };
   });
 }
 
-/** An account is one computer's, so a pick of one is not kept across a move. */
-function withoutAccountPick(
+/** Whether the person picked who pays for the draft's Traycer chat. */
+export function picksTraycerPayer(draft: ChatDraft): boolean {
+  const { profileId } =
+    draft.thread === null
+      ? (draft.settings ?? { profileId: null })
+      : draft.overrides;
+  return (
+    draft.accountPicked === true &&
+    typeof profileId === "string" &&
+    accountForTraycerProfileId(profileId) !== null
+  );
+}
+
+/** The Traycer account named in a message that already went out, which pays for it however often it is sent again. */
+export function sentTraycerPayer(draft: ChatDraft): AccountContext | null {
+  const profileId = draft.submission?.request.settings?.profileId ?? null;
+  return profileId === null ? null : accountForTraycerProfileId(profileId);
+}
+
+/**
+ * A sign-in is one computer's, so a pick of one is not kept across a move. Who
+ * pays for a Traycer chat is the same on each, so that pick is.
+ */
+function withoutSignInPick(
   draft: ChatDraft,
 ): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  if (picksTraycerPayer(draft))
+    return {
+      settings: draft.settings,
+      overrides,
+      overrideMask: draft.overrideMask,
+    };
   const settings =
     draft.thread === null || draft.settings === null
       ? draft.settings
       : { ...draft.settings, profileId: null };
-  const overrides = { ...draft.overrides };
-  delete overrides.profileBinding;
   // Another provider's thread cannot take the bot's account in its place.
   if (draft.overrideMask.harnessId)
     return {
@@ -384,7 +432,7 @@ export async function setChatDraftHost(
         : { ...current, hostChosenBy: chosenBy };
     return {
       ...current,
-      ...withoutAccountPick(current),
+      ...withoutSignInPick(current),
       hostChosenBy: chosenBy,
       botHostId:
         current.thread === null

@@ -799,6 +799,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // an older one, and it is deliberately never polled: the live
   // `chat.subscribe` snapshot pushes summary freshness while the UI fetches
   // bodies only for the file the person opens.
+  "chat.previewUndo": { ...LATEST_SCHEDULING, poll: null },
   "chat.readAccumulatedFileChange": { ...LATEST_SCHEDULING, poll: null },
   // Where a cross-tile jump target sits, asked once when the target row is
   // cold. Latest-wins for the same reason as the read above - a newer jump
@@ -1240,6 +1241,12 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "epic.getSpendLimit": { ...LATEST_SCHEDULING, poll: null },
+  "epic.setSpendLimit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A move's facts are read once per overview.
   "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },

@@ -270,17 +270,25 @@ export function installEpicRuntimeCore(
         // `EpicWriteCommandTransportUnavailableError` before `send`,
         // leaving write commands queued.
         currentHostId: () => facts.hostId,
-        async send(commandId, intent, attempt, fieldValues) {
+        async send(
+          commandId,
+          intent,
+          attempt,
+          { fieldValues, deleteViewId, onDeleteExpiry },
+        ) {
           const outcome = await host.main.call("main/write-command", {
             commandId,
             intent,
             attempt,
             fieldValues,
+            ...(deleteViewId === undefined ? {} : { deleteViewId }),
           });
           // Re-thrown as the classifier's own union, never as a reconstructed
           // `Error`: an `Error` does not survive structured clone, so main
           // classifies and this side's `classifyFailure` unwraps.
           if (!outcome.ok) {
+            if (outcome.deleteExpiry !== undefined)
+              onDeleteExpiry(outcome.deleteExpiry);
             throw new RelayedWriteCommandFailureError(
               outcome.failure,
               outcome.mayHaveRun === true,

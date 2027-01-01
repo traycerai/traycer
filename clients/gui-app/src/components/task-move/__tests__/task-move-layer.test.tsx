@@ -59,7 +59,12 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
     sessionActive: boolean,
   ) => {
     harness.surroundingsSessionActive.push(sessionActive);
-    return surroundingsOf({});
+    return surroundingsOf({
+      names: new Map([
+        ["user-alex", "Alex Rivera"],
+        ["user-jordan", "Jordan Lee"],
+      ]),
+    });
   },
   useMovedChatPlacements: (
     _taskId: string,
@@ -82,6 +87,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
+  readCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -184,8 +190,115 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(
-      screen.getByRole("dialog", { name: "Moving to Acme…" }),
+      screen.getByRole("dialog", { name: "Move “this task”" }),
     ).toBeTruthy();
+  });
+
+  it.each([
+    ["can hide", "preparing", true],
+    ["cannot hide while undoing", "rolling_back", false],
+  ] as const)("Escape %s", async (_description, state, hides) => {
+    vi.useFakeTimers();
+    harness.move = moveIn(state, null);
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    if (hides) {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
+    } else {
+      expect(document.activeElement).toBe(screen.getByRole("heading"));
+      expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+    }
+  });
+
+  it("ignores Escape from outside the task and hides from the task body", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    fireEvent.keyDown(outside, {
+      key: "Escape",
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+
+    outside.blur();
+    fireEvent.keyDown(document.body, {
+      key: "Escape",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
+  });
+
+  it("forgets a focused control after focus leaves the frame", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    screen.getByRole("button", { name: "Cancel move" }).focus();
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    outside.blur();
+    harness.move = moveIn("committed", null);
+    view.rerender(tree(client, true));
+    expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("names other people's personal places and leaves an unknown side out of progress", async () => {
+    vi.useFakeTimers();
+    harness.move = baseMove({
+      from: { kind: "personal", userId: "user-alex" },
+    });
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const header = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-header"]');
+    expect(header?.textContent).toContain("Alex Rivera");
+    expect(header?.textContent).not.toContain("Personal");
+    harness.move = baseMove({
+      from: { kind: "unknown" },
+      to: { kind: "personal", userId: "user-jordan" },
+    });
+    view.rerender(tree(client, true));
+    expect(header?.textContent).toContain("Jordan Lee");
+    expect(header?.textContent).not.toContain("Personal");
+    expect(header?.querySelector("svg")).toBeNull();
+  });
+
+  it("returns focus to the title and announces handover in the same live strip", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const liveStrip = () => {
+      const strips = screen
+        .getByRole("dialog")
+        .querySelectorAll(
+          '[aria-live="polite"]:not([data-testid="task-move-moved-count"])',
+        );
+      expect(strips).toHaveLength(1);
+      return strips[0];
+    };
+    const strip = liveStrip();
+    expect(strip.textContent).not.toContain("Finishing the move");
+    const cancel = screen.getByRole("button", { name: "Cancel move" });
+    cancel.focus();
+    harness.move = moveIn("committed", null);
+    view.rerender(tree(client, true));
+    expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    expect(liveStrip()).toBe(strip);
+    expect(strip.textContent).toContain("Finishing the move");
   });
 
   it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {

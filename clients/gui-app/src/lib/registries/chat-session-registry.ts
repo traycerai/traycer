@@ -2456,6 +2456,8 @@ function useChatSessionBinding(
           result.client.autoPermissionModeProtocolSupported(),
         ultracodeProtocolSupported: () =>
           result.client.ultracodeProtocolSupported(),
+        editCommentsProtocolSupported: () =>
+          result.client.editCommentsProtocolSupported(),
         deferredTriggerProtocolSupported: () =>
           result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>

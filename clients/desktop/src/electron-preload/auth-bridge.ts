@@ -87,6 +87,8 @@ import type {
   TokenRotateResult,
   TokenStoreChange,
   SignInSaveResult,
+  A2aReviewRequestResult,
+  A2aReviewRoute,
   SkillsRequestResult,
   SkillsRoute,
 } from "../ipc-contracts/auth-types";
@@ -249,6 +251,11 @@ export interface AuthBridgeSurface {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -572,6 +579,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         route,
         body,
       ) as Promise<SkillsRequestResult>,
+    a2aReviewRequest: (bearerToken, route, body) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.a2aReviewRequest,
+        bearerToken,
+        route,
+        body,
+      ) as Promise<A2aReviewRequestResult>,
 
     getSandboxCosts: (bearerToken, timezone) =>
       invokeRunnerHost(

@@ -60,6 +60,16 @@ export const claimShutdownRequestSchemaV12 = lazySchema(() =>
     ),
 );
 
+/** Removal leaves no next start for relaunchable work. Never send it below 1.4. */
+export const claimShutdownRequestSchemaV14 = lazySchema(() =>
+  claimShutdownRequestSchemaV12
+    .safeExtend({ purpose: z.literal("removal").optional() })
+    .refine(
+      (request) =>
+        request.purpose === undefined || request.intent === "shutdown",
+    ),
+);
+
 export const claimShutdownResponseSchema = lazySchema(() =>
   z.union([
     z.object({ granted: z.object({ token: z.string().min(1) }) }),

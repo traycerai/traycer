@@ -1,16 +1,21 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  atlas,
+  selectBillingAccount,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { VoiceOutcomeLine } from "../voice-ended-line";
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
-  useRunnerHost: () => ({ openMicrophoneSettings: () => Promise.resolve() }),
+  useRunnerHost: () => ({
+    signInUrl: "https://calls.test/sign-in",
+    openMicrophoneSettings: () => Promise.resolve(),
+  }),
 }));
-vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://billing.invalid/",
-}));
+const openLink = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 
 const CONFIRM_LINE =
   "We couldn't confirm the call's voice. Please start a new call.";
@@ -22,13 +27,28 @@ const UNAVAILABLE_LINE =
 beforeEach(() => {
   useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  openLink.mockReset();
+});
 
 function outcomeLine(): string | null {
   return screen.getByTestId("voice-outcome-line").textContent;
 }
 
 describe("the voice outcome lines", () => {
+  it("opens Personal billing from an ended call even with a team selected", () => {
+    selectBillingAccount(atlas);
+    useVoiceSessionStore.setState({ endReason: "credits" });
+    render(<VoiceOutcomeLine />);
+    fireEvent.click(screen.getByRole("button", { name: "Get credits" }));
+    expect(openLink).toHaveBeenCalledWith(
+      "https://calls.test/billing",
+      "account",
+      expect.anything(),
+    );
+  });
+
   it("says a refused opening could not confirm the call's voice", () => {
     useVoiceSessionStore.setState({ refusal: "voice-unconfirmed" });
     render(<VoiceOutcomeLine />);

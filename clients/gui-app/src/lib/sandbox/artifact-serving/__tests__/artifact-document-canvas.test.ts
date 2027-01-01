@@ -26,6 +26,7 @@ import {
   request,
   runComposedPage,
   scriptsOf,
+  UNMARKED_PAGES,
   type ObserverRecord,
   type Page,
   type Posted,
@@ -50,6 +51,31 @@ function inShadowRoot(page: Page, markup: string): Element {
   const element = root.firstElementChild;
   if (element === null) throw new Error("no element in the markup");
   return element;
+}
+
+interface Area {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+/**
+ * What `scrollIntoView` brings into view: the box on screen and its scroll
+ * margins, which count in the element's own pixels, `zoom` of them on screen.
+ */
+function areaBroughtIntoView(
+  box: DOMRect,
+  style: CSSStyleDeclaration,
+  zoom: number,
+): Area {
+  const margin = (value: string) => (parseFloat(value) || 0) * zoom;
+  return {
+    top: box.top - margin(style.scrollMarginTop),
+    right: box.right + margin(style.scrollMarginRight),
+    bottom: box.bottom + margin(style.scrollMarginBottom),
+    left: box.left - margin(style.scrollMarginLeft),
+  };
 }
 
 describe("canvas documents stamp source positions", () => {
@@ -196,7 +222,7 @@ describe("a commentable html page", () => {
       ...optionsFor(true),
       canvasLinks: "native",
     });
-    const selection = buildHtmlSelectionPrelude(NONCE);
+    const selection = buildHtmlSelectionPrelude(NONCE, true);
 
     // A board would swap the viewer prelude for the canvas channel and set
     // the bootstrap's canvas flag. A commentable page adds to the plain one.
@@ -610,6 +636,31 @@ describe("the canvas bootstrap in a running page", () => {
     const element = parseCanvasElement(page.canvasPosts()[0].result?.element);
     expect(element).toMatchObject({ marker: null, generated: true });
   });
+
+  it.each(UNMARKED_PAGES)(
+    "names no container for an element of a page $which",
+    ({ rest }) => {
+      // The marker is the file's own, so it says nothing of where this is.
+      const page = runComposedPage(
+        buildArtifactDocument(
+          `<section data-tid="s"><p data-traycer-pos="0">hello</p></section>${rest}`,
+          { ...optionsFor(true), canvasLinks: "native" },
+        ),
+      );
+      loaded(page);
+      const paragraph = page.window.document.querySelector("p");
+      page.window.document.elementFromPoint = () => paragraph;
+      page.deliver(request(1, "hit-test", { x: 3, y: 4 }));
+      page.deliver(request(2, "literal-ancestor", { selector: "p" }));
+
+      const [hit, ancestor] = page.canvasPosts();
+      expect(parseCanvasElement(hit.result?.element)).toMatchObject({
+        marker: null,
+        generated: true,
+      });
+      expect(ancestor.result).toEqual({ element: null, nonce: NONCE });
+    },
+  );
 
   it("answers null for a hit-test that lands on nothing", () => {
     const page = runCanvasPage(MARKUP);
@@ -1055,6 +1106,56 @@ describe("the canvas bootstrap in a running page", () => {
 
     expect([...scrolled]).toEqual([held]);
   });
+
+  it.each([
+    { what: "on a page at 50%", zoom: 0.5 },
+    { what: "on a page at 200%", zoom: 2 },
+    { what: "in a browser that doesn't tell an element's zoom", zoom: null },
+  ])(
+    "keeps an element clear of a fixed bar by the same room on screen $what",
+    ({ zoom }) => {
+      const page = runCanvasPage(
+        `<header style="position: fixed">bar</header><p data-tid="hero" style="color: red">hello</p>`,
+      );
+      loaded(page);
+      const { document } = page.window;
+      const bar = document.querySelector("header");
+      const held = document.querySelector("p");
+      if (bar === null || held === null) throw new Error("the page is short");
+      // jsdom lays nothing out: the bar is 64 high on screen.
+      Object.defineProperty(bar, "getBoundingClientRect", {
+        value: () => new DOMRect(0, 0, 400, 64),
+      });
+      Object.defineProperties(held, {
+        getBoundingClientRect: {
+          value: () => new DOMRect(10, 300, 100, 20),
+        },
+        ...(zoom === null ? {} : { currentCSSZoom: { value: zoom } }),
+      });
+      document.elementFromPoint = () => bar;
+      const areas: Area[] = [];
+      held.scrollIntoView = () => {
+        areas.push(
+          areaBroughtIntoView(
+            held.getBoundingClientRect(),
+            held.style,
+            zoom ?? 1,
+          ),
+        );
+      };
+      const style = held.style.cssText;
+
+      page.deliver(request(8, "keep-element-in-view", { tid: "hero" }));
+
+      expect(areas.at(-1)).toEqual({
+        top: 300 - 64 - 12,
+        right: 110,
+        bottom: 320 + 12,
+        left: 10,
+      });
+      expect(held.style.cssText).toBe(style);
+    },
+  );
 
   describe("a comment's id on a live element", () => {
     const TWO = `<p>one</p><p data-tid="kept">two</p>`;
@@ -2790,7 +2891,7 @@ describe("passage-box", () => {
       tag: string;
       block: ScrollLogicalPosition | undefined;
       inline: ScrollLogicalPosition | undefined;
-      box: { top: number; right: number; bottom: number; left: number };
+      box: Area;
     }[] = [];
     const rect = ({ x, y, width, height }: Box): DOMRect =>
       new DOMRect(x, y, width, height);
@@ -2814,20 +2915,11 @@ describe("passage-box", () => {
       },
       scrollIntoView: {
         value(this: HTMLElement, options: ScrollIntoViewOptions) {
-          // What the frame's own `scrollIntoView` brings into view: the box and
-          // its scroll margins, both on screen, whatever the element's zoom.
-          const { style } = this;
-          const element = rect(around);
           broughtIntoView.push({
             tag: this.localName,
             block: options.block,
             inline: options.inline,
-            box: {
-              top: element.top - parseFloat(style.scrollMarginTop),
-              right: element.right + parseFloat(style.scrollMarginRight),
-              bottom: element.bottom + parseFloat(style.scrollMarginBottom),
-              left: element.left - parseFloat(style.scrollMarginLeft),
-            },
+            box: areaBroughtIntoView(rect(around), this.style, zoom ?? 1),
           });
         },
       },

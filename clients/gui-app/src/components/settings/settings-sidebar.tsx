@@ -75,7 +75,7 @@ function useCanReviewMessages(pick: EnvironmentPick): boolean {
     (row) =>
       row.environmentId === pick.environmentId &&
       row.ownerKind === "organization" &&
-      row.effectiveRole === "admin",
+      (row.effectiveRole === "admin" || row.effectiveRole === "editor"),
   );
 }
 

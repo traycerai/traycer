@@ -83,6 +83,43 @@ describe("describeDiskFull", () => {
     });
   });
 
+  it.each([
+    ["linux", -122, -69],
+    ["darwin", -69, -122],
+  ] as const)(
+    "recognizes only the local quota errno on %s",
+    async (platform, quota, other) => {
+      const original = process.platform;
+      Object.defineProperty(process, "platform", { value: platform });
+      try {
+        freeBytes(0);
+        for (const error of [
+          Object.assign(new Error("write"), { errno: quota }),
+          errnoError(`Unknown system error ${String(quota)}`),
+        ]) {
+          await expect(
+            describeDiskFull(error, "/volume", 1),
+          ).resolves.toMatchObject({
+            code: "E_HOST_DISK_FULL",
+          });
+        }
+        const named = Object.assign(errnoError("EIO"), { errno: quota });
+        await expect(describeDiskFull(named, "/volume", 1)).resolves.toBe(
+          named,
+        );
+        const unrelated = Object.assign(
+          errnoError(`Unknown system error ${String(other)}`),
+          { errno: other },
+        );
+        await expect(describeDiskFull(unrelated, "/volume", 1)).resolves.toBe(
+          unrelated,
+        );
+      } finally {
+        Object.defineProperty(process, "platform", { value: original });
+      }
+    },
+  );
+
   it("returns any other error as it is", async () => {
     const refused = errnoError("EACCES");
 

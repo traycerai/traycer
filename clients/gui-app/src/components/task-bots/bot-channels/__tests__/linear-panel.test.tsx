@@ -53,7 +53,7 @@ describe("Linear's panel", () => {
 
     expect(rowsOf(panel)).toEqual([
       "EngineeringIssue triage · 12 todayAll comments",
-      "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+      "ENG-42 Checkout fails on expired cardsIts own threadPeople’s replies",
       "Everywhere elseReviewer · Mentions and replies",
     ]);
   });
@@ -77,7 +77,7 @@ describe("Linear's panel", () => {
 
       expect(rowsOf(panel)).toEqual([
         "EngineeringIssue triage · 12 todayAll comments",
-        "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+        "ENG-42 Checkout fails on expired cardsIts own threadPeople’s replies",
         "Everywhere elseReviewer · Mentions and replies",
       ]);
     },
@@ -112,7 +112,7 @@ describe("Linear's panel", () => {
     },
     {
       name: ISSUE.name,
-      choices: ["All comments", "Every reply", "Mentions only"],
+      choices: ["All comments", "People’s replies", "Mentions only"],
       picked: "Mentions only",
       row: ISSUE,
       level: "mentions",

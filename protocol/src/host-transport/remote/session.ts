@@ -1,4 +1,4 @@
-import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
+import { WithdrawableWrite, WithdrawableWrites } from "./withdrawable-writes";
 import {
   hostDispatchIsCurrent,
   hostWithdrawal,
@@ -1227,6 +1227,7 @@ interface PendingUnary {
   timer: TimerHandle | null;
   readonly detachAbort: () => void;
   readonly abortSignal: AbortSignal | null;
+  readonly withdrawal: WithdrawableWrite | null;
   /** A seal in progress is uncertain on loss, but has not earned a CLOSE. */
   dispatch: "queued" | "sealing" | "committed";
 }
@@ -1347,7 +1348,7 @@ interface ActiveConnection {
   readonly ledger: ResumeLedger;
   /** Uncounted last frame of the gap, owned by the single paused writer. */
   start: PulledStart | null;
-  readonly withdrawable: WithdrawableStreamWrites;
+  readonly withdrawable: WithdrawableWrites;
   /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
   readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
@@ -2875,6 +2876,28 @@ export class RemoteSession<
     const streamId = this.allocateStreamId();
     this.traffic?.register(streamId, method, "rpc", prepared.onWirePayload);
     const replaySafe = wireIdempotencyKey !== null;
+    const withdrawal =
+      this.dial.kind === "relay" && connection.resumeNegotiated
+        ? new WithdrawableWrite(abortSignal, (handedOff) => {
+            // The handoff callback may itself change a dispatch guard. Once
+            // taken, only an explicit cancellation or rejection withdraws it.
+            if (
+              abortSignal?.aborted !== true &&
+              (handedOff || hostDispatchIsCurrent(abortSignal))
+            )
+              return false;
+            const failure = handedOff
+              ? new HostRequestAbortedError({
+                  message: "Remote unary was aborted awaiting a response",
+                  requestId,
+                  method,
+                  mayHaveDispatched: true,
+                })
+              : markRequestNotSent(abortedRequestError(requestId, method));
+            this.rejectUnary(streamId, failure);
+            return true;
+          })
+        : null;
     return new Promise<unknown>((resolve, reject) => {
       {
         const timer = setTimeout(() => {
@@ -2915,6 +2938,7 @@ export class RemoteSession<
         this.pendingUnary.set(streamId, {
           detachAbort: () => abortSignal?.removeEventListener("abort", abort),
           abortSignal,
+          withdrawal,
           requestId,
           method,
           clientCanonical,
@@ -3390,7 +3414,7 @@ export class RemoteSession<
         this.enqueueMessageWithSeq(
           connection,
           message,
-          connection.withdrawable.track(signal, connection.ledger, () =>
+          connection.withdrawable.trackStream(signal, connection.ledger, () =>
             this.nextSeq(streamId),
           ),
         );
@@ -4253,7 +4277,7 @@ export class RemoteSession<
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
       stateDeclarationWrites: new Map(),
-      withdrawable: new WithdrawableStreamWrites(),
+      withdrawable: new WithdrawableWrites(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -8949,6 +8973,12 @@ export class RemoteSession<
       connection.start = start;
     } else {
       index = this.appendFrame(connection, plaintext, declaration);
+      if (
+        index !== null &&
+        frame.type === MuxFrameType.REQUEST &&
+        pending?.withdrawal
+      )
+        connection.withdrawable.record(index, pending.withdrawal);
       if (pending?.dispatch === "queued") this.commitRequest(pending);
     }
     await this.sealAndSend(
@@ -8995,7 +9025,8 @@ export class RemoteSession<
   private commitRequest(pending: PendingUnary): void {
     pending.detachAbort();
     pending.dispatch = "committed";
-    noteHostHandoff(pending.abortSignal);
+    // A replaceable request reports its handoff with its counted frame.
+    if (pending.withdrawal === null) noteHostHandoff(pending.abortSignal);
   }
 
   /** Permission to start survives a socket loss, never an ended operation. */
@@ -9496,6 +9527,17 @@ export class RemoteSession<
           ).getUint32(2)
         : null);
     if (start) {
+      const request =
+        start.owner === "withdrawable" || start.owner instanceof LogicalStream
+          ? null
+          : start.owner;
+      // The caller's last refusal before this request takes a counted place. It
+      // has reached nobody and leaves no slot to fill. This runs the caller's
+      // own check, so the leg and the start are confirmed after it.
+      if (request?.withdrawal?.shouldWithdraw?.(false)) {
+        connection.start = null;
+        return;
+      }
       if (!this.mayStart(connection, leg, start) || !current()) return;
       if (start.owner === "withdrawable") {
         // Permission itself can withdraw the send. Keep the original start
@@ -9520,11 +9562,11 @@ export class RemoteSession<
       index = this.appendFrame(connection, muxFrame, declaration);
       if (start.bulkBytes !== null)
         connection.scheduler.spendBulkCredit(start.bulkBytes);
-      if (
-        start.owner !== "withdrawable" &&
-        !(start.owner instanceof LogicalStream)
-      )
-        this.commitRequest(start.owner);
+      if (request !== null) {
+        if (index !== null && request.withdrawal !== null)
+          connection.withdrawable.record(index, request.withdrawal);
+        this.commitRequest(request);
+      }
     }
     // A SUBSCRIBE is sent from here on, whatever the socket answers: the host
     // may act on a write that reports failure. Before here (a seal that
@@ -9543,9 +9585,11 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
+    // A counted request or stream frame tells its caller here, once. A
+    // request's first frame was counted just above.
+    if (index !== null) connection.withdrawable.handedOff(index);
     const streamIndex =
       muxFrame[1] === MuxFrameType.STREAM_FRAME ? index : null;
-    if (streamIndex !== null) connection.withdrawable.handedOff(streamIndex);
 
     // Signal handoff and the caller's dial capture can both reenter. Before
     // leaving a counted attempt for replay, check its original permission
@@ -9664,6 +9708,7 @@ export class RemoteSession<
       clearTimeout(entry.timer);
     }
     entry.detachAbort();
+    entry.withdrawal?.releaseCaller();
     this.pendingUnary.delete(streamId);
     // The stream's `outboundSeq` entry is NOT cleared here: `rejectUnary`
     // still has a CLOSE to send on it. Each caller retires the counter itself.
@@ -9679,6 +9724,7 @@ export class RemoteSession<
     if (entry === undefined) {
       return;
     }
+    if (entry.withdrawal !== null) entry.withdrawal.abandoned = true;
     this.clearPendingUnary(streamId);
     this.traffic?.end(streamId, true);
     const nextSeq = this.retireOutboundSeq(streamId);

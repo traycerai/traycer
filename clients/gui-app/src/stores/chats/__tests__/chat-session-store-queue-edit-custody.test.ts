@@ -1,3 +1,8 @@
+import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -1668,6 +1673,128 @@ describe("a saved edit whose steer waits for the person to confirm ending the tu
     expect(chatCapHasActiveWork(harness.handle, null)).toBe(false);
     expect(state.failedSendRestoration).toBeNull();
     expect(noticesTellingTheSteerOrPartialOutcome(harness)).toEqual([]);
+  });
+
+  const atlasSettings: ChatRunSettings = {
+    ...SETTINGS,
+    harnessId: "traycer",
+    profileId: "traycer:team:team-a",
+  };
+  const birchSettings = { ...atlasSettings, profileId: "traycer:team:team-b" };
+  function editingOnAtlas() {
+    installPayers(HOST_ID, atlas);
+    const live = openWithQueuedRow();
+    harness = live;
+    emitQueue(live, [
+      {
+        ...queuedRow(ORIGINAL),
+        settings: atlasSettings,
+        accountContext: atlas,
+      },
+    ]);
+    const { chat } = live.handle.store.getState();
+    if (!chat) throw new Error("missing chat");
+    live.handle.store.setState({
+      chat: { ...chat, settings: atlasSettings },
+      currentComposerSettings: atlasSettings,
+    });
+    return live;
+  }
+  function moveToBirch(live: Harness) {
+    const { chat } = live.handle.store.getState();
+    if (!chat) throw new Error("missing chat");
+    live.handle.store.setState({ chat: { ...chat, settings: birchSettings } });
+  }
+
+  it.each(["save", "steer"] as const)(
+    "uses the new payer for %s of an edit opened on Atlas",
+    (intent) => {
+      const live = editingOnAtlas();
+      moveToBirch(live);
+      const { editActionId } = submitEdit(live, intent, atlasSettings, []);
+      expect(live.sent.at(-1)).toMatchObject(
+        intent === "save"
+          ? { settings: birchSettings, accountContext: birch }
+          : { newSettings: birchSettings },
+      );
+      expect(
+        live.handle.store.getState().queueEditRecords[editActionId],
+      ).toMatchObject({ settings: birchSettings, accountContext: birch });
+    },
+  );
+
+  it("uses the new payer for Send now and for saving a declined steer", () => {
+    const live = editingOnAtlas();
+    const changed = { ...atlasSettings, model: "another-model" };
+    const { editActionId, followUpActionId } = submitEdit(
+      live,
+      "steer",
+      changed,
+      [],
+    );
+    ack(live, {
+      clientActionId: editActionId,
+      action: "queueEdit",
+      status: "accepted",
+    });
+    refuseSteerForSettings(live, followUpActionId);
+    moveToBirch(live);
+    const state = live.handle.store.getState();
+    const save = state.queueSettingsUpdate(QUEUE_ITEM_ID, changed);
+    if (!save) throw new Error("expected save");
+    state.takeSteerRestartRefusal(followUpActionId, {
+      clientActionId: save,
+      intent: "save",
+    });
+    const settings = { ...changed, profileId: birchSettings.profileId };
+    expect(live.sent.at(-1)).toMatchObject({
+      kind: "queueSettingsUpdate",
+      settings,
+      accountContext: birch,
+    });
+    ack(live, {
+      clientActionId: save,
+      action: "queueSettingsUpdate",
+      status: "accepted",
+    });
+    state.queueSteerNow(QUEUE_ITEM_ID, changed, false, {
+      initiatorId: "tile-1",
+      editSettings: null,
+    });
+    expect(live.sent.at(-1)).toMatchObject({
+      kind: "queueSteerNow",
+      newSettings: settings,
+    });
+  });
+
+  it("keeps the corrected text and asks who pays again after an account mismatch", () => {
+    const live = editingOnAtlas();
+    const refresh = vi.spyOn(live.handle.store.getState(), "wake");
+    const { editActionId, followUpActionId } = submitEdit(
+      live,
+      "save",
+      { ...atlasSettings, model: "another-model" },
+      [],
+    );
+    ack(live, {
+      clientActionId: editActionId,
+      action: "queueEdit",
+      status: "accepted",
+    });
+    const reason = "The account on this chat changed";
+    ackWithCode(live, {
+      clientActionId: followUpActionId,
+      action: "queueSettingsUpdate",
+      status: "rejected",
+      code: "TRAYCER_ACCOUNT_MISMATCH",
+      reason,
+    });
+    const notice = live.handle.store
+      .getState()
+      .errorNotices.find((n) => n.clientActionId === followUpActionId);
+    expect(notice?.message).toContain(reason);
+    expect(notice?.message).toContain("the corrected text");
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   /**

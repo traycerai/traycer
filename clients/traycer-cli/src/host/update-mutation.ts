@@ -28,6 +28,7 @@ import {
 } from "../installer/install";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { WithCliUpdateContenderOptions } from "./update-contender";
 import {
   nonterminalCliAttemptError,
@@ -55,9 +56,12 @@ import {
   forceStopExactTeardownProcess,
   removeHostPidMetadataIfUnchanged,
   requestCooperativeShutdown,
+  requestRemovalShutdown,
+  type CooperativeShutdownOutcome,
 } from "../service/platforms/desktop-agent-shutdown";
 import {
   epochMicrosNow,
+  forceWindowsRemovalTarget,
   killSupervisedHostTree,
   readWindowsServiceTaskAbsent,
   type WindowsServiceController,
@@ -119,6 +123,7 @@ import {
 } from "./service-supervisor-relaunch";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import type {
+  BeforeCooperativeCommit,
   DesktopRegistrationTakeover,
   HostShutdownMode,
   InstallServiceOptions,
@@ -264,6 +269,37 @@ export async function uninstallHostServiceWithAttempt(
     requireCliUpdateMutationCapability(capability, contenderOptions);
   await withServiceMutationAuthority(verify, () =>
     controller.uninstall(options),
+  );
+}
+
+/** A forced removal targets only the originally identified process. */
+export async function forceStopRemovalTarget(
+  label: ServiceLabel,
+  target: HostTeardownProcess,
+  verify: () => Promise<void>,
+): Promise<void> {
+  await verify();
+  if (process.platform === "win32") {
+    await forceWindowsRemovalTarget(
+      label,
+      target.pid,
+      target.startIdentity,
+      verify,
+    );
+  } else if (!(await forceStopExactTeardownProcess(target, verify))) {
+    throw incompleteTeardownEvidence();
+  }
+}
+
+/** Stops the host for a removal. A host with anything open refuses. */
+export async function stopHostForRemoval(
+  verify: () => Promise<void>,
+  environment: Environment,
+  expectedHost: RestartTargetHost,
+  beforeCommit: BeforeCooperativeCommit,
+): Promise<CooperativeShutdownOutcome> {
+  return withServiceMutationAuthority(verify, () =>
+    requestRemovalShutdown(environment, expectedHost, beforeCommit),
   );
 }
 
@@ -560,21 +596,6 @@ export async function withParkPreservingServiceTeardown(
       throw earlierTeardownEvidenceUnavailable();
     }
     throw cause;
-  }
-}
-
-export async function forceStopRecordedTeardownProcesses(
-  capability: UpdateMutationCapability,
-  options: WithCliUpdateContenderOptions,
-  retained: readonly HostTeardownProcess[],
-): Promise<void> {
-  const verify = (): Promise<void> =>
-    requireCliUpdateMutationCapability(capability, options);
-  for (const process of retained) {
-    await requireCliUpdateMutationCapability(capability, options);
-    if (!(await forceStopExactTeardownProcess(process, verify))) {
-      throw incompleteTeardownEvidence();
-    }
   }
 }
 

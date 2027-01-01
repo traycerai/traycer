@@ -300,7 +300,7 @@ function WaitingTable(props: {
     <div ref={page} className="flex min-w-0 flex-col gap-4">
       {decides ? null : (
         <p className="text-ui-sm text-muted-foreground">
-          An admin decides on these.
+          An admin or editor decides on these.
         </p>
       )}
       <TableRowsTools

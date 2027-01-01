@@ -77,6 +77,7 @@ import {
   selectProviderUsage,
   shouldGenerateChatTitleForSubmittedMessage,
   showRestoreResultToast,
+  showEditRevertDetails,
   type InlineEditState,
 } from "../chat-tile-session-state";
 import type {
@@ -159,6 +160,7 @@ function inlineEditState(dirty: boolean): InlineEditState {
     originalMessage: MESSAGE,
     initialContent: CONTENT,
     currentContent: CONTENT,
+    comments: null,
     revision: 0,
     dirty,
     pendingClientActionId: null,
@@ -177,6 +179,7 @@ function renderInlineEdit(dirty: boolean) {
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
     clearsLaterMessages: false,
+    onCommentsChange: () => undefined,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -258,6 +261,7 @@ describe("refusingPersonWrites", () => {
       }),
       actions.editUserMessage({
         targetMessageId: "m",
+        keptAnnotationIds: null,
         content: sendable(content),
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
@@ -338,6 +342,7 @@ describe("chatMessageEditingForInlineEdit", () => {
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
       clearsLaterMessages: false,
+      onCommentsChange: () => undefined,
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),
@@ -364,6 +369,7 @@ describe("chatTileUiReducer - inline edit revisions", () => {
       targetMessageId: "persisted-message-1",
       originalMessage: MESSAGE,
       initialContent: CONTENT,
+      comments: null,
     });
   }
 
@@ -373,7 +379,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     // document to the acknowledgement, which closes the editor over text the
     // user can still see.
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -407,7 +414,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     expect(sent.inlineEdit?.pendingClientActionId).toBe("ca-1");
 
     const corrected = chatTileUiReducer(sent, {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -427,7 +435,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
 
   it("marks pending when the sent revision is the committed one (positive control)", () => {
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -846,6 +855,38 @@ describe("showRestoreResultToast", () => {
       ]);
     },
   );
+
+  it("shows individual reasons directly when an edit with Revert has mixed results", () => {
+    showEditRevertDetails([movedResult("/repo/link"), FAILED_RESULT], null);
+    expect(shownDetails()).toEqual([
+      [
+        "skipped: /repo/link",
+        "this path now leads to a different file than the one that was edited",
+      ],
+      ["failed: " + FAILED_RESULT.filePath, FAILED_RESULT.reason],
+    ]);
+  });
+
+  it("keeps a fast Revert result separate from the previous details closing", () => {
+    showEditRevertDetails([FAILED_RESULT], null);
+    const oldId = toastInfo.mock.lastCall?.[1]?.id;
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastDismiss).toHaveBeenCalledWith(oldId);
+    showEditRevertDetails([FAILED_RESULT], null);
+    expect(toastInfo.mock.lastCall?.[1]?.id).not.toBe(oldId);
+  });
+
+  it("stays silent after editing with a complete Revert", () => {
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
 
   it("lists each file that was not restored as its own entry", () => {
     showRestoreResultToast([

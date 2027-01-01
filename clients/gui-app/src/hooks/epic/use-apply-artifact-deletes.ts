@@ -11,11 +11,16 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
  */
 export function useApplyArtifactDeletes(epicId: string, tabId: string) {
   const navigateNested = useEpicNestedFocusNavigation();
-  return (artifactIds: readonly string[]): void => {
+  return (
+    artifactIds: readonly string[],
+    ownsOpenTile: ((instanceId: string) => boolean) | null,
+  ): void => {
     if (artifactIds.length === 0) return;
     const deleted = new Set(artifactIds);
     const matches = (tile: EpicCanvasTileRef): boolean =>
-      isEpicArtifactKind(tile.type) && deleted.has(tile.id);
+      isEpicArtifactKind(tile.type) &&
+      deleted.has(tile.id) &&
+      (ownsOpenTile === null || ownsOpenTile(tile.instanceId));
     const { canvasByTabId, prepareCloseCanvasTabsFocusTarget } =
       useEpicCanvasStore.getState();
     const canvas = canvasByTabId[tabId];

@@ -1,3 +1,4 @@
+import { chooseAcme } from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type {
@@ -152,7 +153,83 @@ describe("HostChoiceInfoContent", () => {
     },
   );
 
+  it.each([
+    ["Acme", "uses Acme's credits", "Acme, for running time and storage"],
+    [undefined, "Team account unavailable", "Team account unavailable"],
+  ] as const)(
+    "shows the listed sponsor in both the wake warning and the picker details (%s)",
+    (payerTeamName, clause, value) => {
+      const option = sandboxHost({
+        hostId: "private",
+        name: "Build box",
+        state: "suspended",
+        ownerKind: "user",
+        owner: { kind: "user", id: "viewer" },
+        summary: { payerTeamId: "team-a" },
+      });
+      if (option.sandbox === null) throw new Error("Expected a sandbox");
+      const host = { ...option, sandbox: { ...option.sandbox, payerTeamName } };
+      expect(hostChoiceConsequence(host, "wake")).toContain(clause);
+      renderInfo(host, "wake", {
+        extra: null,
+        stageWakeHint: null,
+        surfaceState: null,
+      });
+      expect(factValue("Paid by")).toBe(value);
+    },
+  );
+
+  it("leaves the payer unknown until the private row arrives, then treats legacy rows as owner-paid", () => {
+    const host = sandboxHost({
+      hostId: "own",
+      name: "Box",
+      state: "suspended",
+      ownerKind: "user",
+      owner: { kind: "user", id: "viewer" },
+    });
+    if (!host.sandbox) throw new Error("Expected a sandbox");
+    const directoryOnly = {
+      ...host,
+      sandbox: { ...host.sandbox, summary: null },
+    };
+    renderInfo(directoryOnly, "wake", {
+      extra: null,
+      stageWakeHint: null,
+      surfaceState: null,
+    });
+    expect(factValue("Paid from")).toBe("Payer unknown");
+    expect(hostChoiceConsequence(directoryOnly, "wake")).not.toMatch(
+      /your credits|team/i,
+    );
+    cleanup();
+    renderInfo(host, "wake", {
+      extra: null,
+      stageWakeHint: null,
+      surfaceState: null,
+    });
+    expect(factValue("Paid from")).toBe("Your credits");
+  });
+
+  it("names the lost payer in the frozen picker's status", () => {
+    const host = sandboxHost({
+      hostId: "lost",
+      name: "Box",
+      state: "suspended",
+      ownerKind: "user",
+      summary: { payerTeamId: "former", frozen: true },
+    });
+    if (!host.sandbox) throw new Error("Expected a sandbox");
+    renderInfo(
+      { ...host, sandbox: { ...host.sandbox, frozen: true, payerLost: true } },
+      "view",
+      { extra: null, stageWakeHint: null, surfaceState: null },
+    );
+    expect(factValue("Status")).toBe("Suspended · The team no longer pays");
+    expect(document.body.textContent).not.toMatch(/out of credits/i);
+  });
+
   it("shows a personal sandbox's lifecycle, personal rates, size, payer and wake effect", () => {
+    chooseAcme();
     const hostId = "personal-sandbox-private-id";
     const host = sandboxHost({
       hostId,
@@ -161,6 +238,7 @@ describe("HostChoiceInfoContent", () => {
       ownerKind: "user",
       owner: { kind: "user", id: "private-user-id" },
       summary: {
+        payerTeamId: null,
         priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 80 },
       },
     });

@@ -141,6 +141,15 @@ function surface(id: string): HTMLElement {
   return screen.getByTestId(`layout-surface-${id}`);
 }
 
+function describedText(control: HTMLElement): string {
+  const id = control.getAttribute("aria-describedby");
+  if (id === null) throw new Error("expected an accessible description");
+  const description = document.getElementById(id);
+  if (description === null) throw new Error(`missing description: ${id}`);
+  expect(description.hidden).toBe(true);
+  return description.textContent;
+}
+
 /**
  * The Layout tab's section panels. The open top tab is also a visible
  * tabpanel, so "the open section" is the leaf whose name is one of these.
@@ -1066,6 +1075,35 @@ describe("Settings - Layout", () => {
       );
 
       expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    });
+
+    it("keeps the three compact Sidebar controls accessibly described", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "sidebar");
+      const sidebar = surface("sidebar");
+
+      expect(
+        describedText(
+          within(sidebar).getByRole("switch", { name: "Show workers in Bots" }),
+        ),
+      ).toContain("Lists workers under the bot or thread that started them.");
+      expect(
+        describedText(
+          within(sidebar).getByRole("button", { name: "Bots ordering" }),
+        ),
+      ).toContain("Sorts each task's Bots list.");
+
+      const readings = within(sidebar).getByRole("switch", {
+        name: "Readings on agent rows",
+      });
+      expect(describedText(readings)).toContain(
+        "Shows the metrics chosen under Usage and resources > Resource monitor.",
+      );
+      const chooseMetrics = within(sidebar).getByRole("button", {
+        name: "Choose metrics",
+      });
+      expect(chooseMetrics.hasAttribute("aria-expanded")).toBe(false);
     });
 
     it("keeps Side tab view usable on the phone with Tracy off", async () => {

@@ -43,6 +43,7 @@ import { WEBHOOK_SERVICE } from "./bot-service";
 import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import {
   connectorApprovalEnded,
+  needsSentryFileApproval,
   connectorApprovalWait,
 } from "./connector-approval";
 import { RecentConnection } from "./recent-connection";
@@ -801,7 +802,9 @@ function listingEntry(
   // came to has to show.
   const connected =
     own === null
-      ? standing === "connected" && !connectorApprovalEnded(listing.service)
+      ? standing === "connected" &&
+        !connectorApprovalEnded(listing.service) &&
+        !needsSentryFileApproval(listing.service)
       : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";

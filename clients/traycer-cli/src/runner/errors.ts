@@ -1,3 +1,4 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { UpdateHostHomeUnusableError } from "@traycer-clients/shared/host-update/host-home-unusable";
 import {
   HOST_DISK_FULL_CODE,
@@ -436,6 +437,12 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
   ]);
 
 export interface CliErrorInit {
+  readonly verification?: {
+    readonly diagnosis: string;
+    readonly rpcStep: string;
+    readonly observations: number;
+    readonly longestGapMs: number;
+  };
   readonly code: CliErrorCode;
   readonly message: string;
   readonly details: Record<string, unknown> | null;
@@ -443,6 +450,7 @@ export interface CliErrorInit {
 }
 
 export class CliError extends Error {
+  readonly verification: CliErrorInit["verification"];
   readonly code: CliErrorCode;
   readonly details: Record<string, unknown> | null;
   readonly exitCode: number;
@@ -452,6 +460,7 @@ export class CliError extends Error {
     this.name = "CliError";
     this.code = init.code;
     this.details = init.details;
+    this.verification = init.verification;
     this.exitCode = init.exitCode;
   }
 }
@@ -491,9 +500,21 @@ export function isErrnoException(
   return value instanceof Error && "code" in value;
 }
 
+export function diskFullCliError(error: unknown): CliError | null {
+  if (!isDiskFullError(error)) return null;
+  return new CliError({
+    code: CLI_ERROR_CODES.HOST_DISK_FULL,
+    message: "Not enough disk space. Free disk space and try again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 // Map an unusable host home separately before the generic Error fallback.
 export function toCliError(err: unknown): CliError {
   if (err instanceof CliError) return err;
+  const full = diskFullCliError(err);
+  if (full !== null) return full;
   if (err instanceof UpdateHostHomeUnusableError) {
     return new CliError({
       code: CLI_ERROR_CODES.HOST_HOME_UNUSABLE,

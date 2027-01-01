@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 
-interface ComposerHostNoticeControl {
+export interface ComposerHostNoticeControl {
   /** The notice to render, or null when none applies to the current host. */
   readonly notice: ComposerHostNoticeState | null;
   /** Raise a notice for the surface's CURRENT placement, or clear with null. */

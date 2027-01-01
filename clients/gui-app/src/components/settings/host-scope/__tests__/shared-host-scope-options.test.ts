@@ -103,10 +103,15 @@ function fleetSources(): HostScopeSources {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: [
-      sandboxSummaryFixture({ id: "sbx_listed", hostId: "host-sbx" }),
+      sandboxSummaryFixture({
+        id: "sbx_listed",
+        hostId: "host-sbx",
+        payerTeamId: "team-acme",
+      }),
       UNENROLLED_SUMMARY,
     ],
     sandboxListFailed: false,
+    teams: [],
   };
 }
 
@@ -180,6 +185,9 @@ describe("sharedHostScopeOptions", () => {
         ],
       },
       sandboxListFailed: { sandboxListFailed: true },
+      teams: {
+        teams: [{ teamId: "team-acme", slug: "Acme", avatarUrl: null }],
+      },
     };
 
     for (const [source, change] of Object.entries<Partial<HostScopeSources>>(

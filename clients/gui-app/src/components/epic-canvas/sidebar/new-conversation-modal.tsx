@@ -85,6 +85,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
+import { useShownSignal } from "@/components/chat/composer/use-open-attached-comment";
 import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
 import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
@@ -294,6 +295,7 @@ import {
   captureStagedSend,
   withDraftSendCheck,
   preparingDraft,
+  pressedCreateAccount,
   readStagedSandbox,
   useSandboxPicked,
   useStagedSandbox,
@@ -337,11 +339,19 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
+  runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  namedTraycerAccount,
+  readMessageAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -650,6 +660,7 @@ function refuseModalCreate(
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
   const { hostId, epicId, chatId } = handoff;
+  dropModelStandIn(chatId);
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
@@ -834,6 +845,7 @@ function useHasPendingFileAttachment(
 function NewConversationModalAttachmentStrip(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly inTile: boolean;
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
@@ -855,6 +867,9 @@ function NewConversationModalAttachmentStrip(props: {
   // The cards a selection sent to "New chat" brought along, beside the images.
   const annotations = useNewConversationAnnotations(props.epicId);
   const annotationImageFetcher = useLandingImageFetcher();
+  const shown = useShownSignal(
+    useNewConversationModalOpenStore((state) => state.request),
+  );
   return (
     <>
       <VisibleDraftImagePrefetch content={content} active />
@@ -883,8 +898,18 @@ function NewConversationModalAttachmentStrip(props: {
           sessionObjectUrl,
           opensIn: {
             epicId: props.epicId,
-            // The dialog covers what opens, and keeps its draft.
-            onOpen: () => closeRequestOwnedBy(props.epicId, props.tabId, true),
+            covers: props.inTile
+              ? []
+              : [
+                  {
+                    shown,
+                    // The dialog keeps its draft.
+                    close: (next) => {
+                      closeRequestOwnedBy(props.epicId, props.tabId, true);
+                      next();
+                    },
+                  },
+                ],
           },
         }}
         // This composer is hash-first now, so a just-pasted chip has no epic
@@ -1353,6 +1378,9 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
     useStagedSandbox(newConversationSurfaceKey(epicId))?.target.kind ===
     "existing";
   const sandboxOnItsWay = useTaskSandboxOnItsWay(epicId);
+  const draftSettings = useNewConversationModalStore(
+    (state) => state.draftPatchesByEpicId[epicId]?.settings ?? null,
+  );
   if (
     namedUnavailable &&
     hostId !== null &&
@@ -1364,6 +1392,7 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
         <PoolComposerActions
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
+          chatAccount={namedTraycerAccount(draftSettings)}
           releaseNamedHost={props.releaseNamedHost}
           releaseNamedHostOnConnect={props.releaseNamedHost ?? null}
           afterSandboxReady={null}
@@ -1806,12 +1835,14 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
+    const pressedAccount = pressedCreateAccount(staged);
     void handStagedSandbox(
       surfaceKey,
       staged,
       () => {
         const handed = handPendingSandboxSend({
           fromSurfaceKey: surfaceKey,
+          pressedAccount,
           epicId,
           request: { kind: "terminal" },
           content: createEmptyNewConversationContent(),
@@ -2426,7 +2457,7 @@ function ComputerNewConversationModalBody(
           chatId,
           content,
           browserAnnotations: sentAnnotations,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(settings, activeHostId),
           settings,
           worktreeIntent,
           placement,
@@ -2451,6 +2482,7 @@ function ComputerNewConversationModalBody(
         // bot after this one.
         announceSurfaceHostPick(newBotSurfaceKey(epicId));
         const releasePin = capturedNewBotPin(epicId);
+        recordModelStandIn(chatId, settings, runHistoryOverride(toolbar));
         // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
@@ -2646,6 +2678,7 @@ function ComputerNewConversationModalBody(
           ?.revision ?? 0;
 
       const stageCurrent = captureStagedSend(stagedKey, staged);
+      const pressedAccount = pressedCreateAccount(staged);
       const startChanged = (): void => {
         if (preparingDraft(staged) && signedInUserId() === account)
           raiseHostNotice({
@@ -2701,6 +2734,7 @@ function ComputerNewConversationModalBody(
               const handed = handPendingSandboxSend({
                 fromSurfaceKey: stagedKey,
                 stageCurrent,
+                pressedAccount,
                 epicId,
                 // The pane this modal was opened for, as the ordinary create takes it.
                 request: {
@@ -3271,6 +3305,7 @@ function ComputerNewConversationModalBody(
           <NewConversationModalAttachmentStrip
             epicId={epicId}
             tabId={tabId}
+            inTile={inTile}
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}

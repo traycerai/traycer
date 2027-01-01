@@ -27,6 +27,12 @@ import type {
   StagedWorktreeIntentSource,
 } from "@/stores/chats/chat-session-store";
 import { queueItemCanPauseForUser } from "@/lib/chat/queue-item-predicates";
+import {
+  namedTraycerAccount,
+  traycerAccountLabel,
+} from "@/lib/traycer-accounts/traycer-accounts";
+import { accountContextsEqual } from "@/stores/auth/account-context-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 
@@ -876,7 +882,7 @@ function worktreeEntryLabel(
  */
 // Binding is provenance: its account key is never shown; the selector's typed refusal surfaces a mismatch.
 type VisibleRunSetting = Exclude<keyof ChatRunSettings, "profileBinding">;
-const DRIFT_LABELS: Record<VisibleRunSetting | "accountContext", string> = {
+const DRIFT_LABELS: Record<VisibleRunSetting, string> = {
   harnessId: "harness",
   model: "model",
   permissionMode: "permission mode",
@@ -885,7 +891,6 @@ const DRIFT_LABELS: Record<VisibleRunSetting | "accountContext", string> = {
   agentMode: "agent mode",
   profileId: "profile",
   ultracode: "Ultracode",
-  accountContext: "billing",
 };
 
 function settingsDriftClause(
@@ -947,12 +952,17 @@ function runSettingsDrift(
     reasoningEffort: [sent.reasoningEffort, current.reasoningEffort],
     serviceTier: [sent.serviceTier, current.serviceTier],
     agentMode: [sent.agentMode, current.agentMode],
-    profileId: [sent.profileId ?? null, current.profileId ?? null],
+    profileId: [loginOf(sent), loginOf(current)],
     ultracode: [String(sent.ultracode), String(current.ultracode)],
   };
   // `null` is a VALUE - "use the default" - not an absence. Dropping a field
   // because its SENT value was null hid the drift that matters most.
   return namedDrift(values);
+}
+
+/** Who pays for a Traycer message is billing, which {@link accountDrift} names. */
+function loginOf(settings: ChatRunSettings): string | null {
+  return namedTraycerAccount(settings) === null ? settings.profileId : null;
 }
 
 /**
@@ -963,23 +973,19 @@ function accountDrift(
   sentAccount: AccountContext | null,
   currentAccount: AccountContext | null,
 ): ReadonlyArray<string> {
-  return namedDrift({
-    accountContext: [
-      sentAccount === null ? null : describeAccount(sentAccount),
-      currentAccount === null ? null : describeAccount(currentAccount),
-    ],
-  });
+  const same =
+    sentAccount === null || currentAccount === null
+      ? sentAccount === currentAccount
+      : accountContextsEqual(sentAccount, currentAccount);
+  if (same) return [];
+  return [
+    `billing ${sentAccount === null ? "default" : describeAccount(sentAccount)}`,
+  ];
 }
 
 function namedDrift(
-  values: Partial<
-    Record<
-      VisibleRunSetting | "accountContext",
-      readonly [string | null, string | null]
-    >
-  >,
+  values: Record<VisibleRunSetting, readonly [string | null, string | null]>,
 ): ReadonlyArray<string> {
-  // An absent key is simply not enumerated, so the pair is always present.
   return Object.entries(values).flatMap(([key, [was, now]]) =>
     was === now
       ? []
@@ -990,9 +996,9 @@ function namedDrift(
 }
 
 function describeAccount(context: AccountContext): string {
-  return context.type === "TEAM"
-    ? `team ${context.teamId}`
-    : "your personal account";
+  if (context.type === "PERSONAL") return "your personal account";
+  const { shareableTeams } = useAuthStore.getState();
+  return `team ${traycerAccountLabel(context, shareableTeams)}`;
 }
 
 function describeSetting(value: string | null): string {

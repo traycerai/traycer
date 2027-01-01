@@ -119,6 +119,24 @@ describe("host uninstall --force", () => {
     expect(stdout).not.toContain("E_INVALID_ARGUMENT");
   });
 
+  it.each([
+    {
+      argv: ["--prepare-removal"],
+      built: { prepareRemoval: true, requireStopped: false, all: false },
+    },
+    {
+      argv: ["--all", "--require-stopped"],
+      built: { prepareRemoval: false, requireStopped: true, all: true },
+    },
+  ])("builds the in-app removal step $argv", async ({ argv, built }) => {
+    await parseHostUninstall(argv);
+
+    expect(buildSpy.mock.calls[0]?.[0]).toMatchObject({
+      ...built,
+      force: false,
+    });
+  });
+
   it("still dispatches --all --force to the uninstall command", async () => {
     await parseHostUninstall(["--all", "--force"]);
 
@@ -145,19 +163,9 @@ describe("host uninstall --all help", () => {
     return option.description;
   }
 
-  function allOptionDescription(): string {
-    return optionDescription("--all");
-  }
-
-  it("says the stop is cooperative on macOS and Linux", () => {
-    expect(allOptionDescription()).toContain(
-      "On macOS and Linux the stop is cooperative: if the host does not stop, its install is kept and the command fails, naming --force.",
-    );
-  });
-
-  it("says that on Windows the stop ends the host's process tree", () => {
-    expect(allOptionDescription()).toContain(
-      "On Windows the stop ends the host's process tree, so running terminal sessions and in-flight agent work are lost.",
+  it("says to finish work first", () => {
+    expect(optionDescription("--all")).toContain(
+      "Finish work and close terminals first.",
     );
   });
 

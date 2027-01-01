@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, holdFrames, nextFrames } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 
 declare global {
@@ -643,24 +643,6 @@ test("a foreign row neither receives the prefix nor holds the live chat", async 
     await page.evaluate(() => window.__restoreChat?.saved()),
   ).not.toContain("private prefix");
 });
-
-function holdFrames(page: Page) {
-  return page.evaluateHandle(() => {
-    const original = window.requestAnimationFrame;
-    let playing = false;
-    window.requestAnimationFrame = (callback) => {
-      function frame(time: number) {
-        if (playing) callback(time);
-        else original(frame);
-      }
-      return original(frame);
-    };
-    return () => {
-      window.requestAnimationFrame = original;
-      playing = true;
-    };
-  });
-}
 
 test("one undo removes words typed on either side of a layout wait", async ({
   page,

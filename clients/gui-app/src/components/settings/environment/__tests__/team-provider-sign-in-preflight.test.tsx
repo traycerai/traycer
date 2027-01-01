@@ -298,7 +298,7 @@ describe("Team Providers sign-in preflight", () => {
   });
 
   it.each(["Done", "Close", "Escape"])(
-    "leaves a refusal by %s while an accepted code is still being checked",
+    "closes a refusal by %s and cancels the sign-in whose code is still being checked",
     async (way) => {
       const { dialog, setRole, cancels } = await waitingTeamAdd();
       await userEvent.type(
@@ -317,7 +317,13 @@ describe("Team Providers sign-in preflight", () => {
           within(dialog).getByRole("button", { name: way }),
         );
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(cancels()).toEqual([]);
+      expect(cancels()).toEqual([
+        {
+          providerId: "claude-code",
+          profileId: "team-created-profile",
+          holderId: null,
+        },
+      ]);
     },
   );
 

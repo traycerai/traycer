@@ -203,6 +203,7 @@ function buildFakeBridge(
       Promise.resolve({ kind: "unauthorized" as const }),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
@@ -1000,6 +1001,9 @@ function buildFakeBridge(
       uninstallHost: async () => {
         throw new Error("uninstallHost not used in test");
       },
+      checkTraycerRemoval: async () => {
+        throw new Error("checkTraycerRemoval not used in test");
+      },
       uninstallTraycer: async () => {
         throw new Error("uninstallTraycer not used in test");
       },
@@ -1389,6 +1393,33 @@ describe("DesktopRunnerHost list read attribution", () => {
       "bearer",
       "desktop-window:user-action",
     );
+  });
+});
+
+describe("DesktopRunnerHost.a2aReviewRequest", () => {
+  it("forwards the signed-in bearer, route and protocol-versioned body through preload", async () => {
+    const answer = {
+      kind: "answered" as const,
+      status: 200,
+      text: '{"reviews":[]}',
+    };
+    const a2aReviewRequest = vi.fn<DesktopPreloadBridge["a2aReviewRequest"]>(
+      async () => answer,
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, a2aReviewRequest },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const body = {
+      protocolVersion: 1,
+      environmentId: "env-acme",
+      reviewIds: ["review-1"],
+    };
+
+    await expect(host.a2aReviewRequest("bearer", "decide", body)).resolves.toBe(
+      answer,
+    );
+    expect(a2aReviewRequest).toHaveBeenCalledWith("bearer", "decide", body);
   });
 });
 
@@ -2446,6 +2477,26 @@ describe("DesktopRunnerHost.localHostCapability", () => {
     expect(host.hostTray).not.toBeNull();
     expect(host.workspaceFolders.canPickNatively).toBe(true);
     expect(host.hostLifecycle).not.toBeNull();
+  });
+
+  it("hands the bridge's removal check to the renderer without asking for a removal", async () => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: { ...fake.bridge, localHostCapability: "managed" },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const uninstallTraycer = vi.fn(async () => {
+      throw new Error("uninstallTraycer must not be called here");
+    });
+    fake.bridge.hostManagement.uninstallTraycer = uninstallTraycer;
+    fake.bridge.hostManagement.checkTraycerRemoval = async () => ({
+      kind: "stopped",
+    });
+
+    await expect(host.hostManagement?.checkTraycerRemoval?.()).resolves.toEqual(
+      { kind: "stopped" },
+    );
+    expect(uninstallTraycer).not.toHaveBeenCalled();
   });
 
   it("restartHostServiceIfHostIdle delegates to the bridge's OWN method, not the (same-shaped-input) restartHostIfIdle", async () => {

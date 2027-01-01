@@ -98,7 +98,7 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(vbs).toBe(golden("hidden-host-launcher.vbs"));
   });
 
-  it("only a marked guest tries to release a regular reserve before the first probe and nonce write", async () => {
+  it("only a marked guest tries to release a regular reserve before the first capability probe and host start", async () => {
     const { buildWindowsHiddenHostLauncher } = await import("../windows");
     const marker = vi
       .spyOn(spool, "isSandboxHostDataDir")
@@ -121,10 +121,7 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(release).toContain("[IO.File]::Delete");
     expect(vbs).toContain(release);
     expect(vbs.indexOf(release)).toBeLessThan(
-      vbs.indexOf("probeStatus = shell.Run"),
-    );
-    expect(vbs.indexOf(release)).toBeLessThan(
-      vbs.indexOf("nonceStatus = shell.Run"),
+      vbs.indexOf("findsAdoptionStatus = shell.Run"),
     );
     expect(vbs.replace(release, "")).toBe(golden("hidden-host-launcher.vbs"));
   });

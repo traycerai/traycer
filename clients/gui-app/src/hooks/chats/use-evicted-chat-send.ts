@@ -43,7 +43,7 @@ import {
   CHAT_ACTION_REPORT_CONTEXT,
   showErrorNoticeToast,
 } from "@/lib/toast/chat-error-notice-toast";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
 import {
@@ -161,6 +161,7 @@ export interface EvictedChatSend {
 export function parkedSend(
   input: ChatComposerSubmitInput,
   sender: UserMessageSender,
+  hostId: string,
   onOriginSignIn: () => boolean,
 ): ParkedEvictedSend {
   return {
@@ -175,7 +176,7 @@ export function parkedSend(
       settings: input.settings,
       timestamp: Date.now(),
       restore: input.restore,
-      accountContext: useAccountContextStore.getState().accountContext,
+      accountContext: readMessageAccount(input.settings, hostId),
       deliveryPolicy: input.deliveryPolicy,
       restoreWorktreeIntent: null,
       hostAcknowledged: false,
@@ -660,7 +661,12 @@ export function useEvictedChatSend(input: {
         releaseIfIdle();
         return false;
       }
-      const parkedMessage = parkedSend(accepted, sender, onOriginSignIn);
+      const parkedMessage = parkedSend(
+        accepted,
+        sender,
+        hostId,
+        onOriginSignIn,
+      );
       const send: ParkedEvictedSend =
         handle === null
           ? parkedMessage

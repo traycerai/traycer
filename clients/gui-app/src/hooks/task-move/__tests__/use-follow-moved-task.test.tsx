@@ -35,6 +35,7 @@ const harness = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: harness.toast }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
+  readCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/stores/auth/auth-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/auth/auth-store")>()),

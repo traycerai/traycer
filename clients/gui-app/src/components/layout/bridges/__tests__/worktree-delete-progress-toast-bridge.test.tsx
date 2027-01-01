@@ -22,6 +22,7 @@ const mocked = vi.hoisted<{
     failed: 0,
     active: 0,
     scopeKeys: [],
+    deletedInside: [],
     declinedKind: null,
   },
 }));
@@ -43,7 +44,7 @@ function progressSummary(input: {
   readonly failed: number;
   readonly active: number;
 }): WorktreeDeleteProgressSummary {
-  return { ...input, declinedKind: null };
+  return { ...input, deletedInside: [], declinedKind: null };
 }
 
 function renderBridge(): RenderResult {

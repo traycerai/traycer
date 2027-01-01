@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import {
@@ -25,6 +26,7 @@ import {
 import {
   HostRequestAbortedError,
   mayHaveReachedHost,
+  type HostRequestAuthority,
 } from "../../host-messenger";
 import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
 import { RemoteSession } from "../remote-session";
@@ -314,6 +316,98 @@ describe("RemoteSession tells the caller when it takes a request", () => {
       await expect(call).resolves.toEqual({ ready: true });
       expect(relay.unaryRequests).toHaveLength(1);
       expect(handedOff).toHaveBeenCalledTimes(1);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "frees the active read when resume withdraws its canceled request",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
+      relay.claimReply = "same";
+      const leg = interruptibleFactory(relay);
+      const session = await readySession(relay, leg.factory);
+      const coordinator = new HostRequestCoordinator({
+        registry: statusRegistry,
+        schedulingPolicy: {
+          modeFor: () => "latest",
+          joinResponseTimeoutMs: () => null,
+        },
+      });
+      const waiter = new AbortController();
+      const handoff = Promise.withResolvers<void>();
+      const authority: HostRequestAuthority = {
+        endpoint: { hostId: "host-1", websocketUrl: null },
+        bearer: {
+          getBearerToken: () => "valid-token",
+          identity: { userId: "user-1" },
+        },
+        abortSignal: new AbortController().signal,
+      };
+      const execute = vi.fn((request: HostRequestAuthority) =>
+        callStatus(
+          session,
+          {},
+          onHostHandoff(request.abortSignal, handoff.resolve),
+        ),
+      );
+      const submission = {
+        hostId: "host-1",
+        userId: "user-1",
+        method: "host.status",
+        params: {},
+        authority,
+        authorityDomain: { bindingToken: {}, requestContext: {} },
+        execute,
+      };
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const now = Date.now();
+      try {
+        leg.lose(true);
+        const first = coordinator.request({
+          ...submission,
+          signal: waiter.signal,
+        });
+        const cancelled = expect(first).rejects.toMatchObject({
+          reason: "waiter-cancelled",
+        });
+        await handoff.promise;
+        expect(leg.lost()).toBe(1);
+        relay.sendHostAttachment("host_detached");
+        waiter.abort();
+        await cancelled;
+        leg.lose(false);
+
+        const replacement = coordinator.request({
+          ...submission,
+          signal: undefined,
+        });
+        void replacement.catch(() => undefined);
+        expect(execute).toHaveBeenCalledTimes(1);
+        const resumed = Promise.withResolvers<void>();
+        const stop = session.subscribeHostAttached(resumed.resolve);
+        try {
+          relay.sendHostAttachment("host_attached");
+          await resumed.promise;
+        } finally {
+          stop();
+        }
+        expect(execute).toHaveBeenCalledTimes(2);
+        await expect(execute.mock.results[0]?.value).rejects.toMatchObject({
+          name: "HostRequestAbortedError",
+          mayHaveDispatched: true,
+        });
+        await expect(replacement).resolves.toEqual({ ready: true });
+        expect(relay.unaryRequests).toHaveLength(1);
+        expect(relay.clientFrames).toContainEqual(
+          expect.objectContaining({ type: MuxFrameType.CREDIT, streamId: 1 }),
+        );
+        expect(Date.now()).toBe(now);
+      } finally {
+        coordinator.dispose();
+        vi.useRealTimers();
+      }
     },
     TEST_BUDGET_MS,
   );

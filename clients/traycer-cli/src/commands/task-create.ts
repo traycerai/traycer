@@ -1,3 +1,4 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
@@ -7,6 +8,10 @@ import {
   isEpicCreateIntentChatCommitted,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import {
+  accountForTraycerProfileId,
+  traycerProfileIdForAccount,
+} from "@traycer/protocol/host/traycer-account-profile";
 import {
   AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
   type HostRpcRegistry,
@@ -22,6 +27,7 @@ import {
   HostTransportFailureError,
   mayHaveReachedHost,
   type RequestOfMethod,
+  type RequiredHostMethodVersion,
 } from "../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
@@ -56,6 +62,7 @@ import {
   writeTaskCreateKey,
   TASK_CREATE_FINGERPRINT_VERSION,
   type TaskCreateKeyRecord,
+  type TaskSandboxPlan,
   type TaskSandboxPurchase,
   TASK_CREATE_KEY_TTL_MS,
 } from "../store/task-create-keys";
@@ -65,7 +72,11 @@ import {
   cliError,
   toCliError,
 } from "../runner/errors";
-import type { CommandFn, CommandResult } from "../runner/runner";
+import type {
+  CommandContext,
+  CommandFn,
+  CommandResult,
+} from "../runner/runner";
 import {
   localTaskPlacement,
   managedLocalTaskPlacement,
@@ -78,6 +89,7 @@ import {
   type TaskCloud,
   type TaskHost,
 } from "../internal/task-placement";
+import { payersNotKnownYet } from "../internal/traycer-accounts";
 import {
   createTaskSandbox,
   planTaskSandbox,
@@ -121,6 +133,12 @@ export interface TaskCreateOptions {
 const LOCAL_FIRST_CREATE_FLOOR = {
   method: "epic.create",
   version: { major: 1, minor: 1 },
+} as const;
+
+/** A host from this on reads from a Traycer chat which account pays for it. */
+const TRAYCER_ACCOUNTS_FLOOR = {
+  method: "providers.list",
+  version: { major: 10, minor: 26 },
 } as const;
 
 /**
@@ -360,6 +378,19 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               exitCode: 1,
             });
           }
+          const payer = explicitTraycerPayer(opts, input);
+          if (
+            existing.record.hostId === null &&
+            payer !== null &&
+            payer !== planPayer(existing.record.plan)
+          ) {
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+              message: `traycer: an earlier run of this command asked another account to pay for ${existing.record.plan.name}. This run bought nothing. Check your sandbox list. To reuse that sandbox, ${sandboxReuseCommand(true)} If it was never created, delete ${recordPath} to start a new attempt.`,
+              details: null,
+              exitCode: 1,
+            });
+          }
         }
 
         const cloud =
@@ -391,12 +422,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   state: "sandbox",
                   ...fingerprint,
                   writtenAt: Date.now(),
-                  plan: await planTaskSandbox(
-                    cloud,
-                    opts.team,
-                    input.settings,
-                    ctx.output,
-                  ),
+                  plan: await planSandboxPurchase(cloud, opts, input, ctx),
                   hostId: null,
                 };
           if (existing.kind !== "sandbox") {
@@ -632,6 +658,46 @@ async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
   };
 }
 
+/** What a new sandbox would be, and who pays for it. */
+async function planSandboxPurchase(
+  cloud: TaskCloud,
+  opts: Pick<TaskCreateOptions, "team" | "profile">,
+  input: TaskCreateInput,
+  ctx: CommandContext,
+): Promise<TaskSandboxPlan> {
+  const { settings } = input;
+  const plan = await planTaskSandbox(cloud, opts.team, settings, ctx.output);
+  if (plan.teamId === null)
+    return { ...plan, account: namedTraycerAccount(settings) ?? undefined };
+  // The team pays on its own sandbox, which would refuse the Task once bought.
+  const payer = explicitTraycerPayer(opts, input);
+  if (payer !== null && payer !== planPayer(plan))
+    throw invalid(
+      "task create: the team pays for Traycer on its own sandbox. Omit --profile, or omit --team to have another account pay.",
+    );
+  return plan;
+}
+
+/** The account `--profile` asks to pay for Traycer; `null` when it asks for none. */
+function explicitTraycerPayer(
+  opts: Pick<TaskCreateOptions, "profile">,
+  { settings }: TaskCreateInput,
+): string | null {
+  return settings.harnessId === "traycer" && opts.profile !== null
+    ? traycerProfileIdForAccount(
+        namedTraycerAccount(settings) ?? { type: "PERSONAL" },
+      )
+    : null;
+}
+
+function planPayer(plan: TaskSandboxPlan): string {
+  return traycerProfileIdForAccount(
+    plan.teamId === null
+      ? (plan.account ?? { type: "PERSONAL" })
+      : { type: "TEAM", teamId: plan.teamId },
+  );
+}
+
 function personAuth(caller: TaskCaller): HostAuth {
   if (caller.auth === null) throw new Error("Missing personal sign-in");
   return caller.auth;
@@ -775,6 +841,8 @@ async function withDefaultAccount(
   profileNamed: boolean,
   target: TaskPlacement,
 ): Promise<PendingSettings> {
+  if (settings.harnessId === "traycer")
+    return await withTraycerAccount(settings, profileNamed, target);
   if (profileNamed) return settings;
   const providerId = providerIdFromHarnessOrProviderName(settings.harnessId);
   if (providerId === null) return settings;
@@ -797,6 +865,65 @@ async function withDefaultAccount(
   return profileId === null ? settings : { ...settings, profileId };
 }
 
+/**
+ * A Traycer chat names who pays for it: Personal for `--profile ambient`, and
+ * with no `--profile` the account its first message is charged to. Left
+ * unnamed for a host that reads none, and where a team's computer answers for
+ * itself which team that is.
+ */
+async function withTraycerAccount(
+  settings: PendingSettings,
+  profileNamed: boolean,
+  target: TaskPlacement,
+): Promise<PendingSettings> {
+  if (settings.profileId !== null) return settings;
+  const scope = await target
+    .request(
+      "providers.list",
+      { native: null },
+      { ...PLAIN_DISPATCH, requiredHostMethodVersion: TRAYCER_ACCOUNTS_FLOOR },
+    )
+    .then(
+      ({ traycerProfileScope }) => {
+        // A team's computer that is still learning which team it is for.
+        if (profileNamed && traycerProfileScope === undefined)
+          throw payersNotKnownYet();
+        return traycerProfileScope;
+      },
+      (error: unknown) => {
+        // Sent unnamed, a Task asked to be paid by Personal could be charged to
+        // the team. Only a host known to read no account gets it that way.
+        const failure = toCliError(hostRpcToCliError(error));
+        if (profileNamed && failure.code !== CLI_ERROR_CODES.HOST_INCOMPATIBLE)
+          throw failure;
+        return undefined;
+      },
+    );
+  if (scope === undefined) return settings;
+  if (profileNamed)
+    return {
+      ...settings,
+      profileId: traycerProfileIdForAccount({ type: "PERSONAL" }),
+    };
+  const account = targetAccount(target);
+  return scope === "owner-team" && account.type === "PERSONAL"
+    ? settings
+    : { ...settings, profileId: traycerProfileIdForAccount(account) };
+}
+
+function targetAccount(target: TaskPlacement): AccountContext {
+  return target.teamId === null
+    ? { type: "PERSONAL" }
+    : { type: "TEAM", teamId: target.teamId };
+}
+
+/** The account a Traycer chat's settings name; `null` when they name none. */
+function namedTraycerAccount(settings: PendingSettings): AccountContext | null {
+  return settings.harnessId === "traycer" && settings.profileId !== null
+    ? accountForTraycerProfileId(settings.profileId)
+    : null;
+}
+
 async function resolveTaskSettings(
   input: TaskCreateInput,
   profileNamed: boolean,
@@ -814,7 +941,11 @@ async function resolveTaskSettings(
       epicId: null,
       senderAgentId: null,
       harnessId: settings.harnessId,
-      profileId: settings.profileId ?? undefined,
+      // Every Traycer account lists the same models.
+      profileId:
+        namedTraycerAccount(settings) === null
+          ? (settings.profileId ?? undefined)
+          : undefined,
       defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
     },
     {
@@ -832,6 +963,17 @@ async function resolveTaskSettings(
   return { ...settings, model: selected.defaultModel };
 }
 
+/** A host that reads who pays from a chat meets the other two as well. */
+function createFloor(
+  target: TaskPlacement,
+  named: AccountContext | null,
+): RequiredHostMethodVersion {
+  if (named !== null) return TRAYCER_ACCOUNTS_FLOOR;
+  return target.teamId === null
+    ? LOCAL_FIRST_CREATE_FLOOR
+    : { method: "epic.create", version: { major: 1, minor: 3 } };
+}
+
 async function sendCreate(
   input: TaskCreateInput,
   settings: RequestSettings,
@@ -840,6 +982,7 @@ async function sendCreate(
   target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
+  const named = namedTraycerAccount(settings);
   const request: EpicCreateRequest = {
     epic: {
       id: ids.taskId,
@@ -871,10 +1014,7 @@ async function sendCreate(
         content: plainTextPromptContent(input.message),
         sender: { type: "user", userId: caller.userId },
         settings,
-        accountContext:
-          target.teamId === null
-            ? { type: "PERSONAL" }
-            : { type: "TEAM", teamId: target.teamId },
+        accountContext: named ?? targetAccount(target),
         sentFromHostId: target.sentFromHostId,
       },
     },
@@ -883,10 +1023,7 @@ async function sendCreate(
   };
   const dispatch: HostRpcDispatch = {
     responseTimeoutMs: null,
-    requiredHostMethodVersion:
-      target.teamId === null
-        ? LOCAL_FIRST_CREATE_FLOOR
-        : { method: "epic.create", version: { major: 1, minor: 3 } },
+    requiredHostMethodVersion: createFloor(target, named),
     signal: null,
     // One transport attempt. A retry after a send whose answer was lost can
     // come back as the typed refusal, which is DATA, and data carries no

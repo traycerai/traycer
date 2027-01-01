@@ -1191,6 +1191,52 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     },
   );
 
+  it.each([26, 25])(
+    "keeps the source payer or refuses a settings-only Traycer clone on providers.list 10.%i",
+    async (minor) => {
+      recordNegotiatedHostManifest("target-host", {
+        "providers.list": { major: 10, minor },
+      });
+      const { createChat, requests, settled } = scriptedCreateChat(
+        checkpointUnavailableError(),
+        null,
+      );
+      const settings = {
+        ...TERMINAL_SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-a",
+      };
+      const refused = Promise.withResolvers<void>();
+      const onCloneFailed = vi.fn(() => refused.resolve());
+      cloneChatOnHostSwitch(
+        baseCloneArgs({
+          createChat,
+          readRetryTuple: liveTuple(settings),
+          globalClient: buildClient("global", {
+            profiles: [],
+            harnesses: [
+              harnessOption({
+                id: "traycer",
+                label: "Traycer",
+                supportedPermissionModes: [],
+              }),
+            ],
+          }),
+          onCloneFailed,
+        }),
+      );
+      await Promise.race([settled, refused.promise]);
+      if (minor === 25) {
+        expect(onCloneFailed).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(1);
+      } else
+        expect(requests.map((request) => request.settings)).toEqual([
+          null,
+          settings,
+        ]);
+    },
+  );
+
   it("names no settings on the fork attempt, and never reads the retry's tuple when the fork lands", async () => {
     const { createChat, requests, settled } = scriptedCreateChat(null, null);
     const readRetryTuple = vi.fn(liveTuple(NAMED_ACCOUNT_SETTINGS));

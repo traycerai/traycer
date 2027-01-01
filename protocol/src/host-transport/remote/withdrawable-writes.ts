@@ -3,11 +3,21 @@ import { encodeMuxMessageBody } from "../chunking";
 import { decodeMuxFrame, encodeMuxFrame, MuxFrameType } from "../mux";
 import type { ResumeLedger } from "../resume-ledger";
 
-interface Attempt {
-  readonly signal: AbortSignal;
-  first: number | null;
-  replaced: boolean;
-  handedOff: boolean;
+export class WithdrawableWrite {
+  first: number | null = null;
+  replaced = false;
+  handedOff = false;
+  abandoned = false;
+
+  constructor(
+    public signal: AbortSignal | null,
+    public shouldWithdraw: ((handedOff: boolean) => boolean) | null,
+  ) {}
+
+  releaseCaller(): void {
+    this.signal = null;
+    this.shouldWithdraw = null;
+  }
 }
 
 /**
@@ -15,26 +25,24 @@ interface Attempt {
  * can decide for a whole message. If the peer counted it, that slot never
  * comes back through the writer and its partial body must finish normally.
  */
-export class WithdrawableStreamWrites {
-  private readonly slots = new Map<number, Attempt>();
+export class WithdrawableWrites {
+  private readonly slots = new Map<number, WithdrawableWrite>();
 
-  track(
+  record(index: number, attempt: WithdrawableWrite): void {
+    attempt.first ??= index;
+    this.slots.set(index, attempt);
+  }
+
+  trackStream(
     signal: AbortSignal,
     ledger: ResumeLedger,
     nextSeq: () => number,
   ): () => number {
-    const attempt: Attempt = {
-      signal,
-      first: null,
-      replaced: false,
-      handedOff: false,
-    };
+    const attempt = new WithdrawableWrite(signal, () => signal.aborted);
     return () => {
       // The serialized scheduler draws seq at pull, reserving the next
       // ordinal until commitment. A masked send dropped before pull has no slot.
-      const index = ledger.sent;
-      attempt.first ??= index;
-      this.slots.set(index, attempt);
+      this.record(ledger.sent, attempt);
       return nextSeq();
     };
   }
@@ -72,9 +80,18 @@ export class WithdrawableStreamWrites {
     ledger: ResumeLedger,
   ): Uint8Array | null {
     const attempt = this.slots.get(index);
-    if (!attempt || plaintext[1] !== MuxFrameType.STREAM_FRAME) return null;
+    if (
+      !attempt ||
+      (plaintext[1] !== MuxFrameType.STREAM_FRAME &&
+        plaintext[1] !== MuxFrameType.REQUEST)
+    )
+      return null;
     if (!attempt.replaced) {
-      if (attempt.first !== index || !attempt.signal.aborted) return null;
+      if (
+        attempt.first !== index ||
+        (!attempt.abandoned && !attempt.shouldWithdraw?.(attempt.handedOff))
+      )
+        return null;
       attempt.replaced = true;
     }
     // A grant is acted on only on stream zero. On the original nonzero

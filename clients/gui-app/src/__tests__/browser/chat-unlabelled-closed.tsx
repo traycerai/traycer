@@ -103,6 +103,8 @@ import {
   pagedSnapshotOf,
   indexOf,
 } from "@/stores/chats/__tests__/paged-chat-frames";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { PrewarmedChatSession } from "@/components/epic-canvas/__tests__/prewarmed-chat-session";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
@@ -170,6 +172,7 @@ interface UnlabelledClosedDriver {
   /** The same computer offers the migration's methods. */
   readonly runsCurrent: () => void;
   readonly sent: () => ReadonlyArray<string>;
+  readonly editWithRevert: (results: ReadonlyArray<RestoreResultEntry>) => void;
   /** The host's answer to one more undo of this chat's edits. */
   readonly restoreCompleted: (
     results: ReadonlyArray<RestoreResultEntry>,
@@ -241,6 +244,16 @@ const CHAT_ID = "chat-unlabelled-closed";
 const OTHER_ID = "chat-other-bot";
 
 const HOST_ID = "host-unlabelled-closed";
+const changedPaths = [
+  "launch",
+  "checklist",
+  "schedule",
+  "speakers",
+  "tickets",
+  "venue",
+]
+  .slice(0, Number(options.get("undoFiles")))
+  .map((name) => "/fixture/project/notes/" + name + ".md");
 const returnFocus = options.has("returnFocus");
 
 const holdReads = new URLSearchParams(location.search).has("holdReads");
@@ -484,7 +497,16 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
         : {}),
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
+      accumulatedFileChanges: changedPaths.map((filePath) => ({
+        filePath,
+        operation: "edit" as const,
+        diffSource: "snapshot" as const,
+        beforeContent: "First draft",
+        afterContent: "Updated draft",
+        reason: "snapshot" as const,
+        undoable: true,
+        artifact: null,
+      })),
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
@@ -676,8 +698,10 @@ if (restoring) {
   setResult({});
 }
 
-const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
-if (options.has("auto"))
+const CURRENT_METHODS = options.has("previewUndo")
+  ? ([...BRANCH_COMPUTER_METHODS, "chat.previewUndo"] as const)
+  : BRANCH_COMPUTER_METHODS;
+if (options.has("auto") || options.has("previewUndo"))
   recordNegotiatedHostManifest(
     HOST_ID,
     Object.fromEntries(
@@ -831,6 +855,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     registry,
     requestId: () => `chat-unlabelled-closed-${String(++requestCounter)}`,
     handlers: {
+      "chat.previewUndo": () => ({
+        changes: changedPaths.map((filePath) => ({ filePath, artifact: null })),
+      }),
       "agent.gui.listHarnesses": async () => {
         if (holdReads) await models.promise;
         return { harnesses: [HARNESS] };
@@ -1570,6 +1597,39 @@ window.__unlabelledClosed = {
     });
   },
   sent: () => [...sentFrames],
+  editWithRevert: (results) => {
+    const state = getChatSessionRegistry()
+      .peek(EPIC_ID, CHAT_ID, HOST_ID)
+      ?.store.getState();
+    if (!state?.chat?.settings) throw new Error("Chat not ready");
+    const id = state.editUserMessage({
+      targetMessageId: "message-1",
+      content: sendable({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Revise the launch notes" }],
+          },
+        ],
+      }),
+      keptAnnotationIds: null,
+      sender: { type: "user", userId: OWNER_ID },
+      settings: state.chat.settings,
+      revertFileChanges: true,
+      revertArtifacts: false,
+    });
+    if (id === null) throw new Error("Edit was refused");
+    stream?.onRestoreCompleted({
+      kind: "restoreCompleted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      checkpointId: id.clientActionId,
+      finishedAt: SENT_AT + ++undos,
+      results: [...results],
+    });
+  },
   restoreCompleted: (results) => {
     stream?.onRestoreCompleted({
       kind: "restoreCompleted",

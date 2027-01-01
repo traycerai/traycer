@@ -101,6 +101,8 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { NO_FILES } from "@/lib/composer/message-files";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import {
   deviceFile,
   docOfDeviceFiles,
@@ -1245,7 +1247,13 @@ describe("useLandingComposerActions durable create intent", () => {
             settled: (sent) => {
               dispatched.resolve(sent);
             },
-            toolbar: defaultToolbar(),
+            toolbar: {
+              ...defaultToolbar(),
+              historyOverride: {
+                ...buildChatRunSettings(defaultToolbar()),
+                model: "gpt-6-codex",
+              },
+            },
           }),
         ).toBeNull();
       });
@@ -1315,6 +1323,9 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(epicCreateCalls()).toHaveLength(2);
       expect(sentIdsAt(1)).toEqual(firstIds);
       expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
+      expect(
+        useModelStandInStore.getState().byChatId[firstIds.chatId],
+      ).toMatchObject({ chosenModel: "gpt-6-codex" });
     },
   );
 
