@@ -78,6 +78,11 @@ for (const view of ["focused", "detailed"] as const) {
           await expect(
             page.getByRole("menuitem", { name: /^Copy/ }),
           ).toBeVisible();
+          // The menu fades in, and a first frame with no opacity already counts
+          // as visible above. The recorder reads it as an action once painted.
+          await page.waitForFunction(() =>
+            window.__recordPaint.frames.at(-1)?.actions.includes("Edit"),
+          );
         }
         if (before) await showActions();
         await push(page, "open", []);
