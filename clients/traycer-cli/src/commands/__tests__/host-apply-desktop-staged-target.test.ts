@@ -200,6 +200,7 @@ vi.mock("../../installer", async (original) => ({
     executablePath: join(hostStagedDir(ENVIRONMENT), "traycer-host"),
   })),
 }));
+import { buildHostActivationDeferCommand } from "../host-activation-handoff";
 import { buildHostApplyCommand } from "../host-apply";
 
 const ENVIRONMENT = "production";
@@ -877,6 +878,9 @@ describe("Desktop's selected staged apply", () => {
     it("turns a busy automatic wait into a manual wait and keeps its selected target", async () => {
       const home = hostHomeDir(ENVIRONMENT);
       await publishHost("1.2.0");
+      const automatic = await prepareHostDownload(ENVIRONMENT);
+      if (!automatic?.claim)
+        throw new Error("expected a replaceable automatic wait");
       expect(await readUpdateAttemptRecord(home)).toMatchObject({
         kind: "valid",
         value: { targetVersion: TARGET_VERSION, trigger: "automatic" },
@@ -893,7 +897,34 @@ describe("Desktop's selected staged apply", () => {
           execution: "parked",
         },
       });
-      expect(await prepareHostDownload(ENVIRONMENT)).toBeNull();
+      // Both a newer download and a policy save can have seen the old wait
+      // before the person confirmed the update.
+      await expect(
+        snapshotParkReplacement(
+          {
+            environment: ENVIRONMENT,
+            reason: "host-download",
+            admission: "stage-maintenance",
+            waitMs: 0,
+            pollIntervalMs: 100,
+          },
+          automatic,
+          "2.0.0",
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      await expect(
+        buildHostActivationDeferCommand(
+          automatic,
+          automatic.claim.installGeneration,
+          "automatic-apply",
+        )(context()),
+      ).resolves.toMatchObject({ data: { outcome: "moved" } });
+      expect(await readUpdateAttemptRecord(home)).toMatchObject({
+        kind: "valid",
+        value: { phase: "waiting-for-work", trigger: "manual" },
+      });
       expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "installed host",
