@@ -504,6 +504,7 @@ export interface RuntimeCommandMap {
   "apply-chat-records": {
     readonly records: readonly CompatibleChatRecordSummary[];
     readonly issuedAtSeq: number | null;
+    readonly withoutAgents?: boolean;
   };
   /**
    * An unchanged list reports only quiet changes to updatedAt and revision.
@@ -512,13 +513,17 @@ export interface RuntimeCommandMap {
    */
   "apply-chat-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
+    readonly withoutAgents?: boolean;
   };
   "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
   "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
   /** Which status cycle the list answer applied just before it was asked under. */
-  "note-chat-record-list-cycle": { readonly statusCycle: number };
+  "note-chat-record-list-cycle": {
+    readonly statusCycle: number;
+    readonly answerSequence: number;
+  };
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
    * The GUI owns PendingChatCreation. Narrow it in the composition root

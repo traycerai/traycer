@@ -37,7 +37,16 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * mutate is a ref read at the next dispatch - not rendered state. Nothing here
  * re-renders anything.
  */
-type RecordListDeltaStampListener = (listRevision: RecordListRevision) => void;
+export interface ShortRecordListChange {
+  readonly revision: RecordListRevision | null;
+  readonly concernsList: boolean;
+  readonly applied: boolean;
+}
+
+type RecordListDeltaStampListener = (
+  listRevision: RecordListRevision,
+  short: ShortRecordListChange | null,
+) => void;
 
 const listenersByEpicId = new Map<string, Set<RecordListDeltaStampListener>>();
 
@@ -82,8 +91,9 @@ export function subscribeRecordListDeltaStamps(
 export function publishRecordListDeltaStamp(
   epicId: string,
   listRevision: RecordListRevision,
+  short: ShortRecordListChange | null,
 ): void {
   const listeners = listenersByEpicId.get(epicId);
   if (listeners === undefined) return;
-  for (const listener of [...listeners]) listener(listRevision);
+  for (const listener of [...listeners]) listener(listRevision, short);
 }

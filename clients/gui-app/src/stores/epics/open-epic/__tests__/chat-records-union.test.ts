@@ -2517,14 +2517,17 @@ describe("same-copy first-message-without-time evidence", () => {
         expect(current().firstMessageAt).toBeNull();
         expect(threadWritten(current())).toBe(false);
 
-        store.getState().applyChatRecordTouches([
-          {
-            id: "chat-1",
-            ownerUserId: emptyStream.ownerUserId,
-            updatedAt: 21,
-            revision: 8,
-          },
-        ]);
+        store.getState().applyChatRecordTouches(
+          [
+            {
+              id: "chat-1",
+              ownerUserId: emptyStream.ownerUserId,
+              updatedAt: 21,
+              revision: 8,
+            },
+          ],
+          false,
+        );
         const snapshotIssuedAtSeq = store.getState().peekChatIngestSeq();
         const registryRow = {
           ...record({
@@ -2544,14 +2547,17 @@ describe("same-copy first-message-without-time evidence", () => {
         expect(threadWritten(current())).toBe(true);
         expect(current()).toMatchObject({ title: "A", updatedAt: 21 });
 
-        store.getState().applyChatRecordTouches([
-          {
-            id: "chat-1",
-            ownerUserId: emptyStream.ownerUserId,
-            updatedAt: 20,
-            revision: 8,
-          },
-        ]);
+        store.getState().applyChatRecordTouches(
+          [
+            {
+              id: "chat-1",
+              ownerUserId: emptyStream.ownerUserId,
+              updatedAt: 20,
+              revision: 8,
+            },
+          ],
+          false,
+        );
         expect(current().updatedAt).toBe(21);
       } finally {
         session.handle.dispose();

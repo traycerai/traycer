@@ -26,6 +26,9 @@ export const NotificationFeedModeContext = createContext<
 export const NotificationFeedModeSettlingContext =
   createContext<boolean>(false);
 
+/** Local feed mode confirmed by a peer, including a refusal or an old floor. */
+export const SettledLocalNotificationFeedContext = createContext(false);
+
 /** The peer selected for the cloud stream, shared with its mutations. */
 export const NotificationCloudFeedPeerContext = createContext<
   string | null | undefined

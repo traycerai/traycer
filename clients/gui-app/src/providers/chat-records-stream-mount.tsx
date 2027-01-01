@@ -17,7 +17,21 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-stamps";
+import {
+  publishRecordListDeltaStamp,
+  type ShortRecordListChange,
+} from "@/lib/records/record-list-delta-stamps";
+import {
+  noteShortWorkerUpsert,
+  shortWorkerDeltaIsHeld,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  holdsShortChatList,
+  noteShortListFrameRevision,
+  takeShortChatListDelta,
+} from "@/lib/chats/short-chat-list-membership";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   observeOwnHistoryRecordChange,
   requestHistoryActivityRefresh,
@@ -27,12 +41,11 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
 import {
-  noteRecordStream,
   noteRecordListPositionLost,
+  noteRecordStream,
 } from "@/lib/chats/record-stream-coverage";
 import { noteChatLookupDelta } from "@/lib/chats/ensure-chats-held";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
  * A session that stayed open at least this long before closing counts as
@@ -43,6 +56,56 @@ const HEALTHY_SESSION_RESET_MS = 30_000;
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
   readonly listRevision: RecordListRevision;
+  readonly listRevisionWithoutAgents: RecordListRevision | null;
+}
+
+function applyShortFrame(
+  handle: OpenEpicStoreHandle,
+  frame: ArrivedFrame,
+  viewer: string | null,
+): ShortRecordListChange {
+  const { delta, listRevisionWithoutAgents: revision } = frame;
+  const state = handle.store.getState();
+  noteChatLookupDelta(
+    handle,
+    delta.kind === "upsert" ? delta.record.chatId : delta.chatId,
+  );
+  const change = takeShortChatListDelta(handle.store, delta);
+  const concernsList = change?.concernsList ?? false;
+  if (delta.kind === "upsert" && state.refusesChatRow(delta.record)) {
+    return { revision, concernsList, applied: false };
+  }
+  const worker = delta.kind === "upsert" && delta.record.chatKind === "agent";
+  const route =
+    (!worker && concernsList) || shortWorkerDeltaIsHeld(handle, delta);
+  if (change !== null && change.leaving.length > 0) {
+    const keptKey =
+      worker && route
+        ? chatRecordKey(
+            delta.record.ownerUserId,
+            delta.record.originHostId,
+            delta.record.chatId,
+          )
+        : null;
+    state.applyChatRowsReadById(
+      [],
+      change.leaving.filter(
+        (row) =>
+          chatRecordKey(row.ownerUserId, row.originHostId, row.chatId) !==
+          keptKey,
+      ),
+      undefined,
+    );
+  }
+  if (route) {
+    state.applyChatRecordDeltas([delta]);
+    if (handle.store.getState().evictedChatIds !== state.evictedChatIds) {
+      noteRecordListPositionLost(handle.store);
+    }
+    state.applyChatRecordRefDeltas([delta], viewer);
+    if (worker) noteShortWorkerUpsert(handle, delta.record);
+  }
+  return { revision, concernsList, applied: true };
 }
 
 function applyRecordDeltas(
@@ -62,6 +125,19 @@ function applyRecordDeltas(
     noteRecordListPositionLost(handle.store);
   }
   state.applyChatRecordRefDeltas(deltas, viewer);
+}
+
+function applyTaskFrames(
+  handle: OpenEpicStoreHandle,
+  frames: readonly ArrivedFrame[],
+  deltas: readonly ChatRecordDelta[],
+  viewer: string | null,
+): readonly ShortRecordListChange[] | null {
+  if (holdsShortChatList(handle.store)) {
+    return frames.map((frame) => applyShortFrame(handle, frame, viewer));
+  }
+  applyRecordDeltas(handle, deltas, viewer);
+  return null;
 }
 
 /**
@@ -131,8 +207,8 @@ export function ChatRecordsStreamMount(): ReactNode {
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
     const recordHostId = hostId;
-    const noteOpen = (isOpen: boolean): void =>
-      noteRecordStream(hostId, isOpen);
+    const noteOpen = (isOpen: boolean, shortList: boolean): void =>
+      noteRecordStream(hostId, isOpen, shortList);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
     let disposed = false;
@@ -193,7 +269,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const handle = getOpenEpicRegistry().peek(epicId);
       if (handle === null) return;
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      applyRecordDeltas(handle, deltas, answeredForViewer);
+      const short = applyTaskFrames(handle, frames, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
         for (const delta of deltas) {
           invalidateCloudChatListOnRecordDelta(
@@ -207,15 +283,17 @@ export function ChatRecordsStreamMount(): ReactNode {
       // the rows. A skipped session or host must never advance the revision.
       // Recheck the viewer so an unknown or signed-out viewer's frames cannot
       // advance another viewer's lists.
-      if (
-        answeredForViewer === null ||
-        answeredForViewer !==
-          (useAuthStore.getState().contextMetadata?.userId ?? null)
-      ) {
-        return;
-      }
-      for (const { listRevision } of frames) {
-        publishRecordListDeltaStamp(epicId, listRevision);
+      if (!ownsViewer()) return;
+      for (const [index, frame] of frames.entries()) {
+        noteShortListFrameRevision(
+          handle.store,
+          frame.listRevisionWithoutAgents,
+        );
+        publishRecordListDeltaStamp(
+          epicId,
+          frame.listRevision,
+          short?.[index] ?? null,
+        );
       }
     };
     const turn = new MessageChannel();
@@ -242,7 +320,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       client = new ChatRecordsStreamClient({
         wsStreamClient: streamClient,
         callbacks: {
-          onDelta: (delta, listRevision) => {
+          onDelta: (delta, listRevision, listRevisionWithoutAgents) => {
             if (
               currentClient !== client ||
               openedGeneration !== currentViewerGeneration()
@@ -251,7 +329,13 @@ export function ChatRecordsStreamMount(): ReactNode {
             // A delivered delta is the usable-session proof for this stream
             // (it has no initial state frame to reset on).
             reopenScheduler.resetBackoff();
-            if (arrived.push({ delta, listRevision }) === 1) {
+            if (
+              arrived.push({
+                delta,
+                listRevision,
+                listRevisionWithoutAgents: listRevisionWithoutAgents ?? null,
+              }) === 1
+            ) {
               turn.port2.postMessage(null);
             }
           },
@@ -264,10 +348,13 @@ export function ChatRecordsStreamMount(): ReactNode {
               noteRecordListPositionLost(recordHostId);
             }
           },
-          onConnectionStatus: (status, reason) => {
+          onConnectionStatus: (status, reason, negotiated) => {
             if (currentClient !== client) return;
             if (status !== "open") applyArrived();
-            noteOpen(status === "open");
+            noteOpen(
+              status === "open",
+              negotiated?.major === 1 && negotiated.minor >= 16,
+            );
             if (status === "open") {
               openedAtMs = Date.now();
               return;
@@ -303,7 +390,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const client = currentClient;
       currentClient = null;
       client?.close();
-      noteOpen(false);
+      noteOpen(false, false);
     });
     openClient();
     return () => {
@@ -315,7 +402,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const client = currentClient;
       currentClient = null;
       client?.close();
-      noteOpen(false);
+      noteOpen(false, false);
       hostConnection.release();
     };
   }, [hostId, queryClient, support, wsStreamClient]);

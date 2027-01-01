@@ -47,7 +47,7 @@ export interface ChatRecordRef {
   readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
-  /** When a stream frame last stated eviction for this copy. */
+  /** When a stream frame or accepted read last stated eviction for this copy. */
   readonly evictionSeq?: number | null;
 }
 
@@ -78,7 +78,7 @@ export interface ChatRecordRefRow {
   readonly publicId?: string | null | undefined;
   readonly pendingMove: boolean;
   readonly runSettingsSummary: string | null;
-  readonly evicted?: boolean | undefined;
+  readonly evictionObservedAt?: number | undefined;
 }
 
 export interface ChatRecordRefRemovalInput {
@@ -299,7 +299,7 @@ export function applyChatRecordRefUpsert(
   }
   const seq = held.seq + 1;
   const evictionSeq =
-    row.evicted === undefined ? evictionSeqOf(existing, row.ownerEpoch) : seq;
+    row.evictionObservedAt ?? evictionSeqOf(existing, row.ownerEpoch);
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp.
   return {

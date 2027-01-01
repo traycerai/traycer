@@ -1,13 +1,62 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { createSelector } from "reselect";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import { parseHostIdStamp, stampHostIds } from "@/lib/host/host-id-stamp";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const selectNodeHostStamp = createSelector(
-  [(state: OpenEpicState) => state.chats],
-  (chats) => stampHostIds(chats.allIds.map((id) => chats.byId[id].hostId)),
+  [
+    (state: OpenEpicState) => state.chats,
+    (state: OpenEpicState) =>
+      state.chatRecordListWithoutAgents ? state.shortListTaskHostStamp : null,
+  ],
+  (chats, additional) =>
+    stampHostIds([
+      ...chats.allIds.map((id) => chats.byId[id].hostId),
+      ...parseHostIdStamp(additional ?? "[]"),
+    ]),
 );
+
+/** Keep the same host evidence for rendered controls and their click handlers. */
+export function useShortListTaskHostEvidence(epicId: string): void {
+  const handle = useMaybeOpenEpicHandle();
+  const withoutAgents = useMaybeEpicStore(
+    (state) => state.chatRecordListWithoutAgents === true,
+    false,
+  );
+  const locallyHomed = useMaybeEpicStore(
+    () => isLocalHomedEpicHandle(handle),
+    false,
+  );
+  const viewerGeneration = useMaybeEpicStore(
+    (state) => state.chatRecordRefs.viewerGeneration,
+    null,
+  );
+  const summary = useTaskHostsView(
+    withoutAgents && !locallyHomed ? epicId : "",
+  );
+  const stamp = useMemo(() => {
+    if (!withoutAgents) return null;
+    if (locallyHomed) return stampHostIds([handle?.hostId ?? null]);
+    if (summary.kind !== "hosts") return null;
+    return stampHostIds(
+      summary.hosts
+        .filter(({ sandboxEnd }) => sandboxEnd === null)
+        .map(({ hostId }) => hostId),
+    );
+  }, [handle, locallyHomed, summary, withoutAgents]);
+
+  useEffect(() => {
+    if (handle === null) return;
+    const state = handle.store.getState();
+    if (state.chatRecordRefs.viewerGeneration !== viewerGeneration) return;
+    if (state.shortListTaskHostStamp !== stamp)
+      handle.store.setState({ shortListTaskHostStamp: stamp });
+  }, [handle, stamp, viewerGeneration]);
+}
 
 /** {@link useEpicNodeHostIds} of a task's state, for a caller outside React. */
 export const selectEpicNodeHostIds = createSelector(
@@ -28,8 +77,8 @@ export const selectSoleEpicNodeHostId = createSelector(
  * The hosts the OPEN Epic's node records name - every chat in the
  * projection, folded to the set of machines they live on.
  *
- * Zero RPC by construction: every node record already carries its `hostId`,
- * so this is a read of data the session has projected anyway. It is the
+ * Node records carry their `hostId`. While the task holds a short list,
+ * its host summary also covers computers named only by omitted workers. It is the
  * evidence behind Sweep's occupancy badge - "this Task has agents here" - and
  * deliberately NOT a claim about worktrees. It is wrong in BOTH directions,
  * by design:

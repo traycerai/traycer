@@ -1,5 +1,9 @@
 import { useEffect } from "react";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  hasWholeChatList,
+  useRequireWholeChatList,
+} from "@/hooks/chats/use-whole-chat-list-demand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type {
   OpenEpicState,
@@ -18,11 +22,7 @@ const lastWholeLists = new WeakMap<OpenEpicStoreHandle, ChatsSlice>();
  * succeeded, was taken in full, and was asked for under the task's state now.
  */
 export function wholeChatList(state: OpenEpicState): ChatsSlice | null {
-  return state.chatRecordListAuthoritative &&
-    state.chatRecordListCycle === state.statusCycle &&
-    !state.chatRecordListFailed
-    ? state.chats
-    : null;
+  return hasWholeChatList(state) ? state.chats : null;
 }
 
 export function keepLessonRows(
@@ -44,6 +44,7 @@ export function useLessonRows(): {
   readonly rows: ChatsSlice;
   readonly areWhole: boolean;
 } {
+  useRequireWholeChatList(true);
   const handle = useOpenEpicHandle();
   const whole = useEpicStore(wholeChatList);
   useEffect(() => {

@@ -396,6 +396,13 @@ export async function openTask(
     }),
   );
   const client = spine.createRequester(mockLocalHostEntry);
+  // These fixtures answer the whole list, as a computer before @1.18 does.
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    manifestOf([...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson"], {
+      "epic.listChatRecords": { major: 1, minor: 17 },
+    }),
+  );
   handleHostIds.set(rig.handle, HOST_ID);
   useAuthStore.setState({
     contextMetadata: { userId: "lesson-viewer", username: "lesson-viewer" },
@@ -710,7 +717,7 @@ export async function openTask(
         HOST_ID,
         manifestOf(
           [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
-          { "epic.listChatRecords": { major: 1, minor: 18 } },
+          { "epic.listChatRecords": { major: 1, minor: 17 } },
         ),
       );
     },

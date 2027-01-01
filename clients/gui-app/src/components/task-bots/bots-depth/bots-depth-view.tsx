@@ -11,6 +11,8 @@ import {
 import { PanelRightOpen } from "lucide-react";
 
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
+import { useRequireWholeChatList } from "@/hooks/chats/use-whole-chat-list-demand";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   workersByRow,
   type RowWorkers,
@@ -95,6 +97,7 @@ export function BotsDepthView(props: {
   readonly epicId: string;
   readonly viewTabId: string;
 }): ReactNode {
+  useRequireWholeChatList(true);
   const chats = useOpenTaskChatRows();
   // The drawing uses this task's chat records only, without the teammate list.
   const status = useBotListStatus({
@@ -126,12 +129,18 @@ function BotsDepthBody(props: {
   const failures = useTaskChatFailures(epicId, chats);
   const summaries = useOpenTaskBotSummaries(epicId);
   const status = use(BotListStatusContext);
-  const { count, pending } = useBotListPresentation({
+  const presentation = useBotListPresentation({
     epicId,
     tabId: props.viewTabId,
     first: summaries.at(0)?.chat.id,
     rowCount: summaries.length,
   });
+  const awaitingInventory = useMaybeEpicStore(
+    (state) => state.chatRecordListWithoutAgents === true,
+    false,
+  );
+  const pending = presentation.pending || awaitingInventory;
+  const count = awaitingInventory ? null : presentation.count;
   const order = useTaskBotOrder(epicId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");

@@ -1,3 +1,4 @@
+import { useHoldChatsWithAncestors } from "@/hooks/chats/use-hold-task-chats";
 import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import { Bot, Square } from "lucide-react";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
@@ -10,6 +11,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   type ReactNode,
 } from "react";
@@ -547,6 +549,8 @@ function WorkerRowMenuItems(
     readonly onGone: () => void;
   },
 ): ReactNode {
+  const named = useMemo(() => new Set([props.chatId]), [props.chatId]);
+  useHoldChatsWithAncestors(named);
   const { epicId, chatId, canMutate, manage, onGone } = props;
   const { inTurn, entries } = useRowManageEntries(props, NO_SHARING);
   const own = useEpicStore(

@@ -591,6 +591,8 @@ function createDirtyEpicHandle(
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
     chatRecordListCycle: null,
+    chatRecordListWholeAnswerSeq: 0,
+    shortListTaskHostStamp: null,
     ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,

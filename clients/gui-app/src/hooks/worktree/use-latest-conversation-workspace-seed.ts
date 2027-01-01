@@ -1,10 +1,17 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useWorktreeGetBinding } from "@/hooks/worktree/use-worktree-get-binding-query";
-import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
+import {
+  useActiveEpicHandle,
+  useActiveEpicProjection,
+} from "@/lib/commands/sources/open/use-active-epic-projection";
+import {
+  hasWholeChatList,
+  useRequireWholeChatListFor,
+} from "@/hooks/chats/use-whole-chat-list-demand";
 import type { ForkWorkspaceSeed } from "@/lib/worktree/fork-workspace-seed";
 import { buildForkWorkspaceSeed } from "@/lib/worktree/fork-workspace-seed";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -55,15 +62,16 @@ export function useLatestConversationWorkspaceSeed(
   const activeClient = useHostClient();
   const seedHostId = pin === null ? activeHostId : pin.hostId;
   const client = pin === null ? activeClient : pin.hostClient;
-  const latestOwner = useMemo(
-    () => latestCreatedConversationOwnerForHost(projection, seedHostId),
-    [projection, seedHostId],
-  );
+  const { owner: latestOwner, awaitingInventory } = useLatestWorkspaceOwner({
+    epicId,
+    projection,
+    seedHostId,
+  });
   const canReadBinding =
     epicId !== null &&
+    !awaitingInventory &&
     latestOwner !== null &&
-    seedHostId !== null &&
-    (latestOwner.hostId === null || latestOwner.hostId === seedHostId);
+    seedHostId !== null;
 
   const bindingQuery = useWorktreeGetBinding({
     client,
@@ -111,7 +119,48 @@ export function useLatestConversationWorkspaceSeed(
     seed,
     // `isLoading` is a first fetch in flight, so a read the owner rules out
     // (a disabled query) is never pending.
-    pending: bindingQuery.isLoading,
+    pending: awaitingInventory || bindingQuery.isLoading,
+  };
+}
+
+function useLatestWorkspaceOwner(input: {
+  readonly epicId: string | null;
+  readonly projection: OpenEpicState | null;
+  readonly seedHostId: string | null;
+}): {
+  readonly owner: ConversationWorkspaceOwner | null;
+  readonly awaitingInventory: boolean;
+} {
+  const { epicId, projection, seedHostId } = input;
+  const store = useActiveEpicHandle(epicId)?.store ?? null;
+  const [held, setHeld] = useState<{
+    readonly store: typeof store;
+    readonly hostId: string | null;
+    readonly owner: ConversationWorkspaceOwner | null;
+  } | null>(null);
+  const prepared = held?.store === store && held.hostId === seedHostId;
+  const whole = projection !== null && hasWholeChatList(projection);
+  const awaitingInventory =
+    store !== null && seedHostId !== null && !prepared && !whole;
+  useRequireWholeChatListFor(store, awaitingInventory);
+  const ownerNow = useMemo(
+    () =>
+      awaitingInventory
+        ? null
+        : latestCreatedConversationOwnerForHost(projection, seedHostId),
+    [awaitingInventory, projection, seedHostId],
+  );
+  if (whole) {
+    if (!prepared || held.owner !== ownerNow)
+      setHeld({ store, hostId: seedHostId, owner: ownerNow });
+    return { owner: ownerNow, awaitingInventory: false };
+  }
+  if (prepared) return { owner: held.owner, awaitingInventory: false };
+  if (held !== null) setHeld(null);
+  return {
+    owner: ownerNow,
+    awaitingInventory:
+      awaitingInventory && projection?.chatRecordListFailed !== true,
   };
 }
 

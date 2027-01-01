@@ -1,11 +1,21 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useChatLookupSender } from "@/hooks/chats/use-chat-lookups";
+import {
+  useChatLookupSender,
+  useHoldChats,
+} from "@/hooks/chats/use-chat-lookups";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useTabChatIds } from "@/hooks/chats/use-tab-chat-ids";
-import { useTaskFeedChatIds } from "@/hooks/chats/use-task-feed-chat-ids";
+import {
+  useTaskChatNotices,
+  useTaskFeedChatIds,
+} from "@/hooks/chats/use-task-feed-chat-ids";
 import { classifiableChat } from "@/lib/bots-in-tasks/classify-task-chat";
-import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
+import {
+  ensureChatsHeld,
+  readAbsentChatNamedByNotice,
+} from "@/lib/chats/ensure-chats-held";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -36,6 +46,35 @@ export function useHoldTaskChats(handle: OpenEpicStoreHandle): void {
     () => ensureChatsHeld(handle, [...named, ...above], hostId),
     [handle, hostId, named, above],
   );
+  const notices = useTaskChatNotices(epicId);
+  const seen = useRef<{
+    handle: OpenEpicStoreHandle;
+    keys: ReadonlySet<string>;
+  } | null>(null);
+  useEffect(() => {
+    const earlier = seen.current?.handle === handle ? seen.current.keys : null;
+    for (const notice of notices) {
+      if (!earlier?.has(notice.occurrence))
+        readAbsentChatNamedByNotice(handle, notice.chatId);
+    }
+    seen.current = {
+      handle,
+      keys: new Set(notices.map((notice) => notice.occurrence)),
+    };
+  }, [handle, notices]);
+}
+
+const NO_CHAT_ANCESTORS: readonly string[] = [];
+
+/** Holds endpoints of a loaded surface and each worker's known ancestry. */
+export function useHoldChatsWithAncestors(ids: ReadonlySet<string>): void {
+  const named = useMemo(() => [...ids], [ids]);
+  const above = useMaybeEpicStore(
+    useShallow((state) => chatIdsAbove(named, state.chats.byId)),
+    NO_CHAT_ANCESTORS,
+  );
+  const wanted = useMemo(() => new Set([...named, ...above]), [named, above]);
+  useHoldChats(wanted);
 }
 
 /**

@@ -75,6 +75,11 @@ const dialogRuntime = vi.hoisted(() => {
   };
 });
 
+// These dialog cases supply an already-answered chat list by hand.
+vi.mock("@/hooks/chats/use-whole-chat-list-confirmation", () => ({
+  useWholeChatListConfirmation: () => ({ ready: true, canConfirm: () => true }),
+}));
+
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (

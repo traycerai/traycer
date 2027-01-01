@@ -322,6 +322,23 @@ function focusRequestKeyOf(request: {
   return `${epicId}|${namedFocus ?? requestKeyId}|${focusedAt ?? ""}`;
 }
 
+function usePoolChatListForRoute(
+  handle: OpenEpicStoreHandle,
+  poolServesTask: boolean,
+  fromPoll: readonly CloudChatSummary[] | null | undefined,
+  viewerUserId: string,
+): readonly CloudChatSummary[] | null {
+  const heldPoolChats = useStore(handle.store, (state) =>
+    poolServesTask &&
+    viewerUserId.length > 0 &&
+    state.poolChatList?.viewerUserId === viewerUserId
+      ? state.poolChatList.chats
+      : null,
+  );
+  // A conditional poll may answer for the rows already in this session.
+  return fromPoll ?? heldPoolChats;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -395,13 +412,17 @@ export function useEpicRouteSynchronization(
   // a committed re-point both flip together, never one before the other.
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
+  const viewerUserId = useCloudChatViewerId();
+  const poolChats = usePoolChatListForRoute(
+    handle,
+    poolServesTask,
+    intent.poolChats,
+    viewerUserId,
+  );
   const chatDeletions = useCloudChatDeletions();
   const poolLanding = useMemo(() => {
     if (!poolServesTask) return null;
-    const poolRows = filterDeletedCloudChats(
-      intent.poolChats ?? [],
-      chatDeletions,
-    );
+    const poolRows = filterDeletedCloudChats(poolChats ?? [], chatDeletions);
     const armRows = filterDeletedCloudChats(armChats, chatDeletions);
     const epicState = handle.store.getState();
     const candidates = autoOpenCandidates(
@@ -415,8 +436,7 @@ export function useEpicRouteSynchronization(
       // The viewer's own pool chat ends the wait for the arm only when the
       // landing could open it, as a projected chat does.
       answered:
-        intent.poolChats !== null &&
-        intent.poolChats !== undefined &&
+        poolChats !== null &&
         (armChatsSettled ||
           candidates.some((record) => record.type === "chat") ||
           landingCloudChatAmong({
@@ -429,7 +449,7 @@ export function useEpicRouteSynchronization(
     };
   }, [
     poolServesTask,
-    intent.poolChats,
+    poolChats,
     armChats,
     armChatsSettled,
     chatDeletions,
@@ -497,7 +517,7 @@ export function useEpicRouteSynchronization(
     cloudChatsCloudAuthorized,
     cloudChatList,
     poolServesTask,
-    poolChats: intent.poolChats,
+    poolChats,
   });
   const tellMissingLinkedChat = useMissingLinkedChatNotice({
     chatListsAnswered,
@@ -589,7 +609,6 @@ export function useEpicRouteSynchronization(
   );
   const removalNoticesSupported =
     supportsRemovedArtifactAttribution(stateStreamVersion);
-  const viewerUserId = useCloudChatViewerId();
   const resolvePerson = usePersonIdentityResolver();
   const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
@@ -806,7 +825,7 @@ export function useEpicRouteSynchronization(
     awaitingIndex: landingIndex.awaitingIndex,
     chatsAnswered: landingChatsAnswered,
     pool: poolServesTask,
-    hasPoolAnswer: Array.isArray(intent.poolChats),
+    hasPoolAnswer: poolChats !== null,
     armInterrupted,
     fetchingCloud: cloudChats.isFetching,
     cloudFailures: cloudChats.failureCount,

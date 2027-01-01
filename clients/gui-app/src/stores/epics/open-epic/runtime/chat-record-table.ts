@@ -132,6 +132,7 @@ export interface ChatRecordTable {
    */
   applyTouches(
     patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean | null,
   ): ChatRecordPublication | null;
   applyDelta(delta: ChatRecordDelta): ChatRecordPublication | null;
   /** Runs several of these writes, in order, and publishes once at the end. */
@@ -1675,10 +1676,15 @@ export function createChatRecordTable(
       return result;
     },
 
-    applyTouches: (patches) => {
+    applyTouches: (patches, withoutAgents) => {
       observeViewer();
       stampIfUnanswered();
-      return published(table.applyTouches(patches));
+      return published(
+        table.applyTouches(
+          patches,
+          withoutAgents ? (row) => row.chatKind !== "agent" : null,
+        ),
+      );
     },
 
     applyConfirmedMutation: (mutation) => {

@@ -515,6 +515,7 @@ export interface RecordTable<TRow, TSlice> {
    */
   applyTouches(
     patches: readonly RecordListRecencyPatch[],
+    includes: ((row: TRow) => boolean) | null,
   ): RecordTablePublication<TSlice> | null;
   applyUpsert(
     row: TRow,
@@ -957,7 +958,7 @@ export function createRecordTable<TRow, TSlice>(
       return recompute(false);
     },
 
-    applyTouches(patches) {
+    applyTouches(patches, includes) {
       const recency = plane.recency;
       // A plane whose rows carry no addressable recency can do nothing with a
       // patch but drop it - see `RecordTablePlane.recency`.
@@ -966,7 +967,8 @@ export function createRecordTable<TRow, TSlice>(
       for (const patch of patches) {
         const named: string[] = [];
         for (const [key, row] of rows) {
-          if (recency.patchNames(row, patch)) named.push(key);
+          if (includes?.(row) !== false && recency.patchNames(row, patch))
+            named.push(key);
         }
         // Nothing to carry the recency on, or more than one row it could be
         // about (see `patchNames`). When multiple retained copies match, mark

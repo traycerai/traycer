@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chatRecordSummaryStreamV115Schema,
   chatRecordSummaryStreamV116Schema,
+  chatRecordSummaryV116Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import type { ChatRecordSnapshotWrite } from "../store";
 import {
   listedChatRecord,
@@ -62,6 +64,7 @@ function snapshotOf(
     rows,
     issuedAtSeq: null,
     refsIssuedAtSeq: null,
+    evictionRequestedAt: null,
     publicIdStated: true,
     askedForViewer: VIEWER,
     kept: [],
@@ -152,6 +155,7 @@ describe("applyChatRecordSnapshot", () => {
     const record = row("worker", {});
     state.applyChatRecordSnapshot(snapshotOf([record], {}));
     const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
+    const evictionRequestedAt = nextRecordObservation();
     const delta = {
       kind: "upsert",
       epicId: "epic-snapshot",
@@ -170,6 +174,7 @@ describe("applyChatRecordSnapshot", () => {
     state.applyChatRecordSnapshot(
       snapshotOf([record], {
         refsIssuedAtSeq,
+        evictionRequestedAt,
         answerSequence: 2,
       }),
     );
@@ -178,11 +183,49 @@ describe("applyChatRecordSnapshot", () => {
     state.applyChatRecordSnapshot(
       snapshotOf([record], {
         refsIssuedAtSeq: opened.store.getState().chatRecordRefs.seq,
+        evictionRequestedAt: nextRecordObservation(),
         answerSequence: 3,
       }),
     );
     expect(held(opened).evicted).toEqual([]);
   });
+
+  it.each([false, true])(
+    "fences a pending snapshot with a by-ID eviction fact only when current, outdated %s",
+    (outdated) => {
+      const opened = openStore();
+      const state = opened.store.getState();
+      const record = row("worker", {});
+      const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
+      const evictionRequestedAt = nextRecordObservation();
+      const point = chatRecordSummaryV116Schema.parse({
+        ...record,
+        publicId: null,
+        parentKind: "none",
+        evicted: true,
+      });
+      state.applyChatRowsReadById([point], [], {
+        outdated: new Set(outdated ? ["worker"] : []),
+        requestedAt: nextRecordObservation(),
+      });
+      expect(held(opened).evicted).toEqual(outdated ? [] : ["worker"]);
+      expect(
+        state.applyChatRecordSnapshot(
+          snapshotOf([record], { refsIssuedAtSeq, evictionRequestedAt }),
+        ),
+      ).toBe(outdated);
+      expect(held(opened).evicted).toEqual(outdated ? [] : ["worker"]);
+      expect(
+        state.applyChatRecordSnapshot(
+          snapshotOf([record], {
+            refsIssuedAtSeq: opened.store.getState().chatRecordRefs.seq,
+            evictionRequestedAt: nextRecordObservation(),
+          }),
+        ),
+      ).toBe(true);
+      expect(held(opened).evicted).toEqual([]);
+    },
+  );
 
   it.each([false, true])(
     "takes snapshot eviction %s after a stream frame that predates the field",
@@ -192,6 +235,7 @@ describe("applyChatRecordSnapshot", () => {
       const record = row("worker", { evicted: !evicted });
       state.applyChatRecordSnapshot(snapshotOf([record], {}));
       const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
+      const evictionRequestedAt = nextRecordObservation();
       const delta = {
         kind: "upsert",
         epicId: "epic-snapshot",
@@ -207,6 +251,7 @@ describe("applyChatRecordSnapshot", () => {
       state.applyChatRecordSnapshot(
         snapshotOf([{ ...record, evicted }], {
           refsIssuedAtSeq,
+          evictionRequestedAt,
           answerSequence: 2,
         }),
       );
@@ -347,11 +392,7 @@ describe("applyChatRecordSnapshot", () => {
         modes: Object.keys(state.chatRecordInitialPermissionModes).length,
         evicted: state.evictedChatIds.size,
         refs: Object.keys(state.chatRecordRefs.byKey).length,
-        refused: state.refusesChatRow({
-          ...shared,
-          publicId: null,
-          parentKind: "none",
-        }),
+        refused: state.refusesChatRow(shared),
       };
     }
 

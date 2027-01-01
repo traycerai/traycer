@@ -1,5 +1,6 @@
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   RequiredHostMethodVersion,
   ResponseOfMethod,
@@ -22,6 +23,7 @@ import {
   recordStreamEpoch,
   subscribeRecordStream,
 } from "@/lib/chats/record-stream-coverage";
+import { holdsShortChatList } from "@/lib/chats/short-chat-list-membership";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { queryClient } from "@/lib/query-client";
@@ -788,12 +790,14 @@ function readMissedChanges(reader: ChatLookupReader): void {
  * answer, those beside it only by a read.
  */
 function followRecordStream(reader: ChatLookupReader): void {
-  const epoch = recordStreamEpoch(reader.session.hostId);
+  const shortList = holdsShortChatList(reader.session.store);
+  const epoch = recordStreamEpoch(reader.session.hostId, shortList);
   if (epoch === reader.streamEpoch) return;
   reader.streamEpoch = epoch;
   if (epoch === null) {
     outdateLookupIds(reader, false);
   } else {
+    if (shortList) queueWantedAbsent(reader);
     readMissedChanges(reader);
   }
 }
@@ -807,6 +811,59 @@ export function noteChatLookupDelta(
   if (reader?.inFlight?.ids.includes(chatId)) {
     oweLookup(reader, chatId, nextRecordObservation(), true);
   }
+}
+
+/** An unlisted upsert can refresh its exact held copy. Another copy needs the server's winning row. */
+export function shortWorkerDeltaIsHeld(
+  session: ChatLookupSession,
+  delta: ChatRecordDelta,
+): boolean {
+  const reader = readersByStore.get(session.store);
+  if (reader === undefined) return false;
+  const row = delta.kind === "remove" ? delta : delta.record;
+  const key = rowKey(row);
+  const held = Object.hasOwn(
+    session.store.getState().chatRecordRefs.byKey,
+    key,
+  );
+  const wanted = isWanted(reader, row.chatId);
+  if (wanted && (!held || delta.kind === "remove")) {
+    rearmUnlistedRead(reader, row.chatId);
+  }
+  if (delta.kind === "remove" && reader.inFlight?.ids.includes(row.chatId)) {
+    reader.inFlight.removed.add(key);
+  }
+  return wanted && (held || delta.kind === "remove");
+}
+
+function rearmUnlistedRead(reader: ChatLookupReader, chatId: string): void {
+  if (reader.settled.get(chatId)?.kind === "notChat") return;
+  reader.settled.delete(chatId);
+  oweLookup(reader, chatId, nextRecordObservation(), true);
+  schedulePump(reader);
+}
+
+export function readAbsentChatNamedByNotice(
+  session: ChatLookupSession,
+  chatId: string,
+): void {
+  const reader = readersByStore.get(session.store);
+  if (
+    reader?.settled.get(chatId)?.kind === "absent" &&
+    isWanted(reader, chatId)
+  ) {
+    reader.settled.delete(chatId);
+    schedulePump(reader);
+  }
+}
+
+/** Hold evidence updated by the stream beside the short list, under its exact identity. */
+export function noteShortWorkerUpsert(
+  session: ChatLookupSession,
+  row: ChatRowIdentity,
+): void {
+  const reader = readersByStore.get(session.store);
+  if (reader !== undefined) noteUnlisted(reader, [row], new Set());
 }
 
 /** Holds a chat the person asks to open, renewing a failed or deferred read. */
@@ -903,9 +960,13 @@ export function noteChatListAnswered(
   kept: readonly ChatRowIdentity[] | null,
 ): void {
   const reader = readerOf(session);
+  followRecordStream(reader);
+  const shortList = holdsShortChatList(session.store);
   const position =
     stamp === null ? null : JSON.stringify([stamp.epoch, stamp.revision]);
   const moved = position !== null && reader.listPosition !== position;
+  const uncovered = recordStreamEpoch(session.hostId, shortList) === null;
+  if (shortList && uncovered) queueWantedAbsent(reader);
   releaseLookupDebts(reader);
   if (kept !== null) {
     reader.listsTaken += 1;
@@ -915,7 +976,7 @@ export function noteChatListAnswered(
     forgetOwed(reader);
   }
   if (kept !== null && moved) readMissedChanges(reader);
-  else if (kept !== null || recordStreamEpoch(session.hostId) === null) {
+  else if (kept !== null || uncovered) {
     readUnlistedAgain(reader);
   } else schedulePump(reader);
   if (!moved) return;
@@ -929,13 +990,17 @@ export function readWantedChatsAfterPositionLoss(
 ): void {
   const reader = readerOf(session);
   outdateLookupIds(reader, true);
+  queueWantedAbsent(reader);
+  schedulePump(reader);
+}
+
+function queueWantedAbsent(reader: ChatLookupReader): void {
   for (const [id, result] of reader.settled) {
     if (result.kind !== "absent" || !isWanted(reader, id)) continue;
     reader.settled.delete(id);
     if (!reader.owed.has(id))
       oweLookup(reader, id, nextRecordObservation(), true);
   }
-  schedulePump(reader);
 }
 
 /**
@@ -1163,7 +1228,8 @@ function settle(
       debt.ready = coverageAdvanced;
     } else {
       reader.owed.delete(id);
-      if (reader.settled.get(id)?.kind === "failed") reader.settled.delete(id);
+      const former = reader.settled.get(id)?.kind;
+      if (former === "failed" || former === "absent") reader.settled.delete(id);
     }
   }
   const current = (ids: readonly string[]): string[] =>
@@ -1277,7 +1343,10 @@ function takeRows(
       landing.add(chatId);
     }
   }
-  before.applyChatRowsReadById(taken, [...ended, ...replaced], outdated);
+  before.applyChatRowsReadById(taken, [...ended, ...replaced], {
+    outdated,
+    requestedAt: sent.sentAt,
+  });
   noteUnlisted(reader, taken, decidedKeys);
   for (const { chatId } of refused) {
     if (!outdated.has(chatId) && needsLookup(reader, chatId)) {

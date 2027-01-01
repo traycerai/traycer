@@ -79,7 +79,7 @@ describe("applyTouches - a strictly-greater patch lands (T1)", () => {
       updatedAt: 99,
       revision: 6,
     };
-    const publication = table.applyTouches([patch]);
+    const publication = table.applyTouches([patch], null);
 
     expect(publication).not.toBeNull();
     expect(publication?.chatRetractions).toBeNull();
@@ -95,9 +95,10 @@ describe("applyTouches - equal or lower revision is dropped (T2)", () => {
       null,
     );
 
-    const publication = table.applyTouches([
-      { id: "c1", ownerUserId: OWNER_A, updatedAt: 500, revision: 5 },
-    ]);
+    const publication = table.applyTouches(
+      [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 500, revision: 5 }],
+      null,
+    );
 
     expect(publication).toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(10);
@@ -110,9 +111,10 @@ describe("applyTouches - equal or lower revision is dropped (T2)", () => {
       null,
     );
 
-    const publication = table.applyTouches([
-      { id: "c1", ownerUserId: OWNER_A, updatedAt: 500, revision: 3 },
-    ]);
+    const publication = table.applyTouches(
+      [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 500, revision: 3 }],
+      null,
+    );
 
     expect(publication).toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(10);
@@ -123,9 +125,10 @@ describe("applyTouches - a patch naming no held row is dropped (T3)", () => {
   it("drops a patch for a row the table has never held, and creates none", () => {
     const table = freshChatTable();
 
-    const publication = table.applyTouches([
-      { id: "ghost", ownerUserId: OWNER_A, updatedAt: 5, revision: 1 },
-    ]);
+    const publication = table.applyTouches(
+      [{ id: "ghost", ownerUserId: OWNER_A, updatedAt: 5, revision: 1 }],
+      null,
+    );
 
     expect(publication).toBeNull();
     expect(table.current().allIds).not.toContain("ghost");
@@ -145,9 +148,10 @@ describe("applyTouches - a patch naming no held row is dropped (T3)", () => {
     });
     expect(table.current().allIds).not.toContain("c2");
 
-    const publication = table.applyTouches([
-      { id: "c2", ownerUserId: OWNER_A, updatedAt: 99, revision: 5 },
-    ]);
+    const publication = table.applyTouches(
+      [{ id: "c2", ownerUserId: OWNER_A, updatedAt: 99, revision: 5 }],
+      null,
+    );
 
     expect(publication).toBeNull();
     expect(table.current().allIds).not.toContain("c2");
@@ -181,9 +185,10 @@ describe("applyTouches - owner-qualified identity (T4)", () => {
     );
 
     // The patch names OWNER_B alone.
-    table.applyTouches([
-      { id: SHARED_ID, ownerUserId: OWNER_B, updatedAt: 77, revision: 6 },
-    ]);
+    table.applyTouches(
+      [{ id: SHARED_ID, ownerUserId: OWNER_B, updatedAt: 77, revision: 6 }],
+      null,
+    );
 
     viewer = OWNER_B;
     expect(
@@ -208,9 +213,10 @@ describe("applyTouches - a touch survives a snapshot issued before it (T5)", () 
 
     const issuedBeforeThePatch = table.ingestSeq();
 
-    table.applyTouches([
-      { id: "c1", ownerUserId: OWNER_A, updatedAt: 50, revision: 6 },
-    ]);
+    table.applyTouches(
+      [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 50, revision: 6 }],
+      null,
+    );
 
     // A snapshot re-serving the SAME row still at revision 5, but stamped
     // with the fence captured BEFORE the patch landed - the answer could not
@@ -232,9 +238,10 @@ describe("applyTouches does not advance the snapshot fence (T6)", () => {
       null,
     );
 
-    table.applyTouches([
-      { id: "c1", ownerUserId: OWNER_A, updatedAt: 50, revision: 6 },
-    ]);
+    table.applyTouches(
+      [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 50, revision: 6 }],
+      null,
+    );
 
     // `issuedAtSeq: null` - the dispatch-with-no-session case - falls back to
     // `snapshotFence`, which is where the FIRST (rows) answer left it. If
@@ -273,9 +280,10 @@ describe("applyTouches - ambiguous multi-host patch withholds the list stamp (T7
     );
     const incompleteBefore = table.snapshotIncompleteSeq();
 
-    const publication = table.applyTouches([
-      { id: "c1", ownerUserId: OWNER_A, updatedAt: 99, revision: 6 },
-    ]);
+    const publication = table.applyTouches(
+      [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 99, revision: 6 }],
+      null,
+    );
 
     expect(publication).toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(20);

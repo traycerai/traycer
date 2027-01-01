@@ -162,6 +162,7 @@ export interface EpicRecordsReplica {
   applyChatRecords(
     records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
+    withoutAgents: boolean,
   ): void;
   /**
    * The recency patches an `unchanged` chat-list answer carried. Separate from
@@ -169,7 +170,10 @@ export interface EpicRecordsReplica {
    * answer are different statements: one delivers rows, the other says the
    * rows are still current and only their recency moved.
    */
-  applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
+  applyChatRecordTouches(
+    patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean,
+  ): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyUnlistedChatRows(change: UnlistedChatRows): void;
@@ -180,7 +184,7 @@ export interface EpicRecordsReplica {
    * were just applied was asked under. One the table held a row back from is
    * noted as `null`.
    */
-  noteChatRecordListCycle(statusCycle: number): void;
+  noteChatRecordListCycle(statusCycle: number, answerSequence: number): void;
   /**
    * Withdraw the record list's authority for a NEW viewer.
    *
@@ -1170,26 +1174,33 @@ export function createEpicRecordsReplica(
       });
     },
 
-    applyChatRecords(records, issuedAtSeq): void {
+    applyChatRecords(records, issuedAtSeq, withoutAgents): void {
       if (isDisposed()) return;
       const incompleteBefore = chatTable.snapshotIncompleteSeq();
-      publishRecordApply(
-        chatTable,
-        () => chatTable.applyRecords(records, issuedAtSeq),
-        chatRecordPatch,
-      );
+      sink.transact(() => {
+        if (withoutAgents !== sink.read().chatRecordListWithoutAgents)
+          publish({ chatRecordListWithoutAgents: withoutAgents });
+        if (withoutAgents && sink.read().chatRecordListCycle !== null)
+          publish({ chatRecordListCycle: null });
+        publishRecordApply(
+          chatTable,
+          () => chatTable.applyRecords(records, issuedAtSeq),
+          chatRecordPatch,
+        );
+      });
       lastListWasTakenWhole =
+        !withoutAgents &&
         chatTable.snapshotIncompleteSeq() === incompleteBefore;
     },
 
-    applyChatRecordTouches(patches): void {
+    applyChatRecordTouches(patches, withoutAgents): void {
       if (isDisposed()) return;
       // No retraction arm: a patch cannot retract anything, so this publishes
       // the slice alone and the two-branch shape the rows path needs would be
       // a branch that never takes its second arm.
       publishRecordApply(
         chatTable,
-        () => chatTable.applyTouches(patches),
+        () => chatTable.applyTouches(patches, withoutAgents),
         (publication) => ({ chatRecords: publication.chatRecords }),
       );
     },
@@ -1236,11 +1247,22 @@ export function createEpicRecordsReplica(
       publish({ chatRecordListAuthoritative: true });
     },
 
-    noteChatRecordListCycle(statusCycle): void {
+    noteChatRecordListCycle(statusCycle, answerSequence): void {
       if (isDisposed()) return;
       const cycle = lastListWasTakenWhole ? statusCycle : null;
-      if (sink.read().chatRecordListCycle === cycle) return;
-      publish({ chatRecordListCycle: cycle });
+      const held = sink.read();
+      const sequence = lastListWasTakenWhole
+        ? answerSequence || held.chatRecordListWholeAnswerSeq
+        : 0;
+      if (
+        held.chatRecordListCycle === cycle &&
+        held.chatRecordListWholeAnswerSeq === sequence
+      )
+        return;
+      publish({
+        chatRecordListCycle: cycle,
+        chatRecordListWholeAnswerSeq: sequence,
+      });
     },
 
     beginPendingChatCreation(pending): void {

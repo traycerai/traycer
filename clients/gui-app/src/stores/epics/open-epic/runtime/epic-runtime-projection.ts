@@ -186,6 +186,8 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * row back from. The list is whole now only while the two are equal.
    */
   readonly chatRecordListCycle: number | null;
+  readonly chatRecordListWholeAnswerSeq: number;
+  readonly chatRecordListWithoutAgents: boolean;
   /**
    * The record table's ingest counter, projected.
    *
@@ -265,6 +267,8 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   chatRecords: EMPTY_CHATS_SLICE,
   chatRecordListAuthoritative: false,
   chatRecordListCycle: null,
+  chatRecordListWholeAnswerSeq: 0,
+  chatRecordListWithoutAgents: false,
   chatIngestSeq: 0,
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,

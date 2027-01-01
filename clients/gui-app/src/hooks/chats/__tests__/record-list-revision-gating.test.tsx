@@ -1,3 +1,4 @@
+import { wholeChatListDemand } from "@/hooks/chats/use-whole-chat-list-demand";
 /**
  * The revision-GATING dispatch contract for `epic.listChatRecords`: what
  * goes out as `knownRevision`, when it moves, and when it resets to `null`.
@@ -659,7 +660,7 @@ afterEach(() => {
   recordStream.client = null;
   recordStream.deliver = null;
   recordStream.decodeLoss = null;
-  noteRecordStream(HOST_ID, false);
+  noteRecordStream(HOST_ID, false, false);
   getOpenEpicRegistry().disposeAll();
   resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
@@ -1325,7 +1326,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
 
       // A push stamp arriving after the incomplete list cannot launder its
       // rejected row. The next actual B poll must still request a full list.
-      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 }, null);
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
       fixture.chatHandler.impl = () => ({
         kind: "snapshot",
@@ -1560,7 +1561,7 @@ describe("R10 - the push stream's stamp", () => {
     fixture.handle.store
       .getState()
       .applyChatRecordRefDeltas([delta], VIEWER_ID);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 }, null);
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.byId["chat-b"]?.title).toBe(
         "From the stream",
@@ -1650,7 +1651,7 @@ describe("R10 - the push stream's stamp", () => {
 
       // A distinct cache lets the first tab's corrective refetch leave this
       // already-dispatched E5 answer in flight for the second tab.
-      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 7 });
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 7 }, null);
       await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(3);
       });
@@ -1719,7 +1720,7 @@ describe("R10 - the push stream's stamp", () => {
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampE5);
 
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 }, null);
     // A real host must answer with a snapshot when the request's epoch is
     // obsolete. This defensive unchanged answer checks that the client never
     // compares or carries a revision across epochs.
@@ -1738,7 +1739,7 @@ describe("R10 - the push stream's stamp", () => {
     });
     await fixture.handle.flush();
 
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "F", revision: 7 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "F", revision: 7 }, null);
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
@@ -1771,7 +1772,7 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     // The immediate successor: same epoch, `held.revision + 1`.
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 2 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 2 }, null);
     // No refetch fires from the publish alone - `publish` is synchronous, so
     // if a refetch had been queued it would already have been dispatched by
     // the time this assertion runs.
@@ -1816,7 +1817,7 @@ describe("R10 - the push stream's stamp", () => {
     // A gap: `held.revision + 2`, not the immediate successor. The in-between
     // change is exactly what this client has no other way to learn about, so
     // the rule must re-read rather than silently skip it.
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 }, null);
 
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
@@ -1849,7 +1850,11 @@ describe("R10 - the push stream's stamp", () => {
 
     // Revisions from two epochs do not compare - this is a host restart or a
     // re-hydrate, not "the very next change", however the bare number reads.
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "OTHER-EPOCH", revision: 2 });
+    publishRecordListDeltaStamp(
+      EPIC_ID,
+      { epoch: "OTHER-EPOCH", revision: 2 },
+      null,
+    );
 
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
@@ -1876,7 +1881,7 @@ describe("R10 - the push stream's stamp", () => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 2 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 2 }, null);
     // Settle any microtask a (wrongly) queued refetch would need.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
@@ -1923,7 +1928,7 @@ describe("R10 - the push stream's stamp", () => {
         };
       });
 
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 }, null);
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
@@ -1932,7 +1937,7 @@ describe("R10 - the push stream's stamp", () => {
     // A second delta lands while the first refetch is still in flight. The
     // stamp was already dropped to `null` by the first one, so this must find
     // `currentStamp === null` and do nothing - no third dispatch.
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 4 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 4 }, null);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(chatCalls(fixture.messenger)).toHaveLength(2);
 
@@ -2020,7 +2025,7 @@ describe("R10 - the push stream's stamp", () => {
 
     // The immediate successor of the stamp that answer carried. Under a
     // re-binding `advance` this would be held as `{E, 6}` and sent.
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 }, null);
 
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
@@ -4359,7 +4364,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
         record: streamRow,
       },
     ]);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
 
     // The row is here and its home is unknown - the state the whole case is
     // about.
@@ -4421,7 +4426,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     const push = (delta: ChatRecordDelta, revision: number): void => {
       state().applyChatRecordDeltas([delta]);
       state().applyChatRecordRefDeltas([delta], VIEWER_ID);
-      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision });
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision }, null);
     };
     await waitForRecordEvent(() => {
       expect(state().chatRecordHeads).toHaveProperty([headKey]);
@@ -4501,7 +4506,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
         record: streamRow,
       },
     ]);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
 
     // No re-read: the home rode forward, so the representation stayed whole.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -4586,7 +4591,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
         record: streamRow,
       },
     ]);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
     repollChatRecords(fixture.queryClient);
 
     await waitForRecordEvent(() => {
@@ -5121,6 +5126,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     });
 
     it("keeps public ids and the next stamp when the first handshake teaches @1.8 before the first reply", async () => {
+      onTestFinished(wholeChatListDemand(fixture.handle.store).acquire());
       fixture.handle.store.setState({ hostTransportStatus: "open" });
       resetNegotiatedManifests();
       fixture.chatHandler.impl = () => {
@@ -5408,6 +5414,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     );
 
     it("asks once more when a host that gained the list while the first request was out refuses that request as unsupported, and applies the answer", async () => {
+      onTestFinished(wholeChatListDemand(fixture.handle.store).acquire());
       fixture.handle.store.setState({ hostTransportStatus: "open" });
       resetNegotiatedManifests();
       const { first, second } = holdDispatches();
@@ -5475,6 +5482,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     );
 
     it("asks one corrective snapshot, and applies its public id, when the version flips between @1.8 and @1.7 before the first reply", async () => {
+      onTestFinished(wholeChatListDemand(fixture.handle.store).acquire());
       fixture.handle.store.setState({ hostTransportStatus: "open" });
       resetNegotiatedManifests();
       const { first, second } = holdDispatches();
@@ -5751,7 +5759,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
     expect(fixture.handle.store.getState().chatRecordListReaders).toBe(1);
     expect(fixture.queryClient.isFetching()).toBe(0);
     expect(chatCalls(alternateMessenger)).toHaveLength(0);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
 
     await waitForRecordEvent(() => {
       expect(chatCalls(alternateMessenger)).toHaveLength(1);
@@ -5769,11 +5777,11 @@ describe("two tabs of one task, which share the session and the list's cache ent
   it("lets a late sibling observe a contiguous delta without restoring the cached snapshot stamp", async () => {
     await mountFirstTab();
 
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 4 });
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 4 }, null);
     mountTab();
 
     const asked = await askedInTheWindowAfter(() => {
-      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
     }, 0);
     expect(asked).toBe(0);
 
@@ -5830,7 +5838,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
     mountTab();
 
     const asked = await askedInTheWindowAfter(() => {
-      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 }, null);
     }, 1);
 
     expect(asked).toBe(1);
@@ -6281,6 +6289,16 @@ class ModelRecordHost {
     });
   }
 
+  holdById(row: ChatRow): void {
+    this.point.set(row.chatId, row);
+  }
+
+  listById(row: ChatRow): void {
+    this.point.delete(row.chatId);
+    this.listed.set(row.chatId, row);
+    this.revision += 1;
+  }
+
   expectedRows(): readonly ChatRow[] {
     return [...this.listed.values(), ...this.point.values()].sort((a, b) =>
       a.chatId.localeCompare(b.chatId),
@@ -6391,7 +6409,7 @@ async function mixRecordEvents(
         break;
       case 1:
         open = !open;
-        noteRecordStream(HOST_ID, open);
+        noteRecordStream(HOST_ID, open, false);
         break;
       case 2:
         release();
@@ -6420,7 +6438,7 @@ async function mixRecordEvents(
     }
   }
   release();
-  if (!open) noteRecordStream(HOST_ID, true);
+  if (!open) noteRecordStream(HOST_ID, true, false);
   model.releaseList();
   await waitForRecordEvent(() =>
     expect(fixture.queryClient.isFetching()).toBe(0),
@@ -6532,13 +6550,13 @@ async function modelOverlappingOpen(
   };
   const release = holdChatForOpen(handle, MODEL_LINK, MODEL_OTHER_HOST);
   await captured.promise;
-  noteRecordStream(HOST_ID, false);
+  noteRecordStream(HOST_ID, false, false);
   const releaseEarly = seed % 2 === 0;
   const nextHost = seed % 5 === 0 ? MODEL_NEXT_HOST : null;
   if (releaseEarly) release();
   if (nextHost !== null) {
     model.moveLink(nextHost);
-    noteRecordStream(HOST_ID, true);
+    noteRecordStream(HOST_ID, true, false);
     await modelPoll();
   }
   computer.answer = (ids) => model.readNames(ids);
@@ -6580,7 +6598,7 @@ async function openModelHost(
   render(createElement(ChatRecordsStreamMount), {
     wrapper: fixture.Wrapper,
   });
-  noteRecordStream(HOST_ID, true);
+  noteRecordStream(HOST_ID, true, false);
   beforeList?.();
   renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
   const computer = lookupComputer(VIEWER_ID);
@@ -6596,6 +6614,51 @@ async function openModelHost(
     expect(handle.store.getState().chatRecordListAuthoritative).toBe(true),
   );
   return computer;
+}
+
+async function modelByIdEviction(
+  model: ModelRecordHost,
+  startsEvicted: boolean,
+): Promise<void> {
+  const chatId = "by-id-eviction";
+  const { handle } = fixture;
+  const old = chatRow({ chatId, evicted: startsEvicted });
+  model.holdById(old);
+  onTestFinished(ensureChatsHeld(handle, [chatId], HOST_ID));
+  await waitForRecordEvent(() => {
+    const state = handle.store.getState();
+    expect(state.chats.byId[chatId]).toBeDefined();
+    expect(state.evictedChatIds.has(chatId)).toBe(startsEvicted);
+  });
+
+  model.listById(old);
+  model.holdList = true;
+  const beforeReply = model.replies.length;
+  const answers = handle.store.getState().chatRecordListAnswerSequence;
+  const beforeApply = answers.getState();
+  repollChatRecords(fixture.queryClient);
+  await waitForRecordEvent(() =>
+    expect(model.replies.slice(beforeReply)).toEqual(["snapshot"]),
+  );
+  const current = { ...old, evicted: !startsEvicted };
+  model.listById(current);
+  noteRecordStream(HOST_ID, false, false);
+  noteRecordStream(HOST_ID, true, false);
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().evictedChatIds.has(chatId)).toBe(
+      current.evicted,
+    ),
+  );
+
+  model.releaseList();
+  await waitForRecordEvent(() =>
+    expect(answers.getState()).toBeGreaterThan(beforeApply),
+  );
+  expect(handle.store.getState().evictedChatIds.has(chatId)).toBe(
+    current.evicted,
+  );
+  await modelPoll();
+  expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toBeNull();
 }
 
 it("preserves the stamp through 20 regular polls with contiguous frames", async () => {
@@ -6687,6 +6750,11 @@ describe("the chat record model converges after two regular polls", () => {
     const computer = await openModelHost(model, null);
     model.publishRefinements();
     await modelPoll();
+    if (seed % 5 === 0) {
+      await modelByIdEviction(model, seed % 2 === 0);
+      await modelPoll();
+      expect(model.replies.at(-1)).toBe("unchanged");
+    }
     const next = seedRecordEvents(seed);
     if (seed !== 3) await mixRecordEvents(model, next);
     const scenario = seed % 3;
@@ -6729,6 +6797,6 @@ describe("the chat record model converges after two regular polls", () => {
         );
       }
     });
-    noteRecordStream(HOST_ID, true);
+    noteRecordStream(HOST_ID, true, false);
   });
 });

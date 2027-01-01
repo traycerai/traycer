@@ -1,3 +1,5 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
+import { useRequireWholeChatList } from "@/hooks/chats/use-whole-chat-list-demand";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
@@ -55,6 +57,8 @@ type MakeRoleDialogProps = Making & {
  * its computer cannot make the change any more.
  */
 export function MakeRoleDialog(props: MakeRoleDialogProps): ReactNode {
+  useHoldChat(props.chatId);
+  useRequireWholeChatList(true);
   const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
   return chat === null ||
     chat.hostId === null ||
@@ -71,6 +75,9 @@ function Asking(
 ): ReactNode {
   const { epicId, chatId, title, from, to, chat, hostId, close } = props;
   const place = usePlace(chatId, to);
+  const whole = useEpicStore(
+    (state) => state.chatRecordListWithoutAgents !== true,
+  );
   const lacksChange = useLacksRoleChange(hostId);
   const supported = useSupportedChanges(epicId, hostId);
   const isOff = useComputerIsOff(hostId);
@@ -80,7 +87,7 @@ function Asking(
   // A refusal of an earlier press, made elsewhere, is not this dialog's.
   const [pressed, setPressed] = useState(false);
   const isUp = useRef(false);
-  const isDrawn = !lacksChange && place !== null;
+  const isDrawn = whole && !lacksChange && place !== null;
   useEffect(
     () => (pressed && isDrawn ? holdRefusalOf(epicId, chatId) : undefined),
     [pressed, isDrawn, epicId, chatId],

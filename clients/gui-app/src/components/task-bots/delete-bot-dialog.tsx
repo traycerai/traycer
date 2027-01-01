@@ -27,6 +27,7 @@ import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { botDeletePlan } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useWholeChatListConfirmation } from "@/hooks/chats/use-whole-chat-list-confirmation";
 import { settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 import { beginBotLeaving } from "@/stores/task-bots/bot-leaving-store";
@@ -66,11 +67,14 @@ export function DeleteBotDialog(props: {
   const rules = inUse.data ?? [];
   const listChoice = useBotRulesListChoice("delete");
   const handle = useOpenEpicHandle();
+  const { ready: inventoryReady, canConfirm } =
+    useWholeChatListConfirmation(true);
   const error = deletion.mutation.error;
   const shownError = error === null ? null : failureText(error);
   const refusal = offer.refusal ?? blockedReason;
   const notDeleted = `Couldn't delete ${botName}. Try again.`;
   const confirm = (): void => {
+    if (!canConfirm()) return;
     if (!beginBotLeaving(epicId, bot.id, "delete")) {
       if (unasked !== null)
         tell(`${botName} is already being deleted or archived.`);
@@ -116,10 +120,12 @@ export function DeleteBotDialog(props: {
       <ConfirmUnasked
         leave={unasked}
         ready={
-          refusal !== null ||
-          botKey === null ||
-          inUse.isSuccess ||
-          inUse.isError
+          inventoryReady
+            ? refusal !== null ||
+              botKey === null ||
+              inUse.isSuccess ||
+              inUse.isError
+            : false
         }
         onConfirm={() => {
           if (refusal === null) confirm();
@@ -145,7 +151,9 @@ export function DeleteBotDialog(props: {
       actionLabel="Delete"
       isPending={deletion.mutation.isPending}
       // No sentence while what goes with the bot is still being read.
-      blockedReason={refusal ?? (awaitsBotRules(inUse) ? "" : null)}
+      blockedReason={
+        refusal ?? (!inventoryReady || awaitsBotRules(inUse) ? "" : null)
+      }
       onConfirm={confirm}
     >
       <div className="flex min-w-0 flex-col gap-2.5 px-5 pt-1.5 pb-5 text-ui-sm">

@@ -11,15 +11,25 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { openLookupSession } from "@/lib/chats/__tests__/chat-lookup-fixture";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const world = vi.hoisted(
-  (): { projection: Pick<OpenEpicState, "chats"> | null } => ({
+  (): {
+    projection:
+      | (Pick<OpenEpicState, "chats"> &
+          Partial<Pick<OpenEpicState, "chatRecordListFailed">>)
+      | null;
+    handle: OpenedStoreForTest | null;
+  } => ({
     projection: null,
+    handle: null,
   }),
 );
 
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicProjection: () => world.projection,
+  useActiveEpicHandle: () => world.handle,
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => HOST_ID,
@@ -143,9 +153,21 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  world.handle?.dispose();
+  world.handle = null;
 });
 
 describe("useLatestConversationWorkspaceSeed's pending", () => {
+  it("settles an optional folder seed when the whole inventory read fails", () => {
+    world.handle = openLookupSession();
+    const host = controllableHost();
+    const { result, rerender } = mountSeed(host);
+    expect(result.current).toEqual({ seed: null, pending: true });
+    world.projection = { ...projectionOf(HOST_ID), chatRecordListFailed: true };
+    rerender();
+    expect(result.current).toEqual({ seed: null, pending: false });
+    expect(host.reads).toHaveLength(0);
+  });
   it("is true while the binding of a readable owner loads, and false, with the seed, once it lands", async () => {
     const host = controllableHost();
     const { result } = mountSeed(host);

@@ -268,9 +268,10 @@ describe("applyTouches does not promote a fence-skipped row's revision (F1a)", (
     // A quiet write - only `updatedAt` moved - reported as a recency patch at
     // the host's current revision. It lands: the recency really is newer.
     expect(
-      table.applyTouches([
-        { id: "c1", ownerUserId: OWNER_A, updatedAt: 999, revision: 13 },
-      ]),
+      table.applyTouches(
+        [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 999, revision: 13 }],
+        null,
+      ),
     ).not.toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(999);
 
@@ -305,10 +306,10 @@ describe("applyTouches does not promote a fence-skipped row's revision (F1a)", (
       updatedAt: 50,
       revision: 6,
     };
-    expect(table.applyTouches([patch])).not.toBeNull();
+    expect(table.applyTouches([patch], null)).not.toBeNull();
     // Redelivered verbatim: the patch revision is remembered beside the row, so
     // dropping it does not depend on the row having absorbed it.
-    expect(table.applyTouches([patch])).toBeNull();
+    expect(table.applyTouches([patch], null)).toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(50);
 
     // A snapshot jumps the CONTENT past the patch. A patch from in between is
@@ -319,9 +320,10 @@ describe("applyTouches does not promote a fence-skipped row's revision (F1a)", (
       table.ingestSeq(),
     );
     expect(
-      table.applyTouches([
-        { id: "c1", ownerUserId: OWNER_A, updatedAt: 60, revision: 15 },
-      ]),
+      table.applyTouches(
+        [{ id: "c1", ownerUserId: OWNER_A, updatedAt: 60, revision: 15 }],
+        null,
+      ),
     ).toBeNull();
     expect(table.current().byId.c1.updatedAt).toBe(200);
   });

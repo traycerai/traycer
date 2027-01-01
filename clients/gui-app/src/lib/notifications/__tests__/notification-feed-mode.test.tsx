@@ -7,13 +7,19 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import { useNotificationFeedModeFor } from "@/lib/notifications/notification-feed-mode";
+import { useNotificationFeedModeFor as useNotificationFeedDecision } from "@/lib/notifications/notification-feed-mode";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 
 const HOST_ID = "host-1";
 const computer = { hostId: HOST_ID, cloudOnly: false };
+
+function useNotificationFeedModeFor(
+  ...inputs: Parameters<typeof useNotificationFeedDecision>
+) {
+  return useNotificationFeedDecision(...inputs).mode;
+}
 
 const cloudFeedSupport = vi.hoisted<{ value: StreamMethodSupport | null }>(
   () => ({ value: null }),
@@ -176,6 +182,50 @@ describe("useNotificationFeedMode", () => {
     unaryVersions.markAllRead = { major: 1, minor: 1 };
     unaryVersions.clearAll = { major: 1, minor: 1 };
     unaryVersions.indicatorState = { major: 1, minor: 1 };
+  });
+
+  it("requires a confirmed local fallback, including after a cloud session", () => {
+    const serving = new IdentifiedStreamClient("serving");
+    const cloud = new IdentifiedStreamClient("cloud");
+    cloudFeedSupport.value = null;
+    unaryVersions.list = null;
+    const decision = renderHook(() =>
+      useNotificationFeedDecision(serving, cloud, computer, null),
+    );
+    expect(decision.result.current).toEqual({
+      mode: "local",
+      settledLocal: false,
+    });
+
+    cloudFeedSupport.value = "supported";
+    unaryVersions.list = { major: 2, minor: 1 };
+    decision.rerender();
+    expect(decision.result.current).toEqual({
+      mode: "local",
+      settledLocal: true,
+    });
+
+    unaryVersions.list = { major: 2, minor: 2 };
+    decision.rerender();
+    expect(decision.result.current).toEqual({
+      mode: "cloud",
+      settledLocal: false,
+    });
+
+    cloudFeedSupport.value = "unsupported";
+    decision.rerender();
+    expect(decision.result.current).toEqual({
+      mode: "local",
+      settledLocal: true,
+    });
+
+    cloudFeedSupport.value = "unknown";
+    feedVersions.cloud = null;
+    decision.rerender();
+    expect(decision.result.current).toEqual({
+      mode: "undecided",
+      settledLocal: false,
+    });
   });
 
   it("selects cloud for a free-tier user when the host confirms support", () => {

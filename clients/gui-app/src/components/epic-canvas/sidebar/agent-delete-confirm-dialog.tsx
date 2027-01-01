@@ -9,6 +9,7 @@ import {
   ConfirmDestructiveDialog,
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
+import { useWholeChatListConfirmation } from "@/hooks/chats/use-whole-chat-list-confirmation";
 import { useSurfacePinFleet } from "@/hooks/host/use-surface-host-pin";
 import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
 import {
@@ -122,6 +123,9 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const [checked, setChecked] = useState(false);
   const deletion = useEpicDeleteAgentSubtree();
   const handle = useOpenEpicHandle();
+  const { ready: inventoryReady, canConfirm } = useWholeChatListConfirmation(
+    props.open,
+  );
   const {
     actionBlock,
     confirmed,
@@ -157,7 +161,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     description: withReturns(goesBack, description, returning),
     actionLabel: includeNestedAgents ? cascadeAction : props.actionLabel,
     actionKey: JSON.stringify([mode, includeNestedAgents, ...confirmed]),
-    actionBlock,
+    actionBlock: inventoryReady ? actionBlock : NESTED_AGENTS_LOADING,
     checked,
     nestedCount: canChoose ? ids.length - 1 : 0,
     optionBlock: canChoose ? blockedReason : null,
@@ -180,6 +184,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       actionKey={shown.actionKey}
       blockedReason={shown.actionBlock}
       onConfirm={() => {
+        if (!canConfirm()) return;
         setPressed(question);
         const recheck = recheckThreadDelete(props.nodeId, confirmed, rootKind);
         if (!includeNestedAgents) {

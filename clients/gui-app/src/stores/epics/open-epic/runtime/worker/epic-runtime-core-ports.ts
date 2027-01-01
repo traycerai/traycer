@@ -200,13 +200,17 @@ export interface EpicRuntimeCorePortSource {
   applyChatRecords(
     records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
+    withoutAgents: boolean,
   ): void;
-  applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
+  applyChatRecordTouches(
+    patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean,
+  ): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyUnlistedChatRows(change: UnlistedChatRows): void;
   markChatRecordListAuthoritative(): void;
-  noteChatRecordListCycle(statusCycle: number): void;
+  noteChatRecordListCycle(statusCycle: number, answerSequence: number): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
@@ -1128,10 +1132,14 @@ function applyRecordPlaneCommand(
       source.applyChatRecords(
         command.payload.records,
         command.payload.issuedAtSeq,
+        command.payload.withoutAgents === true,
       );
       return;
     case "apply-chat-record-touches":
-      source.applyChatRecordTouches(command.payload.touched);
+      source.applyChatRecordTouches(
+        command.payload.touched,
+        command.payload.withoutAgents === true,
+      );
       return;
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
@@ -1146,7 +1154,10 @@ function applyRecordPlaneCommand(
       source.markChatRecordListAuthoritative();
       return;
     case "note-chat-record-list-cycle":
-      source.noteChatRecordListCycle(command.payload.statusCycle);
+      source.noteChatRecordListCycle(
+        command.payload.statusCycle,
+        command.payload.answerSequence,
+      );
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();

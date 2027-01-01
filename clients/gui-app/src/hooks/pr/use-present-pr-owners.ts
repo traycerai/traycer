@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import { useEpicAgentNodeIds } from "@/lib/epic-selectors";
+import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
 
 /**
  * The owners this epic can still resolve, dropping any whose node is gone.
@@ -31,6 +32,16 @@ import { useEpicAgentNodeIds } from "@/lib/epic-selectors";
 export function usePresentPrOwners(
   owners: readonly PrOwnerRef[],
 ): readonly PrOwnerRef[] {
+  const namedChats = useMemo(
+    () =>
+      new Set(
+        owners
+          .filter((owner) => owner.ownerKind === "chat")
+          .map((owner) => owner.ownerId),
+      ),
+    [owners],
+  );
+  useHoldChats(namedChats);
   const presentIds = useEpicAgentNodeIds();
   return useMemo(() => {
     const present = new Set(presentIds);

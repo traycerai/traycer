@@ -41,6 +41,7 @@ import {
   requiresAlso,
 } from "@/lib/chat-role-change/supported-changes";
 import { invalidateCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
+import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -153,6 +154,9 @@ export async function changeChatRole(
     if (readCloudChatViewerId() !== personId) over.abort();
   });
   const letConnectionGo = holdConnection(hostId);
+  const handle = getOpenEpicRegistry().peek(epicId);
+  const releaseChat =
+    handle === null ? null : ensureChatsHeld(handle, [rows[0].chatId], hostId);
   presses += 1;
   const press: Press = {
     ...way,
@@ -168,6 +172,7 @@ export async function changeChatRole(
   } finally {
     stopListening();
     letConnectionGo();
+    releaseChat?.();
     over.abort();
     if (isOnItsWay(press)) putChange(rowKey(press), null);
   }

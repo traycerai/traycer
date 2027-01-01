@@ -287,6 +287,7 @@ interface TestState {
     readonly artifactRecordMode: OpenEpicState["artifactRecordMode"];
     readonly chatRecordRefs: Pick<ChatRecordRefs, "byKey">;
     readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
+    readonly poolChatList: OpenEpicState["poolChatList"];
     readonly evictedChatIds: OpenEpicState["evictedChatIds"];
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
@@ -367,6 +368,7 @@ const testState = vi.hoisted<TestState>(() => ({
     chatRecordRefs: { byKey: {} },
     chatRetractions: {},
     chatRecordHeads: {},
+    poolChatList: null,
     evictedChatIds: new Set<string>(),
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
@@ -931,6 +933,7 @@ function resetStores(): void {
     ...testState.openEpicState,
     chats: { byId: {}, allIds: [] },
     chatRecordHeads: {},
+    poolChatList: null,
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
     artifactRecordMode: {
@@ -3925,6 +3928,46 @@ describe("useEpicRouteSynchronization", () => {
         ]);
       });
     });
+  });
+
+  it("reports a missing link opened during a quiet pool poll", async () => {
+    const told = vi.spyOn(chatLinkMissingToast, "info");
+    try {
+      await withRealCanvas("Pool task", ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.poolConfigured = true;
+        testState.sessionHostId = POOL_HOST_ID;
+        testState.chatRecordListAuthoritative = true;
+        const chats = [savedCloudRow("theirs-1", false)];
+        testState.openEpicState = {
+          ...testState.openEpicState,
+          poolChatList: { viewerUserId: testState.viewerUserId, chats },
+        };
+        const initial = routeIntent(tabId, undefined, undefined);
+        const hook = mount({
+          ...initial,
+          poolChats: chats,
+        });
+        hook.rerender({ ...initial, poolChats: null });
+        expect(told).not.toHaveBeenCalled();
+
+        const request = {
+          ...routeIntent(tabId, undefined, undefined),
+          focusArtifactId: "missing-pool-chat",
+          focusedAt: 905,
+        };
+        markChatLinkRequest({
+          epicId: EPIC_ID,
+          chatId: "missing-pool-chat",
+          focusedAt: request.focusedAt,
+        });
+        hook.rerender({ ...request, poolChats: null });
+
+        expect(told).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      told.mockRestore();
+    }
   });
 
   it("lands on a spec once the pool answers with no chat records", async () => {

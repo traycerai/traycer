@@ -65,7 +65,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
-  noteRecordStream(LOOKUP_HOST_ID, false);
+  noteRecordStream(LOOKUP_HOST_ID, false, false);
   detach();
   session.dispose();
   resetNegotiatedManifests();
@@ -239,7 +239,7 @@ describe("useHoldTaskChats, the chats above a named one", () => {
     ];
     computer.answer = (ids) =>
       rowsAnswer({ chats: chain.filter((row) => ids.includes(row.chatId)) });
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     noteChatListAnswered(session, STAMP, []);
     await openTabOf("w3", [lookupRow("bot", { chatKind: "bot" })]);
     await vi.waitFor(() => {

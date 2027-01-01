@@ -470,6 +470,7 @@ describe("a move in flight", () => {
       rows: rowKind === "fenced" ? [old] : [],
       issuedAtSeq: null,
       refsIssuedAtSeq: null,
+      evictionRequestedAt: null,
       kept: [],
       ended: [],
       askedForViewer: VIEWER_ID,
