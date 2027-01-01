@@ -4668,6 +4668,10 @@ export class AuthService
     return inFlight.started;
   }
 
+  get nativeHostListings() {
+    return this.runnerHost.nativeHostListings;
+  }
+
   currentNativeListing() {
     const bearer = this.cloudBearer();
     const { identity } = this.currentAuthEra();

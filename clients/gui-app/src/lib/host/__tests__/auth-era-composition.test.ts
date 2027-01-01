@@ -335,6 +335,14 @@ interface Composition {
   }>;
 }
 
+const settings = vi.hoisted<{ value: Composition | null }>(() => ({
+  value: null,
+}));
+vi.mock("@/lib/host", () => ({ useHostBinding: () => settings.value }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
+}));
+
 const built: Composition[] = [];
 
 function buildComposition(hasLocalHost: boolean | undefined): Composition {
@@ -463,12 +471,13 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     restoreFetch = () => undefined;
   });
 
-  async function orderedWindow(hasLocalHost: boolean) {
+  async function orderedWindow(mode: "local" | "remote" | "settings") {
     restoreFetch = installFetch(hostsEndpoint().handler);
     onTestFinished(clearHostKeyPinStore);
     const lifetime = new AbortController();
     const authority = {
       userId: "user-a",
+      ...(mode === "settings" ? { coverage: "coherent" as const } : {}),
       signal: lifetime.signal,
       canAccess: () => true,
     };
@@ -491,17 +500,20 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       },
       directoryFor: (response) => views.get(response),
     };
-    const runner = Object.assign(makeRunner(hasLocalHost), {
+    const runner = Object.assign(makeRunner(mode === "local"), {
       nativeHostListings: listings,
     });
     async function answer(label: string) {
       const item = {
         ...registeredHost,
         owner: { kind: "user" as const, id: authority.userId },
-        registrationRevision: "7",
+        ...(mode === "settings" ? {} : { registrationRevision: "7" }),
         pqPublicKey: null,
         displayName: label,
       };
+      return listing([item]);
+    }
+    async function listing(rows: HostListItem[]) {
       const issue = new DirectoryIssue(
         hostRegistryUrl(AUTHN_BASE_URL),
         {
@@ -512,12 +524,16 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         false,
       );
       try {
-        const view = await issue.accept([item]);
+        const view = await issue.accept(rows);
         if (view.kind !== "complete" && view.kind !== "partial")
           throw new Error(view.kind);
-        const decision = view.lookup(item.hostId);
-        if (decision.kind !== "present") throw new Error(decision.kind);
-        const response = { hosts: [decision.row] };
+        const response = {
+          hosts: rows.map((item) => {
+            const decision = view.lookup(item.hostId);
+            if (decision.kind !== "present") throw new Error(decision.kind);
+            return decision.row;
+          }),
+        };
         views.set(response, view);
         return response;
       } finally {
@@ -532,7 +548,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         return Promise.resolve({ kind: "ok", response: initial });
       });
     const seed = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
-    const tick = vi.fn();
+    const tick = vi.fn<(reason: string) => void>();
     const listeners = new Set<(change: RegisteredHostsChange) => void>();
     runner.onRegisteredHostsChange = (listener) => {
       listeners.add(listener);
@@ -562,6 +578,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       lifetime,
       read,
       answer,
+      listing,
       wait,
       publish,
       seed,
@@ -570,9 +587,131 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     };
   }
 
+  it.each([
+    ["removal", "before"],
+    ["transfer", "before"],
+    ["rejoin", "before"],
+    ["continuous", "before"],
+    ["removal", "after"],
+    ["transfer", "after"],
+    ["rejoin", "after"],
+  ])(
+    "guards Settings and picker rows on %s %s delivery",
+    async (change, when) => {
+      const { openSettingsRows, watchOwner } =
+        await import("../test-support/settings-rows");
+      const { readHostOptions } =
+        await import("@/components/settings/host-scope/read-host-options");
+      const session = await orderedWindow("settings");
+      const {
+        auth,
+        runtime,
+        runnerHost,
+        directory,
+        listing,
+        wait,
+        publish,
+        ring,
+        tick,
+        read,
+      } = session;
+      const binding = {
+        auth,
+        runtime,
+        hostClient: runtime.hostClient,
+        directory,
+        hostId: null,
+      };
+      settings.value = session;
+      const finish = wait();
+      const panel = openSettingsRows();
+      try {
+        let done: Promise<void> | undefined;
+        tick.mockImplementation(() => {
+          done = panel.tick();
+        });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        const user = { kind: "user" as const, id: "user-a" };
+        const x = {
+          ...registeredHost,
+          owner: user,
+          displayName: "Original",
+          pqPublicKey: null,
+        };
+        const z = { ...x, hostId: "neighbor", displayName: "Neighbor" };
+        const old = await listing([x, z]);
+        let watch;
+        if (when === "after") {
+          finish(old);
+          await panel.screen.findByText(/Original/);
+          if (change === "transfer") {
+            watch = watchOwner(panel.client, x.hostId);
+            onTestFinished(watch.close);
+          }
+          const { recordAnsweredDestroyState } =
+            await import("@/hooks/sandboxes/record-answered-destroy-state");
+          const { sandboxSummaryFixture } =
+            await import("@/hooks/sandboxes/__tests__/sandbox-fixtures");
+          recordAnsweredDestroyState(
+            panel.client,
+            null,
+            sandboxSummaryFixture({ hostId: z.hostId, state: "destroying" }),
+            () => true,
+          );
+        }
+        if (change === "rejoin") await listing([z]);
+        const next = {
+          ...x,
+          displayName: "Current",
+          owner:
+            change === "transfer"
+              ? { kind: "team" as const, id: "team", name: "Team" }
+              : user,
+        };
+        const push = await listing(change === "removal" ? [z] : [next, z]);
+        publish(push);
+        if (when === "before") {
+          ring(push);
+          finish(old);
+          await done;
+          expect(tick).toHaveBeenCalledTimes(1);
+        }
+        await panel.screen.findByText(/Neighbor/);
+        const continuous = change === "continuous";
+        await vi.waitFor(() =>
+          expect(Boolean(panel.screen.queryByText(/Original/))).toBe(
+            continuous,
+          ),
+        );
+        const options = readHostOptions({
+          binding,
+          queryClient: panel.client,
+          runnerHost,
+          nowMs: NOW,
+        });
+        expect(
+          options.find((option) => option.hostId === x.hostId)?.item
+            ?.displayName,
+        ).toBe(continuous ? "Original" : undefined);
+        expect(
+          options.find((option) => option.hostId === z.hostId)?.item,
+        ).toMatchObject({
+          displayName: "Neighbor",
+          ...(when === "after" ? { sandboxState: "destroying" } : {}),
+        });
+        if (watch) expect(watch.stale()).toBe(true);
+        expect(old.hosts).toEqual([x, z]);
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally {
+        panel.close();
+        settings.value = null;
+      }
+    },
+  );
+
   it("ticks Settings only on the matching shell push without another directory read", async () => {
     const { directory, answer, read, publish, ring, tick } =
-      await orderedWindow(false);
+      await orderedWindow("remote");
     const response = await answer("Fleet");
     publish(response);
     expect(directory.snapshot()).toMatchObject([{ label: "Fleet" }]);
@@ -584,7 +723,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
 
   it("returns the direct answer while a newer partial push stays in the directory", async () => {
     const { directory, answer, wait, publish, lifetime } =
-      await orderedWindow(false);
+      await orderedWindow("remote");
     const resolve = wait();
     const direct = directory.refresh();
     const original = await answer("Direct");
@@ -599,7 +738,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
 
   it("dispatches independent Settings and directory requests under the same credential", async () => {
     const { auth, directory, answer, read, wait, publish } =
-      await orderedWindow(false);
+      await orderedWindow("remote");
     const finishSettings = wait();
     const finishFirst = wait();
     const finishLast = wait();
@@ -624,7 +763,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   });
 
   it("returns the older caller's own answer without replacing a later directory commit", async () => {
-    const { directory, answer, wait } = await orderedWindow(false);
+    const { directory, answer, wait } = await orderedWindow("remote");
     const finishFirst = wait();
     const finishLast = wait();
     const first = directory.refresh();
@@ -638,7 +777,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   });
 
   it("drops a direct answer that loses access during local identity seeding", async () => {
-    const { directory, lifetime, seed } = await orderedWindow(true);
+    const { directory, lifetime, seed } = await orderedWindow("local");
     const started = Promise.withResolvers<void>();
     const pending = Promise.withResolvers<string | null>();
     seed.mockImplementationOnce(() => {

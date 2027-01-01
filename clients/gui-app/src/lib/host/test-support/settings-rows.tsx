@@ -1,5 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { QueryClient } from "@tanstack/react-query";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { useEnvironmentStatusLifecycle } from "@/hooks/environment/use-environment-status-lifecycle";
+import { createAppQueryClient } from "@/lib/query-client";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, renderHook, screen } from "@testing-library/react";
 import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
@@ -20,9 +26,7 @@ export function openSettingsRows() {
     );
   }
 
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const client = createAppQueryClient();
   const prior = useAuthStore.getState();
   useAuthStore.setState({
     status: "signed-in",
@@ -35,6 +39,7 @@ export function openSettingsRows() {
   );
   return {
     screen,
+    client,
     tick: () =>
       client.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
@@ -44,5 +49,23 @@ export function openSettingsRows() {
       client.clear();
       useAuthStore.setState(prior, true);
     },
+  };
+}
+
+export function watchOwner(client: QueryClient, hostId: string) {
+  const key = hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+  client.setQueryData(key, {});
+  const subject = renderHook(() => useEnvironmentStatusLifecycle([hostId]), {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  return {
+    close: subject.unmount,
+    stale: () => client.getQueryState(key)?.isInvalidated,
   };
 }
