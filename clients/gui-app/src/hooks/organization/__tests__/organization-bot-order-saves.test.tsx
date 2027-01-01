@@ -1836,7 +1836,7 @@ async function deliverHeard(options: {
 }
 
 describe("a Bots-order save no answer came for", () => {
-  it("keeps a sorted drop in Custom while its result is unresolved", async () => {
+  it("returns to the sort until the dropped order is served", async () => {
     const call = await drop(true);
 
     await noAnswer(call);

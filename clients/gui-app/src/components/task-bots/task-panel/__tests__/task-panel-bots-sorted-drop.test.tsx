@@ -369,7 +369,7 @@ function storedOrdering(): unknown {
   return useLeftPanelStore.getState().botsOrderingByEpicId[EPIC_ID];
 }
 
-/** Drops C above A on the list sorted by name, and returns the save sent. */
+/** Drops A above C in Custom or C above A when sorted by name, and returns the save. */
 async function dropUnderOrdering(
   source: "task" | "layout" | "custom",
 ): Promise<CommandCall> {
@@ -500,11 +500,13 @@ describe("a bot dropped on a sorted Bots list", () => {
 
   it("leaves inherited Custom absent when its drop is refused", async () => {
     const save = await dropUnderOrdering("custom");
+    await waitFor(() => expect(readPending()).toBe("out"));
     await act(() => {
       save.reject(new Error("socket closed"));
       return Promise.resolve();
     });
 
+    await waitFor(() => expect(readPending()).toBe("none"));
     expect(
       Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, EPIC_ID),
     ).toBe(false);
