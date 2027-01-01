@@ -131,7 +131,11 @@ async function resolveDevDesktopSlot(argv, env) {
   const basename =
     sanitizeDevDesktopSlot(path.basename(REPO_ROOT)) || "worktree";
   const defaultSlot = `${basename}-${stableHash(REPO_ROOT).slice(0, 8)}`;
-  const slot = sanitizeDevDesktopSlot(requested ?? defaultSlot);
+  // Truncation can expose a trailing dash. The CLI sanitizes this value
+  // again, so use that final name for the launcher and the guard too.
+  const slot = sanitizeDevDesktopSlot(
+    sanitizeDevDesktopSlot(requested ?? defaultSlot),
+  );
   if (slot.length === 0) {
     throw new Error(
       `dev desktop slot resolved to an empty value; set ${DEV_DESKTOP_SLOT_ENV} or --slot to a non-empty name`,
@@ -507,21 +511,38 @@ function createHostRegistryClient(registry, environment) {
 
 // Before the host publishes its PID, only the slot's service manager
 // can stop a child that is still starting.
-function uninstallDevHost(slotEnv, run) {
+function uninstallDevHost(slotEnv, run = runCli) {
+  const slot = slotEnv.DEV_DESKTOP_SLOT;
   for (const command of [
     ["host", "service", "uninstall"],
     // A foreground host may have taken the slot since the service exited.
     ["host", "uninstall", "--all", "--require-stopped"],
   ]) {
     const status = run([...DEV_CLI_ARGS, ...command], slotEnv);
-    if (status !== 0) return `${command.join(" ")} failed (exit ${status})`;
+    if (status !== 0) {
+      const service = command[1] === "service";
+      const remaining = service
+        ? "The service and install may remain."
+        : "The service was removed but the install may remain.";
+      const failure = `Slot "${slot}": ${command.join(" ")} failed (exit ${status}). ${remaining}`;
+      // An interrupted update can block this same operation indefinitely.
+      if (status === 75)
+        return `${failure} Check the slot for an unfinished update or lock by hand.`;
+      const when = service
+        ? "Only if the service is still yours"
+        : "Leave any replacement host alone. After it exits";
+      return `${failure} ${when}, restore the dev checkout and retry from its root: DEV_DESKTOP_SLOT=${slot} bun run --preload ./scripts/dev-desktop-cli-guard.cjs ./clients/traycer-cli/src/index.ts ${command.join(" ")}`;
+    }
   }
   return null;
 }
 
 function runCli(args, env) {
   const result = spawnSync("bun", args, {
-    stdio: "inherit",
+    // Cleanup errors can recommend a bare production CLI command.
+    stdio: args.includes("uninstall")
+      ? ["ignore", "inherit", "ignore"]
+      : "inherit",
     cwd: REPO_ROOT,
     env,
   });
@@ -737,11 +758,9 @@ async function main() {
     entries: buildDevDesktopEntries(hostLog, slot, port),
     cwd: REPO_ROOT,
     onTeardown: async () => {
-      const failure = uninstallDevHost(slotEnv, runCli);
+      const failure = uninstallDevHost(slotEnv);
       if (failure !== null) {
-        throw new Error(
-          `${failure}. Slot "${slot}" may still be running. Restore the dev checkout and stop its service from the repository root with DEV_DESKTOP_SLOT=${slot} bun run --preload ./scripts/dev-desktop-cli-guard.cjs ./clients/traycer-cli/src/index.ts host service uninstall`,
-        );
+        throw new Error(failure);
       } else {
         log("dev host + service deregistered via CLI");
       }

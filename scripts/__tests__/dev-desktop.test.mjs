@@ -137,11 +137,66 @@ describe("dev-desktop CLI argv construction", () => {
     ]);
   });
 
+  it.skipIf(process.platform === "win32").each([
+    ["host service uninstall", 1],
+    ["host uninstall --all --require-stopped", 1],
+    ["host service uninstall", 75],
+  ])("reports only scoped recovery for %s exiting %i", (step, status) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dev-cleanup-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(
+      path.join(dir, "bun"),
+      `#!/bin/sh
+case "$*" in
+  *"${step}"*)
+    echo "try traycer host uninstall --all --force or traycer host update" >&2
+    exit ${status} ;;
+esac
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const child = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `
+      const dev = require("./dev-desktop.js");
+      const teardown = dev.createTeardown(() => {
+        const failure = dev.uninstallDevHost(dev.buildDevDesktopSlotEnv("test-slot"));
+        if (failure) throw new Error(failure);
+      });
+      teardown().then(code => process.exitCode = code);
+    `,
+      ],
+      {
+        cwd: path.join(REPO_ROOT, "scripts"),
+        env: { PATH: dir, HOME: dir },
+        encoding: "utf8",
+      },
+    );
+    expect(child.status, child.stderr).toBe(1);
+    expect(child.stderr).toContain(`Slot "test-slot": ${step} failed`);
+    expect(child.stderr).not.toMatch(/--force|traycer host update/);
+    if (status === 75) {
+      expect(child.stderr).toContain("unfinished update or lock");
+      expect(child.stderr).not.toContain("bun run");
+    } else {
+      expect(child.stderr).toContain(
+        `DEV_DESKTOP_SLOT=test-slot bun run --preload ./scripts/dev-desktop-cli-guard.cjs ./clients/traycer-cli/src/index.ts ${step}`,
+      );
+      if (step.includes("--require-stopped")) {
+        expect(child.stderr).toContain("Leave any replacement host alone");
+        expect(child.stderr).not.toContain("host service uninstall");
+      }
+    }
+  });
+
   it("keeps the install when stopping the service fails", () => {
     const run = vi.fn(() => 1);
     expect(
       devDesktop.uninstallDevHost({ DEV_DESKTOP_SLOT: "example-slot" }, run),
-    ).toBe("host service uninstall failed (exit 1)");
+    ).toContain("host service uninstall failed (exit 1)");
     expect(run).toHaveBeenCalledOnce();
   });
 
@@ -166,6 +221,16 @@ describe("dev-desktop slot resolution", () => {
     const slotB = await devDesktop.resolveDevDesktopSlot(["bun", "script"], {});
     expect(slotA).toBe(slotB);
     expect(slotA).toMatch(/^[a-z0-9-]+-[a-f0-9]{8}$/);
+  });
+
+  it("uses the CLI slot when truncation leaves a trailing dash", async () => {
+    const prefix = "x".repeat(63);
+    const requested = prefix + "-suffix";
+    const slot = await devDesktop.resolveDevDesktopSlot(
+      ["bun", "script", "--slot", requested],
+      {},
+    );
+    expect(slot).toBe(prefix);
   });
 
   it("prefers an explicit --slot over DEV_DESKTOP_SLOT, and sanitizes either", async () => {
