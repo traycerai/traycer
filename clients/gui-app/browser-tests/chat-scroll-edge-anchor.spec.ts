@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { settle, transcriptMounted } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
 // On both lines, remeasurement must keep the top-edge element in place
@@ -23,7 +24,8 @@ async function open(page: Page, line: "legacy" | "windowed"): Promise<void> {
   await page.goto(
     `${fixture("chat-scroll-model")}${line === "windowed" ? "?line=windowed" : ""}`,
   );
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
+  await settle(page, 12);
 }
 
 async function install(page: Page): Promise<void> {

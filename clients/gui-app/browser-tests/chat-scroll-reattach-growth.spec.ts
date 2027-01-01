@@ -3,6 +3,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 import {
   readView,
   settle,
+  transcriptMounted,
   type ChatScrollView,
 } from "./support/chat-scroll-oracle";
 
@@ -56,7 +57,8 @@ async function open(page: Page, line: "legacy" | "windowed"): Promise<void> {
   await page.goto(
     `${fixture("chat-scroll-model")}${line === "windowed" ? "?line=windowed" : ""}`,
   );
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
+  await settle(page, 12);
 }
 
 /** Counts each `scrollToEnd` the list receives (the assignment of
