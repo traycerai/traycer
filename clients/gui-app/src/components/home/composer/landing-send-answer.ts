@@ -1,4 +1,4 @@
-import { useCallback, type RefObject } from "react";
+import { useState, useCallback, type RefObject } from "react";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -6,12 +6,98 @@ import {
   personCancelCount,
   readStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sameDraftEditorContent } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   isOpenLandingDraft,
   landingSiblingPending,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+
+/** A Send that went nowhere; the draft keeps its message. */
+export const MESSAGE_NOT_SENT_NOTICE = {
+  kind: "refused" as const,
+  message: "Message not sent. Try again.",
+  action: null,
+};
+
+/** Shown while a send that may have taken the message is still on record. */
+const CHECKING_SEND_NOTICE = {
+  kind: "refused" as const,
+  message: "Checking whether your message was sent. Please wait.",
+  // A wait, not a refusal: announced politely.
+  role: "status" as const,
+  action: null,
+};
+
+type Refusal = ComposerHostNoticeState | "live" | null;
+
+interface PressNotice {
+  readonly waitFor: string | null;
+  readonly refusal: Refusal | undefined;
+}
+
+/** Only the press's own answer retires on the next admission. Other host
+ * notices and task failures belong to their respective owners. */
+export function useSendNotice(input: {
+  readonly heldAtMount: string | null;
+  readonly hostId: string | null;
+  readonly hostNotice: {
+    readonly notice: ComposerHostNoticeState | null;
+    readonly dismiss: () => void;
+  };
+  readonly live: ComposerHostNoticeState | null;
+}) {
+  const { heldAtMount, hostId, hostNotice, live } = input;
+  // The computer can change while the check waits. A refusal belongs
+  // to the host on screen when it appears, until the next move.
+  const [raisedFor, setRaisedFor] = useState(hostId);
+  const [press, setPress] = useState<PressNotice | null>(() =>
+    heldAtMount === null ? null : { waitFor: heldAtMount, refusal: undefined },
+  );
+  const waiting = usePendingSandboxSendStore(
+    (state) =>
+      press !== null &&
+      press.waitFor !== null &&
+      Object.values(state.sends).some(
+        (send) => send.landingSource?.draftId === press.waitFor,
+      ),
+  );
+  // The record belongs to a previous press if a newer refusal waits behind
+  // it. On release, reveal that refusal without another read or another Send.
+  if (raisedFor !== hostId) {
+    setRaisedFor(hostId);
+    if (press && !waiting) setPress(null);
+  } else if (press && !waiting) {
+    if (press.refusal === undefined) setPress(null);
+    else if (press.waitFor !== null) setPress({ ...press, waitFor: null });
+  }
+  const retire = useCallback(() => setPress(null), []);
+  const { dismiss: dismissHost } = hostNotice;
+  const dismiss = useCallback(() => {
+    if (press) retire();
+    else dismissHost();
+  }, [press, retire, dismissHost]);
+  const showFor = useCallback((id: string) => {
+    setPress((current) =>
+      current?.waitFor === id ? current : { waitFor: id, refusal: undefined },
+    );
+  }, []);
+  const showRefusal = useCallback(
+    (refusal: Refusal, waitFor: string | null) => {
+      setPress({ waitFor, refusal });
+    },
+    [],
+  );
+  let notice = hostNotice.notice;
+  if (waiting) notice = CHECKING_SEND_NOTICE;
+  else if (press?.refusal !== undefined) {
+    const reason = press.refusal === "live" ? live : press.refusal;
+    notice = reason ?? MESSAGE_NOT_SENT_NOTICE;
+  }
+  return { notice, showFor, showRefusal, retire, dismiss };
+}
 
 /** Called when a press ends, with whether it was accepted. */
 export type SettlePress = (accepted: boolean) => void;
@@ -110,6 +196,31 @@ export function keepStagedAttempt(
   );
 }
 
+/** Snapshot only records that predate this press. A new transfer must
+ * always keep its own Checking, including after an edit. */
+function earlierRecords(id: string) {
+  const content = draftRuntime(id)?.store.getState().content;
+  const records = Object.values(
+    usePendingSandboxSendStore.getState().sends,
+  ).filter((send) => send.landingSource?.draftId === id);
+  return () => {
+    const current = Object.values(
+      usePendingSandboxSendStore.getState().sends,
+    ).filter((send) => send.landingSource?.draftId === id);
+    if (
+      !current.length ||
+      current.some((send) => !records.some((old) => old.id === send.id))
+    )
+      return "new";
+    return !content ||
+      current.some((send) =>
+        sameDraftEditorContent(send.restoreContent ?? send.content, content),
+      )
+      ? "same"
+      : "edited";
+  };
+}
+
 interface StagedSendAnswerInput {
   readonly answeringRef: RefObject<PressAnswer | null>;
   readonly surfaceKey: string;
@@ -117,9 +228,7 @@ interface StagedSendAnswerInput {
   readonly currentDraftId: RefObject<string | null>;
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
-  readonly showRefusal: (
-    reason: ComposerHostNoticeState | "live" | null,
-  ) => void;
+  readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
   readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
@@ -145,6 +254,10 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
       const cancels = personCancelCount(surfaceKey);
       const pressedId = currentDraftId.current ?? createdDraftId.current;
       const wasOpen = draftOpen(pressedId);
+      const earlier =
+        pressedId !== null && landingDraftHeldBySend(pressedId)
+          ? earlierRecords(pressedId)
+          : null;
       const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
       const answer: PressAnswer = {
         // A desktop refusal that returned the stage is known immediately.
@@ -154,7 +267,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
           const id = pressedId ?? createdDraftId.current;
           if (id !== null && landingDraftHeldBySend(id)) return;
           told = true;
-          showRefusal(null);
+          showRefusal(null, null);
         },
         refuse: (notice) => {
           reason = notice;
@@ -189,15 +302,20 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
         const draftId = pressedId ?? createdDraftId.current;
         if (accepted || nobodyToTell(draftId)) return;
         const failed = currentFailure(draftId);
+        let waitFor = null;
         if (draftId !== null && landingDraftHeldBySend(draftId)) {
-          showChecking(draftId, startup);
-          return;
+          const held = earlier?.() ?? "new";
+          if (held === "new") {
+            showChecking(draftId, startup);
+            return;
+          }
+          if (held === "same") waitFor = draftId;
         }
         if (told || failed) return;
         // Another press can silence this one only by owning its answer above.
         // A stale read alone is never evidence of a send.
         if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
-        showRefusal(reason);
+        showRefusal(reason, waitFor);
       };
       const settle: SettlePress = (accepted) => {
         if (accepted) finish(true);

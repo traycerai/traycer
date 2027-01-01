@@ -23,6 +23,8 @@ import {
 import {
   type PressAnswer,
   useStagedSendAnswer,
+  useSendNotice,
+  MESSAGE_NOT_SENT_NOTICE,
   keepStagedAttempt,
   type StagedAttempt,
   type SettlePress,
@@ -302,7 +304,6 @@ import { captureSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-cont
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { prepareDesktopLandingSource } from "@/components/home/hooks/prepare-desktop-landing-source";
 import type { PreparedDesktopLandingSource } from "@/components/home/hooks/desktop-landing-handoff";
 import type { GuardedDraftSnapshotLease } from "@/lib/drafts/guarded-draft-snapshot-lease";
@@ -1327,22 +1328,6 @@ interface LandingDraftSubmitRequest {
   readonly call?: LandingCallSubmission | undefined;
 }
 
-/** A Send that went nowhere; the draft keeps its message. */
-const MESSAGE_NOT_SENT_NOTICE = {
-  kind: "refused" as const,
-  message: "Message not sent. Try again.",
-  action: null,
-};
-
-/** Shown while a send that may have taken the message is still on record. */
-const CHECKING_SEND_NOTICE = {
-  kind: "refused" as const,
-  message: "Checking whether your message was sent. Please wait.",
-  // A wait, not a refusal: announced politely.
-  role: "status" as const,
-  action: null,
-};
-
 /**
  * Whether the model, permission and account the person pressed Send with still
  * stand. The raw picks are compared, so a catalog correction of what is shown
@@ -1389,52 +1374,6 @@ function startsCreatingCheck(stage: StagedSandbox | null): boolean {
     stage.failure === null &&
     preparingDraft(stage)
   );
-}
-
-/**
- * Shows `CHECKING_SEND_NOTICE` while a send that may have taken the draft's
- * message remains on record, and retires itself once that record ends.
- */
-function useCreatingRecoveryNotice(
-  heldAtMount: string | null,
-  hostNotice: {
-    readonly notice: ComposerHostNoticeState | null;
-    readonly raise: (notice: ComposerHostNoticeState | null) => void;
-    readonly dismiss: () => void;
-  },
-): {
-  readonly notice: ComposerHostNoticeState | null;
-  readonly dismiss: () => void;
-  readonly showFor: (draftId: string | null) => void;
-} {
-  const [recoveryFor, setRecoveryFor] = useState(heldAtMount);
-  const recoveryHeld = usePendingSandboxSendStore(
-    (state) =>
-      recoveryFor !== null &&
-      Object.values(state.sends).some(
-        (send) => send.landingSource?.draftId === recoveryFor,
-      ),
-  );
-  if (recoveryFor !== null && !recoveryHeld) {
-    setRecoveryFor(null);
-  }
-  const { dismiss: dismissHostNotice, raise: raiseHostNotice } = hostNotice;
-  const dismiss = useCallback(() => {
-    setRecoveryFor(null);
-    dismissHostNotice();
-  }, [dismissHostNotice]);
-  const showFor = useCallback(
-    (draftId: string | null) => {
-      setRecoveryFor(draftId);
-      raiseHostNotice(null);
-    },
-    [raiseHostNotice],
-  );
-  return {
-    notice: recoveryHeld ? CHECKING_SEND_NOTICE : hostNotice.notice,
-    dismiss,
-    showFor,
-  };
 }
 
 /** The inline notice for a send's refusal; `null` clears it. */
@@ -2371,7 +2310,7 @@ function ComputerLandingComposer(
       void useStagedSandboxStore
         .getState()
         .pick(composerSurfaceKey, null, resolvedHostId);
-      dismissHostNotice();
+      dismissNotice();
     },
   });
   const stagedNow = readStagedSandbox(composerSurfaceKey);
@@ -2594,11 +2533,7 @@ function ComputerLandingComposer(
     onChooseModel: startPage.onChooseModel,
   });
   const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
-  const {
-    raise: raiseHostNotice,
-    raiseSendRefusal,
-    dismiss: dismissHostNotice,
-  } = hostNotice;
+  const { raise: raiseHostNotice, raiseSendRefusal } = hostNotice;
   // A staged Send or its replacement decides what to show once the handoff has settled.
   // An earlier generic notice must never cover a pending delivery.
   const report = useCallback(
@@ -2611,24 +2546,6 @@ function ComputerLandingComposer(
     },
     [raiseHostNotice],
   );
-  // A fresh balance can replace the one the press read while its owner
-  // check was pending. The live slot would render nothing in that case.
-  const liveRefusal = useRef(sendRefusal);
-  useLayoutEffect(() => {
-    liveRefusal.current = sendRefusal;
-  }, [sendRefusal]);
-  const showRefusal = useCallback(
-    (reason: ComposerHostNoticeState | "live" | null) => {
-      if (reason === "live" && liveRefusal.current !== null) {
-        raiseSendRefusal();
-        return;
-      }
-      raiseHostNotice(
-        reason === "live" || reason === null ? MESSAGE_NOT_SENT_NOTICE : reason,
-      );
-    },
-    [raiseHostNotice, raiseSendRefusal],
-  );
   // A remount loses the press, but not its pending delivery. Restore the
   // status and guard together. A later refused handoff on this mount may
   // still retire its own resting record in the desktop preflight.
@@ -2639,7 +2556,14 @@ function ComputerLandingComposer(
     notice: effectiveHostNotice,
     dismiss: dismissNotice,
     showFor: showRecoveryNotice,
-  } = useCreatingRecoveryNotice(heldAtMount, hostNotice);
+    showRefusal,
+    retire,
+  } = useSendNotice({
+    heldAtMount,
+    hostId: resolvedHostId,
+    hostNotice,
+    live: sendRefusal,
+  });
   const {
     beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
@@ -3792,6 +3716,7 @@ function ComputerLandingComposer(
       call: LandingCallSubmission | undefined,
       stage: StagedSandbox | null,
     ): { authority: ManualSendAuthority; settle: SettlePress } => {
+      retire();
       const older = creatingAdmission.current;
       answeringRef.current = null;
       creatingAdmission.current = null;
@@ -3806,7 +3731,7 @@ function ComputerLandingComposer(
       );
       return { authority: { ...authority, answer }, settle };
     },
-    [beginAnswer],
+    [beginAnswer, retire],
   );
 
   const holdAccountPress = useCallback(

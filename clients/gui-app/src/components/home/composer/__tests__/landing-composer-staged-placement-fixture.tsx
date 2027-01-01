@@ -244,7 +244,7 @@ export function stagedSend(
   scenario: Placement,
   signal: AbortSignal,
 ): Promise<void> {
-  return runStagedSend(scenario, signal, null);
+  return runStagedSend(scenario, signal, null, null);
 }
 
 type CreatingCase = AdmissionChange | "firstWithFailure" | "thirdBusy";
@@ -253,7 +253,7 @@ export function sendWhileCreating(
   during: CreatingCase,
   signal: AbortSignal,
 ): Promise<void> {
-  return runStagedSend("accepted", signal, during);
+  return runStagedSend("accepted", signal, during, null);
 }
 
 const OTHER_ACCOUNT = "other-profile";
@@ -350,10 +350,20 @@ function admissionChange(
   return testCase;
 }
 
+interface RestingPress {
+  readonly edit: boolean;
+  readonly clear: boolean;
+}
+
+export function refuseAfterResting(press: RestingPress, signal: AbortSignal) {
+  return runStagedSend("restingThenSent", signal, null, press);
+}
+
 const runStagedSend = async (
   scenario: Placement,
   signal: AbortSignal,
   testCase: CreatingCase | null,
+  restingPress: RestingPress | null,
 ): Promise<void> => {
   const firstWithFailure = testCase === "firstWithFailure";
   const thirdBusy = testCase === "thirdBusy";
@@ -1334,7 +1344,7 @@ const runStagedSend = async (
     const mainPendingBefore = sendsPort.listUndeliveredSends(pendingName);
     const mainStagesBefore = sendsPort.listUndeliveredSends(stageName);
     const watchRefresh = async () => {
-      if (during !== "refreshedCredit") return null;
+      if (during !== "refreshedCredit" && !restingPress) return null;
       const { watchCredit } = await load(
         import("./landing-composer-credit-refresh-fixture"),
       );
@@ -1709,6 +1719,47 @@ const runStagedSend = async (
       type: "doc",
       content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
     };
+    const checkRestingPress = async (press: RestingPress) => {
+      if (!credit) throw new Error("Expected the credit check");
+      const notice = () => {
+        const notices = screen.getAllByTestId("composer-host-notice");
+        expect(notices).toHaveLength(1);
+        return notices[0].textContent;
+      };
+      expect(notice()).toContain("Checking");
+      if (press.edit) act(() => harness.editComposerContent(edited));
+      credit.short();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        expect(await observe(submitTerminal.promise)).toEqual({
+          kind: "resolved",
+          value: false,
+        });
+      });
+      expect(host.authUserRefetch).toHaveBeenCalledTimes(2);
+      expect(actionCalls).toBe(1);
+      expect.soft(notice()).toMatch(press.edit ? /credit/i : /Checking/);
+      if (press.clear) {
+        await act(() =>
+          pendingStore.usePendingSandboxSendStore.setState({
+            sends: pendingBefore,
+          }),
+        );
+        expect(notice()).toMatch(/credit/i);
+      }
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+      ).toEqual(press.edit ? edited : TYPED);
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(0);
+    };
+    if (restingPress) {
+      await checkRestingPress(restingPress);
+      return;
+    }
     let healedEffort: string | null = null;
     let changedAt = 0;
     const changeDuringAdmission = (event: AdmissionChange) => {
