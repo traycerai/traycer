@@ -96,13 +96,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderMenu(canEdit: boolean, supported: boolean, homeLocal: boolean) {
+function renderMenu(
+  canEdit: boolean,
+  supported: boolean,
+  homeLocal: boolean,
+  answered: boolean,
+) {
   const row = groupInputFromTask(taskLight(taskId, null));
   if (!row) throw new Error("Missing task row");
   vi.mocked(useListedTask).mockReturnValue({
-    row: { ...row, homeLocal },
+    row: answered ? { ...row, homeLocal } : null,
+    keptLocally: homeLocal,
     hostId,
-    reading: false,
+    reading: !answered,
     failed: false,
   });
   vi.mocked(useHostSupportsMethod).mockImplementation(
@@ -135,15 +141,26 @@ describe("TaskSpendLimitMenuItem", () => {
       homeLocal: true,
     },
   ])("hides the item for a $reason", ({ canEdit, supported, homeLocal }) => {
-    renderMenu(canEdit, supported, homeLocal);
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(
-      screen.queryByRole("menuitem", { name: "Spending limit" }),
-    ).toBeNull();
+    for (const answered of [false, true]) {
+      renderMenu(canEdit, supported, homeLocal, answered);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      expect(
+        screen.queryByRole("menuitem", { name: "Spending limit" }),
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("holds its place, disabled, until the computer has answered", () => {
+    renderMenu(true, true, false, false);
+    const item = screen.getByRole("menuitem", { name: "Spending limit" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(useTaskSpendLimitDialogStore.getState().target).toBeNull();
   });
 
   it("opens the dialog for the listed task on its serving host", () => {
-    renderMenu(true, true, false);
+    renderMenu(true, true, false, true);
     fireEvent.click(screen.getByRole("menuitem", { name: "Spending limit" }));
     expect(useTaskSpendLimitDialogStore.getState().target).toEqual({
       hostId,
