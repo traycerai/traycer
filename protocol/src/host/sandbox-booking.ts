@@ -265,7 +265,9 @@ export const sandboxBookingUsageSchema = lazySchema(() =>
     })
     .refine(
       (line) =>
-        line.events.reduce((sum, event) => sum + BigInt(event.amountMc), 0n) ===
-        BigInt(line.settledAmountMc),
+        line.events.reduce(
+          (sum, event) => sum + BigInt(event.amountMc),
+          BigInt(0),
+        ) === BigInt(line.settledAmountMc),
     ),
 );
