@@ -168,6 +168,7 @@ import {
 } from "./host/cgroup-relocation";
 import { buildHostStampRuntimeCommand } from "./commands/host-stamp-runtime";
 import { runHostCapabilities } from "./host/capabilities";
+import { hostRemovalCheckCommand } from "./commands/host-removal-check";
 import { hostStatusCommand } from "./commands/host-status";
 import {
   buildHostActivationDeferCommand,
@@ -1192,8 +1193,10 @@ function registerHostCommands(program: Command): void {
       .command("status")
       .description(
         "Show host status (pid, websocket URL, recent activity). Read-only: never installs, registers, or starts the host - use 'host ensure' for that",
-      ),
-    () => hostStatusCommand,
+      )
+      .addOption(new Option("--removal-check").hideHelp()),
+    (opts) =>
+      opts.removalCheck === true ? hostRemovalCheckCommand : hostStatusCommand,
   );
 
   withRunner(
@@ -1462,6 +1465,7 @@ function registerHostCommands(program: Command): void {
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
       .addOption(new Option("--desktop-preserve-installed").hideHelp())
+      .addOption(new Option("--desktop-retry-repair").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1504,6 +1508,7 @@ function registerHostCommands(program: Command): void {
             explicitVersion === null
               ? "preserve"
               : opts.keepInstalled === true,
+          retryRepair: opts.desktopRetryRepair === true,
         })(ctx);
       };
     },
@@ -1563,13 +1568,18 @@ function registerHostCommands(program: Command): void {
           "Internal: apply this exact Desktop-selected stage and leave an update attempt if busy",
         ).hideHelp(),
       )
-      // Hidden: the desktop-owned packaged-macOS path, which drives its own
-      // locked SMAppService activation cycle after this non-disruptive
-      // bytes-only apply - see commands/host-apply.ts.
+      // The packaged Mac app owns registration. The command may still
+      // restart an idle host around the swap. See commands/host-apply.ts.
       .addOption(
         new Option(
           "--no-service",
-          "Internal: skip the busy check and service stop/start; rejected on Windows",
+          "Internal: leave service registration to the app. Unavailable on Windows",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--resume-manual-attempt <id>",
+          "Internal: only resume this explicit staged update at launch",
         ).hideHelp(),
       )
       .addOption(
@@ -1614,6 +1624,9 @@ function registerHostCommands(program: Command): void {
           ? { desktopStagedTarget: opts.desktopStagedTarget }
           : {}),
         respectHold: opts.respectHold === true,
+        ...(typeof opts.resumeManualAttempt === "string"
+          ? { resumeManualAttempt: opts.resumeManualAttempt }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),
@@ -1692,6 +1705,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("activation-defer", { hidden: true })
+      .addOption(new Option("--automatic-apply").hideHelp())
       .requiredOption("--attempt <id>")
       .requiredOption("--generation <generation>")
       .requiredOption("--sequence <sequence>")
@@ -1710,6 +1724,7 @@ function registerHostCommands(program: Command): void {
       return buildHostActivationDeferCommand(
         { attemptId: String(opts.attempt), generation, sequence },
         String(opts.expectedInstallGeneration),
+        opts.automaticApply === true ? "automatic-apply" : "activate",
       )(ctx);
     },
   );
@@ -1984,7 +1999,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--all",
-        "Deregister the OS service first, then ask the running host to stop, then remove the bytes - so nothing is left registered. On macOS and Linux the stop is cooperative: if the host does not stop, its install is kept and the command fails, naming --force. On Windows the stop ends the host's process tree, so running terminal sessions and in-flight agent work are lost.",
+        "Wait for a safe stop before removing the service and install. Finish work and close terminals first.",
       )
       .option(
         "--force",
@@ -1996,38 +2011,26 @@ function registerHostCommands(program: Command): void {
           "",
           "What is left behind:",
           "  default  Installed + staged host bytes and the install record are removed.",
-          "           On Windows a RUNNING host locks its own install directory, so the",
-          "           removal of the bytes can fail there while the record is still deleted -",
-          "           check `removedInstallDir` in the result, and stop the host first if you",
-          "           need the directory gone.",
-          "           A running host is asked to stop first; a host that does not stop keeps",
-          "           its install and the command fails, naming --force. The OS service stays",
-          "           REGISTERED with no install to launch. Recover with 'traycer host install',",
-          "           or clean up with 'traycer host service uninstall'.",
-          "  --all    Deregistration REQUESTED, the host asked to stand down, and the bytes",
-          "           removed. No platform can verify a registration is actually GONE, so",
-          "           this reports the request plus what the readback saw: a positive",
-          "           `serviceRegistrationRetained` means it is definitely still there, and",
-          "           null means nothing could confirm either way.",
-          "           WINDOWS: deregistration force-kills the host process tree",
-          "           first - there is no busy check, so running terminal sessions and",
-          "           in-flight agent work are lost. macOS/Linux: the stop is cooperative, so",
-          "           a host that denies the claim or outlives it keeps serving - and then",
-          "           its install is KEPT and the command fails, because removing it would",
-          "           leave that host running from deleted bytes with nothing able to",
-          "           replace it. Re-run with --force to stop it anyway and remove the",
-          "           install. `hostStillRunning` in the result (and the summary line)",
-          "           reports what the probe could establish; it is null when nothing",
-          "           could be. Runtime state is never purged here - removing it is",
-          "           only safe once the supervisor is confirmed stopped, which needs a",
-          "           backend completion contract that does not exist yet.",
+          "           The service stays registered. Run 'traycer host install' to reinstall.",
+          "  --all    After the host stops, request service deregistration and remove the install.",
+          "           serviceRegistrationRetained is true if the service is still registered",
+          "           and null if its status could not be confirmed.",
+          "Close all terminals and finish work first. Run from outside Traycer.",
+          "Save your changes and tell other people using the host before stopping it.",
+          "Both 'traycer host stop' and --force can end work and lose unsaved changes.",
+          "If files are in use, removal can be incomplete. Close the programs using them and try again.",
+          "Runtime state is preserved.",
           "Neither mode touches your data or credentials.",
           "",
         ].join("\n"),
       )
+      .addOption(new Option("--prepare-removal").hideHelp())
+      .addOption(new Option("--require-stopped").hideHelp())
       .addOption(lifecycleOriginOption()),
     (opts) =>
       buildHostUninstallCommand({
+        prepareRemoval: opts.prepareRemoval === true,
+        requireStopped: opts.requireStopped === true,
         all: opts.all === true,
         force: opts.force === true,
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),

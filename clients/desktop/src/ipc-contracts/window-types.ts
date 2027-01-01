@@ -150,6 +150,10 @@ export interface PerWindowLandingDraft {
    * computer served the app; present only while set.
    */
   readonly ruleHostId?: string;
+  /** This draft's computer, local to the window even across restarts. */
+  readonly heldComputerId?: string;
+  /** A choice in the draft, distinct from the defaults it opened with. */
+  readonly computerChoice?: "folder" | "model";
   /** The computer's folders, kept while the draft is on a sandbox. */
   readonly keptWorkspace?: JsonValue;
   /** Host that owns or is adopting the mirrored row. */

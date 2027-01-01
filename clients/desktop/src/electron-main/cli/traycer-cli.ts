@@ -444,7 +444,14 @@ async function runTraycerCliJsonWithInvocation<T>(
     result = await runTraycerCliWithInvocation(inv, {
       args: augmented,
       maxBuffer: 1024 * 1024,
-      timeoutMs: CLI_JSON_TIMEOUT_MS,
+      // Withdrawal takes the attempt and mutation locks in sequence.
+      // Allow both 30s waits plus the ordinary subprocess margin.
+      timeoutMs:
+        args[0] === "host" &&
+        args[1] === "activation-defer" &&
+        args.includes("--automatic-apply")
+          ? CLI_JSON_TIMEOUT_MS + 30_000
+          : CLI_JSON_TIMEOUT_MS,
     });
   } catch (err) {
     // execFile rejects on non-zero exit with an Error that carries

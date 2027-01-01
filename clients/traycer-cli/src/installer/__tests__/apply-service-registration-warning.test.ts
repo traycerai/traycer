@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import {
   existsSync,
   mkdirSync,
@@ -289,6 +290,7 @@ async function writeInstallAndStage(): Promise<void> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, staged);
   await writeHostStagedRecordAt(stagedDir, staged);
 }
 

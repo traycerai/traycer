@@ -1,3 +1,5 @@
+import { appLogger } from "@/lib/logger";
+import { NewSandboxStart } from "@/lib/sandboxes/new-sandbox-start";
 import { waitingSends } from "@/lib/host/send-interest";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -154,6 +156,53 @@ const awake = (): Promise<SandboxListFetchResult> => Promise.resolve(READY);
 function gaps(times: readonly number[]): number[] {
   return times.slice(1).map((at, index) => at - times[index]);
 }
+
+it("names the create settlement that first lists the new computer", async () => {
+  const info = vi.spyOn(appLogger, "info");
+  let online = false;
+  const listing = await offlineListing(() => online);
+  online = true;
+  start(listing, {
+    surfaceKey: composerSurfaceKey("listing-create"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list: awake,
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(info).toHaveBeenCalledWith(
+    "[remote-listed]",
+    expect.objectContaining({
+      hostId: NEW_HOST_ID,
+      listedBy: "create-settled",
+    }),
+  );
+});
+
+it.each(["new", "joined"])(
+  "names the first asker for a %s registration read",
+  async (mode) => {
+    const info = vi.spyOn(appLogger, "info");
+    let online = false;
+    const { directory, reads } = await offlineListing(() => online);
+    const before = reads.length;
+    const send = new NewSandboxStart(Date.now, Date.now());
+    send.awake(readyRow, "initial", "row");
+    online = true;
+    const first =
+      mode === "joined" ? directory.refresh("registry-directory:ring") : null;
+    send.needsListing(directory, false, "registration");
+    await (first ?? directory.refresh());
+    expect(reads).toHaveLength(before + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(info).toHaveBeenCalledWith(
+      "[remote-listed]",
+      expect.objectContaining({
+        hostId: NEW_HOST_ID,
+        listedBy: mode === "joined" ? "push" : "registration",
+      }),
+    );
+  },
+);
 
 it("hands off a new sandbox within seconds when the listing was read before it reached the relay", async () => {
   const listing = await offlineListing((elapsed) => elapsed >= 2_000);

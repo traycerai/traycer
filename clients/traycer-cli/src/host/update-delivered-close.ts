@@ -222,6 +222,7 @@ export async function promoteOverPark(
         acceptStoreFormatLoss: false,
       },
       attemptIdentityOf(park),
+      "automatic",
       installed.version,
       encodeInstallGeneration(installed),
     );

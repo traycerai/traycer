@@ -301,6 +301,9 @@ export function closingDraftContent(row: unknown) {
     returnedMirror: _mirror,
     keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
+    // A fresh host mirror lacks the window's computer hold and how it was chosen.
+    heldComputerId: _heldComputer,
+    computerChoice: _choice,
     sendDuringEdit: _send,
     ...projected
   } = row;

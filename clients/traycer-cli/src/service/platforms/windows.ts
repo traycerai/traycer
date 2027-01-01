@@ -1,3 +1,7 @@
+import { windowsProcessStartIdentityMicros } from "@traycer/protocol/host/lifecycle";
+import { HOST_STOP_NOT_CONFIRMED_MESSAGE } from "../../host/teardown-process-evidence";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -7,6 +11,7 @@ import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spoo
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import type { WindowsAncestryRefusal } from "../windows-handoff-tags";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -34,6 +39,7 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   publishWindowsSuccessorSpawnGrant,
+  recordWindowsRestartTimeout,
   refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
@@ -113,6 +119,7 @@ import { serviceLabelFor, windowsTaskName, type ServiceLabel } from "../label";
 import {
   PROCESS_TIMEOUT_KILL_GRACE_MS,
   ProcessRunError,
+  ProcessTimeoutError,
   runCommand,
   runCommandForBytes,
   type RunBytesResult,
@@ -281,6 +288,7 @@ export function createWindowsController(
           await readWindowsServiceTaskOwnership(label),
         );
         const state = await readRegisteredTaskStartState(
+          "start",
           windowsTaskName(label),
           definition,
           run,
@@ -1039,6 +1047,7 @@ async function readRelaunchRegistration(
     return { registration: { kind: "none" }, notOwned: null };
   }
   const state = await readRegisteredTaskStartState(
+    "start",
     windowsTaskName(label),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
@@ -1106,57 +1115,184 @@ async function removeStagedTaskDefinition(
   }
 }
 
+type RemovalTask =
+  | PermittedWindowsTask
+  | Pick<
+      Extract<WindowsTaskOwnership, { kind: "not-owned" }>,
+      "kind" | "reason"
+    >;
+
+async function windowsRemovalIdle(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  owner: RemovalTask,
+  explain: ((message: string) => void) | null,
+): Promise<boolean> {
+  // Send paths over stdin. A scanner whose argv contains the install
+  // paths would itself appear to be a live host. A partial table that
+  // cannot even see this caller cannot prove absence.
+  const { rows } = await readSlotProcessTable(
+    [hostHomeDir(label.environment)],
+    run,
+    "removal",
+  );
+  if (rows === null || !rows.some((row) => row.processId === process.pid))
+    return false;
+  if (rows.some((row) => row.slot && row.processId !== process.pid)) {
+    explain?.(
+      "Close any programs viewing Traycer's host log or pid.json, then try again.",
+    );
+    return false;
+  }
+  if (owner.kind === "not-owned" && owner.reason !== "other-owner")
+    return false;
+  if (owner.kind === "caller") {
+    const state = await readRegisteredTaskStartState(
+      "removal",
+      windowsTaskName(label),
+      createHash("sha256").update(owner.xml, "utf8").digest("hex"),
+      run,
+      WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+    );
+    if (state !== "ready" && state !== "disabled") return false;
+  }
+  return removalRecordsClear(label.environment);
+}
+
+export async function windowsServiceRunsCurrentCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const owner = await readWindowsServiceTaskOwnership(label);
+  if (owner.kind !== "caller") return false;
+  const task = await recognizeWindowsTaskAction(label, owner.xml);
+  if (!task) return false;
+  if (task.kind === "direct")
+    return sameWindowsPath(task.action.command, process.execPath);
+  return launcherRunsInvocation(
+    await readPreviousLauncher(
+      hiddenHostLauncherPath(label),
+      windowsTaskName(label),
+    ),
+    { command: process.execPath, args: [] },
+  );
+}
+
+export async function windowsCrashAncestryKnown(
+  label: ServiceLabel,
+  supervisor: number,
+): Promise<boolean> {
+  const { rows } = await readSlotProcessTable(
+    [hostHomeDir(label.environment)],
+    runCommand,
+    "removal",
+  );
+  return (
+    rows !== null &&
+    rows.some((row) => row.processId === process.pid) &&
+    rows.some((row) => row.processId === supervisor) &&
+    !rows.some(
+      (row) =>
+        row.claimedParentProcessId === supervisor &&
+        row.parentProcessId !== supervisor,
+    )
+  );
+}
+
+export async function windowsRemovalSlotEmpty(
+  label: ServiceLabel,
+  explain: ((message: string) => void) | null,
+): Promise<boolean> {
+  return windowsRemovalIdle(
+    label,
+    runCommand,
+    await readWindowsServiceTaskOwnership(label),
+    explain,
+  );
+}
+
+export async function forceWindowsRemovalTarget(
+  label: ServiceLabel,
+  pid: number,
+  identity: string,
+  verify: () => Promise<void>,
+): Promise<void> {
+  const rootCreated = windowsProcessStartIdentityMicros(identity);
+  if (rootCreated === null || pid === process.pid)
+    throw new Error("Could not identify the running host.");
+  await withServiceMutationAuthority(verify, () =>
+    killVerifiedProcessTree(
+      label,
+      runCommand,
+      { now: epochMicrosNow },
+      {
+        rootPid: pid,
+        removalRootCreated: rootCreated,
+        excludedPids: new Set([process.pid]),
+        seedSlotMatches: false,
+      },
+      async (command, args, options) => {
+        await verifyServiceMutationAuthority();
+        return runCommand(command, args, options);
+      },
+    ),
+  );
+}
+
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
   deps: WindowsControllerDeps,
 ): Promise<void> {
-  // A task another user owns is never ended, deleted or emptied out of its
-  // folder here: each of those three verbs asks the ownership gate on its own
-  // read and is skipped when it is not this account's task. Everything else
-  // this uninstall does is the caller's own and still runs - the stand-down
-  // ask and the sweep reach only this account's host (`callerOnlyKillScope`),
-  // and the launcher and `pid.json` live under this account's profile. A
-  // command whose only effect would be the write (`host service uninstall`)
-  // refuses before it gets here (`readServiceRegistrationOwnership`).
-  //
-  // Asked first, as a stop is (`askHostToStandDown`), and never beside a host
-  // started in a terminal: that host is not the service's to stop.
-  if (
-    options.leaveForegroundRun === null &&
-    !(options.force === true && isWindowsHostStopWorker())
-  ) {
-    await askHostToStandDown(
-      options.label,
-      run,
-      { purpose: "shutdown", operation: "uninstall" },
-      null,
-    );
-  }
-  // Ends only the task's own instance, which a supervisor started in a
-  // terminal never is.
-  await endOwnedTask(options.label, run, 30_000);
-  // Reap the orphaned host tree so the host doesn't keep running (and serving
-  // its port) after the task is deleted. Not beside a host started in a
-  // terminal: the slot match finds it by its install path and would end it,
-  // and the service has no host of its own there to reap
-  // (`UninstallServiceOptions.leaveForegroundRun`). macOS and Linux reach no
-  // host process on this path either way.
-  if (options.leaveForegroundRun === null) {
-    await killVerifiedProcessTree(
-      options.label,
-      run,
-      deps,
-      callerOnlyKillScope(),
-      null,
-    );
+  // Service-only disable retains its own shutdown policy. A host removal
+  // must never end a task instance or sweep processes by path. Neither
+  // operation can be bound to the publisher that agreed to stop.
+  const removal = options.removalStopped === true || options.force === true;
+  if (!removal) {
+    if (options.leaveForegroundRun === null) {
+      await askHostToStandDown(
+        options.label,
+        run,
+        { purpose: "shutdown", operation: "uninstall" },
+        null,
+      );
+    }
+    await endOwnedTask(options.label, run, 30_000);
+    if (options.leaveForegroundRun === null) {
+      await killVerifiedProcessTree(
+        options.label,
+        run,
+        deps,
+        callerOnlyKillScope(),
+        null,
+      );
+    }
   }
   const remove = await gateWindowsTaskVerb(
     options.label,
     "delete",
     taskOwnershipDeps(options.label),
   );
-  if (remove.kind === "permitted") {
+  if (removal) {
+    const owner: RemovalTask =
+      remove.kind === "permitted"
+        ? remove.task
+        : { kind: remove.kind, reason: remove.reason };
+    if (!(await windowsRemovalIdle(options.label, run, owner, null))) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message:
+          "Could not confirm that the host and its Windows task stopped. Try again.",
+        details: { serviceDeregistrationRequested: false },
+        exitCode: 1,
+      });
+    }
+    options.onRemovalStarted?.();
+  }
+  // A task appearing since an absence check has never been authorized.
+  if (
+    remove.kind === "permitted" &&
+    (!removal || remove.task.kind === "caller")
+  ) {
     const result = await remove.exec(run, {
       env: undefined,
       cwd: undefined,
@@ -1166,7 +1302,7 @@ async function uninstallService(
     if (
       result.exitCode !== 0 &&
       remove.task.kind === "caller" &&
-      taskUsesUnattendedRegistration(remove.task.xml) &&
+      (removal || taskUsesUnattendedRegistration(remove.task.xml)) &&
       !(await readWindowsServiceTaskAbsent(options.label))
     ) {
       throw cliError({
@@ -1180,7 +1316,10 @@ async function uninstallService(
         exitCode: 1,
       });
     }
-  } else if (remove.probe === "unrecognized-action") {
+  } else if (
+    remove.kind === "not-owned" &&
+    remove.probe === "unrecognized-action"
+  ) {
     throw remove.error;
   }
   await verifyServiceMutationAuthority();
@@ -1207,12 +1346,14 @@ async function uninstallService(
         if (isServiceMutationAuthorityError(cause)) throw cause;
       });
   }
+  // Checked removal leaves the publication to the installer's final
+  // revalidated purge. Service-only disable can still need cleanup here.
   // Same rationale as stopService: a host the sweep killed skips its
   // graceful pid.json cleanup, and metadata surviving an uninstall reads as
   // a crashed (rather than removed) host to anything that finds it later.
   // Beside a host started in a terminal nothing was killed, and `pid.json`
   // is that live host's.
-  if (options.leaveForegroundRun === null) {
+  if (!removal && options.leaveForegroundRun === null) {
     await verifyServiceMutationAuthority();
     await removeHostPidMetadata(options.label.environment);
   }
@@ -1361,7 +1502,11 @@ async function askHostToStandDown(
   onHostAddressed: (() => void) | null,
 ): Promise<WindowsShutdownGrant | null> {
   const logger = createCliLogger(label.environment);
-  const table = await scanSlotProcessTable(label, run, null);
+  const { rows: table } = await readSlotProcessTable(
+    hostHomeDir(label.environment),
+    run,
+    null,
+  );
   const holdForSweep =
     table === null || slotProcessIsAncestorOf(table, process.pid);
   const transferredUninstall =
@@ -1556,33 +1701,46 @@ function slotProcessIsAncestorOf(
   return ancestorsOf(pid, parents).some((ancestor) => slot.has(ancestor));
 }
 
+type AncestryCause = WindowsAncestryRefusal["ancestryCause"];
+
+type WindowsStopTarget = {
+  readonly callerStartIdentity: string | null;
+  readonly slotObserved: boolean;
+} & (
+  | {
+      readonly ancestry: "direct" | "indirect" | "none";
+      readonly ancestryCause?: never;
+    }
+  | {
+      readonly ancestry: "unknown" | "slot-parent";
+      readonly ancestryCause: AncestryCause;
+    }
+);
+
 export async function windowsHostStopTarget(
   label: ServiceLabel,
   pid: number,
   run: ProcessRunner,
   diagnostics: ILogger | null,
-): Promise<{
-  readonly ancestry: WindowsHostAncestry;
-  readonly callerStartIdentity: string | null;
-  readonly slotObserved: boolean;
-} | null> {
+): Promise<WindowsStopTarget | null> {
   const metadata = await readHostPidMetadata(label.environment);
   const read = await readSlotProcessTable(
     hostHomeDir(label.environment),
     run,
     pid,
   );
-  const table = read.rows;
-  if (table === null)
+  if (read.rows === null) {
     diagnostics?.debug("Windows hand-off classification", {
       scan: "unavailable",
     });
-  if (table === null)
     return {
       ancestry: "unknown",
+      ancestryCause: read.failure,
       callerStartIdentity: null,
       slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
     };
+  }
+  const table = read.rows;
   const rows = new Map(table.map((row) => [row.processId, row]));
   const parents = new Map(
     table.map((row) => [
@@ -1627,11 +1785,18 @@ export async function windowsHostStopTarget(
   if (slot.length === 0) {
     return metadata === null || publishedHostProcessGone(metadata)
       ? null
-      : { ancestry: "unknown", callerStartIdentity, slotObserved: true };
+      : {
+          ancestry: "unknown",
+          ancestryCause:
+            hostIndex !== -1 ? "identity-unconfirmed" : "no-slot-row",
+          callerStartIdentity,
+          slotObserved: true,
+        };
   }
   if (!hostConfirmed && parent?.slot === true)
     return {
       ancestry: "slot-parent",
+      ancestryCause: hostIndex !== -1 ? "identity-unconfirmed" : "slot-parent",
       callerStartIdentity,
       slotObserved: true,
     };
@@ -1642,15 +1807,20 @@ export async function windowsHostStopTarget(
     (oldest, row) => Math.min(oldest, row.created),
     oldestPublished,
   );
-  const outside =
-    hostIndex === -1 &&
-    caller !== undefined &&
-    hasNoWindowsSlotAncestor(caller, rows, oldestSlot);
-  return {
-    ancestry: outside ? "none" : "unknown",
-    callerStartIdentity,
-    slotObserved: true,
-  };
+  const ancestryCause =
+    hostIndex !== -1
+      ? "identity-unconfirmed"
+      : caller === undefined
+        ? "caller-missing"
+        : windowsSlotAncestryObstacle(caller, rows, oldestSlot);
+  return ancestryCause === null
+    ? { ancestry: "none", callerStartIdentity, slotObserved: true }
+    : {
+        ancestry: "unknown",
+        ancestryCause,
+        callerStartIdentity,
+        slotObserved: true,
+      };
 }
 
 function olderScannedParent(
@@ -1677,6 +1847,8 @@ export async function windowsDataMoveStopTarget(
   run: ProcessRunner,
 ): Promise<{
   readonly ancestry: WindowsHostAncestry;
+  // Move refusals are separate from the single-host ancestry report.
+  readonly ancestryCause?: never;
   readonly callerStartIdentity: string | null;
   readonly slotObserved: boolean;
 }> {
@@ -1759,25 +1931,30 @@ function handoffSlotAncestry(
     (oldest, row) => Math.min(oldest, row.created),
     Infinity,
   );
-  return hasNoWindowsSlotAncestor(caller, rows, oldestSlot)
+  return windowsSlotAncestryObstacle(caller, rows, oldestSlot) === null
     ? "outside-slot"
     : null;
 }
 
-function hasNoWindowsSlotAncestor(
+/** Null only when the whole walk proves independence from the slot. */
+function windowsSlotAncestryObstacle(
   start: WindowsProcessTableRow,
   rows: ReadonlyMap<number, WindowsProcessTableRow>,
   oldestSlot: number,
-): boolean {
+): AncestryCause | null {
   let child = start;
   while (child.claimedParentProcessId !== 0) {
     const parent = olderScannedParent(child, rows);
-    if (parent === undefined || parent.slot) return false;
+    if (parent === undefined)
+      return rows.has(child.claimedParentProcessId)
+        ? "invalid-edge"
+        : "missing-parent";
+    if (parent.slot) return "slot-ancestor";
     // An ancestor older than every slot process cannot descend from any of them.
-    if (parent.created < oldestSlot) return true;
+    if (parent.created < oldestSlot) return null;
     child = parent;
   }
-  return child.parentProcessId === 0;
+  return child.parentProcessId === 0 ? null : "invalid-edge";
 }
 
 function onceOnly(callback: (() => void) | null): (() => void) | null {
@@ -1872,13 +2049,17 @@ async function killVerifiedProcessTree(
   runKill: ProcessRunner | null,
 ): Promise<void> {
   // The root's identity, fixed at its first sighting: the creation time the
-  // first scan that placed it recorded. A pid is only a name, and a root that
+  // first scan that placed it recorded, or the birth from the published
+  // identity in a forced removal. A pid is only a name, and a root that
   // exits mid-loop can hand its number on; later rounds seed the root only
   // while the row still carries this birth. Unplaced (`null`) until a scan
   // shows the root as a VALIDATED child of an excluded process - the edge the
   // scan itself vouches for (`PARENT_EDGE_VALIDATION_SCRIPT_LINES`) is what
   // proves the row is the process the caller spawned.
-  let rootCreated: number | null = null;
+  // Only removal starts with a published identity. Other stops can learn a
+  // birth on the first scan without changing their scan policy mid-loop.
+  const removal = scope.removalRootCreated !== undefined;
+  let rootCreated: number | null = scope.removalRootCreated ?? null;
   // What earlier rounds placed in the host's tree - killed, or spared as one of
   // this CLI's own ancestors - with the age each had when it was seen. The
   // loop's memory: once a parent is dead the table can no longer prove its
@@ -1941,23 +2122,34 @@ async function killVerifiedProcessTree(
     // it. That is the safe direction: an empty window refuses every claim on
     // that pid rather than admitting one it cannot support.
     const seenAliveAt = deps.now();
-    const table = await scanSlotProcessTable(label, run, null);
+    const home = hostHomeDir(label.environment);
+    const scan = await readSlotProcessTable(
+      removal ? [home] : home,
+      run,
+      removal ? "removal" : null,
+    );
     await reportFailedKillsStillRunning(failedKills, label, run);
     failedKills = [];
-    if (table === null) {
+    if (scan.rows === null) {
       // Before the first kill this refuses to start; after one it refuses to
       // claim the tree came down. Both are the same statement - we cannot see
       // the slot, so we cannot say what is in it - and neither may be softened
       // into a success the caller would act on by purging pid.json.
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message:
-          `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
-          "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
-        details: { label: label.id, killRoundsCompleted: round },
+        message: removal
+          ? HOST_STOP_NOT_CONFIRMED_MESSAGE
+          : `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
+            "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
+        details: {
+          label: label.id,
+          killRoundsCompleted: round,
+          ...(removal ? { failure: scan.failure } : {}),
+        },
         exitCode: 1,
       });
     }
+    const table = scan.rows;
     // The kill boundary, and the only place a pid has to be POSITIVE: the scan
     // and its algebra work over an unfiltered table that includes pid 0, and
     // `isKillableProcessId` is what keeps 0 - and our own pid - out of an argv.
@@ -2140,6 +2332,8 @@ async function killVerifiedProcessTree(
  */
 export interface WindowsTreeKillScope {
   readonly rootPid: number | null;
+  /** An explicit removal is bound to the published birth, even on scan one. */
+  readonly removalRootCreated?: number;
   readonly excludedPids: ReadonlySet<number>;
   readonly seedSlotMatches: boolean;
 }
@@ -2803,6 +2997,7 @@ async function runTaskAndVerifyStart(
     while (Date.now() < deadline) {
       if (await successorObserved()) return;
       const state = await readRegisteredTaskStartState(
+        "start",
         taskName,
         definition,
         run,
@@ -2889,23 +3084,22 @@ async function runTaskAndVerifyStart(
     throw markRegistrationCommitted(cause);
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
-    },
-    exitCode: 1,
-  });
+  const timeout = cliError(
+    WindowsStartEvidenceTimeout,
+    taskName,
+    lastRunResult,
+    verifyTimeoutMs,
+  );
+  // Only the restart facade has no registration or recovery work remaining
+  // after this call. A positive acknowledgement can complete that spawn.
+  if (
+    stopped !== undefined &&
+    demandTask.kind === "caller" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled"
+  )
+    recordWindowsRestartTimeout(timeout);
+  throw timeout;
 }
 
 async function demandWindowsTaskStart(
@@ -2993,6 +3187,7 @@ type RegisteredTaskStartState =
   | "unknown";
 
 async function readRegisteredTaskStartState(
+  purpose: "start" | "removal",
   taskName: string,
   definition: string,
   run: ProcessRunner,
@@ -3006,7 +3201,11 @@ async function readRegisteredTaskStartState(
   // ownership or IgnoreNew cannot authorize /Run after a task replacement.
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
-    "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
+    ...(purpose === "start"
+      ? [
+          "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
+        ]
+      : []),
     "[Console]::Out.Write([int]$task.State)",
   ].join("\n");
   try {
@@ -3044,6 +3243,7 @@ export async function windowsHandoffTaskInactive(
   run: ProcessRunner,
 ): Promise<boolean> {
   const state = await readRegisteredTaskStartState(
+    "start",
     windowsHandoffTaskName(id),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
@@ -3321,24 +3521,14 @@ export function windowsFailureClass(cause: unknown): string {
   return "operation-failed";
 }
 
-// Returns null (rather than an empty list) when the scan could not run at
-// all, so the caller can distinguish "verified: nothing to kill" from
-// "unknown: PowerShell unavailable".
-async function scanSlotProcessTable(
-  label: ServiceLabel,
-  run: ProcessRunner,
-  callerPid: number | null,
-): Promise<readonly ScannedWindowsProcessTableRow[] | null> {
-  return (
-    await readSlotProcessTable(hostHomeDir(label.environment), run, callerPid)
-  ).rows;
-}
-
 async function readSlotProcessTable(
   hostHomes: string | readonly string[],
   run: ProcessRunner,
-  callerPid: number | null,
-): Promise<{ readonly rows: readonly ScannedWindowsProcessTableRow[] | null }> {
+  callerPid: number | null | "removal",
+): Promise<
+  | { readonly rows: readonly ScannedWindowsProcessTableRow[] }
+  | { readonly rows: null; readonly failure: AncestryCause }
+> {
   try {
     const result = await run(
       "powershell.exe",
@@ -3358,10 +3548,24 @@ async function readSlotProcessTable(
           : { stdin: JSON.stringify(hostHomes.flatMap(slotHostProcessPaths)) }),
       },
     );
-    return { rows: parseProcessTableJson(result.stdout).rows };
+    const { rows } =
+      callerPid === "removal" && (result.timedOut || result.exitCode !== 0)
+        ? { rows: null }
+        : parseProcessTableJson(result.stdout);
+    if (rows !== null) return { rows };
+    if (result.timedOut) return { rows, failure: "scan-timeout" };
+    if (result.exitCode !== 0) return { rows, failure: "scan-failed" };
+    return {
+      rows,
+      failure: result.stdout.trim() === "" ? "scan-empty" : "scan-invalid",
+    };
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return { rows: null };
+    return {
+      rows: null,
+      failure:
+        cause instanceof ProcessTimeoutError ? "scan-timeout" : "scan-failed",
+    };
   }
 }
 
@@ -3411,10 +3615,14 @@ const SLOT_MATCH_SCRIPT_LINES: readonly string[] = [
  */
 function buildSlotProcessTableScanScript(
   hostHomes: string | readonly string[],
-  callerPid: number | null,
+  request: number | null | "removal",
 ): string {
+  const callerPid = request === "removal" ? null : request;
   return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+    // A non-terminating CIM error could leave a partial table.
+    request === "removal"
+      ? "$ErrorActionPreference = 'Stop'"
+      : "$ErrorActionPreference = 'SilentlyContinue'",
     // A move can cover enough source slots to exceed the Windows argv limit.
     typeof hostHomes === "string"
       ? `$hostPaths = @(${powershellStringArray(slotHostProcessPaths(hostHomes))})`

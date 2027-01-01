@@ -1,3 +1,4 @@
+import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
 import {
@@ -336,8 +337,13 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
+  runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -649,6 +655,7 @@ function refuseModalCreate(
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
   const { hostId, epicId, chatId } = handoff;
+  dropModelStandIn(chatId);
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
@@ -2365,6 +2372,7 @@ function ComputerNewConversationModalBody(
       );
       const sentContent = createContentOrTold(content, supplied);
       if (sentContent === null) return;
+      const sentAnnotations = withElementTids(browserAnnotations);
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -2423,7 +2431,7 @@ function ComputerNewConversationModalBody(
           epicId,
           chatId,
           content,
-          browserAnnotations,
+          browserAnnotations: sentAnnotations,
           accountContext: useAccountContextStore.getState().accountContext,
           settings,
           worktreeIntent,
@@ -2449,6 +2457,7 @@ function ComputerNewConversationModalBody(
         // bot after this one.
         announceSurfaceHostPick(newBotSurfaceKey(epicId));
         const releasePin = capturedNewBotPin(epicId);
+        recordModelStandIn(chatId, settings, runHistoryOverride(toolbar));
         // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
@@ -2463,7 +2472,7 @@ function ComputerNewConversationModalBody(
           handoff,
           sentContent,
           supplied.attachmentsByHash,
-          browserAnnotations,
+          sentAnnotations,
         );
         if (initialMessage !== null) {
           useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
@@ -2706,7 +2715,9 @@ function ComputerNewConversationModalBody(
                   parentId,
                   placement,
                   ...(browserAnnotations.length > 0
-                    ? { browserAnnotations }
+                    ? {
+                        browserAnnotations: withElementTids(browserAnnotations),
+                      }
                     : {}),
                 },
                 content,

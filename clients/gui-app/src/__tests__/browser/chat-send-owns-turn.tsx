@@ -128,6 +128,7 @@ interface SendDriver {
   };
   /** The message id of the last send the composer made, or `null`. */
   lastMessageId: () => string | null;
+  acceptedSendCount: () => number;
   ready: boolean;
 }
 
@@ -322,7 +323,7 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 }
 
 const sentTexts = new Map<string, string>();
-let lastSentMessageId: string | null = null;
+const acceptedSends: string[] = [];
 let queued: ChatQueuedPromptItem[] = [];
 
 function emitQueue(): void {
@@ -359,7 +360,8 @@ function setupCreatingEvent(messageId: string): ChatEvent {
 
 const driver: SendDriver = {
   ready: false,
-  lastMessageId: () => lastSentMessageId,
+  lastMessageId: () => acceptedSends.at(-1) ?? null,
+  acceptedSendCount: () => acceptedSends.length,
   open,
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
@@ -463,7 +465,7 @@ function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   });
   if (sent === null) return false;
   sentTexts.set(sent.messageId, input.contentText);
-  lastSentMessageId = sent.messageId;
+  acceptedSends.push(sent.messageId);
   return true;
 }
 

@@ -100,8 +100,10 @@ import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-worksp
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import {
   chipModelName,
+  runHistoryOverride,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import {
   CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
@@ -1167,6 +1169,12 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               source: "direct_ui",
               include_history: true,
             });
+            if (result.refusal === undefined)
+              recordModelStandIn(
+                result.chatId,
+                settings,
+                runHistoryOverride(toolbar),
+              );
             if (target.carriesComposerDraft && result.refusal === undefined)
               // The dialog belongs to the source chat's tile, so the fork is
               // made in the source chat's task.

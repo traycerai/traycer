@@ -16,3 +16,6 @@ export const ComposerSendNoticeContext =
 export const CancelAccountWaitContext = createContext<(() => void) | null>(
   null,
 );
+
+/** Reopen a remedy hidden by dismissal when pressing a disabled Send. */
+export const BlockedSendContext = createContext<(() => void) | null>(null);

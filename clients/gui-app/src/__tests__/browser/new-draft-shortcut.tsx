@@ -73,6 +73,12 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -81,6 +87,7 @@ import {
   setRetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import "@/index.css";
@@ -558,6 +565,7 @@ export function OwnershipAnswer(props: {
 const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
 
 interface NewDraftShortcutApi {
+  readonly holdWorktree: (suspended: boolean) => void;
   readonly syncDraft: () => void;
   readonly backToFirst: () => void;
   readonly beginMove: () => void;
@@ -582,6 +590,9 @@ interface NewDraftShortcutApi {
   ) => void;
   readonly createRequests: () => number;
   readonly createdMessages: () => ReadonlyArray<string | null>;
+  readonly setComputerState: (
+    state: "online" | "disconnected" | "offline",
+  ) => void;
 }
 
 declare global {
@@ -591,8 +602,40 @@ declare global {
 }
 
 let moving: LandingDraftTab | undefined;
+let computers: SelectionAuthorityFixture | null = null;
 
 window.__newDraftShortcut = {
+  holdWorktree: (suspended) => {
+    const key = {
+      surface: "landing" as const,
+      hostId: localHost.hostId,
+      draftId: firstDraftId,
+    };
+    const staging = useWorktreeIntentStagingStore.getState();
+    if (!suspended) {
+      staging.setSuspendedWorkspacePaths(key, []);
+      return;
+    }
+    const workspacePath = "/home/fixture/project";
+    staging.stageIntent(key, {
+      entries: [
+        {
+          kind: "worktree",
+          scripts: null,
+          workspacePath,
+          repoIdentifier: null,
+          isPrimary: true,
+          branch: {
+            type: "new",
+            name: "new-branch",
+            source: "main",
+            carryUncommittedChanges: false,
+          },
+        },
+      ],
+    });
+    staging.setSuspendedWorkspacePaths(key, [workspacePath]);
+  },
   backToFirst: () => router.history.push(`/draft/${firstDraftId}`),
   syncDraft: () => {
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
@@ -701,6 +744,47 @@ window.__newDraftShortcut = {
         : { kind: "network-error" };
     for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
   },
+  setComputerState: (state) => {
+    const { hostId } = localHost;
+    const other = "another-computer";
+    if (computers === null) {
+      computers = mountTestSelectionAuthority({
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "direct" },
+          { hostId: other, kind: "remote", teamOwned: false, route: "relay" },
+        ],
+        accountId: FIXTURE_USER_ID,
+        localHostId: hostId,
+        readyComputers: [hostId, other],
+        authenticatedSessions: true,
+        pool: "disabled",
+      });
+      computers.publishRegistry([hostId, other]);
+    }
+    if (state === "disconnected") {
+      const lost = computers.loseSession(hostId);
+      if (
+        lost.effectiveHostId !== hostId ||
+        lost.leases.find((lease) => lease.hostId === hostId)?.status !==
+          "connecting"
+      )
+        throw new Error("Expected a reconnect before failover");
+    } else if (state === "offline") {
+      computers.goCold(hostId);
+      computers.stopComputer(hostId, "snapshot");
+      computers.finishReturnDamping();
+      if (
+        computers.snapshot().servingPeer?.kind !== "computer" ||
+        computers.snapshot().effectiveHostId !== other
+      )
+        throw new Error("The other computer did not take over");
+    } else if (!computers.hasLiveTransport(hostId)) {
+      computers.connectComputer(hostId);
+      computers.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (computers.snapshot().effectiveHostId !== hostId)
+        throw new Error("Local computer did not return");
+    }
+  },
   createRequests: () => createdMessages.length,
   createdMessages: () => createdMessages,
 };
@@ -798,6 +882,14 @@ const runnerHost = new SignedInRunnerHost({
   hasLocalHost: undefined,
   traycerCli: new MockTraycerCli(),
 });
+
+// The mock messenger has no socket to report the local session to the authority.
+transportEvidenceRelay.sessionEstablished(
+  localHost.hostId,
+  "new-draft-shortcut-local",
+  "local-ws",
+  null,
+);
 
 await runnerHost.tokenStore.signIn(
   { token: SIGN_IN_TOKEN, refreshToken: "new-draft-shortcut-refresh" },

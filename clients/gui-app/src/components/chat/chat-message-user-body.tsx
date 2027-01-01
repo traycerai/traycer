@@ -1655,7 +1655,7 @@ function UserMessageDisplayView({
   const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
-  useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
+  useSentMessageSelection(contentRef, bubble, resolveImageBytes, imageBytes);
   // The host has stored no message for it yet: in a bot's conversation it
   // offers only to copy its text.
   const unstored = isUnstoredLocalSend(message);

@@ -29,6 +29,22 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe("runCommand spawn-failure classification", () => {
+  it("keeps timeout evidence when a scan tolerates nonzero exits", async () => {
+    const tolerant = { ...options, tolerateNonZeroExit: true };
+    const timeout = await runCommand(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 30000)"],
+      { ...tolerant, timeoutMs: 200 },
+    );
+    expect(timeout.timedOut).toBe(true);
+    const failure = await runCommand(
+      process.execPath,
+      ["-e", "process.exit(3)"],
+      tolerant,
+    );
+    expect(failure.timedOut).toBeUndefined();
+  });
+
   it("a binary that does not exist is a spawn failure", async () => {
     const error = await rejection(
       runCommand("traycer-no-such-binary-4f9c2e", ["--version"], options),

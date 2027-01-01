@@ -941,6 +941,18 @@ export function effectiveChatAccessVerdict(
     : state.accessVerdict;
 }
 
+/** Whether the session has content that the person may still be shown. */
+export function hasReadableContent(
+  state: Pick<
+    ChatSessionState,
+    "snapshotLoaded" | "fatalClose" | "accessVerdict" | "accessVerdictEpoch"
+  >,
+): boolean {
+  if (!state.snapshotLoaded || state.fatalClose !== null) return false;
+  const verdict = effectiveChatAccessVerdict(state);
+  return verdict.kind !== "refused" || verdict.code !== "task-denied";
+}
+
 /**
  * The access verdict the open connection itself stated: its snapshot's, or a
  * frame's after that snapshot; `pending` until then. A send held for anything
@@ -3078,7 +3090,10 @@ export interface ChatSessionState extends ChatEventFacts {
    * Leaves a message said on a call in the chat as "Not sent". One said while
    * the chat is away goes out by itself, once, when the chat is back.
    */
-  keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
+  keepSpokenMessage: (
+    input: SendChatSessionMessageInput,
+    retry: "resume" | "manual",
+  ) => void;
   /** All three controls on a recoverable row share one store-owned grant. */
   recoverUnsentMessage: (
     messageId: string,
@@ -9113,7 +9128,10 @@ function buildChatSessionStore(
      * connection it now has delivers its snapshot, or a held one goes on.
      */
     const spokenWhileAway = new Map<string, SendableContent>();
-    const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
+    const keepSpokenMessage = (
+      input: SendChatSessionMessageInput,
+      retry: "resume" | "manual",
+    ): void => {
       const messageId = uuidv4();
       keepUnsent({
         messageId,
@@ -9131,7 +9149,10 @@ function buildChatSessionStore(
         reason: null,
       });
       const { transcriptBaselineEpoch, connectionEpoch } = get();
-      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+      if (
+        retry === "resume" &&
+        (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch)
+      ) {
         spokenWhileAway.set(messageId, input.content);
       }
     };

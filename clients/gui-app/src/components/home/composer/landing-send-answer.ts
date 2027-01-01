@@ -1,0 +1,503 @@
+import { useLayoutEffect, useState, useCallback, type RefObject } from "react";
+import type { SandboxAdvice } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
+import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
+import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  captureStageCancellation,
+  readStagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sameDraftEditorContent } from "@/stores/home/landing-draft-content";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  isOpenLandingDraft,
+  landingSiblingPending,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+
+/** A Send that went nowhere; the draft keeps its message. */
+export const MESSAGE_NOT_SENT_NOTICE = {
+  kind: "refused" as const,
+  message: "Message not sent. Try again.",
+  action: null,
+};
+
+/** Shown while a send that may have taken the message is still on record. */
+const CHECKING_SEND_NOTICE = {
+  kind: "refused" as const,
+  message: "Checking whether your message was sent. Please wait.",
+  pending: true,
+  role: "status" as const,
+  action: null,
+};
+
+type Refusal =
+  | (ComposerHostNoticeState & { readonly placement?: true })
+  | "live"
+  | null;
+
+type Answer =
+  | { readonly source: "send" | "host"; readonly reason: Refusal }
+  | { readonly source: "retry" | "pack"; readonly blocked?: true }
+  | { readonly source: "start" };
+
+export interface NoticeInputs {
+  readonly hostId: string | null;
+  readonly accountId: string | null;
+  readonly retryKey: object | string | null;
+  readonly retry: ComposerHostNoticeState | null;
+  readonly packKey: string | null;
+  readonly runtime?: object | null;
+  /** undefined means the check lacks evidence. null means it cleared. */
+  readonly live: (ComposerHostNoticeState & SandboxAdvice) | null | undefined;
+  readonly selection?: string;
+  readonly restore?: (advice: SandboxAdvice) => ComposerHostNoticeState;
+  readonly catalogue: ComposerHostNoticeState | null;
+}
+
+/** A refresh changes what a live reason says, never which press spoke last. */
+function settledNotice(answer: Answer | null, input: NoticeInputs) {
+  switch (answer?.source) {
+    case "pack":
+    case undefined:
+      return null;
+    case "retry":
+      return answer.blocked && input.retry
+        ? {
+            ...input.retry,
+            message: "Retry the previous task before sending another message.",
+          }
+        : input.retry;
+    case "start":
+      return input.live;
+    case "host":
+    case "send": {
+      const reason = answer.reason === "live" ? input.live : answer.reason;
+      return reason ?? MESSAGE_NOT_SENT_NOTICE;
+    }
+  }
+}
+
+type Sources = Pick<
+  NoticeInputs,
+  "hostId" | "accountId" | "retryKey" | "packKey" | "selection"
+>;
+function changed(seen: Sources, input: Sources) {
+  return (
+    seen.hostId !== input.hostId ||
+    seen.accountId !== input.accountId ||
+    seen.selection !== input.selection ||
+    seen.retryKey !== input.retryKey ||
+    seen.packKey !== input.packKey
+  );
+}
+
+// Draft runtimes survive tab remounts but end with the draft. Keep one
+// committed answer, never a stack of notices to reveal on dismissal.
+const lastNotice = new WeakMap<
+  object,
+  {
+    seen: Sources;
+    answer: Answer | null;
+    live: SandboxAdvice | null;
+  }
+>();
+
+function currentAdvice(
+  input: NoticeInputs,
+  seen: Sources,
+  previous: SandboxAdvice | null,
+): (ComposerHostNoticeState & SandboxAdvice) | null {
+  if (input.live !== undefined) return input.live;
+  if (
+    !previous ||
+    seen.accountId !== input.accountId ||
+    seen.selection !== input.selection
+  )
+    return null;
+  return (
+    input.restore?.(previous) ?? {
+      ...previous,
+      kind: "refused" as const,
+      action: null,
+    }
+  );
+}
+
+function useNoticeSnapshot(input: NoticeInputs) {
+  const { hostId, accountId, runtime, selection } = input;
+  const [saved] = useState(() =>
+    runtime ? lastNotice.get(runtime) : undefined,
+  );
+  const [seen, setSeen] = useState<Sources>(
+    saved?.seen ?? {
+      hostId,
+      accountId,
+      selection,
+      retryKey: null,
+      packKey: null,
+    },
+  );
+  const [answer, setAnswer] = useState<Answer | null>(saved?.answer ?? null);
+  const [previous, setPrevious] = useState(saved?.live ?? null);
+  const live = currentAdvice(input, seen, previous);
+  if (live?.message !== previous?.message || live?.credit !== previous?.credit)
+    setPrevious(live ? { message: live.message, credit: live.credit } : null);
+  useLayoutEffect(() => {
+    if (runtime) lastNotice.set(runtime, { seen, answer, live: previous });
+  }, [runtime, seen, answer, previous]);
+  return { seen, setSeen, answer, setAnswer, live };
+}
+
+export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
+  const { hostId, accountId, retryKey, packKey } = input;
+  const { seen, setSeen, answer, setAnswer, live } = useNoticeSnapshot(input);
+  if (changed(seen, input)) {
+    setSeen({
+      hostId,
+      accountId,
+      retryKey,
+      packKey,
+      selection: input.selection,
+    });
+    if (retryKey !== null && seen.retryKey !== retryKey)
+      setAnswer({ source: "retry" });
+    else if (packKey !== null && seen.packKey !== packKey)
+      setAnswer({ source: "pack" });
+    else if (expired(answer, seen, input, checking)) setAnswer(null);
+  } else if (answer?.source === "start" && input.live === null) setAnswer(null);
+  const dismiss = useCallback(
+    () => setAnswer((last) => (last === answer ? null : last)),
+    [answer, setAnswer],
+  );
+  const recover = useCallback(
+    (source: "retry" | "pack") => setAnswer({ source, blocked: true }),
+    [setAnswer],
+  );
+  const retire = useCallback(
+    () => setAnswer((last) => (last?.source === "send" ? null : last)),
+    [setAnswer],
+  );
+  const raise = useCallback(
+    (reason: ComposerHostNoticeState | null) => {
+      if (reason) setAnswer({ source: "host", reason });
+      else
+        setAnswer((last) =>
+          last?.source === "retry" || last?.source === "pack" ? last : null,
+        );
+    },
+    [setAnswer],
+  );
+  const raiseSendRefusal = useCallback(
+    () => setAnswer({ source: "start" }),
+    [setAnswer],
+  );
+  const refuse = useCallback(
+    (reason: Refusal) => setAnswer({ source: "send", reason }),
+    [setAnswer],
+  );
+  const wait = checking ? CHECKING_SEND_NOTICE : input.catalogue;
+  return {
+    notice: wait ?? settledNotice(answer, { ...input, live }),
+    recover,
+    source: wait ? "waiting" : answer?.source,
+    dismiss,
+    retire,
+    raise,
+    raiseSendRefusal,
+    refuse,
+  };
+}
+
+function expired(
+  answer: Answer | null,
+  seen: Sources,
+  input: NoticeInputs,
+  checking: boolean,
+) {
+  if (!answer) return false;
+  if (answer.source === "retry") return input.retryKey === null;
+  if (answer.source === "pack") return input.packKey === null;
+  if (seen.accountId !== input.accountId) return true;
+  if (seen.hostId === input.hostId || checking) return false;
+  return (
+    (answer.source === "host" && answer.reason !== MESSAGE_NOT_SENT_NOTICE) ||
+    (answer.source === "send" &&
+      answer.reason !== "live" &&
+      answer.reason?.placement === true)
+  );
+}
+
+/** Checking is a delivery guard, independent of which refusal settled last.
+ * Release reveals only the most recent answer, without another read. */
+export function useSendNotice(
+  input: NoticeInputs & { readonly heldAtMount: string | null },
+) {
+  const [waitFor, setWaitFor] = useState(input.heldAtMount);
+  const waiting = usePendingSandboxSendStore(
+    (state) =>
+      waitFor !== null &&
+      Object.values(state.sends).some(
+        (send) => send.landingSource?.draftId === waitFor,
+      ),
+  );
+  if (waitFor !== null && !waiting) setWaitFor(null);
+  const order = useNoticeOrder(input, waiting);
+  const { refuse, retire } = order;
+  const showRefusal = useCallback(
+    (reason: Refusal, id: string | null) => {
+      setWaitFor(id);
+      refuse(reason);
+    },
+    [refuse],
+  );
+  const showFor = useCallback((id: string) => {
+    setWaitFor(id);
+  }, []);
+  const begin = useCallback(() => {
+    setWaitFor(null);
+    retire();
+  }, [retire]);
+  return { ...order, showFor, showRefusal, retire: begin };
+}
+
+/** Called when a press ends, with whether it was accepted. */
+export type SettlePress = (accepted: boolean) => void;
+
+/**
+ * A late worktree refusal can settle the press before the tooltip mounts,
+ * or afterwards. Only this press waits for its own tooltip's answer.
+ */
+function worktreeHintForPress() {
+  let opened: boolean | null = false;
+  let waiting: SettlePress | undefined;
+  return {
+    requested: () => {
+      opened = null;
+      return (shown: boolean) => {
+        opened = shown;
+        waiting?.(shown);
+        waiting = undefined;
+      };
+    },
+    settle(answer: SettlePress) {
+      if (opened === null) waiting = answer;
+      else answer(opened);
+    },
+  };
+}
+
+/** Keep a refusal with the press until it is safe to display it. */
+export interface PressAnswer {
+  readonly withdrawn: () => void;
+  readonly refuse: (reason: ComposerHostNoticeState | "live") => void;
+  readonly said: () => void;
+  readonly worktreeWait: () => (shown: boolean) => void;
+}
+
+function draftOpen(draftId: string | null): boolean {
+  if (draftId === null) return false;
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  return draft !== undefined && isOpenLandingDraft(draft);
+}
+
+function draftRuntime(draftId: string | null) {
+  return draftId === null ? null : draftRuntimeRegistry.getOrHydrate(draftId);
+}
+
+/** Whether the draft runtime or the staged sandbox still holds the message. */
+function messageStillGoing(
+  draftId: string | null,
+  surfaceKey: string,
+  ownerId: string | null,
+): boolean {
+  const runtime = draftRuntime(draftId);
+  if (runtime?.pendingTask.view.getState()?.failed === false) return true;
+  if (runtime?.store.getState().isSubmitting === true) return true;
+  const stage = readStagedSandbox(surfaceKey);
+  return (
+    landingSiblingPending(draftId) ||
+    (stage !== null &&
+      stage.sendTaken &&
+      stage.ownerId === ownerId &&
+      stage.failure === null &&
+      (stage.chatLaunch ?? null) !== null)
+  );
+}
+
+/** The stage and press that can still answer after a balance or owner read. */
+export interface StagedAttempt {
+  readonly answer: PressAnswer | undefined;
+  readonly lineage: object;
+  readonly cancelled: () => boolean;
+  readonly samePicks: () => boolean;
+}
+
+/** An edit invalidates delivery but leaves this press responsible for the notice.
+ * A changed pick can start its own admission. A creating check can be replaced
+ * up to placement, including by another Send with the same settings.
+ */
+export function keepStagedAttempt(
+  attempt: StagedAttempt | null,
+  answer: PressAnswer | null,
+  current: {
+    readonly lineage: object | null;
+    readonly creating: boolean;
+    readonly placing: boolean;
+  },
+): boolean {
+  return (
+    attempt !== null &&
+    attempt.answer === answer &&
+    attempt.lineage === current.lineage &&
+    !attempt.cancelled() &&
+    (current.placing || (!current.creating && attempt.samePicks()))
+  );
+}
+
+/** Snapshot only records that predate this press. A new transfer must
+ * always keep its own Checking, including after an edit. */
+function earlierRecords(id: string) {
+  const content = draftRuntime(id)?.store.getState().content;
+  const records = Object.values(
+    usePendingSandboxSendStore.getState().sends,
+  ).filter((send) => send.landingSource?.draftId === id);
+  return () => {
+    const current = Object.values(
+      usePendingSandboxSendStore.getState().sends,
+    ).filter((send) => send.landingSource?.draftId === id);
+    if (
+      !current.length ||
+      current.some((send) => !records.some((old) => old.id === send.id))
+    )
+      return "new";
+    return !content ||
+      current.some((send) =>
+        sameDraftEditorContent(send.restoreContent ?? send.content, content),
+      )
+      ? "same"
+      : "edited";
+  };
+}
+
+interface StagedSendAnswerInput {
+  readonly answeringRef: RefObject<PressAnswer | null>;
+  readonly surfaceKey: string;
+  readonly ownerId: string | null;
+  readonly currentDraftId: RefObject<string | null>;
+  readonly createdDraftId: RefObject<string | null>;
+  readonly mounted: RefObject<boolean>;
+  readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
+  readonly showChecking: (draftId: string, startup: boolean) => void;
+}
+
+/** Each staged Send answers unless a newer admitted press has taken over. */
+export function useStagedSendAnswer(input: StagedSendAnswerInput) {
+  const {
+    answeringRef,
+    surfaceKey,
+    ownerId,
+    currentDraftId,
+    createdDraftId,
+    mounted,
+    showRefusal,
+    showChecking,
+  } = input;
+
+  return useCallback(
+    (startup: boolean) => {
+      let reason: ComposerHostNoticeState | "live" | null = null;
+      let told = false;
+      const hint = worktreeHintForPress();
+      const account = signedInUserId();
+      const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
+      const pressedId = currentDraftId.current ?? createdDraftId.current;
+      const wasOpen = draftOpen(pressedId);
+      const earlier =
+        pressedId !== null && landingDraftHeldBySend(pressedId)
+          ? earlierRecords(pressedId)
+          : null;
+      const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
+      const answer: PressAnswer = {
+        // A desktop refusal that returned the stage is known immediately.
+        // A startup transfer may still be unwinding, so wait for settlement.
+        withdrawn: () => {
+          if (startup || told || answeringRef.current !== answer) return;
+          const id = pressedId ?? createdDraftId.current;
+          if (id !== null && landingDraftHeldBySend(id)) return;
+          told = true;
+          showRefusal(null, null);
+        },
+        refuse: (notice) => {
+          reason = notice;
+        },
+        said: () => {
+          told = true;
+        },
+        worktreeWait: hint.requested,
+      };
+      answeringRef.current = answer;
+      // The person's own Cancel, their leaving the draft, or another account.
+      const nobodyToTell = (draftId: string | null): boolean =>
+        !mounted.current ||
+        cancelled() ||
+        signedInUserId() !== account ||
+        (wasOpen && !draftOpen(pressedId)) ||
+        (draftId !== null &&
+          (currentDraftId.current ?? createdDraftId.current) !== draftId);
+      // A new failure explains this press. Only the one already visible at
+      // Send should retire, or its Retry would cover even a pending delivery.
+      const currentFailure = (draftId: string | null): boolean => {
+        const task = draftRuntime(draftId)?.pendingTask;
+        const view = task?.view.getState();
+        if (view?.failed !== true) return false;
+        if (view !== viewBefore) return true;
+        task?.dismiss();
+        return false;
+      };
+      const finish = (accepted: boolean): void => {
+        if (answeringRef.current !== answer) return;
+        answeringRef.current = null;
+        const draftId = pressedId ?? createdDraftId.current;
+        if (accepted || nobodyToTell(draftId)) return;
+        const failed = currentFailure(draftId);
+        let waitFor = null;
+        if (draftId !== null && landingDraftHeldBySend(draftId)) {
+          const held = earlier?.() ?? "new";
+          if (held === "new") {
+            showChecking(draftId, startup);
+            return;
+          }
+          if (held === "same") waitFor = draftId;
+        }
+        if (told || failed) return;
+        // Another press can silence this one only by owning its answer above.
+        // A stale read alone is never evidence of a send.
+        if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
+        showRefusal(reason, waitFor);
+      };
+      const settle: SettlePress = (accepted) => {
+        if (accepted) finish(true);
+        else
+          hint.settle((opened) => {
+            if (opened) answer.said();
+            finish(false);
+          });
+      };
+      return { answer, settle };
+    },
+    [
+      answeringRef,
+      createdDraftId,
+      currentDraftId,
+      mounted,
+      ownerId,
+      showRefusal,
+      showChecking,
+      surfaceKey,
+    ],
+  );
+}

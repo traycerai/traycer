@@ -830,15 +830,15 @@ function artifactForPageLink(
 export function useArtifactTreeOnlyOpener(args: {
   readonly epicId: string;
   readonly viewTabId: string;
+  readonly tabHostId: string | null;
 }): (link: ArtifactPageLink) => void {
-  const { epicId, viewTabId } = args;
-  const tabHostId = useTabHostId();
+  const { epicId, viewTabId, tabHostId } = args;
   const epicHandle = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
   return useCallback(
     (link: ArtifactPageLink): void => {
       const state = epicHandle.store.getState();
-      if (linkSessionEnded(state)) {
+      if (tabHostId === null || linkSessionEnded(state)) {
         toast("Couldn't open link");
         return;
       }

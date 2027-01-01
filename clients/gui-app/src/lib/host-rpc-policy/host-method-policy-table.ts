@@ -241,11 +241,6 @@ function providerHasManagedInstallInFlight(provider: {
     (row) => row.installState.status === "downloading",
   );
 }
-export const PROVIDERS_LIMITED_POLL_LANE: ConditionPollLane = {
-  id: "providers.limited",
-  initialDelayMs: 30 * SECOND_MS,
-  maxDelayMs: 30 * SECOND_MS,
-};
 export const PROVIDERS_STEADY_POLL_LANE: ConditionPollLane = {
   id: "providers.steady",
   initialDelayMs: 15 * MINUTE_MS,
@@ -1691,6 +1686,11 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  // A title is shown for a minute after its read, and only while it is drawn.
+  "epic.getArtifactTitles": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 50 * SECOND_MS },
+  },
   // Each answer costs the cloud one whole chat list, so it is asked as often as
   // a computer reads that list itself, and only while a chat needs it.
   "epic.readDeletedChats": {
@@ -2041,6 +2041,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // Deleting a worktree removes a host-side binding and directory.
   "worktree.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "worktree.listAllForHost": { ...LATEST_SCHEDULING, poll: null },
+  "worktree.getRepoScripts": { ...LATEST_SCHEDULING, poll: null },
   "worktree.setRepoScripts": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2121,7 +2122,7 @@ export const HOST_METHOD_POLL_TABLE = {
         );
         if (hasPendingProbe) return PROVIDERS_PENDING_POLL_LANE;
         // After the probe lane, which is faster off the mark and caps at the
-        // same 30s, and before the rate-limit lane, which starts there.
+        // same 30s.
         const nowMs = Date.now();
         const hasScheduledRetry = data.providers.some(
           (provider) =>
@@ -2131,14 +2132,8 @@ export const HOST_METHOD_POLL_TABLE = {
             ),
         );
         if (hasScheduledRetry) return PROVIDERS_RETRY_SCHEDULED_POLL_LANE;
-        const hasLimitedProfile = data.providers.some((provider) =>
-          provider.profiles.some(
-            (profile) =>
-              profile.rateLimitStatus === "near_limit" ||
-              profile.rateLimitStatus === "hard_limit",
-          ),
-        );
-        if (hasLimitedProfile) return PROVIDERS_LIMITED_POLL_LANE;
+        // An account at its usage limit needs no lane: the host announces the
+        // limit and its reset through `providers.changed`.
         return PROVIDERS_STEADY_POLL_LANE;
       },
       initialErrorLane: PROVIDERS_INITIAL_ERROR_POLL_LANE,

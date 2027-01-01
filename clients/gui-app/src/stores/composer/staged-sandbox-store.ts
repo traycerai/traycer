@@ -1577,6 +1577,29 @@ export function preparingDraft(stage: StagedSandbox): boolean {
   return stage.draftStart === true && !stage.sendTaken && !stage.openTerminal;
 }
 
+// A window can carry several successive draft starts. Only the one the
+// person cancelled may treat a late reply as a deliberate withdrawal.
+const lastCancel = new WeakMap<StagedSandboxLineage["preparation"], symbol>();
+
+export function captureStageCancellation(
+  stage: StagedSandbox | null,
+): () => boolean {
+  if (!stage) return () => false;
+  const { preparation } = stagedSandboxLineage(stage);
+  const before = lastCancel.get(preparation);
+  return () => lastCancel.get(preparation) !== before;
+}
+
+/**
+ * Cancel, as a control the person pressed. The app's own releases call
+ * `cancel`, so a Send they end still says it was not sent.
+ */
+export function cancelStagedSandboxByPerson(surfaceKey: string): void {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage) lastCancel.set(stagedSandboxLineage(stage).preparation, Symbol());
+  useStagedSandboxStore.getState().cancel(surfaceKey);
+}
+
 /** The stage a surface holds, or `null`. */
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);

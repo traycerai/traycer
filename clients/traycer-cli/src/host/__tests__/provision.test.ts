@@ -1,3 +1,5 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
+import { join } from "node:path";
 import {
   afterEach,
   beforeEach,
@@ -15,10 +17,10 @@ import {
   withWindowsEnsureUntilMutate,
 } from "../windows-host-stop-handoff";
 
-await vi.hoisted(async () => {
+const privateHome = await vi.hoisted(async () => {
   const { usePrivateHome } =
     await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
+  return usePrivateHome();
 });
 
 // Staging transfers bytes over the network and must stay outside the CLI
@@ -262,7 +264,10 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(privateHome, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }

@@ -1,6 +1,6 @@
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import {
-  deleteHostInstallRecord,
+  writeHostInstallRecord,
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
@@ -18,9 +18,7 @@ import { sweepOldTrash } from "./install";
 import { resetHeldHostVersion } from "../host/held-host-version";
 import { removeHostUpdateLastAttempt } from "@traycer-clients/shared/host-update";
 
-// Uninstall the installed host directory for a single environment. Always
-// removes the install dir + record, AND the staged dir alongside it (Tech
-// Plan, "host uninstall ... removes staged/ alongside install/") - a
+// Remove the staged directory before the install and its record. A
 // staged-but-not-yet-applied update has nothing left to apply to once the
 // host it was staged against is gone. Both `host uninstall` and
 // `host uninstall --all` route through this function, so both modes get
@@ -28,8 +26,7 @@ import { removeHostUpdateLastAttempt } from "@traycer-clients/shared/host-update
 // `purgeChannelRuntime` is set. User data under ~/.traycer/ (chats,
 // sqlite, snapshots, credentials, downloaded models + provider binaries)
 // is NEVER removed - there is intentionally no "purge user data" path.
-// The OS service registration is NOT touched here - the caller decides
-// whether to follow up with a service-uninstall (the `--all` flag flow).
+// For `--all`, the caller handles service deregistration first.
 export interface UninstallHostOptions {
   readonly environment: Environment;
   readonly purgeChannelRuntime: boolean;
@@ -104,28 +101,6 @@ export async function uninstallHost(
     environment: opts.environment,
     hadInstallRecord: previous !== null,
   });
-  let removedInstallDir = false;
-  await verify();
-  try {
-    await rm(hostInstallDir(opts.environment), {
-      recursive: true,
-      force: true,
-    });
-    removedInstallDir = true;
-  } catch (err) {
-    logger.warn("Host uninstall failed to remove install directory", {
-      environment: opts.environment,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
-    });
-    removedInstallDir = false;
-  }
-  await verify();
-  await deleteHostInstallRecord(opts.environment);
-  logger.info("Host uninstall deleted install record", {
-    environment: opts.environment,
-    removedInstallDir,
-  });
   // Sweep any stale `<installDir>.old-*` siblings the atomic swap left
   // behind after a crash. Best-effort; never blocks the uninstall.
   await sweepOldTrash(
@@ -140,22 +115,8 @@ export async function uninstallHost(
   // litter, the identical trash convention `install/` uses, keyed by its
   // own `staged.json` sidecar) alongside `install/` rather than leaving
   // it to be silently swept by the next install/apply's reconcile pass.
-  let removedStagedDir = false;
   await verify();
-  try {
-    await rm(hostStagedDir(opts.environment), {
-      recursive: true,
-      force: true,
-    });
-    removedStagedDir = true;
-  } catch (err) {
-    logger.warn("Host uninstall failed to remove staged directory", {
-      environment: opts.environment,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
-    });
-    removedStagedDir = false;
-  }
+  await rm(hostStagedDir(opts.environment), { recursive: true, force: true });
   await sweepOldTrash(
     hostStagedDir(opts.environment),
     "staged.json",
@@ -164,7 +125,7 @@ export async function uninstallHost(
   );
 
   // The schema-v2 attempt record (`update-attempt.json`) describes an update
-  // OF the install just removed, and it is the one piece of install-scoped
+  // of the install being removed, and it is the one piece of install-scoped
   // state that lives beside `install/` rather than inside it. Left behind,
   // a parked or interrupted attempt can block the next install or activation.
   // A contender can break a dead holder's lock without notifying the caller,
@@ -179,7 +140,7 @@ export async function uninstallHost(
   await verify();
   await removeHostUpdateLastAttempt(hostHomeDir(opts.environment));
 
-  // The version hold names a deliberate downgrade of the install we just
+  // The version hold names a deliberate downgrade of the install being
   // removed; drop it so a later fresh install of that same version does not
   // inherit a stale hold and silently park its updates (first install has no
   // previous version, so it writes no hold of its own to overwrite it).
@@ -214,17 +175,34 @@ export async function uninstallHost(
     });
   }
 
+  // install.json lives inside install/. Remove that directory last. A
+  // recursive removal can unlink the record before it hits a locked binary.
+  const install = hostInstallDir(opts.environment);
+  await verify();
+  try {
+    await rm(install, { recursive: true, force: true });
+  } catch (cause) {
+    if (
+      previous !== null &&
+      (await lstat(install)).isDirectory() &&
+      (await readHostInstallRecord(opts.environment)) === null
+    ) {
+      await verify();
+      await writeHostInstallRecord(opts.environment, previous);
+    }
+    throw cause;
+  }
   logger.info("Host uninstall completed", {
     environment: opts.environment,
-    removedInstallDir,
-    removedStagedDir,
+    removedInstallDir: true,
+    removedStagedDir: true,
     purgedRuntime,
     hadInstallRecord: previous !== null,
   });
   return {
     removedRecord: previous,
-    removedInstallDir,
-    removedStagedDir,
+    removedInstallDir: true,
+    removedStagedDir: true,
     purgedRuntime,
   };
 }

@@ -123,6 +123,7 @@ describe("pointer-drag focus release (root-dnd-provider)", () => {
     });
     act(() => {
       fireEvent.pointerMove(button, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 30,
         clientY: 10,
@@ -130,6 +131,7 @@ describe("pointer-drag focus release (root-dnd-provider)", () => {
     });
     act(() => {
       fireEvent.pointerMove(button, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 300,
         clientY: 10,
@@ -137,6 +139,7 @@ describe("pointer-drag focus release (root-dnd-provider)", () => {
     });
     act(() => {
       fireEvent.pointerUp(button, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 300,
         clientY: 10,
@@ -165,6 +168,7 @@ describe("pointer-drag focus release (root-dnd-provider)", () => {
     });
     act(() => {
       fireEvent.pointerMove(button, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 300,
         clientY: 10,

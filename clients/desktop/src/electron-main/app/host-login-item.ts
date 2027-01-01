@@ -3,6 +3,7 @@ import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import {
   classifyLaunchctlPrintResult,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
@@ -307,7 +308,7 @@ export async function readParkedRegistrationTakeover(): Promise<ParkedRegistrati
 async function probeLaunchdJobProcess(
   labelId: string,
 ): Promise<"none" | "job-running" | "job-indeterminate"> {
-  const job = await readLaunchdJobProcess(labelId);
+  const job = await readLaunchdJobProcess(labelId, "takeover");
   return job.kind === "running" ? "job-running" : job.kind;
 }
 
@@ -319,6 +320,7 @@ async function probeLaunchdJobProcess(
  */
 async function readLaunchdJobProcess(
   labelId: string,
+  purpose: "takeover" | "teardown",
 ): Promise<
   | { readonly kind: "none" | "job-indeterminate" }
   | { readonly kind: "running"; readonly pid: number | null }
@@ -326,12 +328,10 @@ async function readLaunchdJobProcess(
   if (typeof process.getuid !== "function") {
     return { kind: "job-indeterminate" };
   }
+  const target = `gui/${process.getuid()}/${labelId}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(
-      `gui/${process.getuid()}/${labelId}`,
-      PRINT_TIMEOUT_MS,
-    );
+    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
   } catch {
     return { kind: "job-indeterminate" };
   }
@@ -359,6 +359,11 @@ async function readLaunchdJobProcess(
   ) {
     return { kind: "running", pid: livePid };
   }
+  if (
+    purpose === "teardown" &&
+    launchdJobRemovalState(probe.fields, probe.raw, target) !== "idle"
+  )
+    return { kind: "job-indeterminate" };
   return { kind: "none" };
 }
 
@@ -371,7 +376,15 @@ async function readLaunchdJobProcess(
  * teardown keeps no false proof that nothing runs.
  */
 export async function readHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
-  const job = await readLaunchdJobProcess(HOST_AGENT_LABEL);
+  return readJobTarget(HOST_AGENT_LABEL);
+}
+
+export async function readLegacyHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
+  return readJobTarget(CLI_HOST_LABEL);
+}
+
+async function readJobTarget(label: string): Promise<RestartTargetPublished> {
+  const job = await readLaunchdJobProcess(label, "teardown");
   if (job.kind !== "running") {
     return job.kind === "none" ? { kind: "absent" } : { kind: "unreadable" };
   }

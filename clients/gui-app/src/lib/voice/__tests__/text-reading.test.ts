@@ -108,6 +108,17 @@ describe("createTextReading", () => {
     expect(reading.isOver()).toBe(over);
   });
 
+  it("reads across a variation selector at the end of a delta", () => {
+    const reading = createTextReading("Done. ❤️Next.");
+
+    reading.hear("Done. ❤️");
+    expect(reading.wordsRead()).toBe(1);
+    reading.hear("Next.");
+
+    expect(reading.wordsRead()).toBe(2);
+    expect(reading.isOver()).toBe(true);
+  });
+
   it.each([
     {
       number: "123, which no words are taken for",

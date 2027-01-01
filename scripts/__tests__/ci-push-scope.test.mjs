@@ -34,6 +34,16 @@ const WORKFLOWS = [
   "gradle-wrapper.yml",
 ];
 
+const VITEST_SETUP = [
+  "scripts/test-worker-environment.ts",
+  "scripts/test-poll-lasts-its-test.ts",
+  "scripts/vitest-run-temp.ts",
+  "scripts/vitest-cache-inputs.ts",
+  "scripts/test-home.ts",
+  "scripts/check-scratch-base.ts",
+  "scripts/run-root-key.ts",
+];
+
 // The tree every case starts from. Each path a case moves or deletes has to
 // exist here first.
 const BASE_TREE = [
@@ -43,10 +53,7 @@ const BASE_TREE = [
   "nx.json",
   "protocol/src/index.ts",
   "protocol/README.md",
-  "scripts/test-worker-environment.ts",
-  "scripts/test-poll-lasts-its-test.ts",
-  "scripts/vitest-cache-inputs.ts",
-  "scripts/vitest-run-temp.ts",
+  ...VITEST_SETUP,
   "clients/shared/src/index.ts",
   "clients/traycer-cli/src/index.ts",
   "clients/gui-app/src/main.tsx",
@@ -178,32 +185,17 @@ describe("a failure of change detection runs everything", () => {
   });
 });
 
+describe("changes to shared Vitest setup", () => {
+  for (const workflow of ["protocol-compat.yml", "real-supervisor.yml"]) {
+    for (const path of VITEST_SETUP) {
+      it(`${workflow} runs on a change to ${path}`, () => {
+        expect(pushTouching(workflow, [path])).toBe("true");
+      });
+    }
+  }
+});
+
 describe("protocol-compat.yml reaches the protocol surface and the client transports", () => {
-  it("runs on the test worker environment guard", () => {
-    expect(
-      pushTouching("protocol-compat.yml", [
-        "scripts/test-worker-environment.ts",
-      ]),
-    ).toBe("true");
-  });
-
-  it.each(["vitest-run-temp", "vitest-cache-inputs"])(
-    "runs on the shared Vitest setup in %s.ts",
-    (file) => {
-      expect(pushTouching("protocol-compat.yml", [`scripts/${file}.ts`])).toBe(
-        "true",
-      );
-    },
-  );
-
-  it("runs on the poll setup file", () => {
-    expect(
-      pushTouching("protocol-compat.yml", [
-        "scripts/test-poll-lasts-its-test.ts",
-      ]),
-    ).toBe("true");
-  });
-
   it("runs on a protocol change", () => {
     expect(pushTouching("protocol-compat.yml", ["protocol/src/index.ts"])).toBe(
       "true",
@@ -233,31 +225,6 @@ describe("protocol-compat.yml reaches the protocol surface and the client transp
 });
 
 describe("real-supervisor.yml reaches the CLI's launchd rows", () => {
-  it("runs on the test worker environment guard", () => {
-    expect(
-      pushTouching("real-supervisor.yml", [
-        "scripts/test-worker-environment.ts",
-      ]),
-    ).toBe("true");
-  });
-
-  it.each(["vitest-run-temp", "vitest-cache-inputs"])(
-    "runs on the shared Vitest setup in %s.ts",
-    (file) => {
-      expect(pushTouching("real-supervisor.yml", [`scripts/${file}.ts`])).toBe(
-        "true",
-      );
-    },
-  );
-
-  it("runs on the poll setup file", () => {
-    expect(
-      pushTouching("real-supervisor.yml", [
-        "scripts/test-poll-lasts-its-test.ts",
-      ]),
-    ).toBe("true");
-  });
-
   it("runs on a CLI change", () => {
     expect(
       pushTouching("real-supervisor.yml", ["clients/traycer-cli/src/index.ts"]),

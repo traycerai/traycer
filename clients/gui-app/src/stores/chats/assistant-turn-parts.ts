@@ -143,7 +143,11 @@ export interface AssistantTurnPartRange {
 
 interface AssistantTurnPartPlan {
   /**
-   * Ordered ids of segments starting later parts. Empty for a single row.
+   * Ordered names of the segments starting later parts ({@link startsPart}).
+   * Empty for a single row. A name is the block's own id, which every copy of
+   * the chat has, so a part keeps its row when another computer, or the cloud,
+   * takes over serving the chat. A block whose id an earlier one has goes by its
+   * address.
    *
    * Appending a segment that starts a new part must preserve earlier ids
    * so existing parts keep their keys and stay mounted while streaming.
@@ -197,13 +201,16 @@ function assistantTurnPartPlan(
   if (cached !== undefined) return cached;
   const cuts: string[] = [];
   const ranges: AssistantTurnPartRange[] = [];
+  const earlierIds = new Set<string>();
   let from = 0;
   let drawnBefore = false;
   for (let at = 0; at < segments.length; at += 1) {
     const segment = segments[at];
+    const name = earlierIds.has(segment.id) ? segmentKey(segment) : segment.id;
+    earlierIds.add(segment.id);
     if (isTurnCutSegment(segment)) {
       if (drawnBefore) {
-        cuts.push(segmentKey(segment));
+        cuts.push(name);
         ranges.push({ from, to: at });
         from = at;
       }
@@ -221,6 +228,11 @@ function assistantTurnPartPlan(
   const plan: AssistantTurnPartPlan = { cuts, ranges };
   planBySegments.set(segments, plan);
   return plan;
+}
+
+/** Whether `segment` is the one that `cut` names, looked for in order. */
+export function startsPart(segment: MessageSegment, cut: string): boolean {
+  return segment.id === cut || segmentKey(segment) === cut;
 }
 
 /** See {@link AssistantTurnPartPlan.cuts}. */
@@ -262,18 +274,21 @@ export function assistantTurnPartKey(
  * fullscreen app has to resolve to the part that holds it, not to part 0.
  * Falls back to part 0 for an id this turn does not carry.
  *
- * Matched with {@link segmentContainsBlockId}, so an id NESTED in a segment -
- * a subagent's child, a file inside a change group, a promoted run's member -
- * resolves to the part drawing its owner. `messageIdForBlock` picks the owning
- * message by the same predicate, so the two cannot disagree about where a
- * navigation target lives.
+ * A part's own name means that part, also when a block inside an earlier
+ * segment has the same id. Any other id is matched with
+ * {@link segmentContainsBlockId}, as `messageIdForBlock` picks the owning
+ * message, so an id NESTED in a segment - a subagent's child, a file inside a
+ * change group, a promoted run's member - resolves to the part drawing its
+ * owner.
  */
 export function assistantTurnPartIndexOfSegment(
   segments: ReadonlyArray<MessageSegment>,
   blockId: string,
 ): number {
-  const { ranges } = assistantTurnPartPlan(segments);
+  const { cuts, ranges } = assistantTurnPartPlan(segments);
   if (ranges.length === 1) return 0;
+  const named = cuts.indexOf(blockId);
+  if (named !== -1) return named + 1;
   const at = segments.findIndex((segment) =>
     segmentContainsBlockId(segment, blockId),
   );

@@ -1,19 +1,35 @@
 import type { ChatActivityTimelineItem } from "./chat-activity-groups";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 
-/** Keep one record's component mounted when a sibling reuses its id. */
+interface RenderKeyItem {
+  readonly kind: string;
+  readonly id: string;
+  /** Tells the item from an earlier one with its kind and id. */
+  readonly address?: string;
+}
+
+/**
+ * A block goes by its own id, which every copy of a chat has. Its address names
+ * the record it came from, which the cloud's copy lacks: a key made of it would
+ * remount the block when a computer takes over serving the chat.
+ */
+export function segmentRenderItem(segment: MessageSegment): RenderKeyItem {
+  return {
+    kind: segment.kind,
+    id: segment.id,
+    address: segmentKey(segment),
+  };
+}
+
 export function timelineRenderKeys(
   items: readonly ChatActivityTimelineItem[],
 ): string[] {
   return distinctRenderKeys(
     items.map((item) => {
-      if (item.kind === "segment")
-        return { kind: item.segment.kind, id: segmentKey(item.segment) };
-      if (
-        item.kind === "promoted_subagent" &&
-        item.segment.sourceMessageId !== undefined
-      )
-        return { kind: item.kind, id: segmentKey(item.segment) };
+      if (item.kind === "segment") return segmentRenderItem(item.segment);
+      if (item.kind === "promoted_subagent")
+        return { kind: item.kind, id: item.id, address: item.renderId };
       return item;
     }),
   );
@@ -29,12 +45,16 @@ export function timelineRenderKeys(
  * when another row disappears.
  */
 export function distinctRenderKeys(
-  items: ReadonlyArray<{ readonly id: string; readonly kind: string }>,
+  items: ReadonlyArray<RenderKeyItem>,
 ): string[] {
   const used = new Set<string>();
   return items.map((item) => {
     // JSON, not `kind:id`, so no id can spell another item's key.
-    const base = JSON.stringify([item.kind, item.id]);
+    const plain = JSON.stringify([item.kind, item.id]);
+    const base =
+      used.has(plain) && item.address !== undefined
+        ? JSON.stringify([item.kind, item.address])
+        : plain;
     let key = base;
     // Same kind AND id twice is not a shape the accumulator produces; suffixed
     // anyway, because a duplicate key is the failure this exists to prevent.

@@ -31,7 +31,7 @@ import {
   setPoolDraftsCloudScopeId,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
-import { usePoolDraftClient } from "./use-pool-draft-client";
+import { usePoolViewerClient } from "@/hooks/host/use-pool-viewer-client";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   readCloudDraft,
@@ -136,7 +136,7 @@ export function PoolDraftsIngestMount() {
 }
 
 function PoolDraftsIngest(): null {
-  const pool = usePoolDraftClient();
+  const pool = usePoolViewerClient();
   const { client } = pool;
   useEffect(() => {
     if (client !== null)
@@ -150,7 +150,7 @@ function PoolDraftsIngest(): null {
 /** The picker only observes the account snapshot. Opening the dialog refreshes it. */
 export function usePoolDrafts(refreshOnOpen: boolean) {
   return usePoolDraftList(
-    usePoolDraftClient(),
+    usePoolViewerClient(),
     refreshOnOpen ? "dialog" : "picker",
   );
 }
@@ -250,7 +250,7 @@ export function useCloudDraftListsFollowChanges(onScreen: boolean): void {
 
 /** Only the opened row needs its head. A listing carries no hand-back marker. */
 export function usePoolDraftEditableHere(row: PoolDraftRow): boolean {
-  const { client, viewer: ownerUserId } = usePoolDraftClient();
+  const { client, viewer: ownerUserId } = usePoolViewerClient();
   const taskId = row.poolScopeId ?? null;
   const identity =
     taskId === null || ownerUserId === null
@@ -297,7 +297,7 @@ export interface PoolDraftSavePress {
 }
 
 export function useSavePoolDraft() {
-  const { client, viewer } = usePoolDraftClient();
+  const { client, viewer } = usePoolViewerClient();
   const queryClient = useQueryClient();
   const takeWritePress = useWritePress();
   const landingSaved = useRef(false);
@@ -363,7 +363,7 @@ export function useSavePoolDraft() {
 }
 
 export function useDeletePoolDraft() {
-  const { client, viewer } = usePoolDraftClient();
+  const { client, viewer } = usePoolViewerClient();
   const queryClient = use(QueryClientContext) ?? appQueryClient;
   return useMutation<
     boolean,

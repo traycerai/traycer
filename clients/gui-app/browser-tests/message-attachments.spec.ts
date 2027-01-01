@@ -331,3 +331,114 @@ test("a long quote opens in place, and several open from their card once sent", 
   await first.getByRole("button", { name: "Show more" }).click();
   expect((await boxOf(first)).height).toBeGreaterThan(folded.height * 2);
 });
+
+test("a queued message's attachment is removed from the list and brought back", async ({
+  page,
+}) => {
+  await openBox(page, "prquotes=2&comments=2&pages=1&queued=1");
+  await page.getByTestId("quote-group-card").click();
+  const list = page.locator("[data-attachment-list]");
+  const quotes = list.getByTestId("pr-quote-card");
+  await quotes.first().getByRole("button", { name: "Remove quote" }).click();
+  await expect(quotes).toHaveCount(1);
+  await list.getByRole("button", { name: "Undo" }).click();
+  await expect(quotes).toHaveCount(2);
+});
+
+for (const quotes of [1, 2]) {
+  test(`a selection over ${String(quotes)} sent quotes and a file copies both`, async ({
+    page,
+  }) => {
+    await openSent(page, `prquotes=${String(quotes)}&chip=1`);
+    const html = await page.evaluate(() => {
+      const message = document.querySelector("[data-user-message-display]");
+      const card = message?.querySelector("[data-copied-pr-quotes]");
+      const end = [...(message?.querySelectorAll("p") ?? [])].at(-1);
+      if (!card || !end) throw new Error("the sent message did not draw");
+      const range = document.createRange();
+      range.setStart(card, 0);
+      range.setEnd(end, end.childNodes.length);
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const clipboardData = new DataTransfer();
+      card.dispatchEvent(
+        new ClipboardEvent("copy", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData,
+        }),
+      );
+      return clipboardData.getData("text/html");
+    });
+    expect(html.match(/<blockquote /g)).toHaveLength(quotes);
+    expect(html).toContain("<p>PR acme/garden#482</p>");
+    expect(html).toContain("data-composer-mention");
+
+    await openBox(page, "text=");
+    const editor = page.locator("[data-composer-editor]");
+    await editor.click();
+    await editor.evaluate((element, copied) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/html", copied);
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData,
+        }),
+      );
+    }, html);
+    await expect(
+      page.getByTestId(quotes === 1 ? "pr-quote-card" : "quote-group-card"),
+    ).toBeVisible();
+    await expect(editor.locator("[data-composer-chip]")).toHaveCount(1);
+  });
+}
+
+for (const where of ["box", "sent"] as const) {
+  test(`a card is as wide as its words, not the room: ${where}`, async ({
+    page,
+  }) => {
+    await (where === "box" ? openBox : openSent)(
+      page,
+      "images=1&comments=2&pages=1&words=none",
+    );
+    const card = await boxOf(group(page));
+    const title = await boxOf(group(page).getByText("2 marked places on"));
+    expect(card.width).toBeLessThan(400);
+    expect(title.x + title.width).toBeLessThanOrEqual(card.x + card.width);
+  });
+}
+
+test("a selection from the middle of a sent group of quotes copies its words", async ({
+  page,
+}) => {
+  await openSent(page, "prquotes=2&chip=1");
+  const html = await page.evaluate(() => {
+    const message = document.querySelector("[data-user-message-display]");
+    const card = message?.querySelector("[data-copied-pr-quotes]");
+    const title = [...(card?.querySelectorAll("span") ?? [])].find(
+      (span) => span.firstChild instanceof Text,
+    )?.firstChild;
+    const end = [...(message?.querySelectorAll("p") ?? [])].at(-1);
+    if (!card || !title || !end) throw new Error("the message did not draw");
+    const range = document.createRange();
+    range.setStart(title, "2 ".length);
+    range.setEnd(end, end.childNodes.length);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    const clipboardData = new DataTransfer();
+    card.dispatchEvent(
+      new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData,
+      }),
+    );
+    return clipboardData.getData("text/html");
+  });
+  expect(html).toContain("<p>quotes from acme/garden#482</p>");
+  expect(html).not.toContain("<blockquote");
+  expect(html).toContain("data-composer-mention");
+});

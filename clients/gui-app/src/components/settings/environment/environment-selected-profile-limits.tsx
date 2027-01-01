@@ -9,10 +9,8 @@ import {
   EmbeddedProviderRateLimitForProvider,
   ProviderRateLimitForProvider,
 } from "@/components/settings/panels/provider-rate-limit-section";
-import {
-  providerSupportsManagedProfiles,
-  providerSupportsPersonalProfileSignIn,
-} from "@/components/settings/panels/provider-settings-tabs";
+import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
+import { providerSupportsPersonalProfileSignIn } from "@/components/settings/panels/provider-settings-tabs";
 import {
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,

@@ -24,7 +24,10 @@ import {
   type ActivityGroupModel,
   type ActivityGroupDetailSegment,
 } from "@/components/chat/chat-activity-groups";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import {
+  distinctRenderKeys,
+  segmentRenderItem,
+} from "@/components/chat/segment-render-keys";
 import { LiveActivityPromoteContext } from "./live-activity-promote-context";
 import { Shimmer } from "@/components/ui/shimmer";
 import { cn } from "@/lib/utils";
@@ -199,12 +202,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // `ReasoningSegment` before changing either.
   const groupIcon = activityGroupIcon(group.segments);
   const GroupIcon = groupIcon.icon;
-  const childKeys = distinctRenderKeys(
-    group.segments.map((segment) => ({
-      kind: segment.kind,
-      id: segmentKey(segment),
-    })),
-  );
+  const childKeys = distinctRenderKeys(group.segments.map(segmentRenderItem));
   const renderChildren = (bodyBoundedByParent: boolean): ReactNode =>
     group.segments.map((segment, index) => (
       <ActivityChildSegment

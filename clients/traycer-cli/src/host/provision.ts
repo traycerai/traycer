@@ -1,4 +1,11 @@
-import { access } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  missingRuntimeFile,
+  requiredRuntimeFiles,
+} from "../installer/runtime-files";
+import { writeTextAtomically } from "./lifecycle-probe";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
@@ -51,6 +58,12 @@ import {
   createBytesOnlyInstallLifecycle,
   createServiceInstallLifecycle,
 } from "../service/install-lifecycle";
+import { createMacSwapLifecycle } from "../service/mac-swap-lifecycle";
+import {
+  macSwapAdmissionFor,
+  retryWhileHostStarts,
+  type MacSwapAdmission,
+} from "./mac-swap-admission";
 import {
   requireCliUpdateMutationCapability,
   withCliAttemptMutation,
@@ -184,7 +197,11 @@ export type HostSatisfactionPolicy =
    * protocol negotiation, never a `hostVersion` ordering, so a static semver
    * floor would proxy the wrong quantity.
    */
-  | { readonly kind: "viability"; readonly preserveWithdrawn?: boolean }
+  | {
+      readonly kind: "viability";
+      readonly preserveWithdrawn?: boolean;
+      readonly explicitRepair?: boolean;
+    }
   | { readonly kind: "exact"; readonly version: string }
   /**
    * This build's own host archive: converge to `version`, but never BACKWARDS
@@ -238,8 +255,7 @@ export interface ProvisionHostOptions {
    * `--lifecycle-origin` of the command provisioning this host, recorded in
    * every adoption proof a start here publishes (`host/lifecycle-origin.ts`).
    * It never decides whether the supervisor runs. Under `desktop` it does
-   * decide one thing: the install branch refuses over a host started in a
-   * terminal (`refuseDesktopDisruptionOfForegroundRun`).
+   * prevent disruption of a terminal host and limit unattended repair attempts.
    */
   readonly lifecycleOrigin: HostStartOrigin;
   readonly onProgress: ((info: ProgressInfo) => void) | null;
@@ -311,6 +327,7 @@ export interface ProvisionHostOptions {
 }
 
 interface ProvisionState {
+  readonly repairKey: string | null;
   readonly installId: string | null;
   readonly installed: boolean;
   readonly registered: boolean;
@@ -409,6 +426,11 @@ export async function provisionHost(
     admission: "legacy-update-shadow" as const,
     adoption: opts.adoption,
   };
+  const macSwap = macSwapAdmissionFor("host ensure", opts.runtime.environment, {
+    changesOnlyFiles: !opts.registerService,
+    force: opts.force,
+    origin: opts.lifecycleOrigin,
+  });
   let beforeMutateRan = false;
   const beforeMutate = async (): Promise<void> => {
     if (beforeMutateRan || opts.beforeMutate === null) return;
@@ -416,15 +438,18 @@ export async function provisionHost(
     await opts.beforeMutate();
   };
   for (let relaunchWaits = 0; ; relaunchWaits += 1) {
-    const outcome = await provisionOrStartOverUpdateAttempt(
-      opts,
-      controller,
-      label,
-      progress,
-      fast,
-      yankLookup,
-      contenderOptions,
-      beforeMutate,
+    const outcome = await retryWhileHostStarts(macSwap, () =>
+      provisionOrStartOverUpdateAttempt(
+        opts,
+        controller,
+        label,
+        progress,
+        fast,
+        yankLookup,
+        contenderOptions,
+        beforeMutate,
+        macSwap,
+      ),
     );
     if (outcome.kind === "result") return outcome.result;
     // The service's supervisor is alive and relaunching its host, so the
@@ -487,6 +512,7 @@ async function provisionOrStartOverUpdateAttempt(
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   try {
     return await provisionInSegment(
@@ -498,6 +524,7 @@ async function provisionOrStartOverUpdateAttempt(
       yankLookup,
       contenderOptions,
       beforeMutate,
+      macSwap,
     );
   } catch (cause) {
     if (
@@ -869,6 +896,7 @@ async function provisionInSegment(
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   return withCliUpdateExecutionSegment(contenderOptions, async (capability) => {
     // A swap moves the old folder aside before publishing the new one.
@@ -918,6 +946,8 @@ async function provisionInSegment(
         opts.lifecycleOrigin,
       );
     }
+    // Before the download. The commit asks again.
+    if (predictedInstall) await macSwap?.admit();
     // THE STORE-FORMAT FLOOR, before staging - and reached on the `--force`
     // branch above like every other. This is the path the desktop's Force
     // restart drives (`host ensure --force`), and force is exactly what skips
@@ -950,6 +980,7 @@ async function provisionInSegment(
       capability,
       contenderOptions,
       storeFormatFloor,
+      macSwap,
     );
   });
 }
@@ -1058,6 +1089,7 @@ async function provisionUnderLock(
     readonly admission: "legacy-update-shadow";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
+  macSwap: MacSwapAdmission | null,
 ): Promise<ProvisionUnderLockOutcome> {
   let stagedConsumed = false;
   opts.runtime.logger.debug("Host provisioning entering CLI lock", {
@@ -1161,10 +1193,8 @@ async function provisionUnderLock(
         // downloaded or stopped; the next ensure once that host has exited
         // installs as usual. `provisionInSegment` already refused a PREDICTED
         // install before staging it; this covers the install the locked
-        // re-read finds when the prediction did not. Only the install branch
-        // replaces the running host, and only when it registers the service:
-        // bytes-only (`registerService: false`, the packaged-macOS path) stops
-        // nothing.
+        // re-read finds when the prediction did not. The Mac lifecycle performs
+        // the same check immediately before stopping the host.
         if (reinstall && opts.registerService) {
           await refuseDesktopDisruptionOfForegroundRun(
             "host ensure",
@@ -1244,6 +1274,7 @@ async function provisionUnderLock(
               capability,
               contenderOptions,
               storeFormatFloor,
+              macSwap,
             ),
           };
         }
@@ -1323,6 +1354,7 @@ async function provisionUnderLock(
       capability,
       contenderOptions,
       storeFormatFloor,
+      macSwap,
     );
   } finally {
     // Anything staged in anticipation of the install branch that the lock
@@ -1370,6 +1402,46 @@ async function checkRepairVersion(
   }
 }
 
+// Under the execution lock, reserve both sides of the swap before transfer.
+// A crash can leave either install in place. An independent installation,
+// even of the same version, has a different ID and gets a fresh attempt.
+async function beginRepair(
+  opts: ProvisionHostOptions,
+  version: string,
+  key: string,
+  verify: () => Promise<void>,
+): Promise<string> {
+  const environment = opts.runtime.environment;
+  const path = join(hostHomeDir(environment), "runtime-repair-attempt");
+  const automatic =
+    !opts.force &&
+    opts.lifecycleOrigin === "desktop" &&
+    opts.satisfaction.kind === "viability" &&
+    !opts.satisfaction.explicitRepair;
+  if (automatic) {
+    const previous = await readFile(path, "utf8").catch((error: unknown) => {
+      if (isErrnoException(error) && error.code === "ENOENT") return "";
+      throw error;
+    });
+    if (previous.split("\n").includes(JSON.stringify(key))) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+        message: `Host ${version} is still incomplete after a repair attempt. Run 'traycer host ensure --release ${version}' to retry.`,
+        details: { version },
+        exitCode: 1,
+      });
+    }
+  }
+  if (!opts.force) await assertHostNotBusy(environment);
+  await verify();
+  const next = randomUUID();
+  await writeTextAtomically(
+    path,
+    `${JSON.stringify(key)}\n${JSON.stringify(next)}\n`,
+  );
+  return next;
+}
+
 async function prepareInstallStage(
   opts: ProvisionHostOptions,
   state: ProvisionState,
@@ -1384,7 +1456,18 @@ async function prepareInstallStage(
     readonly admission: "legacy-update-shadow";
   },
 ): Promise<StagedHostInstallSource> {
-  const source = await opts.resolveInstallSource();
+  let source = await opts.resolveInstallSource();
+  // Without a build pin, never download "latest" just to discover at
+  // commit that unattended repair was only allowed the installed version.
+  if (
+    !state.installed &&
+    state.version !== null &&
+    opts.satisfaction.kind === "viability" &&
+    source.kind === "registry" &&
+    source.versionRequest === "latest"
+  ) {
+    source = { kind: "registry", versionRequest: state.version };
+  }
   const target =
     source.kind === "registry"
       ? source.versionRequest
@@ -1396,6 +1479,14 @@ async function prepareInstallStage(
   // A known version refusal needs no sign-in. On a lost prediction the
   // caller already ran this check before entering the CLI lock.
   await beforeMutate?.();
+  const repairInstallId =
+    state.repairKey !== null &&
+    state.version !== null &&
+    (state.version === target || target === "latest")
+      ? await beginRepair(opts, state.version, state.repairKey, () =>
+          requireCliUpdateMutationCapability(capability, contenderOptions),
+        )
+      : undefined;
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1414,7 +1505,7 @@ async function prepareInstallStage(
     totalBytes: null,
     workUnits: null,
   });
-  return stageHostInstallSource({
+  const staged = await stageHostInstallSource({
     environment: opts.runtime.environment,
     source,
     onProgress: progress,
@@ -1424,6 +1515,10 @@ async function prepareInstallStage(
     // Provisioning advances no attempt record; see `hooks` at the commit.
     beforeExtract: async () => {},
   });
+  // An explicit "latest" can resolve to an update with its own repair budget.
+  return repairInstallId === undefined || staged.version !== state.version
+    ? staged
+    : { ...staged, repairInstallId };
 }
 
 function installHoldObserver(
@@ -1470,6 +1565,7 @@ async function commitInstall(
     readonly admission: "legacy-update-shadow";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
+  macSwap: MacSwapAdmission | null,
 ): Promise<HostProvisionResult> {
   // When the host owns service registration, install the bytes without service
   // bootstrap. On Windows, still stop the slot first so stale processes do not
@@ -1478,27 +1574,36 @@ async function commitInstall(
     opts.registerService && !opts.force
       ? await releasedHostUpdateShutdown(opts.runtime.environment)
       : undefined;
-  const handle = opts.registerService
-    ? createServiceInstallLifecycle({
-        stagedUpdate: false,
-        environment: opts.runtime.environment,
-        command: "host ensure",
-        bootstrap: {
-          enableLinger: opts.enableLinger,
-          allowSelfInvocation: opts.allowSelfInvocation,
-        },
-        // Threaded through to the pre-swap stop, not just the busy
-        // pre-check above: without it, a busy Desktop-managed host still
-        // denied the cooperative shutdown claim and `--force` aborted
-        // anyway.
-        force: opts.force,
-        ...(shutdown === undefined ? {} : { shutdown }),
-        onWillStopHost: null,
-        // `host ensure` provisions bytes; it drives no attempt record, so
-        // it observes neither swap barrier.
-        hooks: NO_INSTALL_PHASE_HOOKS,
-      })
-    : null;
+  const handle =
+    macSwap !== null
+      ? createMacSwapLifecycle({
+          environment: opts.runtime.environment,
+          command: "host ensure",
+          stagedUpdate: false,
+          admission: macSwap,
+          onWillStopHost: null,
+        })
+      : opts.registerService
+        ? createServiceInstallLifecycle({
+            stagedUpdate: false,
+            environment: opts.runtime.environment,
+            command: "host ensure",
+            bootstrap: {
+              enableLinger: opts.enableLinger,
+              allowSelfInvocation: opts.allowSelfInvocation,
+            },
+            // Threaded through to the pre-swap stop, not just the busy
+            // pre-check above: without it, a busy Desktop-managed host still
+            // denied the cooperative shutdown claim and `--force` aborted
+            // anyway.
+            force: opts.force,
+            ...(shutdown === undefined ? {} : { shutdown }),
+            onWillStopHost: null,
+            // `host ensure` provisions bytes; it drives no attempt record, so
+            // it observes neither swap barrier.
+            hooks: NO_INSTALL_PHASE_HOOKS,
+          })
+        : null;
   const lifecycle =
     handle !== null
       ? handle.lifecycle
@@ -1557,7 +1662,7 @@ async function commitInstall(
     throw cliError({
       code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
       message:
-        "host ensure: the host executable is missing after installation.",
+        "host ensure: a required host file is missing after installation.",
       details: {
         environment: opts.runtime.environment,
         version: result.record.version,
@@ -2007,6 +2112,12 @@ async function readLockedProvisionState(
   if (recovery.kind === "intact" || recovery.kind === "restored") {
     const recovered = await readProvisionState(controller, label, opts);
     if (recovered.installed) return recovered;
+    // Recovery verifies the executable. Missing runtime files can still
+    // take the normal repair path if the reread confirms that version.
+    const expectedVersion =
+      recovery.kind === "restored" ? recovery.version : state.version;
+    if (recovered.version !== null && recovered.version === expectedVersion)
+      return recovered;
   }
   if (recovery.kind === "no-aside") {
     // A known version can still be repaired with that exact version.
@@ -2044,15 +2155,11 @@ async function readProvisionState(
       errorMessage: err.message,
     });
   }
-  let installed = false;
-  if (record !== null) {
-    try {
-      await access(record.executablePath);
-      installed = true;
-    } catch (err) {
-      if (!isErrnoException(err) || err.code !== "ENOENT") throw err;
-    }
-  }
+  const installed =
+    record !== null &&
+    (await missingRuntimeFile(
+      await requiredRuntimeFiles(record.executablePath, record),
+    )) === null;
   let registered = false;
   let running = false;
   let statusReadable = true;
@@ -2075,6 +2182,10 @@ async function readProvisionState(
     registered,
     running,
     statusReadable,
+    repairKey:
+      !installed && record
+        ? (record.installId ?? encodeInstallGeneration(record))
+        : null,
     installId: record?.installId ?? null,
     version: record?.version ?? null,
     runtimeVersion: record?.runtimeVersion ?? null,

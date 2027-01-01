@@ -373,6 +373,7 @@ describe("<HostTrayCommandListener /> - mounted in __root", () => {
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(dialog.textContent).toContain("v1.5.0");
+    expect(dialog.textContent).toContain("Update waits for work to finish");
     expect(management.applyStaged).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("confirm-action"));

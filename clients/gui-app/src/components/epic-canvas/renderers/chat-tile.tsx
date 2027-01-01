@@ -4211,6 +4211,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const {
     index,
     session: transcriptSession,
+    sendSession,
     loaded: opensLoaded,
   } = useTranscriptOnScreen(
     props.handle,
@@ -4258,6 +4259,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
             {...props}
             courierSkin={index === "focused"}
             transcriptSession={transcriptSession}
+            sendSession={sendSession}
             sessionTranscript={sessionTranscript}
             opening={courierSkin === (index === "focused") ? opening : null}
             openingText={openingText}
@@ -4287,6 +4289,8 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
    * the function it is handed to all come from this one store.
    */
   readonly transcriptSession: StoreApi<ChatSessionState>;
+  /** Where a message sent now waits for its row: {@link useTranscriptOnScreen}. */
+  readonly sendSession: StoreApi<ChatSessionState>;
   /** What the tile draws: that session's, or its snapshot's while hidden. */
   readonly sessionTranscript: TranscriptFields;
   /** The chat as the tile draws it until the session has its first snapshot. */
@@ -6448,6 +6452,7 @@ function useStartSideChatFromComposer(tile: {
         content: input.content,
         files: input.files,
         settings: input.settings,
+        historyOverride: input.historyOverride,
         ...(input.draftDeliveries === undefined
           ? {}
           : { draftDeliveries: input.draftDeliveries }),
@@ -6948,8 +6953,8 @@ function useChatTileSessionViewModel(
   // apply only to a chat with no rows yet.
   const sends = transcriptSendSource(
     handle.store,
-    props.transcriptSession,
-    !!props.sessionTranscript.transcriptWindow.turns,
+    props.sendSession,
+    useStore(props.sendSession, (s) => !!s.transcriptWindow.turns),
   );
   const drainingQueueItems = useStore(sends, (s) => s.drainingQueueItems);
   const directRows = useStore(

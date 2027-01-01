@@ -1,3 +1,5 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
+import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import {
@@ -105,7 +107,10 @@ function sampleInstallRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(osHome.current, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }

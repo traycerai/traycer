@@ -343,11 +343,11 @@ describe("host install - foreground-run guard", () => {
     });
   });
 
-  it("(control) lifecycleOrigin 'desktop' with noServiceRegister over the same live foreground run still proceeds (bytes-only path unaffected)", async () => {
+  it("a typed files-only install leaves a live foreground run alone", async () => {
     await writeLiveForegroundRun();
 
     const command = buildHostInstallCommand(
-      baseArgs({ lifecycleOrigin: "desktop", noServiceRegister: true }),
+      baseArgs({ lifecycleOrigin: "terminal", noServiceRegister: true }),
     );
     const result = await command(fakeCtx());
 

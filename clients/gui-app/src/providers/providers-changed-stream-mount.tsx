@@ -90,6 +90,17 @@ function ProvidersChangedSubscription(): ReactNode {
       const queryKeys: Array<QueryKey> = PROVIDER_INVALIDATIONS.map((method) =>
         hostQueryKeys.methodScope(hostId, method),
       );
+      // A sign-in may also have changed while disconnected. Drop old
+      // results, including inactive queries, before the normal reread.
+      if (changed === null || changed === "antigravity") {
+        for (const query of queryClient.getQueryCache().findAll({
+          queryKey: [
+            ...hostQueryKeys.methodScope(hostId, "agent.gui.listModels"),
+            { harnessId: "antigravity" },
+          ],
+        }))
+          query.reset();
+      }
       for (const method of PROVIDER_CATALOG_INVALIDATIONS) {
         const scope = hostQueryKeys.methodScope(hostId, method);
         queryKeys.push(

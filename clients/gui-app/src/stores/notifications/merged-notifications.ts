@@ -143,6 +143,10 @@ import {
 } from "@traycer/protocol/host/notifications/contracts";
 import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import {
+  commentNoticeOf,
+  type CommentNotice,
+} from "@/lib/notifications/comment-notice";
+import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -176,6 +180,11 @@ export interface MergedNotificationRow {
    * `a2a.review.pending` row's typed payload, so the row can name the team.
    * Absent or `null` on every other row. */
   readonly reviewQueue?: ReviewQueueDetail | null;
+  /** Who did what to a comment, and on which artifact, from a comment row's
+   * typed payload, so the app can name the artifact. `title` and `body` never
+   * do: system notifications are made from them. Absent or `null` on every
+   * other row, and on a comment row whose payload this build cannot read. */
+  readonly comment?: CommentNotice | null;
   /** Who a chat's row is from, as its host wrote it when the row was made:
    * the chat's kind and its bot. Absent or `null` on a row that carries none
    * (an older host, a chat whose kind was never stated) and on every row that
@@ -3005,6 +3014,7 @@ export const rowFromHostEntryForOrigin = weakMapMemoize(
       agentSurface: agentSurfaceOfKnown(known),
       requestKind: requestKindOfKnown(known),
       botService: botServiceOfKnown(known),
+      comment: commentNoticeOf(known),
       chatSender,
       skippable: isSkippableReply(known),
       filedChatTitle: promptChatTitleOfKnown(known),
@@ -3087,6 +3097,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     requestKind: requestKindOfKnown(known),
     botService: botServiceOfKnown(known),
     reviewQueue: reviewQueueOfKnown(known),
+    comment: commentNoticeOf(known),
     chatSender,
     skippable: isSkippableReply(known),
     filedChatTitle:

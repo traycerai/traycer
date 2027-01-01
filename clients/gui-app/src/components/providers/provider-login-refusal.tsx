@@ -5,6 +5,7 @@ import {
   type ProviderId,
   type ProviderLoginRefusal,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerLoginTimedOut } from "@traycer-clients/shared/providers/provider-login-timeout";
 import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";
 
@@ -22,6 +23,8 @@ export function ProviderLoginRefusalMessage({
   readonly providerId: ProviderId;
   readonly refusal: ProviderLoginRefusal;
 }): ReactNode {
+  if (providerLoginTimedOut(refusal))
+    return <span className="font-medium">The sign-in timed out.</span>;
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="font-medium">

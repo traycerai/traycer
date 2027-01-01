@@ -82,6 +82,14 @@ describe("buildHostManagementBridge - restartHostServiceIfHostIdle", () => {
   });
 });
 
+it("asks for the removal check on its own channel, never the removal's", async () => {
+  await buildHostManagementBridge().checkTraycerRemoval();
+
+  expect(fake.invokeCalls).toEqual([
+    { channel: RunnerHostInvoke.traycerRemovalCheck, args: [] },
+  ]);
+});
+
 it("exposes Start and Login Items only on macOS, forwarding the consent generation", async () => {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
   if (!originalPlatform) throw new Error("Missing platform");

@@ -1,3 +1,4 @@
+import { connectorOmissions } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   savedPlaceName,
   savedWriterName,
@@ -1957,7 +1958,12 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
     providerSelection: undefined,
   };
   switch (event.type) {
-    case "turn.started":
+    case "turn.started": {
+      const groups = connectorOmissions(event.metadata?.["connectorOmissions"]);
+      return groups.length
+        ? { ...base, metadata: { connectorOmissions: groups } }
+        : base;
+    }
     case "turn.completed":
     case "turn.interrupted":
       return base;

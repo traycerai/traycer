@@ -21,6 +21,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
+import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { useChatStore } from "@/stores/composer/chat-store";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { toast } from "sonner";
@@ -103,10 +104,13 @@ import {
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
+  runHistoryOverride,
   stillReadyAfterCapture,
   type ComposerToolbarStore,
   type ComposerToolbarState,
+  type RunHistoryOverride,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -342,6 +346,8 @@ export interface ChatComposerSideChatInput {
   readonly content: JsonContent;
   readonly files: SuppliedFiles;
   readonly settings: ChatRunSettings;
+  /** The person's own pick where `settings` stand in for it. */
+  readonly historyOverride: RunHistoryOverride | undefined;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
@@ -416,6 +422,7 @@ interface PendingSteerConflict {
   readonly attachments: ReadonlyArray<Attachment>;
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
+  readonly picked: RunHistoryOverride | undefined;
   // The turnId this consent was DISPLAYED for. The composer persists across turn
   // replacement, so a dialog opened for turn T1 must never confirm into a
   // successor T2: at confirm time `onRestart` re-reads the live turn and only
@@ -741,6 +748,8 @@ export function useChatComposerSubmit(
       input: ChatComposerSubmitInput,
       automaticAccount: ComposerSubmitAccount | null,
       press: WritePress,
+      /** `runHistoryOverride` of the press that read `input.settings`. */
+      picked: RunHistoryOverride | undefined,
     ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
@@ -814,6 +823,7 @@ export function useChatComposerSubmit(
         return false;
       }
       if (accepted === true) {
+        recordModelStandIn(taskId, input.settings, picked);
         if (!draft.keepProjection) clearAcceptedDraft(deferHostDelete);
         return true;
       }
@@ -823,6 +833,7 @@ export function useChatComposerSubmit(
       const sentEdits = readBoxRevision?.();
       const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
+        if (confirmed) recordModelStandIn(taskId, input.settings, picked);
         if (!confirmed || sentEdits !== readBoxRevision?.()) return;
         if (
           draft.keepProjection ||
@@ -1130,6 +1141,7 @@ export function useChatComposerSubmit(
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(storedDraft);
         const settings = buildChatRunSettings(toolbar);
+        const picked = runHistoryOverride(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           textOnly
             ? normalizeComposerContent(sendableContent)
@@ -1237,6 +1249,7 @@ export function useChatComposerSubmit(
                 content: sideChat.rest,
                 files,
                 settings,
+                historyOverride: picked,
                 ...custody,
               },
               press,
@@ -1308,6 +1321,7 @@ export function useChatComposerSubmit(
                 { ...sendInput, restartConfirmed: true },
                 automaticAccount,
                 press,
+                picked,
               );
               return;
             }
@@ -1340,13 +1354,14 @@ export function useChatComposerSubmit(
               attachments,
               restore,
               settings: decision.newSettings,
+              picked,
               originTurnId: originTurn?.turnId ?? null,
               endsTurn,
             });
             return;
           }
         }
-        finalizeSend(sendInput, automaticAccount, press);
+        finalizeSend(sendInput, automaticAccount, press, picked);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1855,6 +1870,7 @@ export function useChatComposerSubmit(
           },
           pendingConflict.automaticAccount,
           pendingConflict.press,
+          pendingConflict.picked,
         )
       ) {
         setPendingConflict(null);
@@ -2080,7 +2096,7 @@ function readDraftSidecars(
   draftAddress: ChatDraftAddress | undefined,
 ): ComposerDraftSidecars {
   const draft = readComposerDraftSnapshot(draftAddress);
-  return { annotationRecords: draft.browserAnnotations };
+  return { annotationRecords: withElementTids(draft.browserAnnotations) };
 }
 
 /** Before the editor mounts, keep a press against the displayed stored draft. */

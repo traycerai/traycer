@@ -71,9 +71,7 @@ export interface DownloadSlot {
   // Where the archive should be streamed. Stable across CLI invocations
   // when `resumable` is true.
   readonly archivePath: string;
-  // False when another live process already owns the shared slot and this
-  // caller got a private per-invocation path instead. Callers do not need
-  // to branch on it - it exists for logging and tests.
+  // False for a private per-invocation path when the shared slot is unavailable.
   readonly resumable: boolean;
 }
 
@@ -85,7 +83,7 @@ export interface AcquireDownloadSlotOptions {
 }
 
 // Claims the shared slot for `version`+`sha256`, falling back to a private
-// temp path when a live process already holds it. Also sweeps entries no
+// temp path when the shared claim is unavailable. Also sweeps entries no
 // live process owns, so a superseded partial cannot pin hundreds of MB.
 export async function acquireDownloadSlot(
   opts: AcquireDownloadSlotOptions,
@@ -100,12 +98,9 @@ export async function acquireDownloadSlot(
     (await claimEntry(archivePath, verdicts)) !== "denied"
       ? { archivePath, resumable: true }
       : await createPrivateSlot(cacheDir, opts, logger);
-  // The shared slot for THIS version is spared even when this caller fell
-  // back to a private path - falling back is precisely what proves another
-  // process is working on it. Without that, the loser of a race would sweep
-  // the entry the winner is mid-takeover of: claim it in the window between
-  // the winner's unlink and its own marker write, delete the partial, and
-  // leave both processes on private paths with the resumable bytes gone.
+  // Spare the shared slot even if Windows denied access or another caller
+  // won the claim. A sweep between that caller removing a stale marker and
+  // writing its own could otherwise delete the partial it wants to resume.
   await sweepDownloadCache(
     opts.environment,
     new Set([
@@ -229,7 +224,7 @@ async function createPrivateSlot(
     await rm(ownerPathFor(privateDir), { force: true }).catch(() => undefined);
     throw err;
   }
-  logger.warn("Registry download slot is owned by another live process", {
+  logger.warn("Shared download slot unavailable, downloading from scratch", {
     environment: opts.environment,
     version: opts.version,
   });
@@ -335,19 +330,34 @@ async function claimEntry(
   verdicts: IdentityVerdictCache,
 ): Promise<ClaimOutcome> {
   const ownerPath = ownerPathFor(claimedPath);
-  if (await createOwnerMarker(ownerPath)) return "created";
+  // A Windows access denial tells us nothing about ownership. Leave the
+  // marker and partial alone, including when claiming for the sweep.
+  const tryCreateMarker = () =>
+    createOwnerMarker(ownerPath).catch((error: unknown) => {
+      const code = errnoCodeOf(error);
+      if (
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EACCES")
+      ) {
+        return null;
+      }
+      throw error;
+    });
+  const created = await tryCreateMarker();
+  if (created === null) return "denied";
+  if (created) return "created";
   // The exact bytes every decision below is made on.
   const decisionRaw = await readMarkerRaw(ownerPath);
   // Gone between the failed create and this read - it was released, or
   // another contender broke it. Either way the path may be free now.
   if (decisionRaw === null) {
-    return (await createOwnerMarker(ownerPath)) ? "created" : "denied";
+    return (await tryCreateMarker()) ? "created" : "denied";
   }
   if (!(await markerIsStale(decisionRaw, ownerPath, verdicts))) return "denied";
   if (!(await breakStaleMarker(ownerPath, decisionRaw, verdicts))) {
     return "denied";
   }
-  return (await createOwnerMarker(ownerPath)) ? "took-over" : "denied";
+  return (await tryCreateMarker()) ? "took-over" : "denied";
 }
 
 // Serializes the removal of a marker proved stale, then re-verifies the

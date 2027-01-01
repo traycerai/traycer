@@ -9,14 +9,17 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-/** The pool's client for the signed-in person's cloud drafts, once it is ready. */
-export function usePoolDraftClient(): {
+/**
+ * The pool's client for what the cloud keeps for the signed-in person, once it
+ * is ready. `null` in a build with no pool and without a verified session.
+ */
+export function usePoolViewerClient(): {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly viewer: string | null;
 } {
   const binding = useHostBinding();
-  // Without a pool the tier resolver returns the surface computer. It
-  // cannot answer for another computer's published drafts.
+  // Without a pool the tier resolver returns the surface computer, which is
+  // not the one to ask.
   const client = usePoolTierHostClient(
     readProcessHostRpcTierPlan().pool !== null
       ? (binding?.hostClient ?? null)

@@ -1,3 +1,4 @@
+import type { SweepHostScope } from "./use-sweep-host-scope";
 import { HOST_PICKER_STATUS_LINE } from "@/components/settings/host-scope/host-picker-action-row";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Monitor } from "lucide-react";
@@ -28,6 +29,7 @@ export const SWEEP_HOST_UNCHOSEN_LABEL = "Choose a host";
 
 /** The flow latches its host at open. Only an accepted switch moves its census. */
 export interface SweepHostChoice {
+  readonly scope: SweepHostScope;
   readonly hostId: string | null;
   readonly unavailableHostId: string | null;
   readonly onSwitch: (hostId: string) => void;
@@ -40,6 +42,7 @@ export interface SweepHostChoiceView {
 
 /** Only a multi-host Sweep mounts the host inventory. Review shares its name. */
 export function SweepHostChoiceScope(props: {
+  readonly scope: SweepHostScope;
   readonly hostId: string | null;
   readonly selectedEpicIds: ReadonlySet<string>;
   readonly currentHostCount: number | null;
@@ -57,7 +60,12 @@ export function SweepHostChoiceScope(props: {
     listsFailed,
     retryLists,
   } = useHostOptions();
-  const rows = buildSweepHostPickerRows({ hosts, defaultHostId: props.hostId });
+  const inScope = (host: HostScopeOption) =>
+    props.scope.hostIds.has(host.hostId);
+  const rows = buildSweepHostPickerRows({
+    hosts: hosts.filter(inScope),
+    defaultHostId: props.hostId,
+  });
   const hostName = rows.find((row) => row.isDefault)?.host.name ?? null;
   const awaitingHostName =
     props.hostId !== null && rows.length === 0 && !listsResolved;
@@ -73,12 +81,15 @@ export function SweepHostChoiceScope(props: {
             .name ?? null
         }
         rows={rows}
-        readHosts={readHosts}
+        readHosts={() => readHosts().filter(inScope)}
         selectedEpicIds={props.selectedEpicIds}
         currentHostCount={props.currentHostCount}
-        isLoading={isLoading}
-        listsFailed={listsFailed}
-        onRetryLists={retryLists}
+        isLoading={isLoading || props.scope.loading}
+        listsFailed={listsFailed || props.scope.failed}
+        onRetryLists={() => {
+          retryLists();
+          props.scope.retry();
+        }}
         disabled={props.disabled}
         hasSelectionOverrides={props.hasSelectionOverrides}
         onSwitch={props.onSwitch}

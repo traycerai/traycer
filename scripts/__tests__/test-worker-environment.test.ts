@@ -28,6 +28,11 @@ const inheritedTestSpread = "    ...baseConfig.test,\n";
 const requiredGlobalSetups: string[] = [];
 const publicWorkerEnvironment = {
   TRAYCER_SEND_TIMING_REPRO: "1",
+  TRAYCER_SEND_TIMING_EVIDENCE_DIR: "/synthetic/send-timing-evidence",
+  MEM_FIXTURE: "small",
+  DCO_WORKFLOW_PATH: "/synthetic/dco.yml",
+  MACHINE_SLOT_SCRIPT: "/synthetic/machine-slot.sh",
+  TRAYCER_REQUIRE_WINDOWS_SEA_TESTS: "true",
   TRAYCER_REACT_COMPILER_CACHE_DIR: "/synthetic/react-compiler-cache",
   CI_TOOLS_MIRROR_BASE_URL: "https://mirror.fixture.invalid/tools",
   ELECTRON_MIRROR: "https://electron.fixture.invalid/",

@@ -1,3 +1,4 @@
+import { isConnectorCard } from "@/stores/chats/hidden-transcript-notices";
 import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
@@ -650,17 +651,19 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
-function isSilentRow(message: ChatMessageModel): boolean {
+function isSilentRow(message: ChatMessageModel, courierSkin: boolean): boolean {
   return (
     message.role === "assistant" &&
     message.segments.length > 0 &&
     message.segments.every(
       (segment) =>
-        isCourierLine(segment) ||
-        (segment.kind === "text" &&
-          (!isReplyBubble(segment) ||
-            (segment.connectorPost !== undefined &&
-              segment.connectorPost.status !== "posted"))),
+        isConnectorCard(segment) ||
+        (courierSkin &&
+          (isCourierLine(segment) ||
+            (segment.kind === "text" &&
+              (!isReplyBubble(segment) ||
+                (segment.connectorPost !== undefined &&
+                  segment.connectorPost.status !== "posted"))))),
     )
   );
 }
@@ -681,15 +684,16 @@ function activityTail(
  */
 function replyRows(
   rows: readonly ChatMessageModel[],
+  courierSkin: boolean,
 ): readonly ChatMessageModel[] {
+  const silent = (row: ChatMessageModel) => isSilentRow(row, courierSkin);
+  if (!rows.some(silent)) return rows;
   const turnOf = (row: ChatMessageModel): string =>
     assistantRowTurnKey(row.id) ?? row.id;
   const replied = new Set(
-    rows
-      .filter((row) => row.role === "assistant" && !isSilentRow(row))
-      .map(turnOf),
+    rows.filter((row) => row.role === "assistant" && !silent(row)).map(turnOf),
   );
-  return rows.filter((row) => !isSilentRow(row) || replied.has(turnOf(row)));
+  return rows.filter((row) => !silent(row) || replied.has(turnOf(row)));
 }
 
 /**
@@ -4360,7 +4364,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether the turn minimap's rail draws turns, which it reports itself: the
   // transcript keeps the rail's room beside its column only then.
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
-  // Width and typography changes invalidate remembered heights. Observe the
+  // Width and typography changes make remembered heights old. Observe the
   // container without rerendering the transcript because only future
   // placeholders need the hint. LegendList measures in its child layout effect
   // first, so observeLayoutBasis keeps those initial measurements. Depend on
@@ -10807,10 +10811,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A turn with only quiet lines, shortcuts or unconfirmed posts has no reply to
   // announce, mark as new or read aloud.
   const replyMessages = useMemo(
-    () =>
-      courierSkin && rowsInView.some(isSilentRow)
-        ? replyRows(rowsInView)
-        : rowsInView,
+    () => replyRows(rowsInView, courierSkin),
     [courierSkin, rowsInView],
   );
   const announcement = useChatAnnouncements({
@@ -10917,6 +10918,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
+          aboveDock={props.canSwitchView !== undefined}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }

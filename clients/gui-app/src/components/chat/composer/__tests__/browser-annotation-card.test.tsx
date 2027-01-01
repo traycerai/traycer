@@ -152,6 +152,7 @@ function renderCard(
   sessionsHarness.items = items;
   render(
     <BrowserAnnotationCard
+      locked={false}
       layout="card"
       onOpenPicture={() => undefined}
       record={record}
@@ -221,6 +222,7 @@ describe("BrowserAnnotationCard", () => {
   it("renders the comment, or No comment when empty", () => {
     const { rerender } = render(
       <BrowserAnnotationCard
+        locked={false}
         layout="card"
         onOpenPicture={() => undefined}
         record={makeRecord({
@@ -238,6 +240,7 @@ describe("BrowserAnnotationCard", () => {
 
     rerender(
       <BrowserAnnotationCard
+        locked={false}
         layout="card"
         onOpenPicture={() => undefined}
         record={makeRecord({

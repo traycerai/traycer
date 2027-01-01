@@ -2,10 +2,8 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CancelledError } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import {
-  findDefaultModel,
-  type ModelOption,
-} from "@/components/home/data/landing-options";
+import { pickDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
+import type { ModelOption } from "@/components/home/data/landing-options";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -33,7 +31,7 @@ function catalogAnswered(query: ModelCatalogQuery): boolean {
 }
 
 function catalogDefaultModel(query: ModelCatalogQuery): string | null {
-  return findDefaultModel(query.data?.models ?? [])?.slug ?? null;
+  return pickDefaultModel(query.data?.models ?? [])?.slug ?? null;
 }
 
 function useSandboxModelCatalogs(

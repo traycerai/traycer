@@ -1100,7 +1100,7 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/.*\/__tests__\// { next }
-            /^scripts\/(test-home|vitest-run-temp|vitest-cache-inputs)\.ts$/ ||
+            /^scripts\/(vitest-run-temp|vitest-cache-inputs|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||

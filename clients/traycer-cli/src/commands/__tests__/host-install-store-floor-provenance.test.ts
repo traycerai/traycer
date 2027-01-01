@@ -1,3 +1,8 @@
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { writeRuntimeDependencies } from "../../installer/__tests__/runtime-fixture";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -323,6 +328,10 @@ function writeTargetArchive(target: TargetFixture): string {
   mkdirSync(runtimeDir, { recursive: true });
   const executable =
     process.platform === "win32" ? "traycer-host.exe" : "traycer-host";
+  writeRuntimeDependencies(runtimeDir, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(runtimeDir, executable), "target bytes", { mode: 0o755 });
   if (target.sidecar !== null) {
     writeFileSync(

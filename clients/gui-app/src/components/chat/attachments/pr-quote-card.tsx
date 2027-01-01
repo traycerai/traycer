@@ -8,6 +8,7 @@ import {
   attachedPrQuoteGroups,
   type AttachedPrQuote,
 } from "@/lib/composer/attached-pr-quotes";
+import { copiedPrQuotesAttribute } from "@/lib/composer/copied-pr-quotes";
 import { cn } from "@/lib/utils";
 
 /** One quote from a pull request, attached to a message. */
@@ -16,6 +17,8 @@ export function PrQuoteCard(props: {
   /** `row` stands in a list whose heading already names the pull request. */
   readonly layout: "card" | "row";
   readonly onRemove: (() => void) | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
 }): ReactNode {
   const { quote, layout, onRemove } = props;
   const [whole, setWhole] = useState(false);
@@ -28,10 +31,11 @@ export function PrQuoteCard(props: {
   return (
     <div
       data-testid="pr-quote-card"
+      {...copiedPrQuotesAttribute([quote])}
       className={cn(
         "flex min-w-0 items-start gap-2.5",
         layout === "card"
-          ? "min-h-14 min-w-[min(100%,15rem)] flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+          ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
           : "w-full py-1",
       )}
     >
@@ -39,6 +43,7 @@ export function PrQuoteCard(props: {
       <div
         className={cn(
           "flex min-h-10 min-w-0 flex-1 flex-col items-start justify-center",
+          layout === "card" && (whole ? "max-w-prose" : "max-w-96"),
           // The message box keeps its controls in view, and its list scrolls.
           whole &&
             onRemove !== null &&
@@ -88,6 +93,7 @@ export function PrQuoteCard(props: {
           size="icon-xs"
           aria-label="Remove quote"
           className="shrink-0 self-center"
+          disabled={props.locked}
           onMouseDown={(event) => event.preventDefault()}
           onClick={onRemove}
         >
@@ -112,6 +118,7 @@ export function PrQuoteGroupCard(props: {
   return (
     <AttachmentGroupCard
       kind="quote"
+      attributes={copiedPrQuotesAttribute(props.quotes)}
       picture={<PrQuotePicture />}
       title={`${String(props.quotes.length)} quotes from ${from}`}
       preview={props.quotes[0].text}

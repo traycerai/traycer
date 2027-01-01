@@ -86,6 +86,13 @@ export function wholeListArtifactAnswer(
     : "unanswered";
 }
 
+/** Whether the open task may still be read: not deleted, nor access to it lost. */
+export function taskIsReadable(
+  state: Pick<OpenEpicState, "accessLost" | "epicDeleted">,
+): boolean {
+  return !state.accessLost && state.epicDeleted === null;
+}
+
 /**
  * Whether only the index can say which artifacts the open task has: it is
  * read through the index lane, or how it is read is not known yet. A reader
@@ -103,8 +110,7 @@ export function artifactsAwaitIndex(
 ): boolean {
   return (
     state !== null &&
-    !state.accessLost &&
-    state.epicDeleted === null &&
+    taskIsReadable(state) &&
     !projectionDisplaysArtifactRecords(state)
   );
 }

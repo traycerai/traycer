@@ -38,6 +38,8 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 
+export const WORKTREE_WAIT_HINT = "Checking whether the worktree is available.";
+
 export interface LandingWorkspaceContext {
   readonly lifetime: AccountWriteLifetime;
   readonly draftLifetime: DraftOwnerLifetime | null;

@@ -546,6 +546,55 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
       />
     );
 
+  const renderScopedBody = (): ReactNode => {
+    if (hostChoice === null) return renderBody(null);
+    if (hostChoice.scope.hostIds.size === 0 && !hostChoice.scope.loading) {
+      return (
+        <div className="flex flex-col gap-3 p-5">
+          <DialogTitle>{sweepDialogTitle(taskCount, taskTitle)}</DialogTitle>
+          <DialogDescription>
+            {hostChoice.scope.failed
+              ? "Couldn’t load computers for the selected tasks."
+              : "No computers are available for this selection."}
+          </DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => onOpenChange(false)}
+            >
+              Close
+            </Button>
+            {hostChoice.scope.failed ? (
+              <Button type="button" onClick={hostChoice.scope.retry}>
+                Try again
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <SweepHostChoiceScope
+        scope={hostChoice.scope}
+        hostId={hostChoice.hostId}
+        selectedEpicIds={selectedEpicIds}
+        currentHostCount={hostId !== null && proofReady ? rows.length : null}
+        unavailableHostId={hostChoice.unavailableHostId}
+        // Review has no chip at all - it renders the frozen host read-only
+        // and Back is the route to change it - so the review case is
+        // structural rather than a disabled control. What is left is a
+        // census ON SCREEN being re-proved underneath the chip.
+        // Background sweeps already carry their original hostId; switching
+        // the census cannot redirect them, and their rows stay locked.
+        disabled={censusReproving}
+        hasSelectionOverrides={checkOverrides.size > 0}
+        onSwitch={hostChoice.onSwitch}
+        render={renderBody}
+      />
+    );
+  };
+
   return (
     <Dialog open={taskCount > 0} onOpenChange={onOpenChange}>
       <DialogContent
@@ -554,28 +603,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
         className="flex max-h-[min(90dvh,42rem)] w-[min(92vw,45rem)] min-w-0 flex-col overflow-hidden sm:max-w-2xl"
         data-testid="sweep-worktrees-dialog"
       >
-        {hostChoice === null ? (
-          renderBody(null)
-        ) : (
-          <SweepHostChoiceScope
-            hostId={hostChoice.hostId}
-            selectedEpicIds={selectedEpicIds}
-            currentHostCount={
-              hostId !== null && proofReady ? rows.length : null
-            }
-            unavailableHostId={hostChoice.unavailableHostId}
-            // Review has no chip at all - it renders the frozen host read-only
-            // and Back is the route to change it - so the review case is
-            // structural rather than a disabled control. What is left is a
-            // census ON SCREEN being re-proved underneath the chip.
-            // Background sweeps already carry their original hostId; switching
-            // the census cannot redirect them, and their rows stay locked.
-            disabled={censusReproving}
-            hasSelectionOverrides={checkOverrides.size > 0}
-            onSwitch={hostChoice.onSwitch}
-            render={renderBody}
-          />
-        )}
+        {renderScopedBody()}
       </DialogContent>
     </Dialog>
   );

@@ -45,6 +45,7 @@ import {
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 const BOT_SETTINGS: ChatRunSettings = {
   ...CLAUDE_SETTINGS,
@@ -339,6 +340,20 @@ describe("ChatDraftTile thread with another agent or model shown in place of the
       expectSettings(await send(rig), SHOWN_SETTINGS, EVERY_SETTING);
     },
   );
+
+  it("notes the model a retired one was replaced with", async () => {
+    const rig = await mountStandIn(RETIRED_MODEL_SETTINGS);
+    await send(rig);
+    await untilClockless(() =>
+      Object.hasOwn(useModelStandInStore.getState().byChatId, rig.draft.chatId),
+    );
+    expect(
+      useModelStandInStore.getState().byChatId[rig.draft.chatId],
+    ).toMatchObject({
+      chosenModel: RETIRED_MODEL_SETTINGS.model,
+      usedModel: SHOWN_SETTINGS.model,
+    });
+  });
 
   it.each(STAND_INS)(
     "leaves the draft and the bot as they were after a send in place of $standIn",

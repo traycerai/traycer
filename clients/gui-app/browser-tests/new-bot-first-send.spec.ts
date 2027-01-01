@@ -513,6 +513,11 @@ test("a pasted picture goes with its follow-up", async ({ page }) => {
   await editor.click();
   await page.keyboard.type(LATER_TEXT);
   await pastePicture(page);
+  const remove = page.getByRole("button", { name: /Remove Image#1/ });
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+  await editor.click();
+  await pastePicture(page);
   await page.keyboard.press("Enter");
   await expect(editor).toHaveText("");
   await answerCreate(page);

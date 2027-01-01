@@ -12,6 +12,7 @@ import {
 } from "./marked-draft-move-desktop.fixture";
 import { openBoundLandingWindow } from "./bound-landing-window.fixture";
 import { describe, expect, it, vi } from "vitest";
+import type { PerWindowLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-types";
 import { collectDraftMirrorDirtyWrites } from "@/lib/drafts/draft-mirror-coordinator";
 import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -31,9 +32,36 @@ vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
+function expectWindowMetadata(
+  variant: string,
+  author: PerWindowLandingDraft,
+  mirror: PerWindowLandingDraft | undefined,
+) {
+  expect(mirror?.workspaceSeedPending).toBeUndefined();
+  expect(author.workspaceSeedPending).toBeDefined();
+  if (variant === "model" || variant === "folders") {
+    expect(author.computerChoice).toBe(
+      variant === "model" ? "model" : "folder",
+    );
+    expect(mirror?.computerChoice).toBeUndefined();
+  }
+  if (variant === "a computer held only in the newer window") {
+    expect(author.heldComputerId).toBeUndefined();
+    expect(mirror?.heldComputerId).toBe(TEST_HOST_ID);
+  }
+}
+
 describe("a synced desktop draft on window close", () => {
   setupLandingComposerActions();
-  it.for(["text", "folders", "image", "settings", "staged sandbox"])(
+  it.for([
+    "text",
+    "folders",
+    "model",
+    "a computer held only in the newer window",
+    "image",
+    "settings",
+    "staged sandbox",
+  ])(
     "keeps only the fresh host mirror with %s",
     async (variant, { signal }) => {
       const bound = await openBoundLandingWindow(signal, {
@@ -87,6 +115,8 @@ describe("a synced desktop draft on window close", () => {
             hostId: null,
           },
         ]);
+      if (variant === "model")
+        actions.setDraftRunSelection(id, PICK.settings, false);
       if (variant === "settings") await choose(bound, id, PICK);
       adoptLandingDraft(id, TEST_HOST_ID);
       if (variant === "staged sandbox") {
@@ -132,13 +162,14 @@ describe("a synced desktop draft on window close", () => {
       expect(applyLandingHostDocument(document, write.portable.content)).toBe(
         true,
       );
+      if (variant === "a computer held only in the newer window")
+        actions.setHeldComputer(id, TEST_HOST_ID);
       await flushLandingDraftProjection();
       const mirror = desktop.windows.get(DESTINATION).landingDrafts;
       expect(mirror).toMatchObject([
         { id, content: author.content, workspace: author.workspace },
       ]);
-      expect(mirror[0]?.workspaceSeedPending).toBeUndefined();
-      expect(author.workspaceSeedPending).toBeDefined();
+      expectWindowMetadata(variant, author, mirror[0]);
       desktop.windows.closeWindow(SOURCE, [DESTINATION]);
       await desktop.disk.flush();
       expect(

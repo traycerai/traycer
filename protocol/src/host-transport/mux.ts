@@ -830,6 +830,11 @@ export function encodedSubscribeStreamId(bytes: Uint8Array): number | null {
   if (bytes.length < HEADER_LEN || bytes[1] !== MuxFrameType.SUBSCRIBE) {
     return null;
   }
+  return encodedStreamId(bytes);
+}
+
+/** Stream id from a complete, already encoded mux header. */
+export function encodedStreamId(bytes: Uint8Array): number {
   return new DataView(
     bytes.buffer,
     bytes.byteOffset,

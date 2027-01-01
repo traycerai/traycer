@@ -1,3 +1,4 @@
+import { log } from "../../app/logger";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1019,12 +1020,28 @@ describe("an accepted create's receipt while another window saves", () => {
         const saving = save === "running" ? w.store.flush() : null;
         expect(w.store.durableWindowSnapshots()).toBeNull();
         const token = driverToken(w.prepareDriver());
+        const written = vi.spyOn(log, "info");
         expect(w.recordReceipt(token)).toBe("recorded");
         expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
           ...claimed,
           dispatch: null,
           delivery: claim.delivery,
         });
+        // The renderer is blocked until the reply: nothing is written before it.
+        expect(written).not.toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          expect.anything(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(written).toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          {
+            // This fixture uses a non-UUID pending id, which stays out of the log.
+            receiptWriteMs: expect.any(Number),
+            recorded: "recorded",
+          },
+        );
+        written.mockRestore();
         await saving;
         await queued;
       })();

@@ -516,6 +516,7 @@ export function ActiveHostWorkspaceControls(
     listedHostOption?.name ?? (unpicked ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
     activeHostId,
+    connecting: props.hostScope.kind === "active" && composerPin.connecting,
     following: unpicked,
     hostLabel,
     hostOptions,
@@ -737,6 +738,7 @@ function useWorkspaceControlsDisablement(
 
 /** {@link activeHostRows} over this window's live readings. */
 function useActiveHostRows(args: {
+  readonly connecting: boolean;
   readonly activeHostId: string | null;
   readonly following: boolean;
   readonly hostLabel: string;
@@ -758,6 +760,7 @@ function useActiveHostRows(args: {
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
   return activeHostRows({
+    connecting: args.connecting,
     activeHostId: args.activeHostId,
     following: args.following,
     hostLabel: args.hostLabel,
@@ -807,6 +810,7 @@ interface ActiveHostRows {
  * set up; nothing else about the composer's host changes.
  */
 function activeHostRows(args: {
+  readonly connecting: boolean;
   readonly activeHostId: string | null;
   readonly awaitedLocalHostId: string | null;
   readonly localHostId: string | null;
@@ -824,7 +828,7 @@ function activeHostRows(args: {
     shownHostId === null
       ? null
       : localHostPhase({ ...args, shownHostId, listed });
-  if (shownHostId !== null && phase === "starting") {
+  if (shownHostId !== null && (args.connecting || phase === "starting")) {
     const starting = connectingHostOption(shownHostId, listed);
     if (listed === null) {
       return { shownHostId, selected: starting, listed: null, hosts };
