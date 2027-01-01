@@ -2889,6 +2889,7 @@ function SidebarBulkDeleteButton(props: {
     selection.setDeletePending(true);
     try {
       const snapshot = pressed.artifacts;
+      const artifactDeleteView = pressed.artifactDeleteView?.id ?? null;
       const openIdsByRoot = openArtifactsByDeleteRoot(tabId, snapshot, ids);
       const cards = new Map(
         [...openIdsByRoot].map(([root, openIds]) => [
@@ -2941,6 +2942,7 @@ function SidebarBulkDeleteButton(props: {
             const { deleted } = await deleteArtifact.mutateAsync({
               epicId,
               artifactId,
+              artifactDeleteView,
             });
             if (!deleted) throw new Error("Deletion was refused.");
             const { markArtifactSelfDeleted } = useEpicCanvasStore.getState();

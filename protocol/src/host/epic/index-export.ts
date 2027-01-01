@@ -1,5 +1,5 @@
 /**
- * `epic.index.exportSelection@1.0` - what an export of a task, or of a
+ * `epic.index.exportSelection` - what an export of a task, or of a
  * selection, writes, planned by the serving computer.
  *
  * The app sends one request. The serving computer walks its own index once and
@@ -66,6 +66,14 @@
  * `bodyMoved`. It uses an ordinary `artifact.subscribe` open from `@1.2`
  * onward, with an explicit `identityGuard: null` at `@1.7`. This can read a
  * replacement at the same id while keeping the plan's metadata and order.
+ * Since @1.1 an entry may say `hasSavedText`. The serving peer may send
+ * false only if, when it computes this entry, it has never saved a version
+ * and holds no text for this artifact. It must account for every save accepted
+ * by then, including an empty version. If unsure, omit the field. The app
+ * may skip that body if the exporting window had no edit awaiting delivery
+ * between the plan request and body read. A save by another writer after the
+ * entry can appear on the next export.
+ * When the field is absent, the app still reads the body.
  * A missing body is skipped.
  * Losing authority over the task aborts the export.
  *
@@ -229,6 +237,20 @@ export type EpicIndexExportSelectionServerFrameV10 = z.infer<
   typeof epicIndexExportSelectionServerFrameSchemaV10
 >;
 
+export const epicIndexExportSelectionServerFrameSchemaV11 = lazySchema(() => {
+  const [unavailable, entry, skipped, end] =
+    epicIndexExportSelectionServerFrameSchemaV10.options;
+  return z.discriminatedUnion("kind", [
+    unavailable,
+    entry.extend({ hasSavedText: z.boolean().optional() }),
+    skipped,
+    end,
+  ]);
+});
+export type EpicIndexExportSelectionServerFrameV11 = z.infer<
+  typeof epicIndexExportSelectionServerFrameSchemaV11
+>;
+
 export const epicIndexExportSelectionClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -247,5 +269,13 @@ export const epicIndexExportSelectionV10 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
   serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV10,
+  clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
+});
+
+export const epicIndexExportSelectionV11 = defineStreamRpcContract({
+  method: "epic.index.exportSelection",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
+  serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV11,
   clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
 });
