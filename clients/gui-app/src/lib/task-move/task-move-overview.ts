@@ -103,7 +103,10 @@ export function taskMoveRequestRefusalSentence(
 
 export function savedOn(date: number | null): string {
   if (date === null) return "as saved";
-  const stamp = new Date(date).toLocaleString("en-GB", {
+  const saved = new Date(date);
+  const stamp = saved.toLocaleString("en-GB", {
+    year:
+      saved.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     day: "numeric",
     month: "short",
     hour: "2-digit",
