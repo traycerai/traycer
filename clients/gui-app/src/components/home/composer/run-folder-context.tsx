@@ -9,14 +9,12 @@ export function RunFolderProvider(props: {
   readonly folder: string | null;
   /** Whether a missing `folder` means a run in no project. */
   readonly folderless: boolean;
-  /** The run is on a computer that answers nothing yet: a resting sandbox. */
-  readonly resting: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { folder, folderless, resting } = props;
-  const unlisted = folderless ? null : undefined;
   return (
-    <RunFolderContext value={resting ? undefined : (folder ?? unlisted)}>
+    <RunFolderContext
+      value={props.folder ?? (props.folderless ? null : undefined)}
+    >
       {props.children}
     </RunFolderContext>
   );

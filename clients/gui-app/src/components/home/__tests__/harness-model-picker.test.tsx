@@ -6786,8 +6786,10 @@ describe("<HarnessModelPicker />", () => {
       const search = await openPickerByTriggerName(/^Default \(Opus 5\.6\)/);
 
       expect(screen.getByText("Not offered for Default")).toBeDefined();
-      act(() => harness.store.setState({ sandboxRunTarget: "staged" }));
-      expect(chipText("Default")).not.toContain("Opus");
+      for (const sandboxRunTarget of ["staged", "resting"] as const) {
+        act(() => harness.store.setState({ sandboxRunTarget }));
+        expect(chipText("Default")).not.toContain("Opus");
+      }
       act(() => harness.store.setState({ sandboxRunTarget: null }));
       expect(chipText("Default")).toContain("Default (Opus 5.6)");
       expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();

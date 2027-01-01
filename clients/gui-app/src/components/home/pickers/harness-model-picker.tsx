@@ -1034,7 +1034,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const claudeDefault = useClaudeDefaultRow({
     client: runTargetClient,
     selection,
-    staged: sandboxPick.target === "staged",
+    onSandbox: sandboxPick.target !== null,
     account: selectedModelsQuery,
     enabled: selectedHarnessRefetchGate,
     subscribed: lists.subscribed,
@@ -2660,13 +2660,14 @@ function hostAnswersSelectedHarness(
  * and while no list answers for the next run. A project can set its own
  * default (`ANTHROPIC_DEFAULT_MODEL` in its settings), so the list is the one
  * read in the run's folder, or the account's for a run in no project. A
- * surface that cannot tell the folder, a staged sandbox with an account of its
- * own, and a list whose last read failed have no name to give.
+ * surface that cannot tell the folder, a staged or resting sandbox, whose own
+ * lists nobody can read yet, and a failed read have no name to give.
  */
 function useClaudeDefaultRow(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selection: HarnessModelSelection;
-  readonly staged: boolean;
+  /** The run is on a staged or resting sandbox, not on `client`'s computer. */
+  readonly onSandbox: boolean;
   readonly account: SingleHostQueryResult<ListGuiAgentModelsResponse>;
   readonly enabled: boolean;
   readonly subscribed: boolean;
@@ -2678,7 +2679,7 @@ function useClaudeDefaultRow(input: {
   const { selection } = input;
   const runFolder =
     isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
-    !input.staged
+    !input.onSandbox
       ? use(RunFolderContext)
       : undefined;
   const folder = runFolder ?? null;
