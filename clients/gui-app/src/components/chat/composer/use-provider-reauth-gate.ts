@@ -287,20 +287,37 @@ function useChatSignOut(
   gate: ProviderReauthGate,
   scope: string,
   enabled: boolean,
-): ProviderReauthGate {
-  const [previous, setPrevious] = useState<string | null>(null);
+  updatedAt: number,
+) {
   const row = gate.state;
   const checking =
     row?.localSignIn === undefined
       ? row?.auth.status === "unknown" && !isProviderAmbientAuthenticated(row)
       : row.localSignIn.status === "unchecked";
-  const keep = enabled && checking && previous === scope;
-  const next =
-    gate.reason === "provider_unauthenticated" || keep ? scope : null;
-  if (previous !== next) setPrevious(next);
-  return keep
-    ? { ...gate, signedOut: true, reason: "provider_unauthenticated" }
-    : gate;
+  const signedOut = gate.reason === "provider_unauthenticated";
+  const [last, setLast] = useState<{
+    scope: string;
+    updatedAt: number;
+    authenticated: boolean;
+  } | null>(null);
+  // An authenticated wait supersedes the cached sign-out until the next
+  // definite list answer. An unchecked list alone never confirms success.
+  const same = last?.scope === scope;
+  if (signedOut && (!same || last.updatedAt !== updatedAt)) {
+    setLast({ scope, updatedAt, authenticated: false });
+  } else if (last && !signedOut && !(same && enabled && checking)) {
+    setLast(null);
+  }
+  return {
+    authenticated: same && last.authenticated,
+    needsLogin: same && !last.authenticated,
+    onAmbientAuthenticated: () =>
+      setLast((current) =>
+        current?.scope === scope
+          ? { ...current, authenticated: true }
+          : current,
+      ),
+  };
 }
 
 export function useProviderReauthGate(
@@ -317,7 +334,7 @@ export function useProviderReauthGate(
    * `deriveReauthReason` comment above for why that distinction matters.
    */
   seedKind: ComposerSeedSourceKind,
-): ProviderReauthGate {
+): ProviderReauthGate & { scope: string; onAmbientAuthenticated: () => void } {
   const providerId = providerCliIdForHarness(harnessId);
   const enabled = active && providerId !== null;
   const activity = useListActivity(enabled);
@@ -335,12 +352,20 @@ export function useProviderReauthGate(
   const cache = useContext(QueryClientContext)?.getQueryCache();
   const { entryHash, data } = query;
   const localClaude = providerId === "claude-code" && profileId === null;
-  const signedOut = reason === "provider_unauthenticated";
-  const signedIn = state !== null && isProviderAmbientAuthenticated(state);
+
   const seen = useRef<ClaudeNotice | null>(null);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   // The list's cache key includes the computer answering this tab.
   const scope = JSON.stringify([entryHash, userId, providerId, profileId]);
+  const { authenticated, needsLogin, onAmbientAuthenticated } = useChatSignOut(
+    gate,
+    scope,
+    enabled,
+    query.dataUpdatedAt,
+  );
+  const signedOut = reason === "provider_unauthenticated" && !authenticated;
+  const signedIn =
+    authenticated || (state !== null && isProviderAmbientAuthenticated(state));
   const pending = useRef<string | null>(null);
   const available =
     !query.computerNeeded && (!activity.enabled || query.isEnabled);
@@ -416,5 +441,9 @@ export function useProviderReauthGate(
     providerId,
   ]);
 
-  return useChatSignOut(gate, scope, enabled);
+  const chatGate = { ...gate, scope, onAmbientAuthenticated };
+  if (authenticated) return { ...chatGate, signedOut: false, reason: null };
+  if (needsLogin)
+    return { ...chatGate, signedOut: true, reason: "provider_unauthenticated" };
+  return chatGate;
 }

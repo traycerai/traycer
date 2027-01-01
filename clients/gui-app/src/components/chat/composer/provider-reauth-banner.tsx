@@ -142,6 +142,7 @@ const BANNER_HEADER_ICON = (
 );
 
 interface ProviderReauthBannerProps {
+  readonly onAmbientAuthenticated?: () => void;
   readonly providerId: ProviderId;
   /**
    * Live provider state from the composer's tab-scoped re-auth gate
@@ -425,6 +426,7 @@ function deriveBlockedSignIn(
  * login/refresh mutations target the host that ran (and will re-run) the turn.
  */
 export function ProviderReauthBanner({
+  onAmbientAuthenticated,
   providerId,
   state,
   reason,
@@ -521,6 +523,7 @@ export function ProviderReauthBanner({
         />
       ) : null}
       <ReauthBannerInner
+        onAmbientAuthenticated={onAmbientAuthenticated}
         providerId={providerId}
         state={state}
         isLocalHost={isLocalHost}
@@ -538,6 +541,7 @@ export function ProviderReauthBanner({
 }
 
 function ReauthBannerInner({
+  onAmbientAuthenticated,
   providerId,
   state,
   isLocalHost,
@@ -546,6 +550,7 @@ function ReauthBannerInner({
   viewTabId,
   keyCustody,
 }: {
+  readonly onAmbientAuthenticated: (() => void) | undefined;
   readonly providerId: ProviderId;
   readonly state: ProviderCliState | null;
   readonly isLocalHost: boolean;
@@ -605,6 +610,7 @@ function ReauthBannerInner({
       <span className="text-foreground/90">{message}</span>
       {canOauth ? (
         <OAuthReauthForm
+          onAmbientAuthenticated={onAmbientAuthenticated}
           providerId={providerId}
           providerLabel={providerLabel}
           loginCapability={state?.loginCapability ?? null}
@@ -709,12 +715,14 @@ function TerminalLoginRow({
  * subscription unmounts the banner.
  */
 function OAuthReauthForm({
+  onAmbientAuthenticated,
   providerId,
   providerLabel,
   loginCapability,
   hostBlock,
   isLocalHost,
 }: {
+  readonly onAmbientAuthenticated: (() => void) | undefined;
   readonly providerId: ProviderId;
   readonly providerLabel: string;
   readonly loginCapability: ProviderLoginCapability | null;
@@ -762,6 +770,7 @@ function OAuthReauthForm({
     // No section banner here (unlike the add-profile dialog) - a landed
     // `failed` state renders inline below instead.
     onFailed: noop,
+    onAmbientAuthenticated: onAmbientAuthenticated ?? noop,
   });
 
   const onAuthenticate = (): void => {

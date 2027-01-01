@@ -1799,6 +1799,8 @@ function ChatComposerImpl(
           />
           {topBannerKind === "reauth" && reauthBanner !== null ? (
             <ProviderReauthBanner
+              key={reauthGate.scope}
+              onAmbientAuthenticated={reauthGate.onAmbientAuthenticated}
               providerId={reauthBanner.providerId}
               state={reauthGate.state}
               reason={reauthBanner.reason}
