@@ -184,7 +184,7 @@ describe("the turn rail in a bot's bubble view", () => {
           ...memory,
           observeLayoutBasis: (basis) => {
             observeLayoutBasis(basis);
-            memory.observeLayoutBasis(basis);
+            return memory.observeLayoutBasis(basis);
           },
         };
       });

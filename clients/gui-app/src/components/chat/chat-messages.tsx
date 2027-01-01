@@ -74,6 +74,7 @@ import { drawnChatBlock } from "@/components/chat/drawn-chat-block";
 import { useDrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
+import { recordMountedRowHeights } from "@/components/chat/chat-row-height-recording";
 import {
   ChatTimeline,
   type ChatTimelineInitialScrollAnchor,
@@ -4360,7 +4361,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether the turn minimap's rail draws turns, which it reports itself: the
   // transcript keeps the rail's room beside its column only then.
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
-  // Width and typography changes invalidate remembered heights. Observe the
+  // Width and typography changes invalidate remembered heights, except those
+  // the list holds for its mounted rows, which are recorded again. Observe the
   // container without rerendering the transcript because only future
   // placeholders need the hint. LegendList measures in its child layout effect
   // first, so observeLayoutBasis keeps those initial measurements. Depend on
@@ -4373,10 +4375,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ? CHAT_TRANSCRIPT_RAIL_ROOM_REM * uiFontSize
       : 0;
     const report = (): void => {
-      rowHeightMemory.observeLayoutBasis({
+      const cleared = rowHeightMemory.observeLayoutBasis({
         width: container.getBoundingClientRect().width - railRoomPx,
         fontSizePx: uiFontSize,
       });
+      const list = chatTimelineRef.current;
+      if (cleared && list !== null)
+        recordMountedRowHeights(rowHeightMemory, list, listRowsRef.current);
     };
     const observer = new ResizeObserver(report);
     observer.observe(container);

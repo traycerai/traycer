@@ -168,8 +168,9 @@ export interface ChatTranscriptRowHeightMemory {
   observeSkeleton(skeleton: readonly (RowSkeletonEntry | undefined)[]): void;
   /**
    * Width and font size both change wrapping. Discard heights and calibration
-   * when either changes. Visible rows are measured again during resize, so
-   * the main cost is losing stale offscreen measurements.
+   * when either changes, and answer whether that happened. The list does not
+   * report a row whose height stays the same, so the caller then records the
+   * mounted rows again (`recordMountedRowHeights`).
    *
    * The FIRST call only records the basis. LegendList measures inside its own
    * layout effect, which runs BEFORE the effect that reports it, so the
@@ -182,7 +183,7 @@ export interface ChatTranscriptRowHeightMemory {
    * A font change can reflow rows at the same width. Report both together
    * so simultaneous changes clear measurements only once.
    */
-  observeLayoutBasis(basis: RowHeightLayoutBasis): void;
+  observeLayoutBasis(basis: RowHeightLayoutBasis): boolean;
   /**
    * Record a row's REAL measured height.
    *
@@ -293,22 +294,23 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       }
     },
 
-    observeLayoutBasis(basis): void {
+    observeLayoutBasis(basis): boolean {
       // A zero or non-finite width is a container that has not been laid out -
       // an unmounted tile, a hidden tab - and adopting it as the baseline would
       // make the next real width read as a change and discard a full memory.
       // The same argument covers a font size that has not resolved yet.
-      if (!Number.isFinite(basis.width) || basis.width <= 0) return;
-      if (!Number.isFinite(basis.fontSizePx) || basis.fontSizePx <= 0) return;
+      if (!Number.isFinite(basis.width) || basis.width <= 0) return false;
+      if (!Number.isFinite(basis.fontSizePx) || basis.fontSizePx <= 0)
+        return false;
       if (layoutBasis === null) {
         layoutBasis = basis;
-        return;
+        return false;
       }
       if (
         layoutBasis.width === basis.width &&
         layoutBasis.fontSizePx === basis.fontSizePx
       ) {
-        return;
+        return false;
       }
       layoutBasis = basis;
       // Invalidate heights, calibration, averages and the ceiling together.
@@ -317,6 +319,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       heightTotal = 0;
       measuredRowCount = 0;
       tallestMeasured = 0;
+      return true;
     },
 
     recordMeasuredHeight({
