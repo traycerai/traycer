@@ -22,6 +22,7 @@ import {
   isBotOrderOnlySource,
   isRecord,
   type EpicCanvasDragSourceData,
+  type TaskBotOrderDropTargetData,
   type EpicCanvasDropPreview,
   type EpicCanvasLeftPanelRailDragData,
 } from "@/components/epic-canvas/dnd/dnd";
@@ -189,9 +190,17 @@ function matchingBotOrderDropPreviewEqual(
     right.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
     left.viewTabId === right.viewTabId &&
     left.listId === right.listId &&
-    left.before === right.before &&
-    left.lineRowKey === right.lineRowKey &&
-    left.lineEdge === right.lineEdge
+    left.rowKey === right.rowKey &&
+    (left.type === "thread"
+      ? right.type === "thread"
+      : right.type === "bot" &&
+        left.beforeRowKey === right.beforeRowKey &&
+        left.canSave === right.canSave &&
+        left.rowKeys === right.rowKeys &&
+        left.offsets.size === right.offsets.size &&
+        [...left.offsets].every(
+          ([key, offset]) => right.offsets.get(key) === offset,
+        ))
   );
 }
 
@@ -788,24 +797,11 @@ export function useTaskBotRowDragActive(
   });
 }
 
-/**
- * The edge of the row `rowKey` of the mounted Bots list `listId` that the
- * reorder line is drawn on, `null` while it is drawn elsewhere or not at all.
- * Each row reads its own, so a move of the line re-renders the row it left
- * and the row it reached, and a second list of the same task draws nothing.
- */
-export function useTaskBotOrderLineEdge(
-  listId: string,
-  rowKey: string,
-): "top" | "bottom" | "inside" | null {
-  return useEpicDndStore((s) =>
-    s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
-    s.dropPreview.listId === listId &&
-    s.dropPreview.lineRowKey === rowKey
-      ? s.dropPreview.lineEdge
-      : null,
-  );
-}
+/** The source scroller is known before dnd-kit reports its first collision. */
+export const botOrderTargets = new WeakMap<
+  Element,
+  TaskBotOrderDropTargetData
+>();
 
 /**
  * Who announces it when the drag in flight is cancelled (Escape): the Bots

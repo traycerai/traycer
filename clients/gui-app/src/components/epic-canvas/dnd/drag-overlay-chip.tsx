@@ -49,6 +49,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
   type EpicCanvasLeftPanelRailDragData,
@@ -96,9 +97,7 @@ import {
 import { getBasename } from "@/lib/path/cross-platform-path";
 
 type TaskViewTileRef =
-  | DashboardTileRef
-  | DeletedArtifactsTileRef
-  | BotsDepthTileRef;
+  DashboardTileRef | DeletedArtifactsTileRef | BotsDepthTileRef;
 
 /** The task's own views, each a plain icon beside its name. */
 const TASK_VIEW_ICONS: Readonly<Record<TaskViewTileRef["type"], LucideIcon>> = {
@@ -144,10 +143,14 @@ function canvasOpenableDragSource(
 
 /**
  * Overlay content host: renders the chip matching the active drag payload.
- * Mounted inside the root `DragOverlay`. Subscribes to the drag store's
- * active fields only - preview ticks never re-render it.
+ * Keep the chip mounted and measurable when the Bots list lifts its row.
  */
 export function EpicRootDragOverlayContent() {
+  const lifted = useEpicDndStore(
+    (s) =>
+      s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+      s.dropPreview.type === "bot",
+  );
   const overlayTile = useEpicDndStore((s) => s.activeOverlayTile);
   // A dragged TILE is the tab itself, so its overlay takes the tile's measured
   // width instead of sizing to its own content.
@@ -169,7 +172,7 @@ export function EpicRootDragOverlayContent() {
     // while a drag is active. `w-max` keeps the wrapper hugging the chip.
     <div
       data-testid="drag-overlay-marker"
-      className="pointer-events-none w-max"
+      className={cn("pointer-events-none w-max", lifted && "invisible")}
     >
       <AnimatePresence initial={false}>
         {overlayTile === null || openableSource === null ? null : (

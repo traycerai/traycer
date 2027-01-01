@@ -1,3 +1,7 @@
+import type { TaskBotLift } from "@/components/epic-canvas/dnd/dnd";
+import { TASK_BOT_ORDER_DROP_TARGET_TYPE } from "@/components/epic-canvas/dnd/dnd";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import type { BotOrderLayout } from "./task-bots-order-drop";
 import { PanelFocus } from "./panel-focus";
 import { PanelScrollContext, ShowWorkersContext } from "./panel-worker-context";
 import type { WorkerFold } from "./worker-outline";
@@ -164,6 +168,29 @@ function coversDestination(
   );
 }
 
+function liftWindows(
+  virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
+  indexByKey: ReadonlyMap<string, number>,
+  lift: TaskBotLift | null,
+): WidthWindow[] {
+  // A shift can expose rows far beyond the normal overscan. Include their
+  // home windows and the head itself, even in a second copy of the list.
+  const shifted: WidthWindow[] = [];
+  if (lift) {
+    const head = indexByKey.get(lift.rowKey);
+    if (head !== undefined) shifted.push({ first: head, last: head });
+    for (const offset of new Set(lift.offsets.values())) {
+      const window = viewportWindow(
+        virtualizer,
+        (virtualizer.scrollOffset ?? 0) - offset,
+        virtualizer.scrollRect?.height ?? 0,
+      );
+      if (window) shifted.push(window);
+    }
+  }
+  return shifted;
+}
+
 function includeWindows(
   instance: Virtualizer<HTMLElement, HTMLDivElement>,
   items: VirtualItem[],
@@ -287,8 +314,7 @@ export function TaskPanelVirtualList(props: {
    * against the list.
    */
   readonly arrange:
-    | ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode)
-    | null;
+    ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode) | null;
   /**
    * Also given the element the rows are placed in, whose parent is the
    * scroller; `null` when nothing else needs it.
@@ -299,6 +325,10 @@ export function TaskPanelVirtualList(props: {
    * view stay where they are then. `null` for a list in its own order.
    */
   readonly ordering: BotsOrdering;
+  readonly botOrder?: {
+    readonly listId: string;
+    readonly onLayout: (layout: BotOrderLayout) => void;
+  };
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow, regionRef, ordering } = props;
@@ -687,12 +717,35 @@ export function TaskPanelVirtualList(props: {
       rowWidth.current = null;
     };
   }, [supersedeWidthAnchor, region, scroller, virtualizer]);
+  const lift = useEpicDndStore((state) => {
+    const drop = state.dropPreview;
+    return drop?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+      drop.type === "bot" &&
+      drop.listId === props.botOrder?.listId
+      ? drop
+      : null;
+  });
   const normalItems = virtualizer.getVirtualItems();
   const items = includeWindows(virtualizer, normalItems, [
     plannedWindow,
     restoredWindow,
+    ...liftWindows(virtualizer, indexByKey, lift),
   ]);
   const totalSize = virtualizer.getTotalSize();
+  useLayoutEffect(() => {
+    props.botOrder?.onLayout({
+      height: totalSize,
+      row: (key) => {
+        const index = indexByKey.get(key);
+        const item =
+          index === undefined
+            ? undefined
+            : virtualizer.measurementsCache.at(index);
+        if (item?.key !== key) return undefined;
+        return { top: item.start - margin, bottom: item.end - margin };
+      },
+    });
+  });
   // A size commit can change the end without a scroller resize or scroll.
   useLayoutEffect(() => {
     if (scroller === null || scroller.clientHeight === 0) return;
@@ -851,7 +904,12 @@ export function TaskPanelVirtualList(props: {
         supersedeWidthAnchor,
       });
   });
-  const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
+  const edges = useAttentionEdges(
+    rows,
+    { testId: props.testId, lift },
+    virtualizer,
+    margin,
+  );
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
     node: (
@@ -860,6 +918,8 @@ export function TaskPanelVirtualList(props: {
         row={rows[item.index]}
         index={item.index}
         top={item.start - margin}
+        lift={lift}
+        sortable={props.botOrder !== undefined}
         measure={virtualizer.measureElement}
         pin={pins.pin}
         onLostFocus={clearFocusedKey}
@@ -893,6 +953,7 @@ export function TaskPanelVirtualList(props: {
           </span>
           {workers || ordering !== null ? (
             <WorkerListPosition
+              lifting={lift !== null}
               ordering={ordering}
               requested={() => focus.requested}
               region={region}
@@ -915,6 +976,7 @@ export function TaskPanelVirtualList(props: {
 }
 
 interface PositionProps {
+  lifting: boolean;
   ordering: BotsOrdering;
   requested: () => boolean;
   region: HTMLElement | null;
@@ -1003,6 +1065,9 @@ class WorkerListPosition extends Component<
     // A filtered link can leave even when its descendants preserve its rank.
     // A pure append can't displace an existing key.
     if (
+      // The old boxes can still be shifted on the commit that saves the drop.
+      old.lifting ||
+      this.props.lifting ||
       this.props.requested() ||
       !region ||
       !scroller ||
@@ -1028,6 +1093,8 @@ class WorkerListPosition extends Component<
 }
 
 function VirtualPanelItem(props: {
+  readonly lift: TaskBotLift | null;
+  readonly sortable: boolean;
   readonly row: PanelVirtualRow;
   readonly index: number;
   readonly top: number;
@@ -1039,7 +1106,9 @@ function VirtualPanelItem(props: {
   const releaseFocus = useRef<(() => void) | null>(null);
   const unregisterAnchor = useRef<(() => void) | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const { pin, row, index, top, measure } = props;
+  const { pin, row, index, top, measure, lift } = props;
+  const offset = lift?.offsets.get(row.key);
+  const slide = props.sortable && !lift?.rowKeys.includes(row.key);
   const hold = useCallback(() => pin(row.key), [pin, row.key]);
   const { onLostFocus } = props;
   const armFocus = useCallback(
@@ -1084,8 +1153,17 @@ function VirtualPanelItem(props: {
       ref={bindShell}
       data-index={index}
       data-row-key={row.key}
-      className="absolute left-0 w-full"
-      style={{ top }}
+      className={
+        slide
+          ? "absolute left-0 w-full motion-safe:transition-transform motion-safe:duration-(--bot-slide) motion-safe:ease-out"
+          : "absolute left-0 w-full"
+      }
+      style={{
+        top,
+        transform:
+          offset === undefined ? undefined : `translateY(${String(offset)}px)`,
+        zIndex: lift?.rowKey === row.key ? 5 : undefined,
+      }}
       onFocus={(event) => {
         if (event.currentTarget.contains(event.target))
           armFocus(event.currentTarget);
@@ -1143,12 +1221,13 @@ function AttentionEdge({
 
 function useAttentionEdges(
   rows: readonly PanelVirtualRow[],
-  testId: string,
+  list: { testId: string; lift: TaskBotLift | null },
   virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
   margin: number,
 ) {
   "use no memo";
   const attention = use(AttentionContext);
+  const testId = list.lift ? null : list.testId;
   const indexed = useMemo(
     () =>
       testId !== "task-panel-bots" || attention.chats.size === 0

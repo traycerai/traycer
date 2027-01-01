@@ -35,6 +35,7 @@ import {
   dragCancelled,
   forgetDragCancel,
   readHeaderTabDragGhost,
+  botOrderTargets,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import { EpicRootDragOverlayContent } from "@/components/epic-canvas/dnd/drag-overlay-chip";
@@ -653,9 +654,69 @@ function updateCanvasSourcePreview(
   dndStore.dropPreviewChanged(preview);
 }
 
+function startCanvasDrag(
+  active: EpicCanvasDragSourceData,
+  event: DragStartEvent,
+  reparentRefs: ReparentRefs,
+): EpicCanvasDragSourceData {
+  const bot = grabBot(active, event.activatorEvent);
+  const source = bot?.source ?? active;
+  // Kept for the whole gesture (`readActiveDragSource`): a row can
+  // unmount mid-gesture, and an artifact row re-stamps its payload when
+  // its session changes. An artifact row's drag is bound to what its
+  // tab reads now, before anything reads the source.
+  if (source.kind === SIDEBAR_NODE_DND_TYPE) {
+    keepSidebarNodeDragSource(String(event.active.id), source);
+    if (!isTaskPanelRowSource(source)) {
+      bindSidebarDrag(source);
+      stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
+        useEpicDndStore.getState().activeSourceStaleChanged(!holds);
+        if (!holds) withdrawSidebarDragHover(reparentRefs);
+      });
+    }
+  }
+  useEpicDndStore.getState().canvasDragStarted(source, resolveOverlayTileForSource(source));
+  bot?.seed(reparentRefs);
+  return source;
+}
+
+/** Capture the actual pressed row while it is still at its home position. */
+function grabBot(source: EpicCanvasDragSourceData, event: Event) {
+  if (
+    source.kind !== SIDEBAR_NODE_DND_TYPE ||
+    (source.rowKind !== "bot" && source.rowKind !== "teammate-bot") ||
+    !(event.target instanceof Element)
+  )
+    return null;
+  const shell = event.target.closest<HTMLElement>("[data-row-key]");
+  const scroller = shell?.parentElement?.parentElement;
+  if (!shell?.dataset.rowKey || !scroller) return null;
+  const target = botOrderTargets.get(scroller);
+  if (!target) return null;
+  const press = grabPoint(event);
+  const grabbed = {
+    ...source,
+    botGrab: {
+      rowKey: shell.dataset.rowKey,
+      offset: press.y - shell.getBoundingClientRect().top,
+    },
+  };
+  return {
+    source: grabbed,
+    seed: (refs: ReparentRefs) => {
+      if (target.accepts(grabbed))
+        updateBotOrderPreview(
+          grabbed,
+          target,
+          currentReleasePointerPoint() ?? press,
+          refs,
+        );
+    },
+  };
+}
+
 /**
- * A bot row over its Bots list: the line goes where the list says a release
- * would land, and nowhere while a release there would move nothing.
+ * The accepting Bots list owns its lift or thread highlight.
  */
 function updateBotOrderPreview(
   source: EpicCanvasDragSourceData,
@@ -706,7 +767,7 @@ function isTaskPanelRowSource(
 }
 
 /**
- * Hands a release to the Bots list it landed on, with the place its line was
+ * Hands a release to the Bots list it landed on, with the place it was
  * showing just before (`displayed`); a throw is logged.
  */
 function commitBotOrderDrop(
@@ -1642,23 +1703,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
       clearKeptSidebarNodeDragSource();
       stopWatchingSidebarDrag();
       const dndStore = useEpicDndStore.getState();
-      const source = readActiveDragSource(event.active);
-      if (source !== null) {
-        // Kept for the whole gesture (`readActiveDragSource`): a row can
-        // unmount mid-gesture, and an artifact row re-stamps its payload when
-        // its session changes. An artifact row's drag is bound to what its
-        // tab reads now, before anything reads the source.
-        if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-          keepSidebarNodeDragSource(String(event.active.id), source);
-          if (!isTaskPanelRowSource(source)) {
-            bindSidebarDrag(source);
-            stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
-              useEpicDndStore.getState().activeSourceStaleChanged(!holds);
-              if (!holds) withdrawSidebarDragHover(reparentRefs);
-            });
-          }
-        }
-        dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
+      const active = readActiveDragSource(event.active);
+      if (active !== null) {
+        const source = startCanvasDrag(active, event, reparentRefs);
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
           if (source.isPreview) {
             useEpicCanvasStore
@@ -1812,7 +1859,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       releasePointerDragFocus(event.activatorEvent);
       const source = readActiveDragSource(event.active);
       // What the person saw at release, before the refresh below repaints it:
-      // a Bots list saves only the place its line was showing.
+      // a Bots list saves only the place it was showing.
       const displayed = useEpicDndStore.getState().dropPreview;
       // Pointer-up can race the final collision update. Refresh first so an
       // explicit in-app target wins over the viewport-edge tear-off affordance

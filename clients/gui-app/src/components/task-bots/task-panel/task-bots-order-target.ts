@@ -19,6 +19,7 @@ import {
   type PointLike,
   type RectLike,
   type TaskBotOrderDrop,
+  type TaskBotLift,
   type TaskBotOrderDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
@@ -27,16 +28,14 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type { TaskBotOrderEdit } from "@/hooks/organization/organization-bot-orders";
 import {
-  movedBotOrder,
   ownBotRankKey,
-  sortedDropBotOrder,
   teammateBotRankKey,
 } from "@/lib/bots-in-tasks/bot-order";
 import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
-  botOrderDropAt,
+  projectBotLift,
   type BotOrderListBlock,
-  type MeasuredListRow,
+  type BotOrderLayout,
 } from "./task-bots-order-drop";
 
 /** A bot of the list a dragged bot can be put before or after. */
@@ -57,6 +56,8 @@ export interface BotOrderListValue {
   readonly reorders: boolean;
   readonly announceCancelled: () => void;
 }
+
+export const BotLiftContext = createContext<"lift" | "dim" | null>(null);
 
 export const BotOrderListContext = createContext<BotOrderListValue>({
   reorders: false,
@@ -90,13 +91,6 @@ export interface BotOrderSaid {
   readonly nonce: number;
 }
 
-/** Where a drag over the list would land, and the order it would save. */
-interface Landing {
-  readonly drop: TaskBotOrderDrop;
-  readonly moved: string;
-  readonly entries: ReadonlyArray<string>;
-}
-
 /** The droppable a list registers, drawn by `BotOrderDropZone`. */
 export interface BotOrderDropZoneProps {
   readonly id: string;
@@ -117,13 +111,9 @@ export interface BotOrderDropZoneProps {
  * the list's scroller, so the space below a short list is part of it, and
  * only the part of the scroller the rows are seen in counts.
  *
- * Where a drag lands is ONE computation (`landing`): from the mounted rows
- * (`botOrderDropAt`) and the order shown when the drag began
- * (`movedBotOrder`), or, on a list drawn in a sort, the bots as drawn
- * (`sortedDropBotOrder`). The line is drawn from it as the pointer moves, and
- * again when the list's rows or what it takes change. A release saves the
- * place the line was showing, and only if a fresh look at the release point
- * lands there, inside the list: anything else cancels.
+ * A fresh projection on release must still agree with the displayed place.
+ * The dragged head follows the pointer independently of the store, so
+ * moving within one gap doesn't re-render the list.
  *
  * What it tells the list's polite live region (`said`): where the bot went,
  * or that the reorder was cancelled.
@@ -131,17 +121,19 @@ export interface BotOrderDropZoneProps {
 export function useBotOrderDropTarget(input: {
   readonly epicId: string;
   readonly tabId: string;
-  /** This mounted list's own id, which its rows' lines are drawn by. */
+  /** This mounted list's own id, which owns its preview. */
   readonly listId: string;
   readonly blocks: ReadonlyArray<BotOrderTargetBlock>;
   readonly threadDrop: ThreadDrop;
-  /** Every row of the list, in order. */
-  readonly rowKeys: ReadonlyArray<string>;
   readonly edit: TaskBotOrderEdit | null;
   readonly liveEdit: TaskBotOrderEdit | null;
   /** The ordering `blocks` are drawn in, kept for the whole drag. */
   readonly ordering: BotsOrdering;
 }): {
+  readonly botOrder: {
+    readonly listId: string;
+    readonly onLayout: (layout: BotOrderLayout) => void;
+  };
   readonly setRegion: (element: HTMLDivElement | null) => void;
   /** What the list's live region says now. */
   readonly said: BotOrderSaid | null;
@@ -150,6 +142,7 @@ export function useBotOrderDropTarget(input: {
 } {
   const { epicId, tabId, listId } = input;
   const [region, setRegionElement] = useState<HTMLDivElement | null>(null);
+  const layout = useRef<BotOrderLayout | null>(null);
   const latest = useRef({ ...input, region });
   useLayoutEffect(() => {
     latest.current = { ...input, region };
@@ -166,63 +159,76 @@ export function useBotOrderDropTarget(input: {
     readonly source: EpicCanvasDragSourceData;
     readonly point: PointLike;
   } | null>(null);
-  const movedKey = useCallback(
-    (source: EpicCanvasDragSourceData): string | null => {
+  const movableRow = useCallback(
+    (source: EpicCanvasDragSourceData) => {
       const current = latest.current;
       if (
         current.edit === null ||
         current.liveEdit === null ||
         source.kind !== SIDEBAR_NODE_DND_TYPE ||
+        !source.botGrab ||
         source.epicId !== epicId ||
         source.viewTabId !== tabId
       )
         return null;
+      const grab = source.botGrab;
       const key = rankKeyOfRow(source);
-      return key !== null &&
-        current.blocks.some((block) => block.rankKey === key && block.movable)
-        ? key
+      return current.blocks.some(
+        (block) =>
+          block.rankKey === key &&
+          block.rowKeys[0] === grab.rowKey &&
+          block.movable,
+      )
+        ? grab
         : null;
     },
     [epicId, tabId],
   );
   const landing = useCallback(
-    (source: EpicCanvasDragSourceData, point: PointLike): Landing | null => {
+    (
+      source: EpicCanvasDragSourceData,
+      point: PointLike,
+      previous: TaskBotLift | null,
+    ) => {
       const current = latest.current;
-      const moved = movedKey(source);
+      const grab = movableRow(source);
       const list = current.region;
-      if (moved === null || current.edit === null || list === null) return null;
+      if (!grab || !current.edit || !list || !layout.current) return null;
       const view = listViewport(list);
-      if (view === null || !insideRect(point, view)) return null;
-      const drop = botOrderDropAt({
+      if (!view || !insideRect(point, view)) return null;
+      const origin = list.getBoundingClientRect().top;
+      return projectBotLift({
         blocks: current.blocks,
-        rowKeys: current.rowKeys,
-        mounted: mountedRows(list),
-        viewTop: view.top,
-        viewBottom: view.top + view.height,
-        y: point.y,
-      });
-      if (drop === null) return null;
-      const move = {
+        layout: layout.current,
+        rowKey: grab.rowKey,
+        grab: grab.offset,
+        viewTop: view.top - origin,
+        viewBottom: view.top + view.height - origin,
+        y: point.y - origin,
+        previous,
         entries: current.edit.entries,
-        shown: current.blocks.map((block) => block.rankKey),
-        moved,
-        before: drop.before,
-      };
-      const entries =
-        current.ordering === null
-          ? movedBotOrder(move)
-          : sortedDropBotOrder(move);
-      return entries === null ? null : { drop, moved, entries };
+        sorted: current.ordering !== null,
+      });
     },
-    [movedKey],
+    [movableRow],
   );
   const preview = useCallback(
     (
       source: EpicCanvasDragSourceData,
       point: PointLike,
     ): TaskBotOrderDrop | null => {
-      if (source.kind !== SIDEBAR_NODE_DND_TYPE || source.rowKind !== "thread")
-        return landing(source, point)?.drop ?? null;
+      if (
+        source.kind !== SIDEBAR_NODE_DND_TYPE ||
+        source.rowKind !== "thread"
+      ) {
+        const previous = currentLift(listId);
+        const next = landing(source, point, previous);
+        if (!next) return null;
+        const style = latest.current.region?.style;
+        style?.setProperty("--bot-lift-y", `${String(next.translate)}px`);
+        if (!previous) style?.setProperty("--bot-slide", "160ms");
+        return next.drop;
+      }
       const { region, threadDrop } = latest.current;
       if (!region) return null;
       const view = listViewport(region);
@@ -231,9 +237,53 @@ export function useBotOrderDropTarget(input: {
         (box) => point.y >= box.top && point.y < box.bottom,
       );
       if (!row || !threadDrop.canDrop(source, row.key)) return null;
-      return { lineEdge: "inside", lineRowKey: row.key, before: null };
+      return { type: "thread", rowKey: row.key };
     },
-    [landing],
+    [landing, listId],
+  );
+  const save = useCallback(
+    (
+      source: EpicCanvasDragSourceData,
+      displayed: TaskBotLift,
+      point: PointLike,
+    ) => {
+      const current = latest.current;
+      const landed = landing(source, point, displayed);
+      if (
+        !landed?.entries ||
+        !landed.drop.canSave ||
+        displayed.rowKey !== landed.drop.rowKey ||
+        displayed.beforeRowKey !== landed.drop.beforeRowKey ||
+        current.edit === null ||
+        current.liveEdit === null
+      ) {
+        say(REORDER_CANCELLED);
+        return;
+      }
+      if (!botOrderEntriesSchema.safeParse(landed.entries).success) {
+        toast.error(ORDER_FULL);
+        say(REORDER_CANCELLED);
+        return;
+      }
+      // The order publishes synchronously. Removing the shifts must not
+      // animate the neighbours a second time from their new homes.
+      current.region?.style.setProperty("--bot-slide", "0ms");
+      current.liveEdit.save(
+        current.edit,
+        landed.entries,
+        current.ordering !== null,
+      );
+      const placed = landed.entries.filter((key) =>
+        current.blocks.some((block) => block.rankKey === key),
+      );
+      const name =
+        current.blocks.find((block) => block.rowKeys[0] === displayed.rowKey)
+          ?.name ?? "";
+      say(
+        `Moved ${name} to ${String(placed.indexOf(landed.moved) + 1)} of ${String(placed.length)}`,
+      );
+    },
+    [landing, say],
   );
   const data = useMemo(
     (): TaskBotOrderDropTargetData => ({
@@ -242,7 +292,8 @@ export function useBotOrderDropTarget(input: {
       epicId,
       listId,
       accepts: (source) =>
-        movedKey(source) !== null || latest.current.threadDrop.accepts(source),
+        movableRow(source) !== null ||
+        latest.current.threadDrop.accepts(source),
       viewport: () =>
         latest.current.region === null
           ? null
@@ -259,50 +310,27 @@ export function useBotOrderDropTarget(input: {
           source.rowKind === "thread"
         ) {
           const next = point && preview(source, point);
-          if (displayed && next && sameDrop(next, displayed))
-            current.threadDrop.move(source, next.lineRowKey);
+          if (
+            displayed?.type === "thread" &&
+            next?.type === "thread" &&
+            next.rowKey === displayed.rowKey
+          )
+            current.threadDrop.move(source, next.rowKey);
           return;
         }
-        const landed = point === null ? null : landing(source, point);
-        if (
-          landed === null ||
-          displayed === null ||
-          current.edit === null ||
-          current.liveEdit === null ||
-          !sameDrop(landed.drop, displayed)
-        ) {
+        if (!point || displayed?.type !== "bot" || !displayed.canSave) {
           say(REORDER_CANCELLED);
           return;
         }
-        if (!botOrderEntriesSchema.safeParse(landed.entries).success) {
-          toast.error(ORDER_FULL);
-          say(REORDER_CANCELLED);
-          return;
-        }
-        current.liveEdit.save(
-          current.edit,
-          landed.entries,
-          current.ordering !== null,
-        );
-        const placed = landed.entries.filter((key) =>
-          current.blocks.some((block) => block.rankKey === key),
-        );
-        const name =
-          current.blocks.find((block) => block.rankKey === landed.moved)
-            ?.name ?? "";
-        say(
-          `Moved ${name} to ${String(placed.indexOf(landed.moved) + 1)} of ${String(placed.length)}`,
-        );
+        save(source, displayed, point);
       },
       leave: () => {
         over.current = null;
       },
     }),
-    [epicId, landing, listId, movedKey, preview, say, tabId],
+    [epicId, listId, movableRow, preview, save, say, tabId],
   );
-  // The list's rows, or what it takes, changed under a drag over it: the
-  // line goes where the same computation puts it now.
-  useLayoutEffect(() => {
+  const refresh = useCallback(() => {
     const current = over.current;
     if (current === null) return;
     const store = useEpicDndStore.getState();
@@ -318,16 +346,46 @@ export function useBotOrderDropTarget(input: {
             ...next,
           },
     );
-  }, [
+  }, [preview, listId, tabId]);
+  const onLayout = useCallback(
+    (next: BotOrderLayout) => {
+      layout.current = next;
+      if (
+        over.current?.source.kind === SIDEBAR_NODE_DND_TYPE &&
+        over.current.source.botGrab
+      )
+        refresh();
+    },
+    [refresh],
+  );
+  useLayoutEffect(refresh, [
     input.blocks,
-    input.rowKeys,
     input.liveEdit,
     input.threadDrop,
-    preview,
-    listId,
-    tabId,
+    refresh,
   ]);
+  useLayoutEffect(() => {
+    const scroller = region?.parentElement;
+    if (!scroller) return;
+    // A wheel over another copy of the list doesn't scroll the source.
+    const onScroll = () => {
+      const source = over.current?.source;
+      if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.botGrab) refresh();
+    };
+    scroller.addEventListener("scroll", onScroll);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      over.current = null;
+      const store = useEpicDndStore.getState();
+      if (
+        store.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+        store.dropPreview.listId === listId
+      )
+        store.dropPreviewChanged(null);
+    };
+  }, [region, refresh, listId]);
   return {
+    botOrder: { listId, onLayout },
     setRegion: setRegionElement,
     said,
     announceCancelled,
@@ -355,12 +413,13 @@ function rankKeyOfRow(source: EpicCanvasDragSourceData): string | null {
   return null;
 }
 
-function sameDrop(left: TaskBotOrderDrop, right: TaskBotOrderDrop): boolean {
-  return (
-    left.before === right.before &&
-    left.lineRowKey === right.lineRowKey &&
-    left.lineEdge === right.lineEdge
-  );
+function currentLift(listId: string): TaskBotLift | null {
+  const shown = useEpicDndStore.getState().dropPreview;
+  return shown?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    shown.listId === listId &&
+    shown.type === "bot"
+    ? shown
+    : null;
 }
 
 function insideRect(point: PointLike, rect: RectLike): boolean {
@@ -392,7 +451,7 @@ function listViewport(list: HTMLElement): RectLike | null {
   return { left: box.left, top, width: box.width, height: bottom - top };
 }
 
-function mountedRows(list: HTMLElement): MeasuredListRow[] {
+function mountedRows(list: HTMLElement) {
   return [...list.querySelectorAll<HTMLElement>("[data-row-key]")].flatMap(
     (row) => {
       const key = row.dataset.rowKey;

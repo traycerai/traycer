@@ -1,152 +1,162 @@
 import { describe, expect, it } from "vitest";
 import {
-  botOrderDropAt,
+  projectBotLift,
   type BotOrderListBlock,
-  type MeasuredListRow,
 } from "../task-bots-order-drop";
 
-const blocks: ReadonlyArray<BotOrderListBlock> = [
-  { rankKey: "bot-a", rowKeys: ["a", "thread-a"] },
-  { rankKey: "bot-b", rowKeys: ["b", "thread-b"] },
-];
-const rowKeys = ["opening", "a", "thread-a", "b", "thread-b", "archived"];
-const mounted: ReadonlyArray<MeasuredListRow> = [
-  { key: "opening", top: 0, bottom: 20 },
-  { key: "a", top: 20, bottom: 40 },
-  { key: "thread-a", top: 40, bottom: 60 },
-  { key: "b", top: 60, bottom: 80 },
-  { key: "thread-b", top: 80, bottom: 100 },
-  { key: "archived", top: 100, bottom: 120 },
-];
-
-function dropAt(
-  y: number,
-  overrides:
-    | Partial<{
-        blocks: ReadonlyArray<BotOrderListBlock>;
-        rowKeys: ReadonlyArray<string>;
-        mounted: ReadonlyArray<MeasuredListRow>;
-        viewTop: number;
-        viewBottom: number;
-      }>
-    | undefined,
-) {
-  return botOrderDropAt({
-    blocks,
-    rowKeys,
-    mounted,
+function list(rows: readonly BotOrderListBlock[], heights: readonly number[]) {
+  const boxes = new Map<string, { top: number; bottom: number }>();
+  let height = 0;
+  ["opening", ...rows.flatMap((block) => block.rowKeys), "archived"].forEach(
+    (key, index) => {
+      boxes.set(key, { top: height, bottom: height + heights[index] });
+      height += heights[index];
+    },
+  );
+  return {
+    blocks: rows,
+    layout: { height, row: (key: string) => boxes.get(key) },
     viewTop: 0,
-    viewBottom: 120,
-    y,
-    ...overrides,
-  });
+    viewBottom: height + 100,
+    grab: 10,
+    entries: [],
+    sorted: false,
+    previous: null,
+  };
 }
 
-describe("botOrderDropAt", () => {
-  it("drops on the upper half of a bot row before it, drawing on its top", () => {
-    expect(dropAt(24, undefined)).toEqual({
-      before: "bot-a",
-      lineRowKey: "a",
-      lineEdge: "top",
+const a = { rankKey: "me:a", rowKeys: ["a"], createdAt: 1 };
+const b = { rankKey: "me:b", rowKeys: ["b"], createdAt: 2 };
+const c = { rankKey: "me:c", rowKeys: ["c"], createdAt: 3 };
+const equal = list([a, b, c], [20, 20, 20, 20, 20]);
+const family = { ...b, rowKeys: ["b", "thread", "worker", "worker-more"] };
+const unequal = list([a, family, c], [20, 20, 20, 30, 40, 10, 30, 20]);
+
+describe("projectBotLift", () => {
+  it("crosses only beyond the middle and can pass several neighbours either way", () => {
+    const drag = { ...equal, rowKey: "a" };
+    expect(projectBotLift({ ...drag, y: 40 })?.entries).toBeNull();
+    expect(projectBotLift({ ...drag, y: 41 })?.entries).toEqual([
+      "me:b",
+      "me:a",
+      "me:c",
+    ]);
+    const tail = projectBotLift({ ...drag, y: 150 });
+    expect(tail?.drop.offsets).toEqual(
+      new Map([
+        ["a", 40],
+        ["b", -20],
+        ["c", -20],
+      ]),
+    );
+    expect(tail?.translate).toBe(20);
+    const back = projectBotLift({
+      ...drag,
+      y: 4,
+      previous: tail?.drop ?? null,
     });
+    expect(back?.drop.offsets.size).toBe(0);
+    expect(back?.translate).toBe(-20);
   });
 
-  it.each([44, 68])(
-    "drops on a lower half or thread row before the next bot (%s)",
-    (y) => {
-      expect(dropAt(y, undefined)).toEqual({
-        before: "bot-b",
-        lineRowKey: "b",
-        lineEdge: "top",
-      });
+  it("counts the whole next block and slides all its rows together", () => {
+    const drag = { ...unequal, rowKey: "a", grab: 3 };
+    expect(projectBotLift({ ...drag, y: 73 })?.entries).toBeNull();
+    const next = projectBotLift({ ...drag, y: 74 });
+    expect(next?.drop.offsets).toEqual(
+      new Map([
+        ["a", 100],
+        ["b", -20],
+        ["thread", -20],
+        ["worker", -20],
+        ["worker-more", -20],
+      ]),
+    );
+    expect(next?.translate).toBe(-49);
+  });
+
+  it("uses the head to pass a neighbour and its new middle to pass back", () => {
+    const drag = { ...unequal, rowKey: "b" };
+    expect(projectBotLift({ ...drag, y: 145 })?.entries).toBeNull();
+    const last = projectBotLift({ ...drag, y: 146 });
+    expect(last?.drop.offsets.get("worker")).toBe(30);
+    const returning = { ...drag, previous: last?.drop ?? null };
+    expect(projectBotLift({ ...returning, y: 65 })?.drop.offsets.get("c")).toBe(
+      -100,
+    );
+    expect(projectBotLift({ ...returning, y: 64 })?.entries).toBeNull();
+    expect(projectBotLift({ ...returning, y: 39 })?.entries).toEqual([
+      "me:b",
+      "me:a",
+      "me:c",
+    ]);
+  });
+
+  it("reaches the end with a block taller than the view but needs one visible edge", () => {
+    const drag = {
+      ...unequal,
+      rowKey: "b",
+      viewTop: 110,
+      viewBottom: 170,
+      y: 169,
+    };
+    const last = projectBotLift(drag);
+    expect(last?.entries).toEqual(["me:a", "me:c", "me:b"]);
+    expect(last?.drop.canSave).toBe(true);
+    expect(last?.translate).toBe(80);
+    const hidden = projectBotLift({
+      ...drag,
+      y: 130,
+      viewBottom: 160,
+      previous: last?.drop ?? null,
+    });
+    expect(hidden?.drop.canSave).toBe(false);
+    expect(
+      projectBotLift({
+        ...drag,
+        viewTop: 70,
+        viewBottom: 140,
+        y: 99,
+        previous: last?.drop ?? null,
+      })?.drop.canSave,
+    ).toBe(true);
+  });
+
+  it("clamps at the opening row and refuses a release on the heading", () => {
+    const drag = { ...equal, rowKey: "c", viewTop: -40 };
+    const heading = projectBotLift({ ...drag, y: -1 });
+    expect(heading?.translate).toBe(-20);
+    expect(heading?.drop.canSave).toBe(false);
+    expect(projectBotLift({ ...drag, y: 0 })?.drop.canSave).toBe(true);
+    expect(projectBotLift({ ...drag, y: -41 })).toBeNull();
+  });
+
+  it.each([
+    ["first", 40],
+    ["second", 20],
+  ] as const)(
+    "keeps the slot on %s when a saved order brings shared ranks together",
+    (rowKey, shift) => {
+      const shared = { rankKey: "t:same", createdAt: 1, rowKeys: ["first"] };
+      const layout = list(
+        [shared, b, { ...shared, createdAt: 3, rowKeys: ["second"] }, c],
+        [20, 20, 20, 20, 20, 20],
+      );
+      const drag = { ...layout, rowKey };
+      const home = projectBotLift({ ...drag, y: rowKey === "first" ? 30 : 70 });
+      expect(home?.drop.offsets.size).toBe(0);
+      const end = projectBotLift({ ...drag, y: 119 });
+      expect(end?.entries).toEqual(["me:b", "me:c", "t:same"]);
+      expect(end?.drop.rowKey).toBe(rowKey);
+      expect(end?.translate).toBe(shift);
+      expect(end?.drop.offsets).toEqual(
+        new Map([
+          ["first", 40],
+          ["second", 20],
+          ["b", -20],
+          ["c", -40],
+        ]),
+      );
     },
   );
-
-  it("drops after the last bot on its final row's bottom", () => {
-    expect(dropAt(90, undefined)).toEqual({
-      before: null,
-      lineRowKey: "thread-b",
-      lineEdge: "bottom",
-    });
-  });
-
-  it("maps a mounted thread row to its bot when that bot row is unmounted", () => {
-    const scrolled = mounted.filter((row) => row.key !== "a");
-    expect(dropAt(50, { mounted: scrolled })).toEqual({
-      before: "bot-b",
-      lineRowKey: "b",
-      lineEdge: "top",
-    });
-  });
-
-  it("maps a row above the bots before the first", () => {
-    expect(dropAt(10, undefined)).toEqual({
-      before: "bot-a",
-      lineRowKey: "a",
-      lineEdge: "top",
-    });
-  });
-
-  it.each([110, 130])(
-    "maps rows and space below the bots to the end (%s)",
-    (y) => {
-      expect(dropAt(y, { viewBottom: 150 })).toEqual({
-        before: null,
-        lineRowKey: "thread-b",
-        lineEdge: "bottom",
-      });
-    },
-  );
-
-  it.each([-1, 120])("rejects a pointer outside the viewport (%s)", (y) => {
-    expect(dropAt(y, undefined)).toBeNull();
-  });
-
-  it("rejects a line edge outside the viewport", () => {
-    expect(dropAt(24, { viewTop: 21 })).toBeNull();
-  });
-
-  it("returns null when there are no blocks", () => {
-    expect(dropAt(20, { blocks: [] })).toBeNull();
-  });
-
-  it("treats archived rows under a bot as part of that bot's block", () => {
-    const archivedRows = [
-      "bot-a",
-      "thread-a",
-      "archived-threads:bot-a",
-      "archived-thread:old-thread-a",
-      "bot-b",
-      "thread-b",
-    ];
-    const archivedMounted: ReadonlyArray<MeasuredListRow> = [
-      { key: "archived-threads:bot-a", top: 60, bottom: 80 },
-      { key: "archived-thread:old-thread-a", top: 80, bottom: 100 },
-      { key: "bot-b", top: 100, bottom: 120 },
-    ];
-    const archivedBlocks: ReadonlyArray<BotOrderListBlock> = [
-      {
-        rankKey: "bot-a",
-        rowKeys: [
-          "bot-a",
-          "thread-a",
-          "archived-threads:bot-a",
-          "archived-thread:old-thread-a",
-        ],
-      },
-      { rankKey: "bot-b", rowKeys: ["bot-b", "thread-b"] },
-    ];
-    for (const y of [65, 85]) {
-      expect(
-        botOrderDropAt({
-          blocks: archivedBlocks,
-          rowKeys: archivedRows,
-          mounted: archivedMounted,
-          viewTop: 0,
-          viewBottom: 120,
-          y,
-        }),
-      ).toEqual({ before: "bot-b", lineRowKey: "bot-b", lineEdge: "top" });
-    }
-  });
 });

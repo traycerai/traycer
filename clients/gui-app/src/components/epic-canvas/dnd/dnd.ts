@@ -144,6 +144,8 @@ export interface EpicCanvasSidebarNodeDragData {
    * `teammate-bot` row can only be (see {@link isBotOrderOnlySource}).
    */
   readonly rowKind: TaskPanelDragRowKind | null;
+  /** Captured on activation, before the bot row can move. */
+  readonly botGrab?: { readonly rowKey: string; readonly offset: number };
   /** The row's title, for the chip of a row this window holds no chat for. */
   readonly title: string | null;
   /** Where in the chat a click on the dragged name goes. */
@@ -345,17 +347,18 @@ export interface ComposerAttachmentDropTargetData {
   readonly attach: (source: EpicCanvasDragSourceData) => void;
 }
 
-/**
- * Where a bot row dropped on its Bots list lands: before the bot whose rank
- * key is `before`, or at the end (`null`). The insertion line is drawn on the
- * `lineEdge` of the row `lineRowKey`. For a thread, "inside" highlights
- * the parent row itself and never changes the bot order.
- */
-export interface TaskBotOrderDrop {
-  readonly before: string | null;
-  readonly lineRowKey: string;
-  readonly lineEdge: "top" | "bottom" | "inside";
+/** One list lifts the row even when releasing would save nothing. */
+export interface TaskBotLift {
+  readonly type: "bot";
+  readonly rowKey: string;
+  readonly rowKeys: readonly string[];
+  readonly beforeRowKey: string | null;
+  readonly offsets: ReadonlyMap<string, number>;
+  readonly canSave: boolean;
 }
+
+export type TaskBotOrderDrop =
+  TaskBotLift | { readonly type: "thread"; readonly rowKey: string };
 
 /**
  * A task's Bots list as the target of a bot row dragged to reorder it. Like a
@@ -368,7 +371,7 @@ export interface TaskBotOrderDropTargetData {
   readonly epicId: string;
   /**
    * The mounted list: one task's list can be drawn twice in a view tab, and
-   * only the one under the pointer draws the line.
+   * only the one under the pointer previews a drop.
    */
   readonly listId: string;
   /** Whether the list takes this drag as a reorder now. */
@@ -379,15 +382,14 @@ export interface TaskBotOrderDropTargetData {
    */
   readonly viewport: () => RectLike | null;
   /**
-   * Where a release at `point` would land, `null` where it moves nothing:
-   * the place the line is drawn at.
+   * The lifted bot or highlighted parent at `point`.
    */
   readonly preview: (
     source: EpicCanvasDragSourceData,
     point: PointLike,
   ) => TaskBotOrderDrop | null;
   /**
-   * Releases the drag at `point`. It saves only the place the line was
+   * Releases the drag at `point`. It saves only the place the list was
    * showing (`displayed`), and only if a fresh look at `point` lands there.
    */
   readonly drop: (
