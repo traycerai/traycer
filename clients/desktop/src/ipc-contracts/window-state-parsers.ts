@@ -185,6 +185,12 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.heldComputerId === "string" && obj.heldComputerId.length > 0
+      ? { heldComputerId: obj.heldComputerId }
+      : {}),
+    ...(obj.computerChoice === "folder" || obj.computerChoice === "model"
+      ? { computerChoice: obj.computerChoice }
+      : {}),
     ...(typeof obj.ruleHostId === "string" && obj.ruleHostId.length > 0
       ? { ruleHostId: obj.ruleHostId }
       : {}),

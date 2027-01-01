@@ -1,3 +1,4 @@
+import { readLastKnownLocalHostId } from "./local-host-identity";
 import type { AutomaticUpdatePermission } from "./automatic-update-policy";
 import {
   HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
@@ -7084,8 +7085,43 @@ export class HostController {
     }
   }
 
+  async withdrawAutomaticApply(hostId: string): Promise<void> {
+    try {
+      if ((await readLastKnownLocalHostId(this.layout)) !== hostId) return;
+      const read = await readUpdateAttemptRecord(this.layout.rootDir);
+      if (read.kind !== "valid") return;
+      const park = read.value;
+      if (
+        park.phase !== "waiting-for-work" ||
+        park.trigger !== "automatic" ||
+        park.continuation !== "resume-apply" ||
+        park.claim === undefined
+      )
+        return;
+      await this.deferPark(
+        park,
+        park.claim.installGeneration,
+        "automatic-apply",
+      );
+    } catch (err) {
+      // The policy save has already succeeded.
+      log.warn(
+        "[host-controller] could not withdraw a waiting automatic update",
+        { err },
+      );
+    }
+  }
+
   async deferIdleActivation(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean> {
+    return this.deferPark(target, target.installGeneration, "activate");
+  }
+
+  private async deferPark(
+    target: HostUpdateAttemptIdentity,
+    installGeneration: string,
+    mode: "activate" | "automatic-apply",
   ): Promise<boolean> {
     try {
       const result = await this.runBundled<unknown>([
@@ -7098,7 +7134,8 @@ export class HostController {
         "--sequence",
         String(target.sequence),
         "--expected-install-generation",
-        target.installGeneration,
+        installGeneration,
+        ...(mode === "automatic-apply" ? ["--automatic-apply"] : []),
       ]);
       return isPlainObject(result) && result.outcome === "cancelled";
     } catch (err) {

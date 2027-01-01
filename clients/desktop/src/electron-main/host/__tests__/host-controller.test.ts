@@ -6443,6 +6443,34 @@ describe("idle activation Defer handoff", () => {
     );
   });
 
+  it("withdraws only this computer's automatic apply and leaves manual requests alone", async () => {
+    const controller = newController("production");
+    const position = { attemptId: "waiting-1", generation: 2, sequence: 3 };
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeActivationPark({ ...position, waitingApply: "manual" });
+    await controller.withdrawAutomaticApply("host-1");
+    writeActivationPark({ ...position, waitingApply: "automatic" });
+    await controller.withdrawAutomaticApply("elsewhere");
+    expect(runBundledTraycerCliJson).not.toHaveBeenCalled();
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+      outcome: "cancelled",
+    });
+    await controller.withdrawAutomaticApply("host-1");
+    expect(runBundledTraycerCliJson).toHaveBeenCalledExactlyOnceWith([
+      "host",
+      "activation-defer",
+      "--attempt",
+      position.attemptId,
+      "--generation",
+      "2",
+      "--sequence",
+      "3",
+      "--expected-install-generation",
+      activationInstallGeneration,
+      "--automatic-apply",
+    ]);
+  });
+
   it("binds the CLI cancellation to the exact host park snapshot and reports a moved claim as not cancelled", async () => {
     const controller = newController("production");
     const target = {

@@ -10917,7 +10917,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
-          aboveDock={props.canSwitchView !== undefined}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }
