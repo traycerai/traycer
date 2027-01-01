@@ -39,10 +39,10 @@ export function RestoreDetailsDescription(
       // Not every browser lets the Tab key reach a list that only scrolls.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={scrolls ? 0 : undefined}
-      onPointerCancel={endSwipe}
+      onPointerDown={scrolls ? keepFromSwipe : undefined}
       className={cn(
         "max-h-[calc(var(--spacing-safe-dvh)*0.65)] overflow-y-auto",
-        // Sonner takes every touch for a swipe. A short list leaves it that.
+        // A swipe on a short list closes the message, as on any other.
         scrolls
           ? "touch-pan-y overscroll-contain rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           : "touch-none",
@@ -60,17 +60,7 @@ export function RestoreDetailsDescription(
   );
 }
 
-/**
- * A finger that scrolls the list ends its touch with `pointercancel`, which
- * Sonner does not listen for: it would take the next touch for the rest of the
- * same swipe, and a tap could close the message. So the scroll ends as a tap
- * does: with no swipe left, and the message open until a touch elsewhere.
- */
-function endSwipe(event: PointerEvent<HTMLUListElement>): void {
-  const toast = event.currentTarget.closest<HTMLElement>("[data-sonner-toast]");
-  if (toast === null) return;
-  toast.style.setProperty("--swipe-amount-x", "0px");
-  toast.style.setProperty("--swipe-amount-y", "0px");
-  toast.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true }));
-  toast.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+/** Sonner takes every press on a message for a swipe, and this one scrolls. */
+function keepFromSwipe(event: PointerEvent<HTMLUListElement>): void {
+  event.stopPropagation();
 }

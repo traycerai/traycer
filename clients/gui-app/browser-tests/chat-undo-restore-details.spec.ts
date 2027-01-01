@@ -6,8 +6,9 @@ import { dragFinger } from "./support/phone-artifact.ts";
 // "Restore details" with more files than fit, on the real chat tile. Sonner
 // closes a message after four seconds and takes every drag on it as a swipe, so
 // the claims need real layout and real input: the list scrolls by wheel, touch
-// and key, and no scroll moves or closes the message. Which words it shows is
-// proven in Vitest (`chat-tile-session-state.test.ts`).
+// and key, no scroll moves or closes the message, and it stays until the person
+// closes it, leaves the chat or undoes again. Which words it shows is proven in
+// Vitest (`chat-tile-session-state.test.ts`).
 
 const LONGER_THAN_A_MESSAGE_STAYS_MS = 4_500;
 const REASONS = [
@@ -22,6 +23,8 @@ const REASONS = [
 const WHOLE = 0.99;
 const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 780 };
+/** The page with a second chat, which it opens first. */
+const SECOND_CHAT = "?sibling";
 
 // A fine, hovering pointer on every runner; the touch tests emulate a phone.
 const MOUSE_INPUT_ARGS = [
@@ -46,10 +49,29 @@ interface Details {
 
 /** Opens the details of an undo that left `count` files alone. */
 async function openDetails(page: Page, count: number): Promise<Details> {
+  await openChat(page, "");
+  await undo(page, count);
+  return showDetails(page);
+}
+
+/** The chat, which takes an undo's outcome once it knows what kind it is. */
+async function openChat(page: Page, options: string): Promise<void> {
   await page.clock.install();
-  await page.goto(fixture("chat-unlabelled-closed"));
+  await page.goto(fixture("chat-unlabelled-closed") + options);
+  if (options === SECOND_CHAT) {
+    await expect(page.getByText("The previous conversation")).toBeVisible();
+    await switchChats(page);
+  }
   await expect(page.getByText("An earlier message")).toBeVisible();
   await page.evaluate(() => window.__unlabelledClosed?.stateKind("bot"));
+}
+
+async function switchChats(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Switch bot" }).click();
+}
+
+/** The host answers an undo that left `count` files alone. */
+async function undo(page: Page, count: number): Promise<void> {
   const results = Array.from({ length: count }, (_, index) => {
     const [status, reason] = REASONS[index % REASONS.length];
     return {
@@ -63,6 +85,9 @@ async function openDetails(page: Page, count: number): Promise<Details> {
     (left) => window.__unlabelledClosed?.restoreCompleted(left),
     results,
   );
+}
+
+async function showDetails(page: Page): Promise<Details> {
   const toasts = page.locator("[data-sonner-toast]");
   await toasts.getByRole("button", { name: "Show details" }).click();
   const toast = toasts.filter({ hasText: "Restore details" });
@@ -180,6 +205,39 @@ test("pulling the scroll bar scrolls the list and leaves the message in place", 
   expect(await boxOf(toast)).toEqual(before);
 });
 
+test("the details of one undo close when the next one ends", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  const { toast, list } = await openDetails(page, 30);
+  await outlastTheMessage(page);
+  await expect(toast).toHaveCount(1);
+
+  await undo(page, 2);
+  await expect(toast).toHaveCount(0);
+
+  await showDetails(page);
+  await expect(toast).toHaveCount(1);
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+});
+
+test("the details close with their chat and stay away when it is opened again", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  await openChat(page, SECOND_CHAT);
+  await undo(page, 30);
+  const { toast } = await showDetails(page);
+
+  await switchChats(page);
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await expect(toast).toHaveCount(0);
+
+  await switchChats(page);
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await expect(toast).toHaveCount(0);
+});
+
 test.describe("on a touch screen", () => {
   test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
 
@@ -215,20 +273,31 @@ test.describe("on a touch screen", () => {
     expect(await boxOf(toast)).toEqual(before);
   });
 
-  test("a sideways swipe on a long list still closes the message after a scroll", async ({
-    page,
-  }) => {
-    const { toast, list } = await openDetails(page, 30);
-    const box = await boxOf(list);
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    await dragFinger(page, { x, y }, { x, y: y - 120 });
-    expect((await scrolled(list)).top).toBeGreaterThan(0);
+  for (const way of ["a swipe on the title", "the close button"] as const) {
+    test(`a swipe on a long list leaves the message, and ${way} closes it`, async ({
+      page,
+    }) => {
+      const { toast, list, close } = await openDetails(page, 30);
+      const before = await boxOf(toast);
+      const box = await boxOf(list);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await dragFinger(page, { x, y }, { x, y: y - 120 });
+      expect((await scrolled(list)).top).toBeGreaterThan(0);
 
-    await dragFinger(page, { x: box.x + 20, y }, { x: box.x + 220, y });
+      await dragFinger(page, { x: box.x + 20, y }, { x: box.x + 220, y });
+      await outlastTheMessage(page);
+      expect(await boxOf(toast)).toEqual(before);
 
-    await expect(toast).toHaveCount(0);
-  });
+      if (way === "the close button") await close.tap();
+      else {
+        const title = await boxOf(toast.getByText("Restore details"));
+        const from = { x: title.x + 10, y: title.y + title.height / 2 };
+        await dragFinger(page, from, { x: from.x + 200, y: from.y });
+      }
+      await expect(toast).toHaveCount(0);
+    });
+  }
 
   test("a downward swipe on a short list still closes the message", async ({
     page,

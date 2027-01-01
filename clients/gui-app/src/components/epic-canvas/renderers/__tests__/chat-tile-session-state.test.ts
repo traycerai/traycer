@@ -43,6 +43,7 @@ const toastWarning = vi.hoisted(() =>
     () => "warning-toast",
   ),
 );
+const toastDismiss = vi.hoisted(() => vi.fn<(id: string) => void>());
 const toastInfo = vi.hoisted(() =>
   vi.fn<(message: ReactNode, options: ExternalToast | undefined) => string>(
     () => "info-toast",
@@ -54,6 +55,7 @@ vi.mock("sonner", () => ({
     success: toastSuccess,
     warning: toastWarning,
     info: toastInfo,
+    dismiss: toastDismiss,
   },
 }));
 
@@ -89,6 +91,7 @@ beforeEach(() => {
   toastSuccess.mockClear();
   toastWarning.mockClear();
   toastInfo.mockClear();
+  toastDismiss.mockClear();
   useDesktopDialogStore.setState({
     activeDialog: null,
     reportIssueAvailable: false,
@@ -646,6 +649,18 @@ describe("showRestoreResultToast", () => {
     );
     expectToastAction(options.action, "Show details");
     expect(options.cancel).toBeUndefined();
+  });
+
+  it("shows the details without a time limit, and closes them at the next undo", () => {
+    showRestoreResultToast([FAILED_RESULT]);
+    clickToastAction(readWarningOptions().action, "Show details");
+    const details = toastInfo.mock.lastCall?.[1];
+    expect(details?.duration).toBe(Infinity);
+    toastDismiss.mockClear();
+
+    showRestoreResultToast([{ ...FAILED_RESULT, status: "restored" }]);
+
+    expect(toastDismiss.mock.calls).toEqual([[details?.id]]);
   });
 
   it("leaves skipped-only restore notifications on the success path", () => {

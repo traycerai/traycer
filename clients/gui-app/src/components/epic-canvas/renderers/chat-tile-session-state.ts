@@ -519,9 +519,17 @@ export function shouldGenerateChatTitleForSubmittedMessage(input: {
   return userRowPresence(input.transcriptWindow) === "absent";
 }
 
+const RESTORE_DETAILS_TOAST_ID = "restore-details";
+
+/** "Restore details" has no time limit, so it goes with its chat and its undo. */
+export function closeRestoreDetails(): void {
+  toast.dismiss(RESTORE_DETAILS_TOAST_ID);
+}
+
 export function showRestoreResultToast(
   results: ReadonlyArray<RestoreResultEntry>,
 ): void {
+  closeRestoreDetails();
   const counts = restoreResultCounts(results);
   const title = `${counts.restored} restored, ${counts.skipped} skipped, ${counts.failed} failed`;
   const details = restoreResultDetails(results);
@@ -543,6 +551,8 @@ export function showRestoreResultToast(
       label: "Show details",
       onClick: () => {
         toast.info("Restore details", {
+          id: RESTORE_DETAILS_TOAST_ID,
+          duration: Infinity,
           description: createElement(RestoreDetailsDescription, { details }),
         });
       },
