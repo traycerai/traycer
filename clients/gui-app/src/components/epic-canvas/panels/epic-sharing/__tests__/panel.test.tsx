@@ -1638,6 +1638,13 @@ describe("<SharingPanel /> task move entry points", () => {
     environmentId: "env-platform",
     name: "platform",
   };
+  const MOVABLE_SHARED_TEAM: EpicTeamCollaboratorView = {
+    ...SHARED_TEAM,
+    key: "team-team-2",
+    teamId: "team-2",
+    teamName: "platform",
+    members: [],
+  };
 
   function offerMoveToPlatform(): void {
     testState.collaborators = {
@@ -1673,6 +1680,48 @@ describe("<SharingPanel /> task move entry points", () => {
       environmentId: "env-platform",
       teamName: "platform",
     });
+  });
+
+  it("offers Move here only on an eligible shared team row and opens that team's overview", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM, SHARED_TEAM],
+      flatRows: SHARED_TEAM.members,
+    };
+    using openOverview = vi.spyOn(
+      useTaskMoveDialogStore.getState(),
+      "openOverview",
+    );
+
+    renderSharingPanel();
+
+    fireEvent.click(screen.getByRole("button", { name: "Move here" }));
+    expect(openOverview).toHaveBeenCalledExactlyOnceWith({
+      taskId: "epic-1",
+      taskTitle: null,
+      environmentId: "env-platform",
+      teamName: "platform",
+    });
+  });
+
+  it("disables Move here on an eligible shared team row while a sharing change is pending", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM],
+      flatRows: [],
+    };
+    testState.grantAccess.isPending = true;
+
+    renderSharingPanel();
+
+    const moveButton = screen.getByRole("button", { name: "Move here" });
+    expect(moveButton.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(moveButton);
+    expect(useTaskMoveDialogStore.getState().target).toBeNull();
   });
 
   it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
