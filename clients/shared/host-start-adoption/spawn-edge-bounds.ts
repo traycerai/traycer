@@ -2,6 +2,7 @@ import {
   HARD_EXIT_DEADLINE_MS,
   SHUTDOWN_FORCE_EXIT_MS,
   STOP_EXIT_GRACE_MARGIN_MS,
+  WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
   WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
   WINDOWS_START_SPAWN_POLL_MS,
@@ -370,12 +371,15 @@ export const WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS =
 
 /**
  * The latest Windows `installService` RETURNS after its install edge: a verify
- * that fails returns one poll late and reads the task's Last Run Result
- * for a total of 125s + 0.25s + 10s = 135.25s.
+ * that fails returns one poll late, looks for a launcher stuck in `cmd.exe`
+ * and reads the task's Last Run Result, for a total of
+ * 125s + 0.25s + 30s + 10s = 165.25s. One that finds such a launcher goes on
+ * (`HOST_START_ADOPTION_MAX_AGE_MS`).
  */
 export const WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
   WINDOWS_START_SPAWN_POLL_MS +
+  WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS;
 
 // --- The host-start grant window ---------------------------------------------
@@ -392,9 +396,11 @@ const LAUNCHER_CLI_COLD_START_MS = 10_000;
 /**
  * CLI cold starts between the OS manager launching the service launcher and
  * the supervisor consuming its grant. Desktop's `inject-host-launch-agent.cjs`
- * and the Windows VBS take four: `host capabilities --has service-label`,
+ * and the Windows VBS of CLI 2.0.0 take four:
+ * `host capabilities --has service-label`,
  * `host capabilities --has host-start-adoption-v2`, `host adoption-nonce`, and
- * `host start` itself. `buildHostStartLauncherScript` takes two with a current
+ * `host start` itself. The Windows VBS takes two with a current CLI, three
+ * with an older one. `buildHostStartLauncherScript` takes two with a current
  * CLI, and five when its definition meets an older one: its first question
  * gets a no before those four. The bound stays at four, because a cold start
  * already counts for far more than a packaged CLI needs.
@@ -433,9 +439,10 @@ export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000 + 2 * PUBLISHER_CHECK_MS;
  *
  *   macOS install (install edge, bootout + drain,      184s  the max
  *     reload race)
- *   Windows install's return (the launch below,      135.25s
- *     then the failed verify's late poll and
- *     its Last Run Result `/Query`)
+ *   Windows install's return (the launch below,      165.25s
+ *     then the failed verify's late poll, its
+ *     look for a stuck launcher and its Last
+ *     Run Result `/Query`)
  *   Windows install (budgeted `/Create`, the `/Run`  125s
  *     gate's read, verified `/Run`)
  *   Linux install (`daemon-reload` + `enable --now`)    72s
@@ -505,11 +512,12 @@ export function finiteDurationMs(name: string, value: number): number {
  * `host-start-adoption-window.test.ts` pins each row):
  *
  *   macOS install, kickstart times out              184s    -> 260s     the cap
- *   Windows install, verify fails, then `/Query`    135.25s -> 211.25s
+ *   Windows install, verify fails, then `/Query`    165.25s -> 241.25s
  *     (the budgeted `/Create` 55s, the `/Run`
  *     gate's ownership read 25s, the verified
- *     `/Run` 45s, one late poll, the `/Query` 10s)
- *   Windows restart, same, then the stop-intent     69.75s  -> 145.75s
+ *     `/Run` 45s, one late poll, the look for a
+ *     stuck launcher 30s, the `/Query` 10s)
+ *   Windows restart, same, then the stop-intent     99.75s  -> 175.75s
  *     retirement probe (`withStopIntent`: 1.5s
  *     activity probe + 13s process identity -
  *     `tasklist` 3s, the start-identity read 5s,
@@ -519,7 +527,7 @@ export function finiteDurationMs(name: string, value: number): number {
  *     rolls the unit back - `disable --now` and
  *     `daemon-reload`, 10s each - and throws at
  *     92s, cancelling the lease at the throw)
- *   Windows start / relaunch, verify fails          55.25s  -> 131.25s
+ *   Windows start / relaunch, verify fails          85.25s  -> 161.25s
  *   Linux start / restart / relaunch job            62s     -> 138s
  *   macOS restart / relaunch (`kickstart -k`)       67s     -> 143s
  *   macOS start (plain kickstart)                   10s     ->  86s
@@ -537,14 +545,14 @@ export function finiteDurationMs(name: string, value: number): number {
  * it also returns by 55s.
  *
  * These are TIMER-MODEL bounds - every awaited timeout at its ceiling - for a
- * call holding its own capability. Two things sit outside them, and both can
+ * call holding its own capability. Three things sit outside them, and all can
  * only make a call end LATER - the safe direction the next paragraph
  * describes:
  *   - Untimed local work: file writes, authority re-checks against a held
  *     lock, each child's exit after its timeout fires (one that ignores the
  *     timeout's SIGTERM is SIGKILLed `PROCESS_TIMEOUT_KILL_GRACE_MS`, 2s,
  *     later - `service/process-runner.ts`). So the Windows install
- *     ends at <= 211.25s plus that fs/exit latency, and a supervisor its
+ *     ends at <= 241.25s plus that fs/exit latency, and a supervisor its
  *     `/Run` launched at the very end of the verify can miss the window by it.
  *   - An ADOPTED capability (a child run with `--attempt-adoption`). Its
  *     authority re-check re-probes the parent's process identity on every
@@ -552,6 +560,11 @@ export function finiteDurationMs(name: string, value: number): number {
  *     macOS 13 checks x 3s (`ps`), Windows 7 x 8s (`tasklist` + `powershell`)
  *     at their timeouts. Realistic cost is milliseconds; the timer model
  *     deliberately does not widen the window for every caller to cover it.
+ *   - A Windows start that finds its launcher stuck in `cmd.exe`
+ *     (`replaceStuckWindowsLauncher`, `service/platforms/windows.ts`). It
+ *     rewrites the launcher, ends the task instance and runs the task a second
+ *     time on the same grant, which can pass the window when those steps run to
+ *     their timeouts. It happens once: the launcher it leaves has no `cmd.exe`.
  *
  * Outliving the window is the safe direction. Every supervisor the window
  * admits consumes inside it and acknowledges inside the lease. A claim

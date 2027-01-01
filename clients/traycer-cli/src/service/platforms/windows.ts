@@ -7,6 +7,7 @@ import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spoo
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -60,8 +61,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import {
-  HOST_CAPABILITY_HOST_START_ADOPTION_V2,
-  HOST_CAPABILITY_HOST_START_RETRY,
+  HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
   HOST_CAPABILITY_SERVICE_LABEL,
 } from "../../host/capabilities";
 import {
@@ -255,7 +255,9 @@ export function createWindowsController(
       });
     },
     start: (label, dataRoot) =>
-      withDataRootPaths(dataRoot, () => startService(label, run, null)),
+      withDataRootPaths(dataRoot, () =>
+        startService(label, run, null, "immediate"),
+      ),
     startForWindowsRecovery: (label, canRun) =>
       startService(
         label,
@@ -267,6 +269,8 @@ export function createWindowsController(
             );
           }
         }),
+        // `canRun` can allow a single `/Run`.
+        canRun === undefined ? "after-stop" : "after-stop-once",
       ),
     restart: (label) => restartService(label, run, deps, createRunner),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
@@ -2660,6 +2664,7 @@ async function startService(
   label: ServiceLabel,
   run: ProcessRunner,
   runDemand: ProcessRunner | null,
+  launch: WindowsTaskLaunch,
 ): Promise<void> {
   // Writes nothing before its edge - the task is already registered - so a
   // refused publication has nothing to roll back.
@@ -2671,7 +2676,7 @@ async function startService(
     runDemand,
     null,
     undefined,
-    runDemand === null ? "immediate" : "after-stop",
+    launch,
   );
 }
 
@@ -2700,6 +2705,10 @@ function windowsTaskIgnoresNew(definition: string): boolean {
   );
 }
 
+// Every kind but `immediate` waits until the task is ready. `after-stop-once`
+// never issues a second `/Run`, so it leaves a stuck launcher alone.
+type WindowsTaskLaunch = "immediate" | "after-stop" | "after-stop-once";
+
 async function runTaskAndVerifyStart(
   label: ServiceLabel,
   run: ProcessRunner,
@@ -2714,7 +2723,7 @@ async function runTaskAndVerifyStart(
   runDemand: ProcessRunner | null,
   unattendedStart: "unattended-update" | "launcher-refresh" | null,
   stopped: RestartStop | undefined,
-  launch: "immediate" | "after-stop",
+  launch: WindowsTaskLaunch,
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   const strict = stopped?.shutdownMode === "require-cooperative";
@@ -2758,7 +2767,7 @@ async function runTaskAndVerifyStart(
   ) {
     throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
   }
-  const waitForReady = strict || launch === "after-stop";
+  const waitForReady = strict || launch !== "immediate";
   const xml = start.task.kind === "absent" ? null : start.task.xml;
   const definition =
     waitForReady && xml !== null
@@ -2841,6 +2850,7 @@ async function runTaskAndVerifyStart(
         taskName,
         definition,
         predecessors,
+        [],
         run,
       );
     }
@@ -2880,13 +2890,39 @@ async function runTaskAndVerifyStart(
   );
   const verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
   const deadline = Date.now() + verifyTimeoutMs;
+  let replaced = false;
+  const hostSpawned = async (): Promise<boolean> =>
+    (await evidenceReader.collect(label.environment)) !== null;
   try {
     while (Date.now() < deadline) {
-      if ((await evidenceReader.collect(label.environment)) !== null) return;
+      if (await hostSpawned()) return;
       await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
+    }
+    if (launch !== "after-stop-once") {
+      replaced = await replaceStuckWindowsLauncher(
+        label,
+        run,
+        ownershipDeps,
+        hostSpawned,
+      );
+      // That took time of its own, in which a slow start can have arrived.
+      if (!replaced && (await hostSpawned())) return;
     }
   } catch (cause) {
     throw markRegistrationCommitted(cause);
+  }
+  if (replaced) {
+    return runTaskAndVerifyStart(
+      label,
+      run,
+      edgeRefusal,
+      ownershipDeps,
+      runDemand,
+      unattendedStart,
+      // The first baseline: a host another start published meanwhile counts.
+      { forcedRecycle: false, ...stopped, windowsRestartBaseline: baseline },
+      "after-stop-once",
+    );
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
   throw cliError({
@@ -3115,28 +3151,34 @@ async function readWindowsTaskPredecessors(
   }
 }
 
+/** Returns what the script reported: "stopped" unless something kept it from it. */
 async function retireWindowsTaskPredecessors(
   taskName: string,
   definition: string,
   predecessors: readonly string[],
+  // Runs right in front of the stop, and can exit with a report of its own.
+  precondition: readonly string[],
   run: ProcessRunner,
-): Promise<void> {
+): Promise<string> {
   const ids = predecessors.map(powershellSingleQuoted).join(", ");
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
     WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
     `$predecessors = @(${ids})`,
+    "$outcome = 'stopped'",
+    ...precondition,
     "foreach ($instance in (Get-ExactTaskRunningInstances $scheduler $task.Path)) {",
     "  if ($predecessors -notcontains [string]$instance.InstanceGuid) { continue }",
     "  try { $instance.Stop() } catch {",
     "    $errorCode = $_.Exception.GetBaseException()",
     // The invocation can retire on its own between enumeration and Stop().
-    "    if ($errorCode.HResult -ne [int]0x8004130B) { [Console]::Error.WriteLine($errorCode.HResult) }",
+    "    if ($errorCode.HResult -ne [int]0x8004130B) { $outcome = 'refused'; [Console]::Error.WriteLine($errorCode.HResult) }",
     "  }",
     "}",
+    "[Console]::Out.Write($outcome)",
   ].join("\n");
   try {
-    await run(
+    const result = await run(
       windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
       ["-NoProfile", "-NonInteractive", "-Command", script],
       {
@@ -3146,10 +3188,198 @@ async function retireWindowsTaskPredecessors(
         tolerateNonZeroExit: true,
       },
     );
+    return result.stdout.trim() || "no-report";
   } catch (cause) {
     // Windows still gets the normal demand if retirement did not complete.
     if (isServiceMutationAuthorityError(cause)) throw cause;
+    return "no-report";
   }
+}
+
+// How long a launcher's `cmd.exe` must have waited with nothing running in it
+// before it counts as stuck. A working one starts the CLI at once.
+const WINDOWS_STUCK_LAUNCHER_CMD_MIN_AGE_MS = 5_000;
+
+const stuckLauncherScanSchema = z.object({
+  // The task's XML as `decodeScheduledTaskXmlPayload` reads it.
+  definition: z.string(),
+  instances: z.array(z.string().regex(TASK_INSTANCE_GUID)),
+  nonceReads: z.array(
+    z.object({
+      processId: z.number().int().positive(),
+      // In ticks, which are past exact JSON numbers.
+      created: z.string().regex(/^\d+$/),
+      ageMs: z.number(),
+      children: z.array(z.string()),
+    }),
+  ),
+});
+
+interface StuckWindowsLauncher {
+  /** The task's definition, or `null` when it could not be decoded. */
+  readonly taskXml: string | null;
+  /** The task's running instances, read before the processes. */
+  readonly instances: readonly string[];
+  readonly cmd: { readonly processId: number; readonly created: string };
+}
+
+/**
+ * The launcher of CLI 2.0.0 reads its start code through a hidden `cmd.exe`
+ * and waits for it without a limit. Where the `DisableCMD` policy is 1, that
+ * `cmd.exe` prints a refusal and waits for a key, so `host start` never runs,
+ * and the task stays "running" and ignores every `/Run` (`IgnoreNew`).
+ *
+ * Recognised by that `cmd.exe` itself, never by a missing host, and looked at
+ * twice: a start that is only slow can show the same `cmd.exe` for a moment,
+ * so the stop goes ahead only while that one process still runs nothing and
+ * no host has arrived. Ends the scanned task instance alone, so the launcher
+ * another start put in its place meanwhile is left running. Returns whether
+ * the task can be started again with this CLI's launcher.
+ */
+async function replaceStuckWindowsLauncher(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  ownershipDeps: WindowsTaskOwnershipDeps,
+  hostSpawned: () => Promise<boolean>,
+): Promise<boolean> {
+  const task = windowsTaskName(label);
+  const logger = createCliLogger(label.environment);
+  const leftRunning = (outcome: string): false => {
+    logger.warn("A host launcher that looked stuck was not ended", {
+      task,
+      outcome,
+    });
+    return false;
+  };
+  try {
+    const stuck = await findStuckWindowsLauncher(label, run);
+    if (stuck === null) return false;
+    const { taskXml } = stuck;
+    // CLI 2.0.0, which writes that launcher, registers today's action. With any
+    // other one the refresh would `/Create`, which has to confirm the task with
+    // a read of its own.
+    if (
+      taskXml === null ||
+      (await recognizeWindowsTaskAction(label, taskXml))?.kind !== "current"
+    ) {
+      return leftRunning("unrecognized-task");
+    }
+    // Judged on the look's own read: on a busy computer one more PowerShell
+    // start can outlast the read's limit. The stop compares the task with it.
+    await refreshWindowsTaskDefinition(label, run, {
+      ...ownershipDeps,
+      queryTaskXml: async () => ({ kind: "xml", xml: taskXml }),
+    });
+    if (await hostSpawned()) return false;
+    const outcome = await retireWindowsTaskPredecessors(
+      task,
+      createHash("sha256").update(taskXml, "utf8").digest("hex"),
+      stuck.instances,
+      buildStillStuckPrecondition(stuck.cmd),
+      run,
+    );
+    if (outcome !== "stopped") return leftRunning(outcome);
+    logger.info("Replaced a host launcher that was stuck in cmd.exe", { task });
+    return true;
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    logger.warn("The check for a stuck host launcher did not complete", {
+      task,
+      failure: cause instanceof Error ? cause.name : "unknown",
+    });
+    return false;
+  }
+}
+
+async function findStuckWindowsLauncher(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<StuckWindowsLauncher | null> {
+  const result = await run(
+    windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      buildStuckLauncherScanScript(label),
+    ],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
+      tolerateNonZeroExit: false,
+    },
+  );
+  const scan = stuckLauncherScanSchema.parse(JSON.parse(result.stdout));
+  const cmd = scan.nonceReads.find(
+    ({ ageMs, children }) =>
+      ageMs >= WINDOWS_STUCK_LAUNCHER_CMD_MIN_AGE_MS &&
+      // Windows gives every console process, the waiting one too, a conhost.
+      children.every((name) => name.toLowerCase() === "conhost.exe"),
+  );
+  return cmd === undefined || scan.instances.length === 0
+    ? null
+    : {
+        taskXml: decodeScheduledTaskXmlPayload(Buffer.from(scan.definition)),
+        instances: scan.instances,
+        cmd,
+      };
+}
+
+// Reads `$table`. Windows reuses process ids: a row older than the process it
+// names as its parent is a stranger. One without a start time still counts as
+// a child.
+const PROCESS_CHILDREN_SCRIPT_LINES: readonly string[] = [
+  "function Get-Children($Parent) {",
+  "  $born = $Parent.CreationDate.ToUniversalTime()",
+  "  $table | Where-Object { $_.ParentProcessId -eq $Parent.ProcessId -and ($null -eq $_.CreationDate -or $_.CreationDate.ToUniversalTime() -ge $born) }",
+  "}",
+];
+
+function buildStuckLauncherScanScript(label: ServiceLabel): string {
+  const taskName = powershellSingleQuoted(windowsTaskName(label));
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$scheduler = New-Object -ComObject Schedule.Service",
+    "$scheduler.Connect()",
+    `$definition = [string]$scheduler.GetFolder('\\').GetTask(${taskName}).Xml`,
+    WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
+    // Before the processes: an instance that starts after this read is not
+    // named here, so it is never ended for what an earlier one did.
+    `$instances = @(Get-ExactTaskRunningInstances $scheduler ${taskName} | ForEach-Object { [string]$_.InstanceGuid })`,
+    // Before the processes too: a slow read must not count into their age.
+    "$now = [datetime]::UtcNow",
+    "$table = @(Get-CimInstance Win32_Process)",
+    "function Test-Line($Row, [string]$Name, [string]$Text) {",
+    "  ($Row.Name -ieq $Name) -and (([string]$Row.CommandLine).IndexOf($Text, [StringComparison]::OrdinalIgnoreCase) -ge 0)",
+    "}",
+    ...PROCESS_CHILDREN_SCRIPT_LINES,
+    `$launchers = @($table | Where-Object { Test-Line $_ 'wscript.exe' ${powershellSingleQuoted(hiddenHostLauncherPath(label))} })`,
+    "$nonceReads = @(foreach ($launcher in $launchers) {",
+    "  foreach ($cmd in @(Get-Children $launcher | Where-Object { Test-Line $_ 'cmd.exe' 'host-start-nonce-' })) {",
+    "    $born = $cmd.CreationDate.ToUniversalTime()",
+    "    [pscustomobject]@{",
+    "      processId = [int]$cmd.ProcessId",
+    "      created = [string]$born.Ticks",
+    "      ageMs = [long]($now - $born).TotalMilliseconds",
+    "      children = [string[]]@(Get-Children $cmd | ForEach-Object { [string]$_.Name })",
+    "    }",
+    "  }",
+    "})",
+    "[Console]::Out.Write((ConvertTo-Json -InputObject ([pscustomobject]@{ definition = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($definition)); instances = [string[]]$instances; nonceReads = [object[]]$nonceReads }) -Compress -Depth 4))",
+  ].join("\n");
+}
+
+/** Lets the stop go ahead only while `cmd` is the same process, running nothing. */
+function buildStillStuckPrecondition(
+  cmd: StuckWindowsLauncher["cmd"],
+): readonly string[] {
+  return [
+    `$table = @(Get-CimInstance Win32_Process -Filter 'ProcessId = ${cmd.processId} OR ParentProcessId = ${cmd.processId}')`,
+    ...PROCESS_CHILDREN_SCRIPT_LINES,
+    `$cmd = $table | Where-Object { $_.ProcessId -eq ${cmd.processId} -and [string]$_.CreationDate.ToUniversalTime().Ticks -eq '${cmd.created}' }`,
+    "if ($null -eq $cmd -or @(Get-Children $cmd | Where-Object { $_.Name -ine 'conhost.exe' }).Count -gt 0) { [Console]::Out.Write('moved-on'); exit 0 }",
+  ];
 }
 
 /**
@@ -4417,10 +4647,7 @@ interface TaskExecAction {
 //     commands/host-start.ts for that form.
 //
 // Passing a cmd.exe line through this function produces a line cmd cannot
-// resolve, which fails silently as a non-zero exit. The capability probes below
-// run the CLI directly for that reason. The one cmd.exe line in this file is
-// the launcher's nonce read, which needs a redirect; see
-// `buildHiddenHostLauncher`.
+// resolve, which fails silently as a non-zero exit.
 function quoteWindowsArg(arg: string): string {
   const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
   return `"${escaped}"`;
@@ -4462,7 +4689,7 @@ function sandboxReserveRelease(label: ServiceLabel): string[] {
     .map(quoteWindowsArg)
     .join(" ");
   return [
-    "Dim availableBytes",
+    "Dim availableBytes, fileSystem",
     "On Error Resume Next",
     'Set fileSystem = CreateObject("Scripting.FileSystemObject")',
     'availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)',
@@ -4478,29 +4705,29 @@ function sandboxReserveRelease(label: ServiceLabel): string[] {
  * The Scheduled Task's hidden launcher.
  *
  * The Task definition outlives the CLI binary it points at, so the launcher
- * asks that binary whether it understands the identity flag before passing
- * it. The probe is `host capabilities --has service-label` run DIRECTLY via
- * `shell.Run` - same argv quoting as the line right beside it, no `cmd.exe`
- * hop and no `findstr` pipe:
+ * asks that binary which capabilities it understands via direct `shell.Run`
+ * exit-code probes (no `cmd.exe` hop, no `shell.Exec` console flash, and no
+ * output file):
  *
- *   * cmd.exe does not honor quoteWindowsArg's backslash escaping, so
- *     the probe could fail and leave a logon start unlabelled.
- *   * an exit code needs no output parsing, so there is no help-text layout
- *     and no `findstr` availability to depend on.
+ *   * when `host-start-finds-adoption` is present (`>= 2.0.0`), the CLI reads
+ *     and claims the published v2 start-adoption grant itself via
+ *     `--find-adoption-nonce`, appending `--launcher-retry` on the first two
+ *     laps in the exact flag order `scripts/cli-sea-choice.cjs` expects;
+ *   * when an older CLI occupies the slot, it falls back to probing
+ *     `service-label` and starting labelled without `cmd.exe`, or unlabelled
+ *     when even that probe fails.
  *
  * `shell.Run` raises a VBScript runtime error (rather than returning a code)
- * when the image cannot be launched at all, so the probe is wrapped in
- * `On Error Resume Next`: any failure to even ask degrades to the unlabelled
- * start, never to an aborted script that leaves the machine hostless.
+ * when the image cannot be launched at all, so each probe is wrapped in
+ * `On Error Resume Next`: any failure to ask degrades to the fallback start,
+ * never to an aborted script that leaves the machine hostless. The initial
+ * `commandLine = "<cli> host start"` line is kept first in the loop so that
+ * definition readers (`launcherRunsInvocation`), CLI 2.0.0's included, continue
+ * to identify the registered invocation.
  *
- * The adoption nonce is the one probe whose stdout the launcher reads, and it
- * reads it from a file. `shell.Exec` is the only `WScript.Shell` call with a
- * stdout stream, and it takes no window style: from `wscript.exe`, which has no
- * console, it opens a visible console window on every task-managed start. So
- * this line is a hidden `shell.Run` of `cmd.exe` with a redirect, which needs
- * no change to the CLI it runs, however old that slot is. It is in cmd.exe's
- * plain `"` dialect, and the file sits beside this launcher, under the user's
- * own install home, for as long as the read takes.
+ * CLIs 1.3 to 1.5 know start grants but not `--find-adoption-nonce`. One of
+ * those in the slot, which takes a forced downgrade, starts without claiming:
+ * its supervisor refuses while a grant is live and starts once that is gone.
  */
 function buildHiddenHostLauncher(
   cli: CliInvocation,
@@ -4515,6 +4742,19 @@ function buildHiddenHostLauncher(
     quoteWindowsArg("--service-label"),
     quoteWindowsArg(label.id),
   ].join(" ");
+  const findsAdoptionCommandLine = [
+    labelledCommandLine,
+    quoteWindowsArg("--find-adoption-nonce"),
+  ].join(" ");
+  const findsAdoptionProbe = [
+    ...invocation,
+    "host",
+    "capabilities",
+    "--has",
+    HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
   const capabilityProbe = [
     ...invocation,
     "host",
@@ -4524,108 +4764,40 @@ function buildHiddenHostLauncher(
   ]
     .map(quoteWindowsArg)
     .join(" ");
-  const adoptionNonceProbe = [
-    ...invocation,
-    "host",
-    "adoption-nonce",
-    "--service-label",
-    label.id,
-  ]
-    .map((arg) => `"${arg}"`)
-    .join(" ");
-  const adoptionNonceRedirectStart = `${quoteWindowsArg(windowsSystemPath("cmd.exe"))} /d /s /c "${adoptionNonceProbe} > `;
-  const adoptionCapabilityProbe = [
-    ...invocation,
-    "host",
-    "capabilities",
-    "--has",
-    HOST_CAPABILITY_HOST_START_ADOPTION_V2,
-  ]
-    .map(quoteWindowsArg)
-    .join(" ");
-  const retryCapabilityProbe = [
-    ...invocation,
-    "host",
-    "capabilities",
-    "--has",
-    HOST_CAPABILITY_HOST_START_RETRY,
-  ]
-    .map(quoteWindowsArg)
-    .join(" ");
   return [
     "Option Explicit",
     "Dim shell",
     "Dim exitCode",
     "Dim commandLine",
+    "Dim findsAdoptionStatus",
     "Dim probeStatus",
-    "Dim adoptionCapabilityStatus",
-    "Dim retryCapabilityStatus",
     "Dim retryAllowed",
-    "Dim fileSystem",
-    "Dim nonceFile",
-    "Dim nonceStatus",
-    "Dim nonceStream",
-    "Dim adoptionNonce",
-    "Dim noncePattern",
     "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
     ...sandboxReserveRelease(label),
     "attempts = 0",
     "Do",
-    'nonceFile = ""',
-    "Set nonceStream = Nothing",
-    'adoptionNonce = ""',
     "retryAllowed = False",
     `commandLine = ${quoteVbsString(commandLine)}`,
     "On Error Resume Next",
-    `probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
-    "If Err.Number <> 0 Then probeStatus = 1",
+    `findsAdoptionStatus = shell.Run(${quoteVbsString(findsAdoptionProbe)}, 0, True)`,
+    "If Err.Number <> 0 Then findsAdoptionStatus = 1",
     "Err.Clear",
     "On Error Goto 0",
-    "If probeStatus = 0 Then",
-    "  On Error Resume Next",
-    `  adoptionCapabilityStatus = shell.Run(${quoteVbsString(adoptionCapabilityProbe)}, 0, True)`,
-    "  If Err.Number <> 0 Then adoptionCapabilityStatus = 1",
-    "  Err.Clear",
-    "  If adoptionCapabilityStatus = 0 Then",
-    '    Set fileSystem = CreateObject("Scripting.FileSystemObject")',
-    '    nonceFile = fileSystem.BuildPath(fileSystem.GetParentFolderName(WScript.ScriptFullName), "host-start-nonce-" & fileSystem.GetTempName)',
-    '    If Err.Number = 0 And nonceFile <> "" Then',
-    `    nonceStatus = shell.Run(${quoteVbsString(adoptionNonceRedirectStart)} & Chr(34) & nonceFile & Chr(34) & " 2>NUL" & Chr(34), 0, True)`,
-    "    If Err.Number = 0 And nonceStatus = 0 Then",
-    "      Set nonceStream = fileSystem.OpenTextFile(nonceFile, 1)",
-    "      If Err.Number = 0 Then",
-    // The CLI prints the nonce with a trailing newline. VBScript `Trim`
-    // strips SPACES only, and a VBScript RegExp `$` (no Multiline) does not
-    // match before a trailing LF. Strip CR and LF explicitly or the
-    // nonce fails validation and the supervisor can refuse the start
-    // until the grant expires (about 60 s).
-    '      adoptionNonce = Trim(Replace(Replace(nonceStream.ReadAll, vbCr, ""), vbLf, ""))',
-    "      nonceStream.Close",
-    "      End If",
-    "    End If",
-    "    fileSystem.DeleteFile nonceFile, True",
-    "    End If",
+    "If findsAdoptionStatus = 0 Then",
+    `  commandLine = ${quoteVbsString(findsAdoptionCommandLine)}`,
+    "  If attempts < 2 Then",
+    '    commandLine = commandLine & " --launcher-retry"',
+    "    retryAllowed = True",
     "  End If",
+    "Else",
+    "  On Error Resume Next",
+    `  probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
+    "  If Err.Number <> 0 Then probeStatus = 1",
     "  Err.Clear",
     "  On Error Goto 0",
-    "  Set noncePattern = New RegExp",
-    '  noncePattern.Pattern = "^[0-9A-Fa-f-]{36}$"',
-    "  If noncePattern.Test(adoptionNonce) Then",
-    `    commandLine = ${quoteVbsString(labelledCommandLine)} & " --adoption-nonce " & Chr(34) & adoptionNonce & Chr(34)`,
-    "  Else",
+    "  If probeStatus = 0 Then",
     `    commandLine = ${quoteVbsString(labelledCommandLine)}`,
-    "    If attempts < 2 Then",
-    "    On Error Resume Next",
-    `    retryCapabilityStatus = shell.Run(${quoteVbsString(retryCapabilityProbe)}, 0, True)`,
-    "    If Err.Number <> 0 Then retryCapabilityStatus = 1",
-    "    Err.Clear",
-    "    On Error Goto 0",
-    "    If retryCapabilityStatus = 0 Then",
-    '      commandLine = commandLine & " --launcher-retry"',
-    "      retryAllowed = True",
-    "    End If",
-    "    End If",
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
@@ -4639,7 +4811,7 @@ function buildHiddenHostLauncher(
     // reports itself current on the very next run, so a second 75 in a row
     // means the refresh is NOT converging and looping on it would burn a
     // ~100 MB copy per lap with the host never up. Exit 80 also retries so the
-    // launcher can read a nonce published after the previous invocation.
+    // next lap can claim a start grant published after the previous run.
     "  exitCode = shell.Run(commandLine, 0, True)",
     "  attempts = attempts + 1",
     "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
@@ -5792,6 +5964,14 @@ export async function refreshWindowsServiceDefinition(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<ServiceDefinitionRefresh> {
+  return refreshWindowsTaskDefinition(label, run, taskOwnershipDeps(label));
+}
+
+async function refreshWindowsTaskDefinition(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  ownershipDeps: WindowsTaskOwnershipDeps,
+): Promise<ServiceDefinitionRefresh> {
   const taskName = windowsTaskName(label);
   // ONE read, the gate's, and everything below is planned from it: refused
   // before anything is planned or written when the task is not this
@@ -5801,11 +5981,7 @@ export async function refreshWindowsServiceDefinition(
   // prevent), and otherwise the definition and the plan come from the XML the
   // ownership verdict was made on. The `/Create` below, the one task write,
   // is decided by the gate's confirm-read immediately before it instead.
-  const create = await gateWindowsTaskVerb(
-    label,
-    "create",
-    taskOwnershipDeps(label),
-  );
+  const create = await gateWindowsTaskVerb(label, "create", ownershipDeps);
   if (create.kind === "not-owned") throw create.error;
   const gated = create.task;
   const registered = await readWindowsDefinition(label, async () =>
