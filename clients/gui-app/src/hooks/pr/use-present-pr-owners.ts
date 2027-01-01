@@ -9,10 +9,7 @@ import { useEpicAgentNodeIds } from "@/lib/epic-selectors";
  * projected from persisted worktree-binding rows, and whether a given host
  * cascades those rows on every node delete is a host-version fact this renderer
  * cannot assume - so a PR may keep naming chats the user removed months ago.
- * Those used to render as bare "Removed agent" text wedged between pills - a row
- * that reads as broken, for an entry with no title, no tile, and nothing to
- * click. Tightening the producer does not retire this filter: the rows a host
- * already wrote are still on disk.
+ * Keep filtering even after host fixes because existing rows persist.
  *
  * Filtered HERE rather than by having each chip render null, so everything
  * derived from the list stays true: the visible chips are real ones, `+N`
@@ -40,8 +37,6 @@ export function usePresentPrOwners(
     const resolvable = owners.filter((owner) => present.has(owner.ownerId));
     // Identity-stable when nothing was dropped - the common case, and the one
     // where a fresh array would re-render every chip on every projection tick.
-    // It is also what makes the detail card's second pass over an already
-    // filtered list free.
     return resolvable.length === owners.length ? owners : resolvable;
   }, [owners, presentIds]);
 }

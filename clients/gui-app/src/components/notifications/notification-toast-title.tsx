@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
-/** A toast's words about something that opens, all of them pressable. */
 export function NotificationToastTitle(props: {
   readonly title: string;
   readonly body: string;
@@ -24,7 +23,6 @@ export function NotificationToastTitle(props: {
   );
 }
 
-/** What a press on the words does, as a button on a row of its own. */
 export function NotificationToastButton(props: {
   readonly label: string;
   readonly onOpen: () => void;

@@ -126,11 +126,11 @@ interface TestRecord {
 
 // The task's own records: a lane task holds chats only.
 const recordsStore = vi.hoisted(() => {
-  let records: ReadonlyArray<unknown> = [];
+  let records: ReadonlyArray<TestRecord> = [];
   const listeners = new Set<() => void>();
   return {
     get: () => records,
-    set(next: ReadonlyArray<unknown>): void {
+    set(next: ReadonlyArray<TestRecord>): void {
       records = next;
       for (const listener of listeners) listener();
     },
@@ -245,11 +245,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   return {
     ...actual,
     epicNodeRecency: () => ({}),
-    useEpicArtifactRecords: (): ReadonlyArray<never> =>
-      useSyncExternalStore(
-        recordsStore.subscribe,
-        recordsStore.get,
-      ) as ReadonlyArray<never>,
+    useEpicArtifactRecords: () =>
+      useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
     useEpicChatRecordListAuthoritative: () => true,
     useEpicChatRecordListFailed: () => false,
     useEpicLastFocusedArtifactId: () => {

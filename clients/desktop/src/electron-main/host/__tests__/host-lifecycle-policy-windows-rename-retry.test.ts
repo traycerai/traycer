@@ -1,12 +1,5 @@
-/**
- * `HostLifecyclePolicyStore`'s private `writeTextAtomically` now finishes its
- * temp+rename publish with `renameWithWindowsRetry(temporary, destination, 0)`
- * instead of a bare `rename`, so a transient win32 rename failure (a watcher
- * holding the destination open for its last read, antivirus, etc.) no longer
- * loses a policy or presence write. Covered through the store's public write
- * API - `writePolicy` and `writePresence` - the only way a caller reaches
- * this writer.
- */
+// Windows watchers or antivirus can briefly lock the rename destination.
+// Exercise the retry through both public policy and presence writes.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

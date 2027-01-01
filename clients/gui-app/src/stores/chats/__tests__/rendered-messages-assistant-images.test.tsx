@@ -923,6 +923,23 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           assistantTurnPartIndexOfSegment(segments, 'image:["a","img"]'),
         ).toBe(0);
       });
+      it("names the parts of a turn as the cloud's copy of it does", () => {
+        const messages = [
+          record("a", [textBlock("one", 101, "One"), picture]),
+          record("b", [textBlock("two", 103, "Two")]),
+        ];
+        const keysIn = (view: typeof recordView | undefined) =>
+          partsOf(
+            renderRenderedMessages({ recordView: view, messages }).result
+              .current[0].segments,
+          ).keys;
+        expect(keysIn(recordView)).toEqual([
+          "assistant:t",
+          "assistant:t",
+          "assistant:t#two",
+        ]);
+        expect(keysIn(undefined)).toEqual(keysIn(recordView));
+      });
       it("names the two x parts independently even for shared block objects", () => {
         const blocks = [picture, textBlock("x", 102, "Echo")];
         const { result } = renderRenderedMessages({
@@ -1023,10 +1040,10 @@ describe("useRenderedMessages assistant image echo dedup", () => {
         }),
       ).toEqual({ rowId, blockId });
       const key = chatTimelineRowKeyForBlock(messages, rowId, blockId, true);
-      expect(key).toBe('assistant:t#part:["m","text","s2"]');
+      expect(key).toBe("assistant:t#s2");
       expect(jumpLandingPlace(rowId, key)).toMatchObject({
         anchorRowKey: rowId,
-        anchorMessageId: 'assistant:t#part:["m","text","s2"]',
+        anchorMessageId: "assistant:t#s2",
       });
       expect(buildReplyQuoteIndex(messages, null).blockIds).toEqual(
         new Set(["s1", "s2", "img"]),
@@ -1870,11 +1887,7 @@ describe("useRenderedMessages pre-image assistant records", () => {
       [textBlock("text-1", 2001, `![cat](${source})`)],
     );
 
-    // Before the fix this threw "Invalid value used as weak map key" out of
-    // `imageResolutionsIdentityToken` - `WeakMap.set(undefined, …)` - and the
-    // chat tile came down through its error boundary. Rendering at all is the
-    // regression guard; the assertions pin that it degrades to "no resolutions"
-    // rather than to a row that silently drops its prose.
+    // Missing image resolutions must neither break rendering nor hide prose.
     const { result } = renderRenderedMessages({ messages: [assistant] });
 
     expect(result.current).toHaveLength(1);

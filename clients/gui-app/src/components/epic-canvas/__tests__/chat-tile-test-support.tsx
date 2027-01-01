@@ -342,6 +342,7 @@ const hoisted_remoteSessionTestState = vi.hoisted(() => ({
 }));
 export const remoteSessionTestState = hoisted_remoteSessionTestState;
 const hoisted_poolChatRoutingTestState = vi.hoisted(() => ({
+  wrapTile: null as ((content: ReactNode) => ReactNode) | null,
   authority: null as Pick<
     SelectionAuthorityFixture,
     "snapshot" | "fleetComputers" | "hasLiveTransport"
@@ -4179,7 +4180,9 @@ export function chatTileProviders(
                   <PersonMembersContext.Provider
                     value={resolveTeamDirectoryPerson}
                   >
-                    {contentWithTestDirectory}
+                    {poolChatRoutingTestState.wrapTile?.(
+                      contentWithTestDirectory,
+                    ) ?? contentWithTestDirectory}
                   </PersonMembersContext.Provider>
                 </TabHostProvider>
               </TestEpicSessionWrapper>
@@ -4416,6 +4419,7 @@ export function installChatTileSuiteHooks(): void {
       },
     });
     environmentHostReadTestState.override = null;
+    poolChatRoutingTestState.wrapTile = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -4906,6 +4910,7 @@ export function mountChatOnComputer(
   useComposerDraftStore.setState({ drafts: {} });
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, owner)],
+    accountId: "owner-1",
     localHostId: owner === "local" ? HOST_ID : null,
     readyComputers: [HOST_ID],
     authenticatedSessions: true,

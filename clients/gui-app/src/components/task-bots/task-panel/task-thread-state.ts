@@ -41,7 +41,6 @@ export function startedByViewer(
   return starter === viewerId;
 }
 
-/** Threads in the order a list shows them ({@link compareNewestStarted}). */
 export function newestStartedFirst(
   threads: ReadonlyArray<TaskThreadSummary>,
 ): ReadonlyArray<TaskThreadSummary> {
@@ -66,7 +65,6 @@ const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   turned_down: "request turned down",
 };
 
-/** What a bot waiting on the person asks of them: "a question". */
 export function needsYouAsk(reason: NeedsYouReason): string {
   return NEEDS_YOU_ASK[reason];
 }
@@ -130,7 +128,6 @@ export function botStateParts(
   };
 }
 
-/** "1 worker", "3 workers": the selected Tasks-list row's count. */
 export function agentCountWords(count: number): string {
   return `${String(count)} ${count === 1 ? "worker" : "workers"}`;
 }

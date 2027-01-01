@@ -120,12 +120,8 @@ function findDiffUnitElements(
   unit: DiffFindUnit,
 ): ReadonlyArray<HTMLElement> {
   if (unit.kind === "file") {
-    // File-level (metadata) units have no paintable element today:
-    // `data-diff-find-file` lives only on the bundle section root (excluded by
-    // `querySelectorAll`) and single-file mode has no such element, so this
-    // resolves nothing in either mode. It is kept so every unit kind flows
-    // through one lookup; the empty result drives an honest `"none"` highlight
-    // (navigation/scroll for file matches happens in the caller, not here).
+    // querySelectorAll excludes the root. Without a matching descendant,
+    // a file match can still scroll to the top without a highlight.
     return queryElementsByDataAttribute({
       root: scrollContainer,
       attributeName: "data-diff-find-file",

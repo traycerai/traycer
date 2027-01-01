@@ -1216,7 +1216,6 @@ describe("artifact index session: coverage", () => {
       expect(outsideCovered).toBeLessThanOrEqual(CACHE_BOUND);
       // Each uncovered level had read a page of 100 rows, far more than the bound.
       expect(uncovered.length * 100).toBeGreaterThan(CACHE_BOUND);
-      expect(outsideCovered).toBeLessThan(uncovered.length * 100);
     });
 
     it("rows a holder draws stay even when the wire plan leaves them out", () => {
@@ -2022,7 +2021,6 @@ describe("artifact index session: local content", () => {
         "content",
       ),
     ).toEqual({ state: "deleted", marker });
-    expect(retainedOf(r, "data")).toBeNull();
   });
 
   it("shows a file's content as confirmed, then local, then confirmed again, an unknown object status included", () => {

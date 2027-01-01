@@ -71,23 +71,8 @@ function prDisplayState(core: PrDetailCore): PrDisplayState {
 }
 
 /**
- * PR header: identity badge inline with the title, then one dense attribution
- * line, then the linked chats.
- *
- * The earlier version read as bare, and the reason was structural rather than
- * decorative: four stacked rows of small muted text with nothing to anchor the
- * eye, a lone badge marooned on its own line, and branch names buried inside a
- * prose sentence ("wants to merge changes into X from Y") that states the
- * direction backwards from how the arrow reads. The badge moves inline with
- * the title so line one is a heading rather than a heading plus a stray chip;
- * the author gains an avatar, which does more to give a header weight than any
- * amount of border; and the branches become a `head → base` flow, which is the
- * shape the fact actually has.
- *
- * State and number stay ONE badge, in the palette
- * `worktree-pr-state-palette.ts` already shares with the PR panel row and the
- * chat hover card - that file says outright this idea must not grow a second
- * dialect.
+ * Show merge direction as head → base. Keep state and number in one
+ * inline badge. Use the shared PR palette except for drafts.
  */
 export function PrDetailHeader(props: {
   readonly core: PrDetailCore;

@@ -1,0 +1,15 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -199,6 +199,11 @@ function element(node, state) {
+ function text(node, state) {
+   endRaw(state)
+ 
++  // `parse5` ignores a line ending right after `<pre>`, and the start tags sent
++  // from here do not end that, so it would also ignore one in `<pre><code>`.
++  // A line ending in the text of a tree is content.
++  state.parser.skipNextNewLine = false
++
+   const location = createParse5Location(node)
+   const {value} = node
+   let start = 0

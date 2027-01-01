@@ -357,10 +357,6 @@ function personalComputerStillIncluded(
   );
 }
 
-/**
- * The computers and sandboxes running Personal
- * ({@link useHostsRunningConfiguration}).
- */
 export function useHostsRunningPersonal(
   enabled: boolean,
 ): LiveConfigurationMembership {

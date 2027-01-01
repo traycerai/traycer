@@ -73,14 +73,6 @@ import {
   RETIRED_SECRET_ROW_FIELDS,
 } from "@traycer/protocol/host/released-wire-rows";
 
-/**
- * A team's Add a secret (Verify and Save) and Replace value are the app's own
- * calls to authn on the person's sign-in: each request names the team's
- * environment, the mutation's variables never carry the typed value, the
- * button stays disabled while the request is in flight, and a save re-reads
- * the team's secrets.
- */
-
 const AT = Date.UTC(2026, 9, 20, 9, 30);
 const TYPED_VALUE = 'team"s\\ecret-UNIQUE-4410';
 

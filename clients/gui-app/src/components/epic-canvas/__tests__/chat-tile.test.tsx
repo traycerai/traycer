@@ -757,15 +757,18 @@ describe("<ChatTile />", () => {
           chatHarness
             .callbacks()
             .onConnectionStatus("reconnecting", null, null, "held");
-          handle.store.getState().keepSpokenMessage({
-            content: sendable(QUEUED_CONTENT),
-            sender: { type: "user", userId: "owner-1" },
-            settings: { ...settings, profileId: "traycer:team:team-a" },
-            attachments: [],
-            deliveryPolicy: "auto",
-            restore: null,
-            spoken: true,
-          });
+          handle.store.getState().keepSpokenMessage(
+            {
+              content: sendable(QUEUED_CONTENT),
+              sender: { type: "user", userId: "owner-1" },
+              settings: { ...settings, profileId: "traycer:team:team-a" },
+              attachments: [],
+              deliveryPolicy: "auto",
+              restore: null,
+              spoken: true,
+            },
+            "resume",
+          );
         });
         expect(messages()).toEqual([]);
         act(() => {
@@ -1805,11 +1808,8 @@ describe("<ChatTile />", () => {
   });
 
   it("opens chat.subscribe for a record-less chat that is still cloud-known (ticket 49)", async () => {
-    // The post-migration steady state of a HEALTHY chat: publication proven,
-    // so `ChatDocEntrySweep` deleted the doc entry and creation
-    // never re-projects one. The record gate used to refuse this
-    // shape forever, which is why every swept chat opened as the locked
-    // published copy on its own connected host.
+    // After publication, ChatDocEntrySweep can remove the document entry
+    // while the chat remains known to the cloud.
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -5136,8 +5136,6 @@ describe("<ChatTile />", () => {
         .some((candidate) => candidate.servingHostId === POOL_HOST_ID),
     ).toBe(true);
 
-    // An opaque refusal received while invalidated cannot shadow a fresh
-    // snapshot, even on the same connection with its revision reset to zero.
     const reset = poolWindowedSnapshot({
       epoch: 2,
       indexRevision: null,
@@ -9950,10 +9948,6 @@ describe("<ChatTile />", () => {
     expect(screen.queryByTestId("subagent-view-notice")).toBeNull();
     expect(screen.queryByTestId("subagent-chat-view")).toBeNull();
   });
-
-  // The composer render-count proof lives in `chat-tile-composer-rerender.test.tsx`
-  // (it instruments composer renders directly). Behaviour coverage for the
-  // stop/running transitions is exercised by the other tests above.
 
   describe("a hidden chat tile whose turn is streaming still acts on the live session", () => {
     interface HiddenStreamingTile {

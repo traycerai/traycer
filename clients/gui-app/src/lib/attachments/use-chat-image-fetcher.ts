@@ -165,9 +165,7 @@ async function readLandingImageBytesBounded(
  *
  * Per build, not per image: the answer is a property of the host binary's
  * negotiated method set, so re-deriving it once per image would rebuild the
- * same rejection per thumbnail to re-learn a constant. A build in this set
- * falls straight through to the epic doc-replica read - which is that build's
- * only byte source, so the "degraded" path is exactly its current behavior.
+ * same rejection per thumbnail to re-learn a constant.
  *
  * The VERSION is in the key because Traycer can install and activate a newer
  * host under the SAME `hostId` without the renderer ever reloading. Keyed on
@@ -195,12 +193,8 @@ let chatHostSupportGeneration = 0;
  */
 function hostBuildKey(scope: ChatAttachmentScopeValue): string | null {
   if (scope.hostVersion === null) return null;
-  // JSON-encoded, not newline-joined. The previous comment here asserted that
-  // "a host id never contains one" - an assumption about a value that crosses
-  // the wire as an unconstrained string, and it says nothing about
-  // `hostVersion` at all. A newline in either aliases distinct pairs, so an
-  // `E_HOST_UNSUPPORTED` verdict learned for one build would suppress
-  // attachment fetches for a different one for the rest of the session.
+  // Either wire string can contain a delimiter. A collision would suppress
+  // attachment reads for an unrelated build.
   return JSON.stringify([scope.servingHostId, scope.hostVersion]);
 }
 
@@ -347,9 +341,8 @@ async function readChatPlaneOrOwnCopy(
  *
  * Resolution order, and each leg is here for a different era of the same image:
  *
- * 1. `imageBlobCache` - not in this function. The cache wraps the fetcher
- *    (`use-image-blob-url.ts`), so a hash already resolved anywhere in the app
- *    never reaches this code at all.
+ * 1. `useImageBlobUrl` checks `imageBlobCache` first. A hit for the same
+ *    scope and hash bypasses the fetcher.
  * 2. `epic.readChatAttachment` on the peer serving the chat - the chat plane,
  *    where chat image bytes now live. A computer serves it from its own
  *    per-epic disk store when it has the file, else as a bearer pass-through to
@@ -479,16 +472,9 @@ export type ChatAttachmentByteReader = (
  * blob URL, not bytes, and its entries are reference-counted against mounted
  * renderers. A copy is neither.
  *
- * THIS WINDOW'S COMPOSER STORE IS TRIED FIRST here, unlike in the rendering
- * fetcher, where it is the last leg. Both resolve the same hash - the fetcher's
- * chain falls through to that store too - so this is about WHICH leg answers
- * first, and hash-first composers changed the answer. An image attached to a
- * chat draft but not yet SENT now lives only in this window's store; before,
- * such a node carried its own inline base64 and never reached this resolver at
- * all. Asking the host first would mean a round-trip per image, on every prompt
- * stash save of an unsent draft, that is now routinely a miss - and on a remote
- * host that is a network round-trip. The reorder cannot return the wrong bytes:
- * the store is content-addressed, so a hit under `hash` IS that image.
+ * Try this window's content-addressed store first. A matching hash gives
+ * the same bytes and avoids a possible network round trip per image on
+ * each stash save when unsent draft images exist only here.
  */
 export function useChatAttachmentByteReader(): ChatAttachmentByteReader {
   const fetcher = useChatImageFetcher(true);
@@ -502,8 +488,6 @@ export function useChatAttachmentByteReader(): ChatAttachmentByteReader {
         CHAT_ATTACHMENT_READ_TIMEOUT_MS,
       );
       try {
-        // `.fetch` directly: this read never touches `imageBlobCache` (see the
-        // doc comment), so it needs the byte source, not the cache subject.
         return (await fetcher.fetch(hash, controller.signal)).bytes;
       } catch {
         return null;

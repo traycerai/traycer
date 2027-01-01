@@ -20,13 +20,9 @@ import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-s
  * The landing composer's host picker is a SURFACE PIN,
  * not the app-wide selection.
  *
- * The behaviour under test is the one the redesign exists to fix: before this,
- * placing a single chat on another machine moved the whole window - the picker
- * called `HostDirectoryService.selectById`, which is now the selection
- * authority bridge's alone. What has to be true instead is that a pick writes
- * this window's composer pin, that the chip resolves `pin ?? effective`, and
- * that the FIXED arm (fork dialogs, tab-context composers) still writes
- * nothing at all.
+ * A pick sets the composer's pin without changing the app-wide host.
+ * The pin takes precedence over the effective host. Fixed scopes must
+ * leave both selections unchanged.
  */
 
 // The picker's sandbox staging reads the account and the catalogue; this suite
@@ -38,10 +34,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: undefined }),
 }));
 
-// The composer key is the BROWSER TAB's identity now, not the literal
-// `"browser"` every tab used to share - two tabs on one origin would otherwise
-// hydrate each other's placement pin out of localStorage. Pinned to a known id
-// so this suite asserts against the key the hook actually builds.
+// Per-tab keys prevent same-origin tabs from sharing pins. Fix the tab id so
+// assertions use the hook's storage key.
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   // The hook SUBSCRIBES to identity regeneration; a wholesale mock that omits
@@ -286,7 +280,7 @@ describe("composer host picker writes a surface pin", () => {
     expect(pinnedHostId()).toBe("host-build");
   });
 
-  it("does not replace a draft workspace during automatic host following", () => {
+  it("keeps a chosen folder on its computer until the person changes computers", () => {
     useWorkspaceFoldersStore.getState().addResolvedFolders("host-build", [
       {
         path: "/build/fallback-project",
@@ -309,6 +303,9 @@ describe("composer host picker writes a surface pin", () => {
     cleanup();
     mocks.effectiveHostId.current = "host-build";
     renderComposerPicker({ kind: "active" }, draftId);
+    expect(
+      screen.getByRole("button", { name: /^Host: Home Mac/ }),
+    ).toBeTruthy();
 
     expect(
       useLandingDraftStore.getState().drafts[0]?.workspace.folders,

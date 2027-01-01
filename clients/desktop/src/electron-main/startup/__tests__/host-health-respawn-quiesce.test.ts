@@ -13,7 +13,7 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -64,13 +64,8 @@ vi.mock("../../app/host-login-item", () => ({
     kind: "no-takeover",
     reason: "primary-manageable",
   })),
-  // Not `"neither-loaded"`: this suite's controller is unmanaged
-  // (`hostManagesHostLoginItem` above is `false`), so `hasNoLaunchdJobToRestart`
-  // is already `false` on that ground alone - but `respawnIfDown`/`recoverIfDown`
-  // still read this export, and an unmocked one throws (`No "readHostLaunchdJobs"
-  // export is defined on the mock`) before that first check is ever reached.
-  // "loaded" keeps every tick on the pre-existing CLI-restart route these tests
-  // assert on, the same route an un-mocked real launchd answer would also take.
+  // A loaded launchd job keeps the managed host on the CLI restart path
+  // instead of triggering registration of a missing job.
   readHostLaunchdJobs: vi.fn(async () => "loaded"),
 }));
 
@@ -108,13 +103,12 @@ import {
 } from "../host-health-respawn";
 import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-health-quiesce-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
   vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
@@ -124,16 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.clearAllMocks();
 });

@@ -150,8 +150,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // gated startup lets through. Every modal entry point (user menu,
       // deep-links, the bridge for palette/keybindings) funnels through here,
       // so this one gate routes them all to `/settings` (the section list) or
-      // straight to the requested section. History keeps its modal on every
-      // viewport.
+      // to the requested section. History uses the same gate for `/epics`.
       const pageShown = (): boolean => {
         const { pathname, search } = router.state.location;
         if (parseSystemTabOverlayView(search).settingsOverlay)

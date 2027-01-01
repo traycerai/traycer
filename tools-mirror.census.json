@@ -13,10 +13,10 @@
   {
     "workflow": ".github/workflows/browser-regressions.yml",
     "job": "browser",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -57,10 +57,10 @@
   {
     "workflow": ".github/workflows/measurements.yml",
     "job": "protocol-long-forms",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -79,10 +79,10 @@
   {
     "workflow": ".github/workflows/measurements.yml",
     "job": "gui-app-measurements",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -266,7 +266,7 @@
   {
     "workflow": ".github/workflows/publish-cli-package-managers.yml",
     "job": "publish-npm",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 4,
     "gate": false,
     "fetches": "Node.js 24.24.0",
@@ -288,7 +288,7 @@
   {
     "workflow": ".github/workflows/publish-cli-package-managers.yml",
     "job": "publish-homebrew-formula",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
     "fetches": "Node.js 24.24.0",
@@ -299,10 +299,10 @@
   {
     "workflow": ".github/workflows/publish-desktop-cask.yml",
     "job": "render-and-pr",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 4,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -310,10 +310,10 @@
   {
     "workflow": ".github/workflows/publish-desktop-windows-package-managers.yml",
     "job": "render",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -365,7 +365,7 @@
   {
     "workflow": ".github/workflows/real-supervisor.yml",
     "job": "macos",
-    "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "step": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "index": 3,
     "gate": false,
     "fetches": "Node.js 24.24.0",

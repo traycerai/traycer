@@ -545,7 +545,6 @@ export async function waitForEnvironmentList(
   );
 }
 
-/** The row's one control, its "⋯". */
 export function menuButton(row: HTMLElement): HTMLElement {
   return within(row).getByRole("button", { name: /^Actions for / });
 }

@@ -10,9 +10,7 @@ describe("redactSensitiveText session cookies", () => {
   /**
    * The reason the pattern is case-sensitive. `sessionId` is Traycer's own
    * camelCase field name and appears on nearly every trace and telemetry
-   * line; a case-insensitive cookie pattern redacted all of them, which
-   * destroyed support-bundle correlation while protecting nothing - no cookie
-   * is ever named `sessionId`.
+   * line. Redacting it would break support-bundle correlation.
    */
   it("leaves Traycer's own camelCase sessionId alone", () => {
     expect(redactSensitiveText('{"sessionId":"s-7"}')).toBe(
@@ -23,10 +21,6 @@ describe("redactSensitiveText session cookies", () => {
     );
   });
 
-  /**
-   * One pattern, not a quoted/unquoted pair: both spellings are the same
-   * match, so no consumer can apply half the rule.
-   */
   it("redacts real cookie names in both the bare and the JSON spelling", () => {
     expect(redactSensitiveText('{"sessionid": "x"}')).toBe(
       '{"sessionid": <redacted>}',
@@ -39,11 +33,6 @@ describe("redactSensitiveText session cookies", () => {
 });
 
 describe("redactSensitiveText union coverage", () => {
-  /**
-   * These three shapes existed in exactly one of the four former copies (the
-   * host's provider redactor), which is what "the detection set must not
-   * differ by call site" was about.
-   */
   it("redacts Cookie headers, Digest response= and AWS4 Signature=", () => {
     expect(redactSensitiveText("Cookie: a=1; b=2")).toBe("Cookie: <redacted>");
     expect(redactSensitiveText('response="deadbeef"')).toBe(
@@ -54,8 +43,6 @@ describe("redactSensitiveText union coverage", () => {
     );
   });
 
-  /** Fix 1: the value class excludes quotes, so an unquoted key with a
-   * quoted value used to fall through both auth patterns entirely. */
   it("redacts a quoted value under an unquoted Authorization key", () => {
     expect(redactSensitiveText('authorization: "abc def"')).toBe(
       "authorization: <redacted>",
@@ -128,7 +115,6 @@ describe("URL reduction", () => {
     ).toBe("https://x.test:8443/a/b");
   });
 
-  /** The one defined non-URL fallback the three former copies disagreed on. */
   it("redacts non-URL text rather than passing it through", () => {
     expect(reduceUrlToOriginAndPath("not a url token=secret1")).toBe(
       "not a url token=<redacted>",
@@ -214,10 +200,6 @@ describe("Telegram attach ticket paths", () => {
 });
 
 describe("arbitrary-key stem classifier", () => {
-  /**
-   * The one capability no enumerated key list has: the key is classified by
-   * stem, so any prefix or suffix around it still redacts.
-   */
   it("redacts an arbitrarily prefixed sensitive key", () => {
     expect(redactSensitiveText("OPENAI_API_KEY=sk-live-x")).toBe(
       "OPENAI_API_KEY=<redacted>",
@@ -302,9 +284,7 @@ describe("redactHomeDirectoryNames", () => {
       "C:\\Users\\\tSynthetic\\.traycer\\x",
       "C:\\Users\\<redacted>\\.traycer\\x",
     ],
-    // A home root in prose with no name after it is left alone.
     ["under /Users/ and /home/ only", "under /Users/ and /home/ only"],
-    // Prose after a quoted home path is not taken for the name.
     [
       "open '/home/synthetic-user' failed, see /tmp/x",
       "open '/home/<redacted>' failed, see /tmp/x",
@@ -398,7 +378,6 @@ describe("redactHomeDirectoryNames", () => {
     ['"/Users/Syn Thetic"x', '"/Users/<redacted>"x'],
     ["{/home/Syn Thetic}x", "{/home/<redacted>}x"],
     ["'C:\\Users\\Syn (Work)',", "'C:\\Users\\<redacted>',"],
-    // Two quoted paths on one line: each path's name is its own.
     [
       "copy '/home/syn a' to '/home/syn b/x'",
       "copy '/home/<redacted>' to '/home/<redacted>/x'",
@@ -445,7 +424,6 @@ describe("redactHomeDirectoryNames", () => {
       '{"cwd":"C:\\\\Users\\\\Syn (Work Account)\\\\x"}',
       '{"cwd":"C:\\\\Users\\\\<redacted>\\\\x"}',
     ],
-    // Paths next to each other stay apart, whatever their brackets.
     [
       "copy '/home/syn (a)' to '/home/syn [b]/x'",
       "copy '/home/<redacted>' to '/home/<redacted>/x'",

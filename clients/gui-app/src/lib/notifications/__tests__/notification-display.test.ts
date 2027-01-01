@@ -609,7 +609,6 @@ describe("notification display", () => {
     expect(toastCalls).toHaveLength(1);
     expect(toastCalls[0]?.title).toBe("Agent finished");
     expect(toastCalls[0]?.options.description).toBe("New chat • Done");
-    // Payload-less rows still show native, but with a null activation payload.
     expect(showNotification).toHaveBeenCalledWith({
       title: "Agent finished",
       body: "New chat • Done",
@@ -1039,9 +1038,8 @@ describe("host channel emission focus gate", () => {
         },
       },
       replaceKey: 'host:chat:["epic-1","chat-2"]',
-      // The aggregate key now reflects only this window's VISIBLE set (n-1
-      // was filtered by focus), not the whole emission - per-row identity is
-      // what main-process dedup consumes now, via `feedOccurrences`.
+      // Focus filters n-1 from this window's aggregate. Main deduplicates
+      // individual feedOccurrences.
       deliveryKey: aggregateDeliveryKey([N2_KEY]),
       feedOccurrences: [
         expect.objectContaining({
@@ -1471,8 +1469,7 @@ describe("host channel emission focus gate", () => {
       backgroundCall.feedOccurrences?.some((occ) => occ.key === N1_KEY),
     ).toBe(true);
 
-    // The aggregate batch identity is NOT forced equal across windows
-    // anymore - it reflects each window's own visible set.
+    // Each window's aggregate reflects its own visible rows.
     expect(focusedCall.deliveryKey).toBe(aggregateDeliveryKey([N2_KEY]));
     expect(backgroundCall.deliveryKey).toBe(
       aggregateDeliveryKey([N1_KEY, N2_KEY]),
@@ -1830,8 +1827,7 @@ describe("forwarded foreground display gate", () => {
   });
 
   it("still gates a fallback relay on the focused entity", () => {
-    // The original repro, on the fallback path: even when the relay is our
-    // only copy, it must not toast about the chat we are looking at.
+    // Focus suppresses even the sole relay copy.
     focusChatTile("chat-1");
     disconnectedCloudFeed();
     const playChime = vi.fn();
@@ -1921,11 +1917,8 @@ describe("forwarded foreground display gate", () => {
     expect(playChime).not.toHaveBeenCalled();
   });
 
-  // The cases below exercise the structured relay's `feedOccurrences`
-  // metadata (production behavior landed after this suite was drafted; see
-  // notes inline for the durable epicId/chatId/originHostId fields added to
-  // each occurrence). A legacy relay (no `feedOccurrences`, covered above)
-  // is unaffected and keeps the `ownFeedIsDelivering` gate.
+  // Structured relays carry feedOccurrences. Legacy relays without them
+  // still use the ownFeedIsDelivering gate.
 
   /** A manually-built occurrence for a structured relay fixture. The
    * durable `originHostId`/`epicId`/`chatId` are what let the focus gate
@@ -2068,10 +2061,7 @@ describe("forwarded foreground display gate", () => {
   });
 
   it("suppresses a focused, own-feed-connected relay whose payload is null but whose occurrence names the focused entity", () => {
-    // Payload degraded to null (unrecognized/legacy shape) previously meant
-    // the entity gate could not act on it at all. The durable
-    // originHostId/epicId/chatId on the occurrence are what let it gate on
-    // the focused entity anyway.
+    // Durable occurrence IDs let the focus gate work even with no payload.
     focusChatTile("chat-1");
     deliveringHostFeed();
     const playChime = vi.fn();
@@ -2208,7 +2198,6 @@ describe("forwarded foreground display gate", () => {
       notifies: () => true,
     };
 
-    // Direct call kicked off but its native response is still pending.
     const directCall = displayHostChannelEmission(
       [hostEntry("n-1", "chat-1", null)],
       directTarget,
@@ -2238,8 +2227,6 @@ describe("forwarded foreground display gate", () => {
     );
     expect(toastCalls).toHaveLength(1);
 
-    // The main process eventually answers the direct request; it now knows
-    // this occurrence was already delivered and reports a duplicate.
     resolveDirect("duplicate");
     await directCall;
 

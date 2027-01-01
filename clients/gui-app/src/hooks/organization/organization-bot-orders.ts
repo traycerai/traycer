@@ -26,6 +26,11 @@ import {
   type BotOrderSave,
   type BotOrderShown,
 } from "./organization-bot-order-edits";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
+import {
+  useBotsOrdering,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useRememberedBotOrder } from "@/stores/task-bots/bot-order-memory-store";
 import { useOrganization, useOrganizationView } from "./organization-context";
 
@@ -389,12 +394,45 @@ export interface TaskBotOrderEdit {
   /**
    * Sends the task's whole new order (`entries`) at the version of `shown`,
    * the order the person was shown when the drag began; the save, or `null`
-   * while one is sending.
+   * while one is sending. `sorted` says the list was drawn in a sort.
    */
   readonly save: (
     shown: BotOrderShown,
     entries: ReadonlyArray<string>,
+    sorted: boolean,
   ) => BotOrderSave | null;
+}
+
+/**
+ * How `taskId`'s Bots list is ordered now: Custom while a drop on its sorted
+ * list shows (`BotOrderEditsSnapshot.custom`), else the ordering the person
+ * chose. The one ordering the list, its workers and its menu read.
+ */
+export function useTaskBotsOrdering(taskId: string): BotsOrdering {
+  const chosen = useBotsOrdering(taskId);
+  const edits = use(BotOrderEditsContext)?.edits ?? null;
+  const custom = useSyncExternalStore(
+    edits?.subscribe ?? subscribeToNothing,
+    () => edits?.getSnapshot().custom.has(taskId) === true,
+  );
+  return custom ? null : chosen;
+}
+
+/**
+ * Orders `taskId`'s Bots list as the person chooses, over a drop on its
+ * sorted list that is still being saved.
+ */
+export function useChooseTaskBotsOrdering(
+  taskId: string,
+): (ordering: BotsOrdering) => void {
+  const edits = use(BotOrderEditsContext)?.edits ?? null;
+  return useCallback(
+    (ordering) => {
+      edits?.ordered(taskId);
+      useLeftPanelStore.getState().setBotsOrdering(taskId, ordering);
+    },
+    [edits, taskId],
+  );
 }
 
 /**
@@ -445,7 +483,7 @@ export function useTaskBotOrderEdit(taskId: string): TaskBotOrderEdit | null {
     return {
       version: served.version,
       entries: served.entries,
-      save: (shown, entries) => save(taskId, shown, entries),
+      save: (shown, entries, sorted) => save(taskId, shown, entries, sorted),
     };
   }, [
     editing,

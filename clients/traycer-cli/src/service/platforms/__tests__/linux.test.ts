@@ -16,6 +16,12 @@ import {
   vi,
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 const cooperativeShutdown = vi.hoisted(() => vi.fn());
 const strictCooperativeShutdown = vi.hoisted(() => vi.fn());
 vi.mock("../desktop-agent-shutdown", () => ({
@@ -38,10 +44,7 @@ const pidMetadata = vi.hoisted(() => ({
   replacement: null as { pid: number } | null,
   signalled: false,
   goneFor: null as number | null,
-  // The third answer the folding reader could not give. `"read"` derives the
-  // evidence from `metadata` above, so every test written against the folded
-  // reader keeps its exact behaviour; `"unreadable"` is the torn record that
-  // used to arrive as `null` and collapse the ladder.
+  // "read" uses metadata. A torn record is unreadable, not absent.
   evidenceKind: "read" as "read" | "unreadable",
   // The start identity `pid.json` carries per pid, for the stop-target
   // scope's comparison. A pid without one publishes none.
@@ -103,15 +106,7 @@ vi.mock("../../../host/pid-metadata", () => ({
   },
 }));
 
-// Isolation for the linger-ordering `install()` calls this file adds below
-// (the "systemd unit install — linger ordering" describe): `installService`
-// resolves `serviceManifestPath` through the real `os.homedir()`
-// (`~/.config/systemd/user/<label>.service`), exactly like
-// `linux-install-flow.test.ts` documents for its own isolation. Every other
-// test in this file only reads the STRING `buildSystemdUnit` returns or
-// exercises `start`/`restart`/`relaunchAfterRestart` (none of which touch the
-// manifest path), so this mock is scoped to not disturb them - only the
-// install-flow describe below calls `controller.install`.
+// Redirect install manifests away from ~/.config/systemd/user.
 const TEST_UNIT_DIR = mkdtempSync(join(tmpdir(), "traycer-linux-unit-test-"));
 vi.mock("../../label", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../label")>();
@@ -167,20 +162,9 @@ import { serviceLabelFor, type ServiceLabel } from "../../label";
 import type { ServiceController } from "../../index";
 
 /**
- * The systemd emitter had NO test file at all: `buildUnit` was covered only by
- * `toContain` substring assertions in `commands/__tests__/host-start.test.ts`.
- * That was proven vacuous twice over during cold review -
- *
- *   * dropping one closing quote from the emitted script left all 31 tests
- *     green while `sh -n` on the extracted `ExecStart` reported
- *     "unexpected EOF"; the Linux host would never have started;
- *   * `expect(unit).toContain("--service-label")` passed even with the label
- *     branch stripped, because the string also appeared in the probe.
- *
- * So everything here goes through the emitted artifact the way systemd would:
- * parse `ExecStart=`, recover the token vector, and EXECUTE the resulting
- * program against stub CLIs. Substring assertions appear only where the claim
- * genuinely is about text (the unit-file scaffolding).
+ * Execute the parsed ExecStart argv against stub CLIs. Substring checks
+ * miss unbalanced quotes and can mistake probe flags for launch flags.
+ * Check only the unit scaffolding as text.
  */
 
 const execFileAsync = promisify(execFile);
@@ -323,8 +307,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
     expect(dashC).toBe("-c");
     expect(script).toBeTypeOf("string");
 
-    // `sh -n` parses without executing. This is the check that caught the
-    // dropped closing quote every substring assertion sailed past.
+    // Check shell syntax without executing the script.
     await expect(
       execFileAsync("/bin/sh", ["-n", "-c", script ?? ""]),
     ).resolves.toMatchObject({ stderr: "" });
@@ -380,10 +363,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
   });
 
   it("a label containing a single quote still emits parseable shell and reaches the CLI verbatim", async () => {
-    // F7: `shellQuote` used to emit `'ab'\"'\"'cd'`, which is neither the
-    // POSIX `'\''` form nor the `'"'"'` one it was reaching for - `sh` died
-    // with "unexpected EOF". Unreachable through today's label alphabet, but
-    // it is the guard the emitters lean on, so it has to actually hold.
+    // Exercise shell quoting even though normal labels exclude apostrophes.
     const currentArgs = join(work, "quoted-args.txt");
     const currentCli = await writeCurrentCliStub(currentArgs, []);
     const unit = buildSystemdUnit({
@@ -760,8 +740,6 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       ],
       ["systemctl", "--user", "start", "ai.traycer.host.dev.service"],
     ]);
-    expect(commands.flat()).not.toContain("kill");
-    expect(commands.flat()).not.toContain("restart");
   });
 
   it("keeps a real systemd start failure as SERVICE_CONTROL_FAILED after strict stop", async () => {
@@ -805,17 +783,9 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("never issues the manager's stop verb, and never asks the unit whether it is down", async () => {
-    // The whole outage in one assertion. `systemctl stop` puts the unit in
-    // `inactive`, and `Restart=` does not apply to a unit stopped that way -
-    // this file relies on that in `cancelScheduledAutoRestart`, which uses a
-    // stop BECAUSE it cancels a scheduled relaunch. So the update's pre-swap
-    // stop disarmed the service manager, and the only thing that re-armed it
-    // was the CLI that had just promised the restart.
-    //
-    // `is-active` is pinned absent for the second half of the same fact: with
-    // the manager armed the unit never settles to `inactive`, so a
-    // confirmation read from unit state would either never complete or answer
-    // about a supervisor the manager started, not the host we signalled.
+    // stop disarms Restart= and cancels scheduled relaunches. Keep the unit
+    // armed during updates. is-active could describe a replacement supervisor
+    // or never report inactivity, so verify the signalled host by identity.
     pidMetadata.metadata = { pid: HOST_PID };
     pidMetadata.gone = true;
     const { controller, commands } = recordingController();
@@ -848,14 +818,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const flat = commands.map((c) => c.join(" "));
     expect(flat.some((c) => c.includes("kill --signal=SIGTERM"))).toBe(true);
     expect(flat.some((c) => c.includes("kill --signal=SIGKILL"))).toBe(true);
-    // Cold review B's one token, and it makes H2 direct instead of
-    // incidental. Without it, swapping the confirmation for a health probe
-    // still reddens this row - but on `forcedRecycle`, i.e. "you got the wrong
-    // answer", not "you asked the wrong question". Asserting the identity
-    // predicate was consulted at all means any substitution of the
-    // confirmation MECHANISM reddens here, which is what instance-binding is
-    // about. The null-identity row below already asserts the mirror
-    // (`goneCalls === 0`); this is the same shape on the other side.
+    // A health probe can give the same verdict without checking identity.
     expect(pidMetadata.goneCalls).toBeGreaterThan(0);
     // Not proven gone, so the relaunch must RECYCLE rather than kickstart: a
     // kickstart of an already-running job is treated as satisfied and no-ops,
@@ -884,22 +847,9 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("an UNREADABLE record pays the whole ladder; an ABSENT one pays none of it", async () => {
-    // CodeRabbit #1773 round 2. Both used to arrive here as one `null` from
-    // the folding `readHostPidMetadata`, and `null` returned from the wait
-    // instantly - so SIGTERM and SIGKILL landed in the SAME TICK. A host whose
-    // `pid.json` was being rewritten as the signal arrived was killed outright
-    // instead of draining inside the watchdog this grace is derived from.
-    //
-    // Nothing about the RESULT changes, which is why this went unnoticed and
-    // why the assertions below are shaped the way they are: both rows return
-    // `forcedRecycle: true`, both issue SIGTERM and then SIGKILL, and neither
-    // ever consults the identity predicate. Every observable is identical
-    // except elapsed time, so elapsed time is what this pins.
-    //
-    // The two thresholds are one grace apart and the code cannot satisfy both
-    // by accident: fold the two answers back together and BOTH rows finish
-    // instantly (the torn row fails); serve the grace unconditionally and BOTH
-    // pay it (the absent row fails).
+    // A torn pid.json must allow time to drain before SIGKILL. An absent
+    // record skips both waits. Both cases send the same signals, skip the
+    // identity check and force recycling, so elapsed time distinguishes them.
     const graceMs = 120;
     setRestartStopGracesForTests({ sigtermMs: graceMs, sigkillMs: graceMs });
 
@@ -1217,12 +1167,8 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("the user-facing `host stop` still uses the manager's stop verb - this round does not change that path", async () => {
-    // Repointed from a vacuous assertion (cold review B): the unit's
-    // `TimeoutStopSec` is not a ceiling the update's ladder sits under, since
-    // `systemctl kill` runs no stop job. It IS a live dependency of the plain
-    // `host stop` path, which keeps `systemctl stop` and therefore keeps
-    // depending on the unit's stop bound. Pinning that the two paths diverged
-    // is the true proposition.
+    // TimeoutStopSec bounds the stop job. The update uses systemctl kill,
+    // which runs no stop job.
     const { controller, commands } = recordingController();
 
     await controller.stop(labelFor("ai.traycer.host.dev"), {
@@ -1236,26 +1182,9 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("the post-swap relaunch is a START, which converges with a waiting supervisor instead of racing it", async () => {
-    // Convergence, the half that is pinnable here.
-    //
-    // Leaving the unit armed means the executor is no longer the only thing
-    // that can start a host. Two triggers now aim at the same unit: systemd's
-    // own `Restart=on-failure` relaunch `RestartSec` after the signal, and
-    // this call at the end of the swap. The supervisor systemd starts arrives
-    // while the executor still holds the attempt lock and WAITS on it, so at
-    // the moment this relaunch runs, the unit's slot is already occupied by a
-    // process that intends to launch the host as soon as it is admitted.
-    //
-    // `start` is what makes that safe: systemd no-ops a start job against an
-    // active unit, so the executor's relaunch does not produce a second
-    // supervisor beside the waiter - the waiter launches the host, the
-    // executor's verify leg sees it, and exactly one host exists throughout.
-    //
-    // `restart` would tear the waiter down mid-wait and start another one
-    // from scratch, throwing away a wait that was about to be admitted and
-    // re-entering the loop this round exists to remove. A direct spawn would
-    // be worse: a host the manager does not own, beside a supervisor that is
-    // still going to launch its own.
+    // Restart=on-failure may already have started a supervisor waiting for
+    // the attempt lock. start leaves that waiter in place. restart would
+    // tear it down, and spawning directly could launch a second host.
     const { controller, commands } = recordingController();
 
     await controller.relaunchAfterRestart(labelFor("ai.traycer.host.dev"), {
@@ -1269,21 +1198,8 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("RECYCLES rather than starts when the stop could not prove the old instance gone", async () => {
-    // Cold review B found the failure this closes, and it is on the one
-    // platform this round changed.
-    //
-    // A plain `systemctl --user start` no-ops against a unit systemd still
-    // considers active - the same no-op `forcedRecycle` was invented to name
-    // on macOS. So a stop that reported `forcedRecycle: true` (SIGKILL could
-    // not prove the instance gone, or `systemctl kill` itself failed, which
-    // this path cannot see because `killUnit` tolerates a non-zero exit and
-    // never reads it) would issue a start that does nothing, and the update
-    // would proceed to ACTIVATION over a host still serving the pre-swap
-    // bytes.
-    //
-    // Before this, `forcedRecycle` had exactly one consumer in the tree -
-    // `kickstartDesktopAgent` on macOS - so the value the Linux stop computes
-    // so carefully was read by nobody.
+    // killUnit tolerates a failed signal. If the old host might still run,
+    // start could silently leave it serving the old bytes.
     const { controller, commands } = recordingController();
 
     await controller.relaunchAfterRestart(labelFor("ai.traycer.host.dev"), {
@@ -1296,11 +1212,8 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   });
 
   it("but never leaves the unit INACTIVE - the recycle is a restart job, not a stop", async () => {
-    // The recycle has to undo the old instance without recreating the very
-    // hazard this round exists to remove. `systemctl restart` is a stop job
-    // followed by a start job and the unit ends ACTIVE, so `Restart=` is never
-    // left disarmed. A `stop` here - or a `kill` with no follow-up - would
-    // reintroduce Q13 on the recovery path, where it would be hardest to see.
+    // A restart job includes a start, so recovery never leaves Restart=
+    // disarmed by a standalone stop.
     const { controller, commands } = recordingController();
 
     await controller.relaunchAfterRestart(labelFor("ai.traycer.host.dev"), {
@@ -1368,7 +1281,6 @@ describe("recycle timeout (systemctl restart / start)", () => {
 
   // (c) CONTROL: systemd's own answer, not a timeout.
   async function genuineFailure(
-    verb: string,
     unit: string,
     args: readonly string[],
   ): Promise<RunResult> {
@@ -1467,7 +1379,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
 
     it("a genuine systemd failure still reports the restart as failed", async () => {
       const { controller } = stageRecycleRunner("restart", (args) =>
-        genuineFailure("restart", "ai.traycer.host.dev.service", args),
+        genuineFailure("ai.traycer.host.dev.service", args),
       );
 
       await expect(
@@ -1535,7 +1447,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
 
     it("a genuine systemd failure still reports the start as failed", async () => {
       const { controller } = stageRecycleRunner("start", (args) =>
-        genuineFailure("start", "ai.traycer.host.dev.service", args),
+        genuineFailure("ai.traycer.host.dev.service", args),
       );
 
       await expect(
@@ -1645,12 +1557,10 @@ describe("Linux controller — spawn-edge placement", () => {
   ): void {
     expect(log.filter((entry) => entry === "publish")).toHaveLength(1);
     const publishIndex = log.indexOf("publish");
-    expect(publishIndex).toBeGreaterThanOrEqual(0);
     expect(
       log.slice(0, publishIndex).some((entry) => verbOf(entry) === verb),
     ).toBe(false);
     const next = log[publishIndex + 1];
-    expect(next).toBeDefined();
     expect(next !== undefined && verbOf(next) === verb).toBe(true);
   }
 
@@ -1719,14 +1629,9 @@ describe("Linux controller — spawn-edge placement", () => {
   });
 });
 
-// The mechanism, not just the diff: `loginctl enable-linger` runs BEFORE the
-// install edge now, not after `enable --now` - see linux.ts `installService`'s
-// doc comment (linger held the controller call open past the launch, pushing
-// the host-start lease end past HOST_START_ADOPTION_MAX_AGE_MS's 140s cap:
-// 72s + 30s + 50s = 152s). One shared ordered log, exactly like the
-// spawn-edge-placement describe above, so the assertion is about the actual
-// sequence of runner calls plus the publish - not two separately-kept
-// counters that could each look right while disagreeing about order.
+// Run enable-linger before publishing so its 30 s timeout cannot consume
+// the host-start grant window or delay the acknowledgement wait after
+// launch. A shared log preserves the order of runner calls and publication.
 describe("systemd unit install — linger ordering (the mechanism)", () => {
   const label = labelFor("ai.traycer.host.dev");
 

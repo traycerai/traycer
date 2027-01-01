@@ -1,6 +1,7 @@
 import {
   guiHarnessIdSchema,
   modelsForHarness,
+  pickDefaultModel,
   readableModelMatch,
   resolveModelBySlug,
   type GuiAgentModelOption,
@@ -209,12 +210,6 @@ export function fallbackPermissionMode(value: PermissionMode): PermissionMode {
  * `if (adapter.supportedPermissionModes.length === 0) return;`, so such a
  * harness accepts every mode. A reader that treats empty as "supports nothing"
  * therefore refuses - or silently rewrites - a tuple the host would have run.
- *
- * ONE COPY, and that is the point of it existing. The rule was written out four
- * times: here (through {@link normalizePermissionMode}), in the desktop picker's
- * per-option `isSupported`, in the phone sheet's, and - wrongly, as a bare
- * `.includes("auto")` - in the clone clamp, which is where the missing empty
- * case became a silent demotion of a user's chosen mode.
  */
 export function harnessHonorsPermissionMode(
   supportedPermissionModes: ReadonlyArray<PermissionMode> | null,
@@ -225,24 +220,6 @@ export function harnessHonorsPermissionMode(
   return supportedPermissionModes.includes(mode);
 }
 
-// Clamp the composer's sticky permission to a value the active harness
-// actually honors.
-//
-// - `null` `supportedPermissionModes` means "no harness scope" (Settings
-//   default-permission row, or the catalog still loading) - pass through.
-// - An empty array is treated identically to `null`: the harness explicitly
-//   advertised no constraint, but we don't know what's actually honored, so
-//   we keep the sticky value rather than escalating. The host-side gate in
-//   `HarnessRuntime.assertPermissionModeSupported` short-circuits on empty
-//   too, so neither side silently elevates.
-// - Otherwise: keep the current value if supported; else take the value's own
-//   declared fallback when the peer honors THAT (`PERMISSION_FALLBACK_MODE` -
-//   in practice `auto` → `auto_accept_edits`); else fall back to the
-//   *most-restrictive* supported mode (per `ALL_PERMISSION_MODES` order,
-//   supervised → auto_accept_edits → auto → full_access). NEVER trust
-//   `supportedPermissionModes[0]` - adapters may declare modes in any order,
-//   and picking the head silently elevates Cursor (`["full_access"]`) past
-//   any sticky preference the user previously held.
 /**
  * Whether this composer may OFFER `mode` - the ROW's constraint AND the HOST's
  * line, which are two different questions and both have to answer yes.
@@ -273,10 +250,6 @@ export function harnessHonorsPermissionMode(
  * Collapsing `null` into `false` refuses a mode because no machine has been
  * named, which is not the claim "a machine said no". The row dimension beside
  * it has carried the same three states all along (`null` / `[]` / a list).
- *
- * ONE COPY of that pairing, same discipline as the row predicate's own note -
- * the pickers, the sticky clamp and anything else that offers a mode read this
- * rather than restating "and also check the host".
  */
 export function composerOffersPermissionMode(
   supportedPermissionModes: ReadonlyArray<PermissionMode> | null,
@@ -285,12 +258,14 @@ export function composerOffersPermissionMode(
 ): boolean {
   if (!harnessHonorsPermissionMode(supportedPermissionModes, mode))
     return false;
-  // `=== false`, not falsy. `null` is NO HOST IN SCOPE and passes through,
-  // exactly as a `null` `supportedPermissionModes` does one line up - the two
-  // dimensions carry the same three states and have to read them the same way.
   return mode !== "auto" || hostKnowsAutoMode !== false;
 }
 
+// After applying the host gate, keep the candidate if the harness honors it.
+// Otherwise try its declared fallback, then the safest supported mode. Never
+// infer safety from the adapter's list order.
+// Require callers to state host support so an omitted check cannot bypass
+// the gate on older hosts.
 export function normalizePermissionMode(
   value: PermissionMode,
   supportedPermissionModes: ReadonlyArray<PermissionMode> | null,
@@ -302,10 +277,6 @@ export function normalizePermissionMode(
   // `harnessHonorsPermissionMode`, return on the first branch, and never reach
   // a fallback at all. `findSafestSupportedPermissionMode([])` answers `null`
   // for the same reason, so even the tail would have handed `auto` back.
-  //
-  // `hostKnowsAutoMode` is a required parameter rather than a defaulted one
-  // precisely so every call site has to answer it; the repo bans defaults for
-  // this reason and it earns its keep here.
   //
   // Anywhere but a host from before Auto, a removed mode is the `auto` it runs
   // as; that host still runs the removed modes, so it is shown them.
@@ -437,7 +408,6 @@ export function autoModeOfferableHere(
   chatLineCarriesAutoMode: boolean | null,
 ): boolean {
   if (!catalogLineKnowsAutoMode(catalogLine)) return false;
-  // `!== false`, not truthy: `null` is "no chat in scope", not a refusal.
   return chatLineCarriesAutoMode !== false;
 }
 
@@ -484,14 +454,8 @@ export function catalogSupportedPermissionModes(
  * What the `auto` row says when the user is mid-turn and about to switch INTO
  * it.
  *
- * **This sentence has been wrong in BOTH directions, which is why it now claims
- * as little as it can.** It first said "This turn keeps running as it is",
- * which was false because a mid-turn change is not deferred:
- * `handleComposerSettingsChange` forwards `activePermissionModeUpdate` the
- * moment the mode moves while a run is in progress, and the host mutates
- * `activeExecution.permissionMode` on arrival. It was then corrected to say
- * edits are "approved without review until then" - true of the host at that
- * moment, and false of the host today.
+ * During a run, `handleComposerSettingsChange` forwards a permission mode
+ * change immediately so the host can apply it to the active execution.
  *
  * **The fact it is pinned to is `handleActivePermissionModeUpdate` in the
  * host's `chat-session-manager.ts`:** a flip into `auto` mid-turn binds
@@ -527,10 +491,10 @@ export const AUTO_JUDGE_UNAVAILABLE_DESCRIPTION =
  * disagree about it - the sheet's own doc already commits to reading the
  * desktop picker's registries rather than restating them.
  *
- * A mode absent from the whole catalog is a host that predates it; a mode
- * present elsewhere but not here is the provider declining it. `null`
- * `catalogSupportedModes` is "not known yet" and keeps the provider string, so
- * a catalog still loading never accuses the host.
+ * Keep the provider message while the catalog is unknown. Suggest a host
+ * update only for Auto when no catalog row offers it and hostKnowsAutoMode
+ * is false. That check can fail for a missing catalog version or a chat
+ * that cannot carry Auto.
  *
  * The host accusation is restricted to `auto`, and the restriction is
  * load-bearing rather than defensive. `catalogSupportedModes` is a UNION over
@@ -555,14 +519,6 @@ export function unsupportedPermissionModeCopy(input: {
 }): string {
   const { mode, harnessLabel, catalogSupportedModes, hostKnowsAutoMode } =
     input;
-  // The upgrade sentence is a claim about the MACHINE, and the mode union
-  // cannot make it. `auto` missing from the union has two causes - a host that
-  // cannot spell it, and a 9.1 host whose available providers all decline it -
-  // and telling the second user to update Traycer sends them after a fix that
-  // changes nothing, which is the mirror of the bug this sentence was written
-  // to prevent. So the negotiated line gets a veto: if the host demonstrably
-  // knows `auto`, its absence here is the providers' doing and the provider
-  // sentence is the true one.
   if (
     mode === "auto" &&
     // `=== false` for the same reason the offer predicate uses it: with no
@@ -680,19 +636,13 @@ export function findSelectedModel(
   models: ReadonlyArray<ModelOption>,
   selection: HarnessModelSelection,
 ): ModelOption | null {
-  if (selection.modelSlug.length === 0) return findDefaultModel(models);
+  if (selection.modelSlug.length === 0) return pickDefaultModel(models);
   return readableModelMatch(
     resolveModelBySlug(
       modelsForHarness(models, selection.harnessId),
       selection.modelSlug,
     ),
   );
-}
-
-export function findDefaultModel(
-  models: ReadonlyArray<ModelOption>,
-): ModelOption | null {
-  return models.at(0) ?? null;
 }
 
 export function modelMetadataString(value: unknown): string {

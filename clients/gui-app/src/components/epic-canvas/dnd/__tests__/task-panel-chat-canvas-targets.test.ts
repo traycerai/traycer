@@ -72,6 +72,7 @@ function taskOrderHit(
         epicId: "epic-1",
         accepts: () => accepts,
         viewport: () => viewport,
+        follow: () => undefined,
         preview: () => null,
         drop: () => undefined,
         leave: () => undefined,

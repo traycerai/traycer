@@ -230,7 +230,6 @@ const INSTALL_SCOOP_WORKFLOW =
   "workflows/publish-desktop-windows-package-managers.yml";
 const SCOOP_INSTALLER_URL = "https://get.scoop.sh";
 
-/** The steps of one parsed workflow or composite action. */
 function githubSteps(file) {
   const document = parseYaml(
     readFileSync(path.join(REPO_ROOT, ".github", file), "utf8"),
@@ -324,8 +323,8 @@ ${step.run}
     {
       env: {
         PATH: process.env.PATH,
-        HOME: staging,
-        USERPROFILE: staging,
+        HOME: staging, // home-use HOME child manifest publishing script
+        USERPROFILE: staging, // home-use USERPROFILE child manifest publishing script
         GITHUB_PATH: githubPath,
         POWERSHELL_TELEMETRY_OPTOUT: "1",
         POWERSHELL_UPDATECHECK: "Off",

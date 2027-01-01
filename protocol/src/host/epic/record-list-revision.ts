@@ -32,7 +32,7 @@
  * `epicLaneAuthorityEpochSchema` (`lane-cursor.ts`). Two epochs do not order,
  * and two revisions from different epochs do not compare at all.
  *
- * Allowed dependencies: `zod` only.
+ * Limit dependencies to zod and the shared lazySchema helper.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";

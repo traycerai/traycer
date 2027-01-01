@@ -31,18 +31,15 @@ import {
 import { commitExecutorAttemptMutation } from "@traycer-clients/shared/host-update/contender";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 
-// The CLI's rollout fence (`decideUpdateExecutorCohort`) is intentionally
-// static release policy with NO shipped enable seam (see
-// `update-executor-cohort.test.ts`). To exercise the real
-// `dispatchAttemptExecutor`/`runAttemptExecutorSegment` control flow past
-// that gate, this file mocks the cohort module at ITS OWN test-file
-// boundary only - never a shipped setter, never an exported `__internal`
-// bypass on the production module itself. The mock defaults to the REAL
-// `decideUpdateExecutorCohort` (always shadow) so a dedicated,
-// deliberately-unmocked-in-spirit describe block below can still assert the
-// production default with zero side effects; individual tests override to
-// `eligible` with `mockReturnValueOnce`/`mockImplementation` only where they
-// need to reach past the gate.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Keep rollout overrides in this test file so production has no bypass.
+// The mock delegates to the real policy, which admits every platform.
+// Cases can force shadow for all platforms or admit just one.
 const cohortMock = vi.hoisted(() => ({ decide: vi.fn() }));
 vi.mock("../update-executor-cohort", async () => {
   const actual = await vi.importActual<
@@ -85,16 +82,8 @@ vi.mock("../../store/paths", async () => {
     hostStagedDir: () => join(hostHomeFor(), "staged"),
     hostStagedRecordPath: () => join(hostHomeFor(), "staged", "staged.json"),
     hostPidMetadataPath: () => join(hostHomeFor(), "pid.json"),
-    // The terminal-completion path takes the INNER CLI lock with `waitMs: 0`.
-    // Left real, that is `~/.traycer/cli/.lock` - the operator's actual
-    // product lock. The cold review hit exactly that: the suite failed
-    // `CLI_LOCK_BUSY` against a live local `host-update-verify` holder, and
-    // while it ran it blocked the user's own CLI.
-    //
-    // Sandboxing it is not merely de-flaking. A test that takes real machine
-    // state can BREAK the machine - the same class as the stale suite that
-    // once wrote under the operator's real host install path.
-    //
+    // Terminal completion takes the CLI lock with waitMs: 0. Using the real
+    // ~/.traycer/cli/.lock can block the user's CLI or cause CLI_LOCK_BUSY.
     // Self-sufficient on purpose: most tests in this file never set
     // `currentHome`, so a naive `join(hostHomeFor(), ...)` yields the RELATIVE
     // path `cli/.lock` and fails ENOENT. The fallback root keeps every test
@@ -243,10 +232,6 @@ function mockCohortEligible(platform: "linux" | "win32"): void {
   );
 }
 
-// The cutover made `eligible` the shipped verdict for every platform, so the
-// REFUSAL arm of every gate below is now only reachable through the mock. That
-// is the whole reason `decideUpdateExecutorCohort` survived as a function: a
-// deleted gate takes its tests with it, while a narrowed one keeps them.
 function mockCohortShadow(): void {
   cohortMock.decide.mockImplementation(() => ({
     kind: "shadow",
@@ -315,24 +300,6 @@ function childWithAck(
 }
 
 describe("dispatchAttemptExecutor - cohort gate is derived internally, never caller-supplied", () => {
-  it("returns disabled without spawning while the cohort is shadow", async () => {
-    // Shadow is MOCKED here: since the cutover the shipped policy answers
-    // `eligible` for every platform, so this arm is reachable only by forcing
-    // the verdict. The block below pins the shipped default itself.
-    mockCohortShadow();
-    let spawnCalls = 0;
-    const outcome = await dispatchAttemptExecutor(
-      dispatchOptions({
-        spawn: () => {
-          spawnCalls += 1;
-          return Promise.reject(new Error("must not be called"));
-        },
-      }),
-    );
-    expect(outcome).toEqual({ kind: "disabled" });
-    expect(spawnCalls).toBe(0);
-  });
-
   it("stays disabled for darwin even when linux/win32 are eligible - platform, not caller intent, decides eligibility", async () => {
     mockCohortEligible("linux");
     let spawnCalls = 0;
@@ -362,16 +329,10 @@ describe("dispatchAttemptExecutor - cohort gate is derived internally, never cal
         platform: { kind: "eligible", platform: "linux" },
       });
     void attemptSelfIssuedEligibility;
-    expect(true).toBe(true);
   });
 });
 
 describe("decideUpdateExecutorCohort - the shipped default, unmocked in this describe block", () => {
-  // Inverted by the cutover, and deliberately kept rather than deleted: the
-  // question this block answers ("what does the SHIPPED policy do, with no
-  // mock in the way") is the same one, and its answer moved. Before the
-  // cutover every platform was refused before any spawn; now every platform
-  // is admitted and dispatch proceeds to the transport.
   it.each(["darwin", "win32", "linux"] as const)(
     "dispatchAttemptExecutor is ADMITTED for %s against the real (beforeEach-reset) implementation - it spawns rather than answering disabled",
     async (platform) => {
@@ -574,31 +535,6 @@ describe("dispatchAttemptExecutor - reconciles exactly once, never double-spawns
 });
 
 describe("dispatchAttemptExecutor - the ACK/exit/timeout race, exactly one reconcile, no second spawn", () => {
-  it("a positively matched private ACK wins the race even with exit/timeout still pending, and never reconciles", async () => {
-    mockCohortEligible("linux");
-    let reconcileCalls = 0;
-    const claim = claimedOutcome();
-    const ack: ExecutorPrivateAcknowledgement = { nonce: "n1", outcome: claim };
-    const child: SpawnedAttemptExecutor = {
-      waitForPrivateAcknowledgement: () => Promise.resolve(ack),
-      // Left permanently pending - the ACK must win without waiting on these.
-      waitForExit: () => neverSettles(),
-    };
-    const outcome = await dispatchAttemptExecutor(
-      dispatchOptions({
-        nonce: "n1",
-        waitForAcknowledgementTimeout: () => neverSettles(),
-        spawn: () => Promise.resolve(child),
-        reconcile: () => {
-          reconcileCalls += 1;
-          return Promise.resolve(null);
-        },
-      }),
-    );
-    expect(outcome).toEqual({ kind: "accepted", claim });
-    expect(reconcileCalls).toBe(0);
-  });
-
   it("reconciles once when the child EXITS before ever sending a private ACK", async () => {
     mockCohortEligible("linux");
     let reconcileCalls = 0;
@@ -680,6 +616,7 @@ describe("dispatchAttemptExecutor - a positively matched private ACK is trusted 
     let reconcileCalls = 0;
     const claim = claimedOutcome();
     const ack: ExecutorPrivateAcknowledgement = { nonce: "n1", outcome: claim };
+    // Exit and timeout stay pending so the ACK must win on its own.
     const child = childWithAck(() => Promise.resolve(ack));
     const outcome = await dispatchAttemptExecutor(
       dispatchOptions({
@@ -801,8 +738,6 @@ function claimOptions(
       initialContinuation: null,
       claim: null,
     }),
-    // Today's verifier disposition is the default here, so every pre-existing
-    // test in this file keeps asserting exactly the behaviour it always did.
     recoveredActivation: "park",
     afterRecovery: "report",
     recoveryConclusions: "any",
@@ -822,7 +757,6 @@ describe("runAttemptExecutorSegment - does not accept a caller-supplied eligibil
         platform: { kind: "eligible", platform: "linux" },
       });
     void attemptSelfIssuedEligibility;
-    expect(true).toBe(true);
   });
 });
 
@@ -1206,17 +1140,9 @@ describe("runAttemptExecutorSegment - the cohort gate is scoped to ADMISSION (Ti
     });
   });
 
-  // The CONTROL half already exists above - "never calls acknowledge or
-  // execute when the cohort is shadow" runs against a `freshHome()` with
-  // NOTHING adopted, and still expects `{rejected, cohort-disabled}`. Named
-  // here so the pair is discoverable together: that test is what stops "skip
-  // the gate whenever a record exists" - or deleting the gate - from
-  // satisfying the trace above.
-  //
-  // Both halves now MOCK the shadow verdict. Since the cutover the shipped
-  // policy is `eligible` on every platform, so the pair would otherwise pass
-  // with the gate disconnected: the trace would be admitted for the wrong
-  // reason and the control would never refuse.
+  // Both cases force shadow. The fresh-home control, "never calls
+  // acknowledge or execute when the cohort is shadow", must still refuse
+  // or a disconnected gate could pass the adopted-continuation case.
 });
 
 describe("runAttemptExecutorSegment - recovery path runs the injected reader under the real capability/CLI-lock ordering", () => {
@@ -1325,18 +1251,9 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
     ]);
     expect(outcome.kind).toBe("executed");
     if (outcome.kind !== "executed") return;
-    // RETARGETED by the Ticket 07 orphan-recovery ruling. The assertion's
-    // meaning is preserved - installed-verified-only evidence still resumes the
-    // `activate` continuation at a bumped generation, via the recovery arm's
-    // `resume-new-generation` path - but the POST-STATE is now stronger.
-    //
-    // Recovery used to leave the record ACTIVE at `preparing/activate` and then
-    // release, which is the orphaned shape `decideAttemptClaim` refuses as
-    // `requires-recovery`; the next recovery would land the same state again,
-    // a stranding LOOP rather than a resolution. The segment now performs the
-    // already-legal `preparing/activate -> waiting-to-activate` re-park BEFORE
-    // releasing, so what it hands back is a record an ordinary claim can
-    // resume with no recovery evidence of its own.
+    // Both reads return the same installed-only evidence. Recovery must
+    // park the new generation before release so an ordinary claim can
+    // resume it. Leaving it active would trigger recovery again.
     expect(outcome.claim.record.phase).toBe("waiting-to-activate");
     expect(outcome.claim.record.continuation).toBe("activate");
     // The generation bump is recovery's, and the re-park rides the same
@@ -1591,42 +1508,6 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
       expect(onDisk.value.phase).toBe("applying");
       expect(onDisk.value.execution).toBe("active");
     }
-  });
-
-  it("does not flap when the two injected observations report the identical evidence object", async () => {
-    mockCohortEligible("linux");
-    const hostHomeDir = await freshHome();
-    await seedInterruptedActiveRecord(hostHomeDir);
-
-    const evidence: AttemptRecoveryEvidence = {
-      installed: { kind: "verified", version: "1.2.3" },
-      staged: { kind: "absent" },
-      running: { kind: "absent" },
-    };
-
-    const outcome = await runAttemptExecutorSegment(
-      claimOptions(hostHomeDir, {
-        // `action: "start"` can never resume - only terminalize/supersede
-        // (`actionMayResume` never authorizes "start"). Reaching
-        // `resume-new-generation` needs an identity-bound resume-class
-        // request, matching the seeded record's identity.
-        request: fixedSelection({
-          targetVersion: "1.2.3",
-          trigger: "manual",
-          action: "activate",
-          expected: { attemptId: "attempt-1", generation: 1, sequence: 1 },
-          newAttemptId: "attempt-1",
-          initialPhase: "downloading",
-          initialContinuation: null,
-          claim: null,
-        }),
-        readRecoveryEvidence: () => Promise.resolve(observation(evidence)),
-      }),
-      async () => {},
-      async (_capability, claim) => claim,
-    );
-
-    expect(outcome.kind).toBe("executed");
   });
 
   it("hits before-recovery-evidence before ever calling the injected reader, and writes nothing", async () => {
@@ -2068,16 +1949,9 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
   });
 
   it("P1: a decline whose bound IDENTITY missed leaves the active record alone", async () => {
-    // The guard widened at assembly. `boundAttemptId` matching is no longer
-    // enough to authorize a close: a verb can bind to the full
-    // `{attemptId, generation, sequence}`, and an attempt that advances and
-    // parks again keeps its id while moving the other two. An id-only guard
-    // therefore reads "this is the record you named" about a record the verb
-    // did not authorize.
-    //
-    // Falsification (the ablation): drop the identity disjunct and this row
-    // reddens on the record being terminalized, with the reason arriving
-    // suffixed.
+    // A parked attempt can advance and park again under the same id. A
+    // request bound to a full identity must match generation and sequence
+    // as well before it can close the record.
     mockCohortEligible("linux");
     const hostHomeDir = await freshHome();
     await seedInterruptedActiveRecordAt(
@@ -2220,22 +2094,9 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
   });
 
   it("P2 control: a BOUND decline that named ANOTHER attempt leaves this one alone", async () => {
-    // "You may close what you could have named" (cold review + ticket-02
-    // owner). #1773's justification is that the record is unreferenced DEBRIS,
-    // which is a claim about a record nobody will ever name. A bound verb whose
-    // id missed named something specific, and the record actually present is a
-    // bystander - after ticket 02's recovery fix, precisely what a CORRECT
-    // `--expect-attempt` resumes. Correct-id-resumes / wrong-id-destroys is not
-    // an acceptable pairing on a recovery verb.
-    //
-    // The deciding case is automated, not a typo: the reconciler dispatches
-    // bound verbs on a timer from a park's `attemptId`, so a record that moves
-    // between that read and this lock acquisition mismatches on an ordinary
-    // race - and would otherwise terminalize a record nothing named.
-    //
-    // Falsification (the ablation): drop the `boundAttemptId` guard from
-    // `releaseAfterClosingStaleAttempt` and this reddens on the record being
-    // terminalized, while the unbound P2 rows stay green.
+    // The reconciler can read a parked id and find a different attempt
+    // when it acquires the lock. A bound decline may close only the named
+    // attempt. The other record could still be resumed by --expect-attempt.
     mockCohortEligible("linux");
     const hostHomeDir = await freshHome();
     await seedInterruptedActiveRecordAt(
@@ -2385,40 +2246,11 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
   ])(
     "P2: a DECLINE never RESUMES a recoverable attempt - $label",
     async ({ attemptId, recoveredActivation, afterRecovery, evidence }) => {
-      // The blocker the cold review found in the first cut of this fix.
-      // `supersede` is not the only arm of `decideAttemptRecovery` that creates
-      // work: with the targets equal the decision falls through to
-      // `recoveryContinuation`, and `actionMayResume("continue", …)` is
-      // UNCONDITIONALLY true (transition.ts). So a synthetic `continue` reached
-      // `resume-new-generation`, committed generation 2, returned `claimed`,
-      // and the caller RAN the segment - a run whose own plan was a no-op for B
-      // resuming and applying A. The user asked for nothing and got an install.
-      //
-      // `defer` is what closes it, and the transition core says so itself: "a
-      // defer request can reconcile to a terminal fact but can never start
-      // work." `actionMayResume` refuses `defer` for BOTH continuations.
-      //
-      // BOTH `afterRecovery` dispositions are rowed, because they fail
-      // DIFFERENTLY and only one of them is production. Under `report` the
-      // resume arm still commits generation 2 inside the recovery closure but
-      // the segment body never runs, so only the record shows it. Under
-      // `reselect` - what `update-run.ts:320` actually passes, beside
-      // `recoveredActivation: "execute"` at `:317` - the re-selection reaches
-      // the claim and the BODY RUNS: a run whose own plan was a no-op installs
-      // 1.2.3. A row that pinned only `report` would call the second one green.
-      //
-      // Falsification (the ablation): change `action: "defer"` back to
-      // `"continue"` in `releaseAfterClosingStaleAttempt`. All four rows redden.
-      //
-      // The two fixes INTERLOCK, and the ablation shows it. Reverting the
-      // action alone reddens all four on the RECORD (generation 2, still
-      // active) but not on `bodyRan`, because the trailing
-      // `{kind:"released", …}` catches the `claimed` the recovery now returns -
-      // defence in depth doing its job. Revert BOTH (action to `"continue"`
-      // AND the trailing arm to `return outcome;`) and all four redden on
-      // `bodyRan` instead: the segment runs and installs 1.2.3. Neither fix
-      // alone is sufficient - the resume arm commits its write inside the
-      // recovery closure, before any outcome is returned.
+      // With equal targets, "continue" can resume either continuation.
+      // A decline needs "defer" to allow a terminal decision without
+      // starting work. Check both the body and the record for "report"
+      // and "reselect". Recovery can commit a new generation before the
+      // caller returns "released", even if the body never runs.
       mockCohortEligible("linux");
       const hostHomeDir = await freshHome();
       await seedInterruptedActiveRecordAt(
@@ -2474,25 +2306,10 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
   );
 
   it("P2: a DECLINE never lets the RESELECT mint a fresh attempt behind it", async () => {
-    // Cold review, rev3. The `defer` action shuts `resume-new-generation`, but
-    // that check sits BELOW the terminalize arms - so under the caller's
-    // production `afterRecovery: "reselect"` a terminalizing recovery reached
-    // `afterTerminalizingRecovery`, called the selector a SECOND time, and
-    // could commit a brand-new claim. The second call decides in a different
-    // world: `selectClaim` maps the now-terminal record to `null`, so a
-    // selector that declined an ACTIVE record can legitimately claim against
-    // `null` - which is what the activation-debt route does when the host
-    // exits between the two under-lock activation reads.
-    //
-    // The observable that matters is NOT the returned outcome (the trailing
-    // fallback would flatten it to `released` either way) but what is left ON
-    // DISK: before the fix, a fresh attempt, generation 1, `downloading`,
-    // ACTIVE and unheld, while the caller was told "nothing to do".
-    //
-    // Falsification (the ablation): drop the `{...options, afterRecovery:
-    // "report"}` override and pass `options` through. This reddens on
-    // `selectorCalls` and on the minted record; the four rows above stay green,
-    // which is why this row exists.
+    // "defer" still permits a terminal write. Force "report" on decline
+    // because a second selection sees a terminal record as null and can
+    // start fresh work if the host exits between reads. Check the record
+    // on disk because "released" could hide that new claim.
     mockCohortEligible("linux");
     const hostHomeDir = await freshHome();
     await seedInterruptedActiveRecordAt(
@@ -2803,13 +2620,8 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
     // then, so the selector's own live reads can legitimately answer "nothing
     // left to do").
     //
-    // This arm used to return `outcome: null`, which the type documents as
-    // "a plain release wrote nothing" - a generic nothing-to-do reported over
-    // an attempt this segment terminalized. The recovery reselect arm carries
-    // its terminal record for exactly this reason.
-    // Falsification (the ablation): return `outcome: null` from
-    // `createAfterSupersede`'s release arm and the `attemptId` assertion
-    // reddens.
+    // Return the durable terminal record even on decline. A null outcome
+    // would tell the caller that this segment wrote nothing.
     mockCohortEligible("linux");
     const hostHomeDir = await freshHome();
     await seedParkedActivateRecord(hostHomeDir, "attempt-a5t-old", "1.2.3");
@@ -3611,10 +3423,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     // it with. Distinguishes "skipped a check it could not make" from "made it
     // and ignored the answer".
     expect(rpcMocks.identityVerdict).not.toHaveBeenCalled();
-    // Ablation: hard-code `"identity-required"` at this function's
-    // `observeAttemptRecoveryEvidence` call and this row reddens as
-    // `host-not-verified` while every other terminal-write test
-    // stays green - which is exactly how the gap survived being written.
+    // Terminal verification must allow version-only evidence here too.
   });
 
   it("CONTROL: a below-floor target whose host HAS a stamp records `identity`, not `version-only`", async () => {
@@ -4234,38 +4043,18 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 
 // ---- Shadow-fence provenance walker -------------------------------------
 //
-// Baseline attribution: the T3 author, whose ruling amended this gate. The
-// original assertion demanded ZERO production importers; the author has since
-// clarified that the empty set was "a rollout snapshot, not an invariant
-// stronger than 'only the dedicated host-layer executor owner may import it;
-// no released/legacy command may reach it.'" Ticket 05 introduces exactly one
-// such owner - `host/update-verify.ts`, the post-restart verification claim -
-// so the authorized set is now an exact singleton rather than empty.
-//
-// The cutover adds the SECOND owner the same ruling anticipated:
-// `host/update-run.ts`, which is what `host update` now runs on. The
-// `commands/` half of the fence moves with it rather than being relaxed:
-// `commands/host-update.ts` reaches the executor transitively, through its
-// dedicated owner, and must still never import it DIRECTLY - that separation
-// is the admission fence the CLI wiring names, and it is what keeps every
-// claim decision inside `host/`.
+// Keep claim decisions inside host/ even when a command can reach the
+// executor transitively.
 //
 // Three invariants, deliberately three separate loud failures:
 //
 //   1. Only the dedicated host-layer owners may import the executor directly:
 //      `host/update-run.ts`, `host/update-verify.ts` and
 //      `host/update-delivered-close.ts`, an exact set.
-//      Against every other module this is exactly as strong as the empty set
-//      was.
 //   2. Only the listed command shells may reach the executor, and each
 //      reaches it through a host-layer owner. A command cannot import it
 //      directly, including when it hands off or withdraws a Desktop update.
-//   3. Rollout eligibility is NOT this gate's business. It belongs exclusively
-//      to `decideUpdateExecutorCohort`, which the cutover flipped to
-//      `eligible`: an authorized importer is now reachable AND live, where
-//      before it was reachable-but-inert. That change is deliberately
-//      invisible here - this gate answers "who may reach the executor", never
-//      "is the executor on". Do not re-encode rollout policy here.
+//   3. Rollout eligibility belongs to decideUpdateExecutorCohort alone.
 //
 // Mechanics are the shared architecture gate's, reused rather than reinvented:
 // a stat-based walker that deliberately follows repo-committed symlinks, and

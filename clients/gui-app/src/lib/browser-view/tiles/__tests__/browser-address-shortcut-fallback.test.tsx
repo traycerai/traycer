@@ -20,14 +20,8 @@ import {
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 
 /**
- * A minimal stand-in for a browser tile's chrome: real `useAddressDraft` (so
- * `focusAddress` really calls `input.focus()` + `input.select()`) and the
- * real `useBrowserAddressShortcut` registration, without the weight of
- * `ElectronTabSurface` / `BrowserPeekTile`'s host wiring. Both real tiles
- * register the same way, so exercising the hook here through the real
- * `KeybindingProvider` covers the dispatcher-side fallback rules the two
- * heavier suites (`agent-browser-tile.test.tsx`,
- * `browser-peek-tile-shortcuts.test.tsx`) don't need to restate.
+ * Both tiles register the same hooks. Exercise real focus and selection
+ * through KeybindingProvider without the host wiring.
  */
 function AddressProbe(props: {
   readonly enabled: boolean;
@@ -90,12 +84,8 @@ function platformModKeys(): {
 }
 
 /**
- * Dispatched on the actual focused element rather than on `window`: the
- * fallback logic in `focusBrowserAddressForShortcut` reads `event.target`
- * and `event.composedPath()` to tell an editable field apart from a bare
- * click-away, so the test has to reproduce where a real keydown actually
- * originates (the focused element), not just that it reaches the window
- * listener.
+ * Dispatch on the focused node. The target identifies the tile, and the
+ * composed path tells the fallback whether an editor owns the shortcut.
  */
 function dispatchModL(target: EventTarget): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
@@ -215,11 +205,8 @@ describe("focusBrowserAddressForShortcut fallback through the real KeybindingPro
       </KeybindingProvider>,
     );
     const editor = screen.getByRole("textbox", { name: "Rich text editor" });
-    // jsdom does not compute `isContentEditable` from the attribute (no
-    // layout/editing-host implementation), so stub the browser-computed
-    // property directly - `isEditableEventTarget` reads only that, not the
-    // raw attribute, so a real browser's `true` here has to be simulated by
-    // hand (see `editable-target.test.ts` for the same shim).
+    // jsdom leaves isContentEditable unset even with the attribute.
+    // The shortcut checks the computed property.
     Object.defineProperty(editor, "isContentEditable", {
       value: true,
       configurable: true,

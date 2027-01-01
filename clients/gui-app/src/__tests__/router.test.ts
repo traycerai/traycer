@@ -12,15 +12,8 @@ describe("createAppRouter", () => {
     expect(router.state.location.pathname).toBe("/epics/epic-a");
   });
 
-  // Pins that `createAppRouter` actually wires
-  // `observeNestedFocusTraversals` onto the live `router.history`, rather than
-  // asserting the source merely contains the call. `createAppRouter` is cheap
-  // to construct directly (as the case above already does, with no
-  // `RouterProvider` mount) - with no Electron/mobile context and a non-null
-  // `initialRoute`, `createAppHistory` hands back a real `createMemoryHistory`
-  // instance, so a genuine `history.back()` here exercises the exact
-  // `history.subscribe` wiring `createAppRouter` installs, with nothing about
-  // the observer itself re-implemented in the test.
+  // Without Electron or mobile context, supplying initialRoute selects
+  // memory history so back() exercises the router's real subscription.
   describe("nested-focus traversal observer wiring", () => {
     beforeEach(() => {
       resetNestedFocusNavigationIntentsForTests();

@@ -335,7 +335,6 @@ export function screencastControls(): HTMLElement {
   return surface;
 }
 
-/** Armed, with the overlay button given a real box to normalize against. */
 export function armTile(): HTMLElement {
   const button = screencastControls();
   act(() => {

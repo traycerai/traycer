@@ -5,7 +5,6 @@ import type {
 
 export type HistoryBrowseType = "all" | "computers" | "sandboxes" | "removed";
 
-/** The words that differ between one section's list and another's. */
 export const HISTORY_BROWSE_COPY: Readonly<
   Record<HistoryFilterGroup, { readonly search: string; readonly none: string }>
 > = {

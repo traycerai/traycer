@@ -1,47 +1,27 @@
 /**
- * The `epic.state.subscribe@1.0` adapter - the records lane's decode half.
- *
- * It turns one server frame into one burst of decoded events and emits them.
- * It never touches a projection, a store, or React, and it holds no row state
- * of its own: the replica decides what may be applied and the runtime sequences
- * planes against each other. That is what makes a captured frame log replayable
- * through the real replicas with no host attached.
+ * Decode records into events without keeping rows or touching projections. The
+ * replica applies changes and the runtime orders planes, so captured frames can
+ * replay without a host.
  *
  * ## The resume cursor is READ, never remembered
  *
- * `resumeOffer()` reads {@link EpicStateLaneAdapterSources.readAppliedCursor}
- * and returns what that says. The adapter deliberately does not keep its own
- * "last frame I delivered" counter, because the cursor a client may offer is
- * the furthest point it has APPLIED - never the furthest it has RECEIVED. An
- * adapter-held counter would advance on a delta the replica then ignored (a
- * stale revision, an absorbed tombstone, a torn apply), and the next resume
- * would ask the host to continue from work this client did not finish. The
- * contract states the same rule on the delta frame: persist the position "once
- * the envelope is fully applied - never before".
+ * Use {@link EpicStateLaneAdapterSources.readAppliedCursor} for resume.
+ * Persist a position only after applying the whole envelope.
+ * Counting received frames would skip ignored
+ * revisions, absorbed tombstones or interrupted work on resume.
  *
  * ## Lane strip and stamp
  *
- * The wire carries no `lane` field - the lane IS the method, each its own
- * cursor domain, and there is nothing on the wire to tempt a consumer into
- * comparing two lanes' positions. The client-side `LaneCursor` does carry one,
- * because the runtime holds several lanes' cursors in one structure. So this
- * adapter STRIPS `lane` when it builds the wire `resume` and STAMPS it back
- * when it builds a cursor out of an ingested frame. Both halves are here and
- * nowhere else.
+ * Each wire method defines its own cursor domain. Strip the lane on resume and
+ * stamp it on incoming positions so the runtime can store several lanes
+ * together without comparing unrelated positions.
  *
  * ## What this adapter does NOT decide
  *
- * A `delta` is emitted with the epoch the frame carried, verbatim, even when
- * that epoch is not the one the previous frame carried. The replica's own
- * epoch check answers `"requires-replacement"` for it, and the runtime drives
- * the rebuild. Enforcing the epoch here as well would put the same invariant in
- * two places, where it would be enforced twice and eventually only once - and
- * it would let the adapter fabricate a replacement request for a frame the host
- * is about to correct with the snapshot it always sends on an epoch change.
- *
- * The two cases the adapter DOES act on are the ones only it can see, because
- * they are statements about the SUBSCRIPTION rather than about the data: the
- * snapshot `basis`, and the transport's status.
+ * Forward the delta epoch unchanged. The replica checks it and the runtime
+ * handles replacement. A duplicate check here could trigger a rebuild just
+ * before the host sends its corrective snapshot. The adapter handles
+ * subscription signals such as snapshot basis and transport status.
  */
 import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
 import type {
@@ -104,19 +84,13 @@ function normalizeArtifactRecord(
   return "layout" in record ? record : epicArtifactRecordSchema.parse(record);
 }
 
-/**
- * The subset of the state lane's stream client this adapter drives. Narrowed at
- * the seam so a test double has a small, explicit surface to satisfy.
- */
+/** A narrow stream interface keeps test doubles small. */
 export interface EpicStateLaneStreamClient {
   close(): void;
 }
 
 /**
- * Factory contract for the stream-client layer. Production wires this to
- * `new EpicStateStreamClient({ wsStreamClient, epicId, resumeProvider,
- * callbacks })`; tests pass a fake that invokes the callbacks on their own
- * schedule so the adapter's behaviour can be asserted without network I/O.
+ * Tests inject a client that drives callbacks in a chosen order offline.
  */
 export type EpicStateStreamClientFactory = (
   epicId: string,
@@ -160,15 +134,9 @@ export interface EpicStateLaneAdapterSources {
 
 export interface EpicStateLaneAdapter extends LaneAdapter<EpicStateLaneEvent> {
   /**
-   * Close the socket and retire the current generation, keeping the host
-   * binding so a later {@link openTransport} resumes decoding into the same
-   * runtime.
-   *
-   * Split from {@link openTransport} for the same reason the `@1` adapter
-   * splits them: a locally requested reseed has to close BEFORE it discards
-   * the replica and open AFTER, because the re-subscribe reads the resume
-   * cursor and a cursor read before the discard would name state the client no
-   * longer holds.
+   * Retire the generation but retain the runtime binding. Close before
+   * discarding the replica and reopen afterwards so the resume cursor reflects
+   * the state the client still holds.
    */
   closeTransport(): void;
   openTransport(): void;
@@ -183,16 +151,9 @@ export function createEpicStateLaneAdapter(
   const guard = createGenerationGuard();
   let host: AdapterHost<EpicStateLaneEvent> | null = null;
   let client: EpicStateLaneStreamClient | null = null;
-  /**
-   * Whether this attachment has already delivered a lead frame.
-   *
-   * The only piece of state the adapter keeps, and it exists for one decision:
-   * a snapshot is the FIRST view of the epic (`"initial"`) or a replacement of
-   * one the consumer already had (`"reseed"`). The replica logs and reports
-   * those differently, and neither the frame nor the cursor says which - a
-   * cold-basis snapshot is reachable mid-attachment whenever the consumer's
-   * applied cursor went back to `null`.
-   */
+  // Track the first lead frame per attachment to distinguish initial snapshots
+  // from reseeds. A null applied cursor can produce a cold snapshot even
+  // mid-session.
   let leadDelivered = false;
 
   function closeStreamClient(): void {
@@ -202,12 +163,8 @@ export function createEpicStateLaneAdapter(
     active.close();
   }
 
-  /**
-   * One `if` in one place, instead of once per callback - the same guard the
-   * `@1` adapter hoisted out of thirty hand-written copies. The bug it prevents
-   * (a superseded socket's frame written into the live replica) returns the
-   * moment someone adds a callback and forgets the line.
-   */
+  // Guard callbacks centrally so a superseded socket cannot update the live
+  // replica.
   function accepts(generation: number): boolean {
     if (isDisposed()) return false;
     if (!guard.isCurrent(generation)) return false;
@@ -224,13 +181,8 @@ export function createEpicStateLaneAdapter(
   }
 
   /**
-   * The wire's boolean as the seam's named state.
-   *
-   * `false` is not an error and not a degraded mode - the host serving from its
-   * own replica ahead of a cloud reconcile is the design. What the label gates
-   * is what the client may CLAIM, and the named form is what stops a consumer
-   * writing `if (!trust)` for a fact with three possible answers once `null`
-   * (an adapter that cannot tell) is in the picture.
+   * Serving seed data before reconciliation is normal. Keep seed-only distinct
+   * from unknown (null) so consumers claim only the trust the host reports.
    */
   function trustOf(reconciledWithCloud: boolean): SeedTrust {
     return reconciledWithCloud ? "reconciled-with-cloud" : "seed-only";

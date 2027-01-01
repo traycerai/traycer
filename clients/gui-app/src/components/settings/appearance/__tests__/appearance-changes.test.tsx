@@ -32,7 +32,6 @@ vi.mock("@/lib/appearance/curated-wallpapers", () => ({
 interface ChangeableRow {
   readonly row: string;
   readonly section: string;
-  /** Changes it with the row's own control. */
   readonly change: () => void;
   /** Its own reset, for a row that has one in place of the arrow. */
   readonly reset: string | null;
@@ -65,7 +64,7 @@ function fontPicked(
   return { row, section, change, reset };
 }
 
-const ROWS: ReadonlyArray<ChangeableRow> = [
+const LOOK_ROWS: ReadonlyArray<ChangeableRow> = [
   typed("Text and border contrast", "Theme", "110", null),
   fontPicked("Interface font", "Text and size", "Reset to default"),
   typed("Interface font size", "Text and size", "18", "Reset to default"),
@@ -88,6 +87,9 @@ const ROWS: ReadonlyArray<ChangeableRow> = [
   ),
   pressed("Color icons by type", "Icon colors", "Color icons by type"),
   typed("Agent icon color", "Icon colors", "#ff00aa", "Reset icon colors"),
+];
+
+const START_PAGE_AND_TOOLS_ROWS: ReadonlyArray<ChangeableRow> = [
   pressed("Show greeting", "Start page", "Show greeting"),
   pressed(
     "Show tasks on the start page",
@@ -126,25 +128,32 @@ describe("changed marks on Look and Start page & tools", () => {
     ship();
   });
 
-  // One page for all of them: a row that is put back leaves it as it was.
-  it("marks a changed row and its section, and nothing once it is put back", async () => {
-    renderBothTabs(AppearanceSettingsPanel);
-    const shipped = saved();
-    expect(marks()).toEqual({ sections: [], arrows: [] });
-    for (const { row, section, change, reset } of ROWS) {
-      const arrows = reset === null ? [`Revert ${row}`] : [];
-      change();
-      await waitFor(() => {
-        expect(marks(), row).toEqual({ sections: [section], arrows });
-        expect(saved(), row).not.toEqual(shipped);
-      });
-      press(reset ?? `Revert ${row}`);
-      await waitFor(() => {
-        expect(marks(), row).toEqual({ sections: [], arrows: [] });
-        expect(saved(), row).toEqual(shipped);
-      });
-    }
-  });
+  // One page for all the rows of a tab: a row that is put back leaves it as it
+  // was. Each tab has its own time limit, because one row takes about 100 ms.
+  it.each([
+    { tab: "Look", rows: LOOK_ROWS },
+    { tab: "Start page & tools", rows: START_PAGE_AND_TOOLS_ROWS },
+  ])(
+    "marks a changed row on $tab and its section, and nothing once it is put back",
+    async ({ rows }) => {
+      renderBothTabs(AppearanceSettingsPanel);
+      const shipped = saved();
+      expect(marks()).toEqual({ sections: [], arrows: [] });
+      for (const { row, section, change, reset } of rows) {
+        const arrows = reset === null ? [`Revert ${row}`] : [];
+        change();
+        await waitFor(() => {
+          expect(marks(), row).toEqual({ sections: [section], arrows });
+          expect(saved(), row).not.toEqual(shipped);
+        });
+        press(reset ?? `Revert ${row}`);
+        await waitFor(() => {
+          expect(marks(), row).toEqual({ sections: [], arrows: [] });
+          expect(saved(), row).toEqual(shipped);
+        });
+      }
+    },
+  );
 
   it("marks what was changed before the page opened, and no shipped value that was saved", async () => {
     const shipped = useSettingsStore.getInitialState();
@@ -330,7 +339,6 @@ function type(name: string, value: string): void {
   fireEvent.change(control(name), { target: { value } });
 }
 
-/** Every mark on the page: the sections with a dot, and the arrows. */
 function marks(): {
   readonly sections: ReadonlyArray<string>;
   readonly arrows: ReadonlyArray<string>;

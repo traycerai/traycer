@@ -385,7 +385,6 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     renderArtifactImage("f".repeat(64), requestWithSignal);
 
     await act(() => vi.advanceTimersByTimeAsync(0));
-    // The one poll, which is answered `missing`.
     await act(() =>
       vi.advanceTimersByTimeAsync(
         ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE.initialDelayMs,

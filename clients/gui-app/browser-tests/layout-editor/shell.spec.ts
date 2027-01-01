@@ -82,18 +82,14 @@ import { nextFrames } from "../support/fixtures.ts";
 // file opens it TWICE, once for each side the sidebar panel loads on (the load
 // is what a reload restores, so both starting sides are a load). Everything
 // else - the tab placement, the strip's collapse and view, the theme, the
-// indicators and the live agents - is switched live through the probe. That is
-// two loads where the driver made thirty seven.
+// indicators and the live agents - is switched live through the probe.
 //
 // What each claim is, and which of them only a browser can decide:
 //
-//   flip.    Moving the panel to the other side left the
-//            chat drawn over the panel. A chat body is not inside the content
-//            sheet - the `StableTileSurfaceHost` plane paints it at the rect
-//            its slot reports, and the geometry coordinator only re-reads
-//            that rect on a SIZE change - so the body sits on its slot on
-//            load, after a live flip and after flipping back, under every tab
-//            placement. A real ResizeObserver is what re-reads it.
+//   flip.    StableTileSurfaceHost paints the chat body over its slot.
+//            Flipping the sidebar can move the slot without resizing it,
+//            so the layout effect remeasures it before paint. Check alignment
+//            on load and after flipping both ways under each tab placement.
 //   sheets.  The panel and the content frame touch with nothing between them,
 //            the surface frame is flush to the window on every edge that has
 //            no strip, and each width handle is the hit at the boundary it
@@ -212,11 +208,6 @@ async function eventually(
 // --- flip: the panel and the chat body across a live side change ------------
 
 /**
- * The panel sits flush on `side` against the content frame, the hosted
- * chat body is on its slot inside the content frame, and it does not touch the
- * panel. Read off one `readShell` so a moving layout cannot be sampled twice.
- */
-/**
  * A value a subject draws once it has settled: polled until `read` gives one,
  * and failed with `what` when it never does.
  */
@@ -276,6 +267,8 @@ function rowMarkIn(page: Page, epicId: string): Promise<Box | null> {
   })()`);
 }
 
+/** Compare the panel, slot and body from one readShell snapshot to avoid
+ * sampling a moving layout twice. */
 function flipProblems(shell: ShellBoxes, side: Side): string[] {
   const { content, slot, body } = shell;
   // A collapsed panel is hidden at zero width and leaves no pane.
@@ -387,8 +380,7 @@ function isHit(
 /**
  * The panel and the canvas frame touch with nothing between them, the surface
  * frame is flush to the window on every edge with no strip, and each width
- * handle is the hit at the boundary it sits on (now flush, rather than centred
- * in a ground gap).
+ * handle is the hit at its boundary.
  */
 async function sheetsProblems(page: Page): Promise<string[]> {
   const read = await page.evaluate<SheetsRead>(SHEETS_PROBE);
@@ -2187,8 +2179,8 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
  * A divider added with "+ Add divider" moves like any other row of the Sidebar
  * panels list: a REAL drag taken by its grip, and another by its line, each
  * one history step. The grip, the name and the line all sit inside the row's
- * grab `<button>`, which a guard refusing every press inside a button once made
- * undraggable. (The keyboard move is `sortable-list.test.tsx`'s.)
+ * grab `<button>`. Keep its descendants draggable. Keyboard moves are
+ * covered by `sortable-list.test.tsx`.
  */
 async function assertDividerRowDrags(page: Page): Promise<void> {
   await configureCanvas(page, {

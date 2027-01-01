@@ -1,4 +1,3 @@
-/** composer image-preparation: static codecs and the compression ladder */
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -507,18 +506,9 @@ describe("composer image preparation: static codecs and compression", () => {
       expect(call).toBeGreaterThan(1);
     });
   });
-  it("pins the split-ceiling fixture two byte limits", () => {
-    expect(SPLIT_CEILING_TEST_POLICY.byteCeiling).toBe(975 * 1024);
-    expect(SPLIT_CEILING_TEST_POLICY.animationCeiling).toBe(5 * 1024 * 1024);
-  });
 
-  // The fixture's whole value is that its two byte ceilings DIFFER, so the
-  // preparer can be driven with an animation sized between them - an interval
-  // that is empty under the production policy, where they are equal. Pinning
-  // both policies side by side is what makes a silent edit to either one fail
-  // here: drift the fixture's `byteCeiling` up to its `animationCeiling`, or
-  // widen the production policy apart, and the distinction this fixture exists
-  // to test quietly stops being tested while every case stays green.
+  // Unlike production, the split fixture leaves room between the limits.
+  // Pin both policies so drift cannot silently erase that distinction.
   it("pins the split-ceiling fixture apart from the production policy", () => {
     expect(SPLIT_CEILING_TEST_POLICY).toEqual({
       sourceCeiling: 5 * 1024 * 1024,

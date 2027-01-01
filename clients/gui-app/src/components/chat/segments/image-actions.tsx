@@ -34,10 +34,7 @@ export function ImageActions(props: {
   readonly onShare: () => void;
   readonly onDownload: () => void;
 }): ReactNode {
-  // The trailing slot: Open-in-browser for a remote image (no save capability
-  // gates it), Download for a local one - and nothing at all where the shell
-  // is chooser-only, since a Download there would route back into the share
-  // sheet it is meant to be distinct from.
+  // A remote image can open in the browser even without save capabilities.
   let saveOrOpen: ReactNode = null;
   if (props.remote !== null) {
     saveOrOpen = (

@@ -54,18 +54,14 @@ describe("workspace-file-reveal-store", () => {
   });
 
   it("scopes the same file per view tab so a click in one tab does not target another (CL-6)", () => {
-    // The same file is previewed in two tabs; a click in TAB_1 must reach only
-    // TAB_1's entry, leaving TAB_2's preview untouched.
     setWorkspaceFileRevealTarget(TAB_1, FILE_A, 10, null);
     expect(targetFor(TAB_1, FILE_A)).toEqual({ line: 10, col: null, nonce: 1 });
     expect(targetFor(TAB_2, FILE_A)).toBeNull();
 
-    // A later click in TAB_2 is likewise isolated.
     setWorkspaceFileRevealTarget(TAB_2, FILE_A, 99, null);
     expect(targetFor(TAB_1, FILE_A)).toEqual({ line: 10, col: null, nonce: 1 });
     expect(targetFor(TAB_2, FILE_A)).toEqual({ line: 99, col: null, nonce: 1 });
 
-    // Clearing one tab's entry leaves the other tab's entry intact.
     clearWorkspaceFileRevealTarget(TAB_1, FILE_A);
     expect(targetFor(TAB_1, FILE_A)).toBeNull();
     expect(targetFor(TAB_2, FILE_A)).toEqual({ line: 99, col: null, nonce: 1 });
@@ -76,7 +72,6 @@ describe("workspace-file-reveal-store", () => {
     clearWorkspaceFileRevealTarget(TAB_1, FILE_A);
     expect(targetFor(TAB_1, FILE_A)).toBeNull();
 
-    // A click after consume writes a brand-new entry (nonce resets to 1).
     setWorkspaceFileRevealTarget(TAB_1, FILE_A, 11, null);
     expect(targetFor(TAB_1, FILE_A)).toEqual({ line: 11, col: null, nonce: 1 });
   });

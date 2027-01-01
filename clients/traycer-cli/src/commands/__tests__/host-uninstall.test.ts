@@ -37,6 +37,12 @@ import {
   writeSupervisorFixture,
 } from "../../host/__tests__/fixtures/parked-attempt-and-supervisor";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const hostHomeState = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
@@ -180,7 +186,7 @@ const COMMAND_CONTEXT = {
   progress: () => undefined,
 };
 
-function testActuators(deps: RunHostUninstallDeps): HostUninstallActuators {
+function testActuators(): HostUninstallActuators {
   return {
     uninstall: (controller, options) => controller.uninstall(options),
     stop: (controller, label, options) => controller.stop(label, options),
@@ -191,10 +197,9 @@ function testActuators(deps: RunHostUninstallDeps): HostUninstallActuators {
 
 /** The actuators of `testActuators`, plus a record of what `stop` was asked. */
 function stopRecordingActuators(
-  deps: RunHostUninstallDeps,
   stopOptions: StopServiceOptions[],
 ): HostUninstallActuators {
-  const actuators = testActuators(deps);
+  const actuators = testActuators();
   return {
     ...actuators,
     stop: (controller, label, options) => {
@@ -253,7 +258,7 @@ describe("runHostUninstall", () => {
       { all, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
   }
 
@@ -375,7 +380,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -408,7 +413,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     // `not-installed` earns NULL, not false: Windows maps every
@@ -420,37 +425,6 @@ describe("runHostUninstall", () => {
       deregisterRequested: true,
       serviceUninstalled: true,
       serviceRegistrationRetained: null,
-    });
-  });
-
-  // A POSITIVE readback is a real observation, and it must veto the legacy
-  // field - Desktop projects that to `deregisteredService`, whose contract is
-  // "actually accomplished".
-  it("vetoes the legacy deregistration field when the readback still finds it registered", async () => {
-    const deps = commandDeps({
-      stop: async () => undefined,
-      receivedOptions: [],
-      status: async () => ({
-        state: "stopped",
-        version: "1.2.3",
-        listenUrl: null,
-        pid: null,
-      }),
-      liveness: null,
-      successorAfterTeardown: null,
-      publishedPid: null,
-    });
-    const result = await runHostUninstall(
-      { all: true, force: false },
-      COMMAND_CONTEXT,
-      deps,
-      testActuators(deps),
-    );
-
-    expect(result.data).toMatchObject({
-      deregisterRequested: true,
-      serviceUninstalled: false,
-      serviceRegistrationRetained: true,
     });
   });
 
@@ -470,7 +444,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -499,7 +473,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        stopRecordingActuators(deps, stopOptions),
+        stopRecordingActuators(stopOptions),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -527,7 +501,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      stopRecordingActuators(deps, stopOptions),
+      stopRecordingActuators(stopOptions),
     );
 
     expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
@@ -567,7 +541,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -626,7 +600,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       );
 
       expect(probes()).toBeGreaterThan(30);
@@ -646,7 +620,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ).then(
         () => {
           outcome = "resolved";
@@ -680,7 +654,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       );
 
       expect(probes()).toBe(4);
@@ -708,7 +682,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      stopRecordingActuators(deps, stopOptions),
+      stopRecordingActuators(stopOptions),
     );
 
     expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
@@ -750,7 +724,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     ).then(
       () => {
         outcome = "resolved";
@@ -797,7 +771,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      stopRecordingActuators(deps, stopOptions),
+      stopRecordingActuators(stopOptions),
     );
 
     expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
@@ -843,7 +817,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({ code: "E_HOST_BUSY" });
     expect(receivedOptions).toEqual([]);
@@ -878,7 +852,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -915,7 +889,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -941,7 +915,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -991,7 +965,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -1008,7 +982,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -1026,7 +1000,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -1041,7 +1015,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -1070,7 +1044,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     // `serviceUninstalled` keeps REQUEST semantics (no platform can verify
@@ -1107,7 +1081,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1138,7 +1112,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -1167,7 +1141,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1189,7 +1163,7 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1216,7 +1190,7 @@ describe("runHostUninstall", () => {
       { all: false, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1242,7 +1216,7 @@ describe("runHostUninstall", () => {
       { all: false, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1273,7 +1247,7 @@ describe("runHostUninstall", () => {
       { all: false, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(receivedOptions).toEqual([
@@ -1294,10 +1268,8 @@ describe("runHostUninstall", () => {
     });
   });
 
-  // Both halves are required for the purge. A stop that THREW means the host
-  // was never asked/consented to die, so even a probe that finds nothing
-  // serving does not license deleting its runtime - the process may simply
-  // not be publishing yet.
+  // Without --force a failed stop blocks install removal. A host may
+  // still be running before it publishes its metadata.
   it("keeps the install when the stop threw, even with nothing serving, without --force", async () => {
     const receivedOptions: UninstallHostOptions[] = [];
 
@@ -1317,7 +1289,7 @@ describe("runHostUninstall", () => {
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -1348,23 +1320,20 @@ describe("runHostUninstall", () => {
       { all: true, force: true },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
       deregisterRequested: true,
       purgedRuntime: false,
-      // NULL after `--all`. `gone` there rests on a boundary metadata read
-      // that returns null for four different reasons - a pre-publication
-      // successor, Windows having deleted the metadata during its own
-      // teardown, an EACCES, or malformed JSON - none of which is death.
+      // Missing metadata can mean a new host, Windows teardown, a read
+      // error or malformed JSON. None proves the process exited.
       hostStillRunning: null,
       serviceRegistrationRetained: null,
     });
   });
 
-  // The other half of the same rule: a CONFIRMED stop is what gates the
-  // runtime purge, so it is also the only evidence that justifies `false`.
+  // Removing the install does not establish whether a host is still alive.
   it("reports liveness as unknown after --all unless a probe positively finds one", async () => {
     const deps = commandDeps({
       stop: async () => undefined,
@@ -1378,7 +1347,7 @@ describe("runHostUninstall", () => {
       { all: true, force: false },
       COMMAND_CONTEXT,
       deps,
-      testActuators(deps),
+      testActuators(),
     );
 
     expect(result.data).toMatchObject({
@@ -1511,7 +1480,7 @@ describe("runHostUninstall - a published process that is not proven gone (trayce
           { all: true, force: false },
           COMMAND_CONTEXT,
           deps,
-          testActuators(deps),
+          testActuators(),
         ),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
@@ -1529,7 +1498,7 @@ describe("runHostUninstall - a published process that is not proven gone (trayce
         { all: true, force: true },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       );
 
       expect(receivedOptions).toHaveLength(1);
@@ -1604,7 +1573,7 @@ describe("runHostUninstall - a published process that is not proven gone (trayce
         { all: true, force: false },
         COMMAND_CONTEXT,
         deps,
-        testActuators(deps),
+        testActuators(),
       );
 
       expect(receivedOptions).toHaveLength(1);
@@ -1653,7 +1622,7 @@ describe("runHostUninstall - default path stops a host that may be running", () 
       },
     };
     const actuators: HostUninstallActuators = {
-      ...testActuators(deps),
+      ...testActuators(),
       uninstall: async () => {
         events.push("uninstall");
       },

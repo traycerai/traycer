@@ -7,10 +7,11 @@
  * plus the body - rather than bare selected text, so the receiving agent knows
  * which PR and which kind of finding it is looking at without being told.
  *
- * Reuses the chat quote feature's own primitives (`buildQuoteBlockquote` /
- * `appendQuoteToDraft`), so a quoted PR fact lands in the composer as exactly
- * the same node shape a quoted transcript selection does, and the host flattens
- * both into `<user_quoted_section>` identically.
+ * Reuses the chat quote feature's own primitives (`buildQuoteBlockquote`),
+ * so a quoted PR fact is the same node shape as a quoted transcript selection,
+ * and the host flattens both into `<user_quoted_section>` identically. The
+ * message box and the sent message draw it on a card, read back from its lines
+ * by `attachedPrQuote`.
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {

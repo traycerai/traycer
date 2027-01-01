@@ -8,11 +8,9 @@ import {
   rowTree,
   sortedWorkers,
   treeWorkers,
-  workerBranches,
   workerStateOf,
   DRAWN_WORKERS,
   type ListedWorker,
-  type WorkerBranch,
 } from "@/components/task-bots/bots-depth/bots-depth-model";
 import {
   summarizeTaskBots,
@@ -237,38 +235,6 @@ describe("treeWorkers", () => {
       ["thread-archived", "Docs", "first", true],
       ["bot-archived", "Old login", "bot", true],
     ]);
-  });
-});
-
-describe("workerBranches", () => {
-  it("puts each worker under the one that started it, and an archived one started by a live one at the top", () => {
-    const chats = [
-      bot("bot", {}),
-      worker("lead", "bot", { createdAt: 1 }),
-      worker("helper", "lead", { createdAt: 2 }),
-      worker("done", "lead", { createdAt: 3, archivedAt: 10 }),
-      worker("done-helper", "done", { createdAt: 4, archivedAt: 20 }),
-      worker("solo", "bot", { createdAt: 5 }),
-    ];
-    const row = rowsOf(chats).rows[0];
-    const own = workersByRow({
-      rowIds: [row.id],
-      chats,
-      uncheckedChatIds: [],
-    }).get(row.id);
-    const outline = (branches: ReadonlyArray<WorkerBranch>): string =>
-      branches
-        .map(({ worker: { chat }, workers }) =>
-          workers.length === 0 ? chat.id : `${chat.id}(${outline(workers)})`,
-        )
-        .join(" ");
-
-    expect(outline(workerBranches(row, own?.live ?? [], false))).toBe(
-      "lead(helper) solo",
-    );
-    expect(outline(workerBranches(row, own?.archived ?? [], true))).toBe(
-      "done(done-helper)",
-    );
   });
 });
 

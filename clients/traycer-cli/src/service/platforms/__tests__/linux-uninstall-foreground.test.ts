@@ -1,23 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 import { createLinuxController, type ProcessRunner } from "../linux";
 import { serviceLabelFor } from "../../label";
 import { hostPidMetadataPath } from "../../../store/paths";
 
-// PIN: `host service uninstall` over a live FOREGROUND run must not refuse on
-// Linux, and Linux's uninstall never has to change to make that true - it
-// only ever talks to systemd-user (`systemctl --user disable --now` /
-// `daemon-reload` / `reset-failed` on the unit) and never touches a host
-// process or its pid metadata directly. `leaveForegroundRun` is a field the
-// Windows uninstall path is being taught to read (to skip killing a
-// terminal-started host and skip removing its pid metadata); Linux's
-// `uninstallService` takes the same `UninstallServiceOptions` shape but has
-// no code path that reads this field at all, so passing it must be a
-// complete no-op here. This test is expected GREEN against current,
-// unmodified production code - it pins that fact so the Windows-focused
-// change cannot silently regress Linux behind it.
+// Linux uninstall operates through systemd-user alone. `leaveForegroundRun`
+// must have no effect on the host or its pid metadata.
 //
 // A real `pid.json` is written before the call (using the real path
 // mechanism, `hostPidMetadataPath`) and compared byte-for-byte afterwards:
@@ -64,22 +60,14 @@ describe("Linux service uninstall - foreground-leave field is inert", () => {
       }),
     ).resolves.toBeUndefined();
 
-    // Only systemctl --user, never a kill, never any process-scan command
-    // (`ps`, etc). Linux uninstall reaches systemd-user only; it never
-    // reaches a host process.
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
       expect(call.command).toBe("systemctl");
       expect(call.args[0]).toBe("--user");
-      expect(["disable", "daemon-reload", "reset-failed"]).toContain(
-        call.args[1],
-      );
     }
     const verbs = calls.map((call) => call.args[1]);
     expect(verbs).toEqual(["disable", "daemon-reload", "reset-failed"]);
 
-    // pid.json is untouched: exists, byte-identical to what was there before
-    // the call. `leaveForegroundRun` is not read by Linux's uninstall at all.
     const afterBytes = await readFile(pidMetadataPath, "utf8");
     expect(afterBytes).toBe(pidMetadataBytes);
   });

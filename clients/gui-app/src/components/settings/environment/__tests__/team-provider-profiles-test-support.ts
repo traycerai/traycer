@@ -16,7 +16,6 @@ const links = vi.hoisted(() => ({
     vi.fn<(url: string, kind: string, event: unknown) => Promise<void>>(),
 }));
 
-/** The link seam every team Providers page opens its links through. */
 export const teamOpenLink = links.openLink;
 
 vi.mock("@/lib/host", async (importOriginal) => ({

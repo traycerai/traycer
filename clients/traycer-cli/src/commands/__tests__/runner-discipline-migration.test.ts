@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -29,17 +30,11 @@ import {
 import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { fakeCredentialsMutationStore } from "../../__tests__/support/credentials-mutation-store";
 
-// Native Packaging runner-discipline migration: every runner-aware
-// command (logout, config env set/delete, config shell set/reset,
+// Runner-aware commands (logout, config env set/delete, config shell set/reset,
 // cli re-anchor, host uninstall) must emit exactly one terminal
 // `result` event in JSON mode and route errors through `cliError(...)`
-// with a stable machine-readable code. The runner - not the command -
-// owns process.exit and the NDJSON envelope.
-//
-// This file pins the behaviour of the commands the legacy-JSON
-// migration ticket added/touched. It mirrors the harness shape of
-// `legacy-json-migration.test.ts` so future drift in the runner
-// contract surfaces in the same way across the suite.
+// with a stable machine-readable code. The runner owns `process.exitCode`
+// and the NDJSON envelope.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
@@ -63,8 +58,7 @@ beforeEach(() => {
   );
   workHome = mkdtempSync(join(tmpdir(), "traycer-runner-disc-test-"));
   osHome.current = workHome;
-  vi.stubEnv("HOME", workHome);
-  vi.stubEnv("USERPROFILE", workHome);
+  stubHome(workHome, vi);
   stdoutChunks = [];
   stderrChunks = [];
   const testStdoutChunks = stdoutChunks;
@@ -145,12 +139,7 @@ async function runAndCapture(
   } catch (err) {
     process.exitCode = priorExitCode;
     if (err instanceof Error && err.message.startsWith("__test_exit_")) {
-      // Deliberately fatal rather than translated. This harness USED to report
-      // the thrown code as the run's exit code, which meant every
-      // `expect(out.exitCode)` below passed under either implementation - so
-      // none of them was evidence for int#4840's drain fix. Reaching
-      // `process.exit` is now the failure, because on win32 that is the
-      // teardown abort coming back.
+      // An exit status alone would hide abrupt teardown on Windows.
       throw new Error(
         `${err.message.replace("__test_exit_", "process.exit(")}) was called: the runner must record process.exitCode and let the loop drain, never exit abruptly`,
       );
@@ -664,9 +653,6 @@ describe("buildConfigShellSetCommand conflict-detection", () => {
   });
 
   it("entrypoint: --clear-args combined with positional args is rejected via CONFIG_INVALID_VALUE", async () => {
-    // The wrapper in index.ts owns the conflict check. We exercise it
-    // through the live commander tree to keep this test honest about
-    // what the user actually sees on the wire.
     const { buildProgram } = await import("../../index");
     const program = buildProgram();
     program.exitOverride();

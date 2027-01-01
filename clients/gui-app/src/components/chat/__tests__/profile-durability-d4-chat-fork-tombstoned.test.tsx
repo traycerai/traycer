@@ -69,9 +69,8 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     isSuccess: false,
     status: "idle",
   }),
-  // The dialog creates on the SELECTED host's client. The factory must accept
-  // that argument: a whole-module mock that only exported the tab-scoped
-  // wrapper dropped this export and crashed every case below.
+  // The dialog calls this hook with the selected host's client.
+  // Mocking just the tab-scoped hook would omit this export.
   useEpicCreateChatForHostClient: (client: object | null) => {
     dialogMocks.lastCreateClient = client;
     return {

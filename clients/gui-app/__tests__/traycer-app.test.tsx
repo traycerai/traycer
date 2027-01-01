@@ -264,8 +264,6 @@ describe("<TraycerApp />", () => {
         name: /welcome to traycer/i,
       }),
     ).not.toBeNull();
-    // User menu (which now hosts the Switch host action) should not
-    // appear while signed-out.
     expect(screen.queryByTestId("user-menu-trigger")).toBeNull();
   });
 
@@ -327,10 +325,8 @@ describe("<TraycerApp />", () => {
   it(
     "does not expose Switch host in the user menu after the chip rewire",
     async () => {
-      // Host switching now lives on the combined chip near the
-      // composer; the user-menu Switch host entry was removed alongside
-      // the host-status footer. The mobile-host-gate path still
-      // owns the auto-open picker for zero/many cardinalities.
+      // Host switching belongs on the composer chip. With no mobile host,
+      // the readiness gate can show guidance without mounting a picker.
       const host = buildHostWithLocalHost();
       render(
         <TraycerApp
@@ -409,8 +405,7 @@ describe("<TraycerApp />", () => {
     "renders the /epics list with rows from a mocked epic.listTasks response when a messengerFactory is provided",
     async () => {
       const host = buildHostWithLocalHost();
-      // Seed a persisted token so AuthService.start() rehydrates it through
-      // the `/api/v2/user` fetch stub and flips auth-store to `signed-in`.
+      // Seed a token so AuthService.start() can restore the signed-in state.
       host.tokenStoreEntries.set("traycer.token", {
         token: "dev-runner-token",
         refreshToken: "dev-runner-token-refresh",
@@ -595,11 +590,7 @@ describe("<TraycerApp />", () => {
     );
 
     expect(await screen.findByTestId("epics-list-empty")).not.toBeNull();
-    // Bucketed on the canonical `user-1`, not on the address it signed in
-    // with. This fixture is the only one in the suite whose seeded userId and
-    // email DIFFER, so it is the only place an assertion can tell the two
-    // apart - the per-bridge tests all seed `userId: email`, which is how the
-    // email-keyed scoping survived unnoticed in the first place.
+    // Use different email and user ID values to detect email-keyed storage.
     await waitFor(() => {
       expect(useEpicCanvasStore.persist.getOptions().name).toBe(
         epicCanvasKey("user-1"),
@@ -900,9 +891,4 @@ describe("<TraycerApp />", () => {
     },
     TRAYCER_APP_TEST_TIMEOUT_MS,
   );
-
-  // "routes a custom remoteFetcher through the mounted host picker" is
-  // deleted: its subject, the header `HostPicker` dialog (`host-picker`
-  // testid, `requestOpen`-driven mount), no longer exists - the header
-  // picker component was removed outright in this redesign phase.
 });

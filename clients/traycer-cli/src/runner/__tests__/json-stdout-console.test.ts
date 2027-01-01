@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-// In `--json` mode every stdout line must be one NDJSON event. The shared
-// client libraries the CLI bundles log through `console.log` / `info` /
-// `debug`, which Node writes to stdout - the stream transport's close line
-// landed between `traycer login --json`'s events whenever a running host was
-// dialed. A real subprocess, because the defect is about which fd a line
-// reaches, and the human-mode run is the control that proves the worker logs
-// at all.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Use real descriptors to check that shared-library console diagnostics stay
+// off NDJSON stdout. Human mode confirms the worker actually logs.
 
 const WORKER = join(
   import.meta.dirname,

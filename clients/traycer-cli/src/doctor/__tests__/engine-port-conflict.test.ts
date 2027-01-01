@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
@@ -8,17 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Doctor's port-conflict path:
-//   - When `readHostPidMetadata()` returns a live host pid but its
-//     websocket URL does not accept a TCP connection, the engine MUST
-//     try to identify a foreign listener on that port via the
-//     platform-aware `resolvePortConflict(...)` helper.
-//   - If a foreign listener is found → emit `PORT_CONFLICT` with
-//     `fixAction = "host-free-port-and-restart"` and full
-//     `port/conflictingPid/conflictingProcess` details.
-//   - If not → emit `PORT_UNREACHABLE` with `fixAction = "host-restart"`
-//     (the ticket explicitly forbids the GUI presenting Free Port +
-//     Restart with port 0 / unknown pid).
+// If a live host's endpoint fails the TCP probe, check the parsed port for
+// a foreign listener. Offer Free Port and Restart only with a valid port
+// and an identified process. Otherwise offer restart.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
@@ -28,29 +21,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-port-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -223,7 +205,6 @@ describe("runDoctor port-conflict detection", () => {
   it("never emits PORT_UNREACHABLE with port=0 - defensive guard", async () => {
     stageMocks({
       hostPid: 4321,
-      // Malformed URL has no port.
       websocketUrl: "ws://no-port-here",
     });
     const { runDoctor } = await import("../engine");
@@ -234,10 +215,7 @@ describe("runDoctor port-conflict detection", () => {
         runCommand: async () => null,
       },
     });
-    // With no port we don't bother probing. So no port-related issue.
-    // The acceptance criterion is: the GUI never receives port=0; here
-    // the engine simply doesn't emit PORT_UNREACHABLE at all because
-    // there's nothing to probe.
+    // No port to probe, so the GUI must never be offered a port-zero repair.
     expect(
       result.issues.find((i) => i.code === "PORT_CONFLICT"),
     ).toBeUndefined();

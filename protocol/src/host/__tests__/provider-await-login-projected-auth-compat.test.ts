@@ -11,9 +11,6 @@ import {
 import { providersAwaitLoginDowngradeV21ToV20 } from "@traycer/protocol/host/registry";
 
 /**
- * Mirrors the host's projected Kimi completion response (traycer-internal
- * #6345), `traycerai/traycer#2363`.
- *
  * Kimi's credential-file probe can only read `configured`. After a successful
  * `kimi login` the host lifts it to `authenticated` on the
  * `providers.awaitLogin` RESPONSE alone: the projection is
@@ -126,7 +123,6 @@ describe("providers.awaitLogin: a projected Kimi completion on every released li
       codeRejected: false,
       refusal: null,
     });
-    // The head and the named live schema are the same parse.
     expect(providersAwaitLoginResponseSchema.parse(AWAIT_LOGIN_BODY)).toEqual(
       parsed,
     );

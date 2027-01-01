@@ -79,7 +79,6 @@ describe("LinkPhoneQrTile", () => {
     expect(svg.getAttribute("data-qr-error-correction")).toBe("H");
     expect(svg.getAttribute("data-qr-quiet-zone")).toBe(String(QUIET_ZONE));
     expect(svg.getAttribute("data-qr-version")).toBe(String(expected.version));
-    // The symbol plus a 4-module margin on each side.
     expect(svg.getAttribute("viewBox")).toBe(
       `0 0 ${expected.size + QUIET_ZONE * 2} ${expected.size + QUIET_ZONE * 2}`,
     );

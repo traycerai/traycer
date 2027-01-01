@@ -12,12 +12,8 @@ import {
 import { DOCTOR_ISSUE_CODES } from "../issues";
 import { probeUpdateAttemptLock } from "../update-attempt-lock";
 
-// The probe against real lock files at a temp path, exercising the REAL
-// `lockHolderLivenessGivenPublisher` rule against an injected fake publisher
-// verdict - so these pin the probe's own gating (publisher dead/alive-
-// different, the rule's indeterminate answer, the re-read/token check)
-// without ever reaching a real OS process. No `~/.traycer` is touched - the
-// path is the probe's only input.
+// Temporary lock files keep the user’s home untouched. Fake publisher checks
+// avoid live process probes while exercising the real liveness rule.
 
 let workDir: string;
 let lockPath: string;
@@ -61,13 +57,8 @@ function writeAttemptLock(path: string, fields: AttemptLockFields): void {
   );
 }
 
-// `process.platform` has an own, configurable descriptor in every Node
-// runtime this suite targets; captured once so the win32 simulation below
-// restores the exact original rather than guessing a value. Re-typed into a
-// fresh, non-optional `const` (rather than relying on narrowing the
-// `PropertyDescriptor | undefined` read above to survive into the separate
-// `withWin32Platform` closure below, which it does not) so every reader sees
-// a genuinely non-optional `PropertyDescriptor`.
+// Capture the narrowed descriptor in a constant so the win32 helper can
+// restore the exact property from inside its closure.
 const platformDescriptorRead = Object.getOwnPropertyDescriptor(
   process,
   "platform",
@@ -97,18 +88,11 @@ async function alwaysReturns(
 
 // ---- The real verifyProcessIdentityAsync, through a faked win32 spawn -----
 //
-// Every case above hands `probeUpdateAttemptLock` a hand-written
-// `verifyPublisher` fake, so none of them ever reach a real spawn. The case
-// below is different on purpose: it passes the REAL `verifyProcessIdentityAsync`
-// as `verifyPublisher`, to prove the doctor row picks up the Windows
-// denied-read fallback with no changes of its own - `probeUpdateAttemptLock`
-// and `lockHolderLivenessGivenPublisher` are untouched by that fix; only what
-// `verifyPublisher` returns changes. Only `execFile` needs faking - the
-// async verifier's spawn path - since nothing here touches the sync one.
+// Fake only execFile so the real async verifier exercises the Windows
+// fallback when an exact read is denied.
 
 interface Win32VerifierScenario {
   readonly pid: number;
-  readonly livenessAlive: boolean;
   readonly fallback: { readonly deniedDmtf: string };
 }
 
@@ -132,9 +116,7 @@ function dispatchWin32VerifierCommand(
     throw new Error("win32 verifier scenario not configured for this test");
   }
   if (command.endsWith("\\System32\\tasklist.exe")) {
-    return win32VerifierScenario.livenessAlive
-      ? `"tasklist.exe","${String(win32VerifierScenario.pid)}","Services","0","10,000 K"\r\n`
-      : "";
+    return `"tasklist.exe","${String(win32VerifierScenario.pid)}","Services","0","10,000 K"\r\n`;
   }
   if (!command.endsWith("\\WindowsPowerShell\\v1.0\\powershell.exe")) {
     throw new Error(
@@ -429,15 +411,8 @@ describe("probeUpdateAttemptLock", () => {
   });
 });
 
-// The verdict's MAPPING changed (a denied exact read now resolves through
-// WMI instead of staying unread) while the SET of verdicts this probe
-// recognises did not: `dead` / `alive-different` are still the only two that
-// can produce an issue, and `lockHolderLivenessGivenPublisher`'s own rule is
-// untouched. Pre-fix, a denied read left `verifyProcessIdentityAsync`
-// indeterminate and `probeUpdateAttemptLock` said nothing - RED today. Post-
-// fix, the same session-0 takeover resolves to `alive-different` and the
-// EXISTING supervised-group-on-Windows mapping (already pinned above for a
-// hand-written "alive-different" fake) fires unmodified.
+// WMI can identify a reused PID after a denied read. Only `dead` and
+// `alive-different` qualify for the unbreakable-lock issue.
 describe("probeUpdateAttemptLock: a Windows publisher whose exact read is denied (session-0 takeover)", () => {
   afterEach(() => {
     win32VerifierScenario = null;
@@ -460,7 +435,6 @@ describe("probeUpdateAttemptLock: a Windows publisher whose exact read is denied
     });
     win32VerifierScenario = {
       pid,
-      livenessAlive: true,
       // 2 microseconds later than the recorded token's truncated micros -
       // past the 1us tolerance, so this is the reused-pid case.
       fallback: { deniedDmtf: "20260506070809.123458+000" },

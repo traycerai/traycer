@@ -259,11 +259,9 @@ describe("useSessionImportRunStore", () => {
     });
 
     it("applyError is ignored when complete, ignored when idle, and takes effect while running", () => {
-      // idle: setState({ runs: new Map() }) already leaves us at "idle".
       useSessionImportRunStore.getState().applyError(HOST);
       expect(runState().status).toBe("idle");
 
-      // running: takes effect.
       useSessionImportRunStore.getState().markStarting(HOST, new Map());
       useSessionImportRunStore
         .getState()
@@ -306,10 +304,6 @@ describe("useSessionImportRunStore", () => {
     it("a progress entry whose key is not in titles leaves lastTitle at its previous value", () => {
       const knownKey = sessionImportSelectionKey("claude", "s1");
       const titles = new Map([[knownKey, "Known Session"]]);
-      // The attach-mid-run case: the client has no submission of its own, so
-      // markStarting is never called and titles stays empty via applyStarted
-      // alone - simulate that by starting with titles present, then feeding a
-      // progress frame for a session absent from the map.
       useSessionImportRunStore.getState().markStarting(HOST, titles);
       useSessionImportRunStore
         .getState()

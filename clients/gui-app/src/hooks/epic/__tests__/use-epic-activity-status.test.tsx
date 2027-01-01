@@ -1,10 +1,9 @@
 /**
- * Task-level activity aggregation, with the layering that survived the move to
- * per-user activity: an open chat session that reads some activity is
+ * An open chat session that reads activity is
  * authoritative for its own tier, and host-published activity backfills
  * everything else.
  *
- * The load-bearing case is the last pair: activity for an epic this window has
+ * Activity for an epic this window has
  * NEVER opened must show through (no projection to check it against), while
  * activity naming an agent a LIVE projection no longer holds must be filtered
  * out. Both look like "an empty candidate set" if you only count ids, which is
@@ -74,7 +73,6 @@ function registerSessionHoldingAgents(agentIds: readonly string[]): void {
  *  handle, so one host id serves the whole fixture set. */
 const ACTIVITY_HOST_ID = "host-1";
 
-/** A live chat session for `chatId`, owning `managedCommands`. */
 function registerChatSession(
   chatId: string,
   managedCommands: readonly ManagedCommand[],

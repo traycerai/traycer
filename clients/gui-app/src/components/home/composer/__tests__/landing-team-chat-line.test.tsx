@@ -2,11 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 
-/**
- * The first-chat line under a team sandbox says who will read the first chat;
- * under the person's own machine nothing is shown.
- */
-
 afterEach(cleanup);
 
 describe("<LandingTeamChatLine />", () => {

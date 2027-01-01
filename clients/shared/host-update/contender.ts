@@ -91,10 +91,9 @@ export type UpdateMaintenanceExemption =
    * bundle - `scripts/desktop-install-cloud.js`, the operation behind
    * `make install-desktop{,-staging,-production}`.
    *
-   * Deliberately its own name rather than a widening of
-   * `desktop-activation-maintenance`, which it used to share, and the split
-   * is not cosmetic: that name is ALSO
-   * `runLockedMacActivationCycle`'s, which backs `applyStaged` and
+   * Keep installation separate from desktop-activation-maintenance.
+   * That admission also covers
+   * runLockedMacActivationCycle, which backs applyStaged and
    * `activateInstalled`. Those two APPLY BYTES, so admitting them beside a
    * park would put a second actor on the work the park itself is waiting to
    * do. It is also `runPendingLoginItemRevisionCycle`'s, which stamps the
@@ -120,17 +119,15 @@ export type UpdateMaintenanceExemption =
    * live holder. Do not restate this as "a running update answers `busy`
    * first" - contention cannot exclude a holder that is alive but momentarily
    * outside the lock. It allows because replacing the whole product leaves a
-   * resumed holder no end state to disagree about. Refusing it instead meant
-   * one parked update - the ROUTINE outcome of updating a busy host - made a
-   * developer machine un-reinstallable as well as un-uninstallable.
+   * resumed holder no end state to disagree about.
    */
   | "desktop-install-maintenance"
   | "runtime-repair-maintenance"
   /**
    * The supervisor's own relaunch: an OS service manager (or a crash
-   * relaunch) running a plain `host start`. Deliberately its own name rather
-   * than a widening of `runtime-repair-maintenance`, which it used to share:
-   * that name is also `host stamp-runtime`'s, and stamping the runtime
+   * relaunch) running a plain host start. Keep this separate from
+   * runtime-repair-maintenance, which covers host stamp-runtime.
+   * Stamping the runtime
    * identity while a park stands would move the very install generation the
    * park's claim is validated against.
    *
@@ -147,7 +144,7 @@ export type UpdateMaintenanceExemption =
    *    because a busy host deferred the restart, and a busy condition cannot
    *    survive the reboot that is asking for admission here.
    *
-   *    Ticket 07's reconciler names the same state from the other side, as "a
+   *    The reconciler sees the same state as "a
    *    `waiting-to-activate` attempt whose target is the version this host is
    *    already running". The two vantage points are deliberate, not a drift:
    *    the reconciler compares the RUNNING version because it executes inside
@@ -170,9 +167,7 @@ export type UpdateMaintenanceExemption =
    * same install again. A parked update has no live mutation to block
    * these actions. They do not replace installed bytes or the park.
    *
-   * **With a durable nonterminal attempt it REFUSES**, with two parked
-   * exceptions, and the exceptions are an upgrade applied by
-   * `dispositionForAttempt`, never a different base answer:
+   * See hostActionOverParkDisposition for exceptions to default refusal.
    *
    *  - `waiting-for-work` ALLOWS, and `waiting-to-activate` allows exactly
    *    where `supervisor-relaunch-maintenance` would admit the start that
@@ -185,13 +180,9 @@ export type UpdateMaintenanceExemption =
    *    no readable install, or an install that no longer matches is refused
    *    here too: stopping it would leave a host no start
    *    could ever bring back, while leaving it up is recoverable.
-   *  - Every ACTIVE phase refuses, including the placed-byte ones a
-   *    supervisor relaunch admits: these actions must never run inside a swap,
-   *    and an active record may have a live holder momentarily outside the
-   *    lock (see `supervisorRelaunchOverActive`).
-   *
-   * The criterion is the one `supervisor-relaunch-maintenance`'s parked arm
-   * uses. A park's next act needs a claim that takes this same lock.
+   *  - An active record from another boot uses the relaunch decision.
+   *    Refuse other active records because a live holder could be outside
+   *    the lock mid-swap.
    */
   | "lifecycle-teardown-maintenance"
   /**
@@ -265,13 +256,13 @@ export async function readSupervisorRelaunchInstalledIdentityAt(
 
 /**
  * The compatibility bridge while legacy update execution remains selected.
- * It is deliberately distinct from a maintenance exemption: Ticket 03 must
- * remove this route when schema-v2 execution becomes eligible.
+ * Keep this route distinct from maintenance exemptions. Retire it when
+ * schema-v2 execution becomes eligible for that path.
  */
 export type UpdateContenderAdmission =
   | "legacy-update-shadow"
   /**
-   * The Ticket 03 executor is the only non-legacy actor allowed to claim or
+   * The executor is the only non-legacy actor allowed to claim or
    * reconcile schema-v2 evidence. Its capability is still opaque; only the
    * capability-consuming executor mutation facade below can reach the core.
    */
@@ -342,7 +333,7 @@ interface ExecutorCompletionObservation {
   readonly runningVersion: string;
   readonly runningOwner: "host-home-bound";
   /**
-   * How the live verifier actually proved this host (Q1), carried on the
+   * How the live verifier proved this host, carried on the
    * SEALED proof rather than reconstructed at the write.
    *
    * It travels here for the same reason every other fact on this observation
@@ -695,6 +686,7 @@ export async function commitExecutorAttemptMutation(
   if (
     intent.kind === "park-staged-apply" ||
     intent.kind === "replace-automatic-park" ||
+    intent.kind === "confirm-park" ||
     intent.kind === "retire-park"
   ) {
     return commitExecutorOnlyAttemptMutation({ handle: state.handle, intent });
@@ -1079,7 +1071,7 @@ export async function withUpdateExecutorCompletionSegment<T>(
 /**
  * Run work under a proof that ANOTHER live process holds the canonical lock.
  *
- * This is the second half of Ruling 1. The packaged-macOS executor holds the
+ * The packaged-macOS executor holds the
  * attempt lock for its whole segment, but the byte-placement steps it needs -
  * `host apply --no-service`, `host install`, `host stamp-runtime` - are
  * bundled-CLI children that each call `withUpdateContender` themselves. A
@@ -1128,21 +1120,9 @@ export async function withUpdateContenderAdoption<T>(
   // success on work it finished after that would be reporting success for a
   // segment that no longer existed to own it.
   //
-  // The `finally` is the LIFETIME BOUNDARY, and it was missing.
-  //
-  // The acquiring path loses authority when its lock handle releases in its own
-  // `finally`; the adopted path had no equivalent, so the capability stayed in
-  // `capabilityStates` after the callback returned. A callback that captured it
-  // and scheduled work outliving the segment could then re-verify `live` - the
-  // parent's lock is still held, which is exactly what the adopted verdict
-  // checks - and enter an install or service actuator *outside* the segment and
-  // without the inner CLI lock that was meant to serialize it against
-  // mixed-version CLI work.
-  //
-  // No current callback detaches work, so this closes a future/accidental
-  // trigger rather than an observed escape. That is the right time to close an
-  // authority hole: the alternative is discovering it from the one caller who
-  // eventually does.
+  // Revoke adoption in finally. A captured capability could otherwise
+  // outlive the callback and its inner CLI lock while the parent's attempt
+  // lock is still live, bypassing serialization with older CLI versions.
   try {
     const before = await verifyUpdateMutationCapability(
       capability,
@@ -1176,9 +1156,8 @@ async function withUpdateContenderInternal<T>(
     context: UpdateContenderExecutionContext,
     completion: ExecutorCompletionSession | null,
   ) => Promise<T>,
-  // Supplied only by `withSupervisorRelaunchContender`, whose admission is the
-  // only one that consults it. `null` everywhere else, and a `null` reader can
-  // only ever refuse - there is no arm where its absence widens an admission.
+  // Relaunch and lifecycle actions may need install evidence. Refuse
+  // paths that require that evidence if no reader is available.
   readInstalledIdentity: SupervisorRelaunchIdentityReader | null,
   authorizeCorruptAttemptRepair: (() => Promise<void>) | null,
 ): Promise<UpdateContenderOutcome<T>> {
@@ -1243,9 +1222,7 @@ async function withUpdateContenderInternal<T>(
     // place it can run. `pruneTerminalAttemptRecord` is handle-bound by design,
     // and a handle exists at a lock acquisition and nowhere on the read paths -
     // so `host.status`, which is what surfaces the stale record, is structurally
-    // unable to expire it. Without this call `TERMINAL_ATTEMPT_RETENTION_MS` was
-    // dead policy: a terminal attempt that no newer attempt replaced projected
-    // forever, and the Overview kept showing an old failure with no expiry.
+    // unable to expire it.
     //
     // Per acquisition rather than on a timer: bounded, deterministic, and it
     // adds no scheduling to a module whose whole contract is explicit
@@ -1458,15 +1435,7 @@ function dispositionFor(
     // separately, inside the CLI, under `host-uninstall-maintenance`.
     case "uninstall-maintenance":
     case "runtime-repair-maintenance":
-    // The BASE answer, and the one every non-parked record keeps. The parked
-    // exceptions are an upgrade applied by `supervisorRelaunchDisposition`
-    // below, never a different answer here: a disposition keyed on admission
-    // alone cannot see a phase, and flipping this arm to `allow` would admit
-    // a relaunch into an ACTIVE segment - the crash-during-activation case,
-    // which is exactly what must keep refusing.
     case "supervisor-relaunch-maintenance":
-    // The same shape: refuse is the base, and `lifecycleTeardownDisposition`
-    // upgrades the two parked phases only.
     case "lifecycle-teardown-maintenance":
       return "refuse";
     // ## The two WHOLE-PRODUCT admissions
@@ -1494,19 +1463,9 @@ function dispositionFor(
     // no end state left for a resumed attempt to disagree about. Whatever the
     // holder would have done next, the delivered result is the same.
     //
-    // That is why this is deliberately NOT `uninstall-maintenance`, which two
-    // shipped Desktop sites also take (`host-controller.ts` - Settings
-    // uninstall and Danger-Zone remove). There the in-lock operation is
-    // `unregisterHostLoginItemWithAttempt`: a login-item bootout that removes
-    // NOTHING and rewrites no record. It has no whole-product argument, so it
-    // keeps refusing - admitting it would unregister the login item and then
-    // leave a park nothing can reach if the teardown that follows fails.
-    //
-    // Refusing the whole-product cases used to leave a machine that could not
-    // be uninstalled - or reinstalled, since the surviving park refused the
-    // install too - for as long as ONE update was parked, and a park is the
-    // ROUTINE outcome of updating a busy host (`parkForWork` in
-    // `traycer-cli`'s `host/update-run.ts`).
+    // Removing a login item alone leaves the install in place. Desktop uses
+    // lifecycle teardown here so it can check parked updates separately and
+    // advance the sequence after confirming exit.
     //
     // `host uninstall`, which removes the install tree the record describes
     // and discards the record with it.
@@ -1637,27 +1596,11 @@ export async function hostActionOverParkDisposition(
  *  | ---- | ------------- | --- |
  *  | here (parked relaunch) | REFUSE — fails closed | the supervisor is being asked to activate bytes; with no baseline nothing vouches for them |
  *  | `readClaimRefresh` (Q5, `host/update-run.ts`) | proceed — fails OPEN | it is refreshing a baseline, not authorizing an activation; refusing there would strand attempts over a read |
- *  | the Q9 active arm | never asks | deliberate: post-swap the record's baseline is STALE, so a claim test there would compare against the pre-swap install and refuse correct relaunches |
+ *  | active relaunch | never asks | starting placed bytes needs no claim |
  *
- * The third row is the one that gets misread, and its cell was rewritten once
- * for exactly that reason (cold review B). It used to LEAD with "post-swap the
- * record's baseline is STALE", which post-Q12 is false of any record a current
- * CLI wrote: `applyArm` / `downgradeArm` refresh across `applying ->
- * restarting`, so that baseline names the swapped install. Staleness is now
- * the RESIDUAL reason - true of a pre-Q12 record and of one whose swap-time
- * read failed - and it is kept as the additional reason, not the headline.
- *
- * The durable reason is entitlement, and it does not decay: this arm is not
- * authorizing an activation, so it has no business consulting an
- * authorization. That holds for every record, including one whose baseline is
- * perfectly fresh. The Q9 arm is therefore not "failing open" either - it does
- * not consult the claim at all, and `RW-Q6` reddens if someone adds a test.
- * Q12 fixed what the baseline SAYS; it never touched whether this arm may ask.
- *
- * The ordering inside the cell is the point, not pedantry. A table is what a
- * reader trusts first, and this one exists to stop someone "making the three
- * consistent" - so a cell leading with a reason that has since become
- * conditional invites exactly the edit the table was built to prevent.
+ * Starting already placed bytes on active relaunch authorizes no activation,
+ * so even a fresh claim is irrelevant to that decision. Older records or
+ * a failed refresh may also leave a pre-swap baseline.
  *
  * A park whose baseline could not be REFRESHED is inadmissible for the same
  * reason, and today it is so silently. `readClaimRefresh` returns
@@ -1705,9 +1648,7 @@ async function supervisorRelaunchDisposition(
  * before it relaunches over a park instead of stopping and leaving the
  * machine hostless.
  *
- * ONE function for both, deliberately. The two used to agree by construction
- * because only one existed; a second copy of the three comparisons is how the
- * supervisor and the restart command would come to admit different parks.
+ * Share the comparisons so restart and supervisor admit the same parks.
  *
  * `false` for anything that is not a claimed `waiting-to-activate` park, and
  * for a `null` install identity: unverifiable is refused, never admitted.
@@ -1733,11 +1674,8 @@ export function parkedActivationMatchesInstall(
  *
  * A CLI killed after its swap leaves `restarting` with `execution: "active"`,
  * the host stopped for that swap and never brought back. Refusing here exits
- * 0, no service manager relaunches on a zero exit, and the box stays down -
- * the parked outage this admission already fixes, one phase over, and the
- * shape the Linux matrix wedged on. It is the worse half: a park at least has
- * a reconciler that would resume it, while the reconciler for this record
- * lives inside the host that is not running.
+ * 0, so the service manager does not retry and the reconciler inside the
+ * stopped host cannot recover the attempt.
  *
  * ## The criterion is IDEMPOTENCE, not whole bytes
  *
@@ -1822,17 +1760,10 @@ export function parkedActivationMatchesInstall(
  *
  * ## The one pre-placement admission: the updater is dead
  *
- * This arm used to refuse those phases outright, on the premise that they
- * are "the phases where the host is normally still up". That premise is false
- * once the updater is dead: `host update` stops the host BEFORE it writes
- * `applying` (the pre-swap stop, recorded with reason `stop`, so the
- * supervisor exits 0 and nothing relaunches it), and a CLI killed in that
- * window - Ctrl-C, a closed terminal, a crash, or a process-group signal from
- * the agent it was launched inside - leaves `preparing`/active with the host
- * DOWN. Every automatic start (the desktop's packaged-macOS start, `host
- * service start`, `host ensure`, a relaunched supervisor) is this admission,
- * so refusing it left the machine hostless until a person ran `host restart`
- * (RCA `forced-host-update-stuck-restart-rca`, field 2026-10-09).
+ * A pre-swap stop can take the host down before the updater writes `applying`.
+ * If the updater dies then, the record can still say `preparing`. The
+ * supervisor exits successfully on stop, so automatic starts need a way to
+ * recover.
  *
  * The delivered-state argument above assumes a holder that resumes. When the
  * shared §1.5 derivation calls the record `interrupted` - no live holder AND
@@ -1852,18 +1783,10 @@ export function parkedActivationMatchesInstall(
  *
  * The parked arm proves the install is the attempt's own by matching the
  * claim baseline, which `parkForActivation` refreshed at the park. This arm
- * cannot lean on the same thing - but the reason has NARROWED rather than
- * gone away, and the paragraph that used to say "nothing refreshes it across
- * `applying -> restarting`" is no longer true as written.
+ * cannot rely on it. A successful post-swap refresh updates an existing
+ * claim with the installed generation during applying to restarting.
  *
- * Q12 made the swap record what it installed: `phaseWrite` took a required
- * `claimRefresh`, and `applyArm` / `downgradeArm` refresh the baseline across
- * that edge. A record written by a current CLI, whose claim exists and whose
- * post-swap read succeeded, does now carry a baseline naming its own install.
- *
- * The comparison still cannot become unconditional here, because three kinds
- * of record reaching this arm carry a PRE-swap baseline and are
- * indistinguishable from one another at the record:
+ * Three cases can leave a stale or absent baseline.
  *
  *  - the claim PREDATES Q12 - an attempt started by an older CLI;
  *  - there is NO claim - `refreshedClaimBaseline` ignores a refresh with no
@@ -1880,9 +1803,7 @@ export function parkedActivationMatchesInstall(
  *
  * So the target-version equality carries it alone, and this arm remains
  * knowingly weaker than the parked one: a foreign install that happens to
- * land the same version is admitted as if it were this attempt's. Only the
- * residual moved - it is no longer "nothing records the generation the swap
- * wrote" but "the claim predates Q12, or there is none, or its read failed".
+ * land the same version is admitted as if it were this attempt's.
  * What is admitted is still a complete, signed install of the version this
  * record is trying to reach, being started on a machine whose supervisor
  * asked for a host; the alternative is leaving that machine down.

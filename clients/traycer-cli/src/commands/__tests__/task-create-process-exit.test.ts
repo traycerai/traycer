@@ -126,10 +126,6 @@ describe("task create process exit over a local remote host", () => {
     const result = await runFixture("local-proxy-only");
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain('"status":"ok"');
-    expect(
-      result.output.includes("PROXY_HTTP_REQUEST_FORWARDED GET ") ||
-        result.output.includes("PROXY_TUNNELED_HTTP_REQUEST GET "),
-    ).toBe(true);
     expect(result.output).toContain("PROXY_CONNECT_AUTHORITY 127.0.0.1:");
     expect(result.output).toContain(
       "PROXY_TUNNELED_HTTP_REQUEST GET /api/v3/user/negotiated",

@@ -17,12 +17,11 @@ const PLACEMENT = {
   sticky: "sticky bottom-safe-bottom-gutter mx-4 mt-3 mb-4 py-2 pr-2 pl-4",
 };
 
-/** Says how many rows of a list are ticked, and holds what can be done with them. Drawn only while something is ticked. */
+/** Render only while at least one row is selected. */
 export function SelectionBar(props: {
   readonly placement: keyof typeof PLACEMENT;
   /** For a list that keeps its foot clear of a floating bar. */
   readonly barRef: Ref<HTMLDivElement>;
-  /** Which list's bar it is, before each of its test ids. */
   readonly testIdPrefix: string;
   readonly count: number;
   readonly children: ReactNode;
@@ -47,7 +46,6 @@ export function SelectionBar(props: {
   );
 }
 
-/** Its word goes where the bar is narrow. */
 export function ClearSelectionButton(props: {
   readonly testIdPrefix: string;
   readonly onClear: () => void;
@@ -68,14 +66,13 @@ export function ClearSelectionButton(props: {
   );
 }
 
-/** The bar of a list whose ticked rows have one thing done to them. The words that repeat the list's own go where it is narrow. */
+/** Hide repeated list wording visually when space is tight. */
 export function SelectionActionBar(props: {
   readonly placement: keyof typeof PLACEMENT;
   readonly barRef: RefCallback<HTMLDivElement> | null;
   readonly testIdPrefix: string;
   readonly count: number;
   readonly verb: string;
-  /** What is ticked: one of them, and several. */
   readonly nouns: { readonly one: string; readonly many: string };
   /** Why the action cannot run now; `null` where it can. */
   readonly blockedReason: string | null;

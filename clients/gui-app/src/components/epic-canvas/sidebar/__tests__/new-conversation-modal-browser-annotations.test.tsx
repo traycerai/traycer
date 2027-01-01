@@ -3,6 +3,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  fireEvent,
   act,
   cleanup,
   render,
@@ -56,6 +57,11 @@ import {
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { Toaster } from "@/components/ui/sonner";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
+import { attachedElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
@@ -218,6 +224,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -914,6 +921,26 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
   });
 
+  it("closes only the open list of attachments on Escape", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    realSignIn = await createRealSignInBinding();
+    setNewConversationAnnotations(EPIC_ID, "user-a", [
+      annotationRecord(),
+      { ...annotationRecord(), annotationId: "second-note" },
+    ]);
+    renderOpenedModalWithBinding(TEXT, realSignIn.binding);
+    fireEvent.click(await screen.findByTestId("comment-group-card"));
+    const list = await screen.findByRole("group", { name: "Attachments" });
+
+    fireEvent.keyDown(list, { key: "Escape" });
+
+    expect(screen.queryByRole("group", { name: "Attachments" })).toBeNull();
+    expect(useNewConversationModalOpenStore.getState().request).not.toBeNull();
+    expect(screen.getByTestId("comment-group-card")).toBeDefined();
+  });
+
   it("shows A's terminal retry refusal once after close, then clears it on switch", async () => {
     const pending = await submitToHeldSecondRefusal();
     if (pending.chatId === undefined)
@@ -1008,6 +1035,47 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       );
     },
   );
+
+  /** A card on an element that had no id when it was attached. */
+  function attachElementComment(annotationId: string) {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const record = {
+      ...annotationRecord(),
+      annotationId,
+      elements: [attachedElement({})],
+    };
+    rememberAttachedCommentRevision(annotationId, "sha-commented");
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+    return record;
+  }
+
+  async function sentAnnotations() {
+    submit();
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+    await waitFor(() =>
+      expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]),
+    );
+    return sentInitialMessage(testState.createRequests[0]).browserAnnotations;
+  }
+
+  it("sends the id a card's element got after it was attached", async () => {
+    const record = attachElementComment("card-given-id");
+    rememberAttachedCommentTid(record.annotationId, "tid-given");
+    renderModal(TEXT);
+
+    expect(await sentAnnotations()).toEqual([
+      { ...record, elements: [attachedElement({ tid: "tid-given" })] },
+    ]);
+  });
+
+  it("sends a card without waiting for its element's id", async () => {
+    const record = attachElementComment("card-no-id-yet");
+    renderModal(TEXT);
+
+    expect(await sentAnnotations()).toEqual([record]);
+  });
 
   it("says a crop read ran out of time, creating nothing and keeping the card", async () => {
     recordNegotiatedHostManifest(HOST_ID, {

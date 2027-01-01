@@ -383,12 +383,7 @@ function routeStandingOf(key: string | null): AgentFocusRequest {
 export interface RouteFocusRequest {
   /** The address a public-id request was answered with; `null` otherwise. */
   readonly agentTarget: AgentFocusTarget | null;
-  /**
-   * The answer that opens it. One with no expectation was decided as landing
-   * on a tile already open in this tab: on this path that is the only open
-   * answer without one, since a peer below the expectation's line is not
-   * checked.
-   */
+  /** The open decision for the agent request. */
   readonly agentAnswer: AgentFocusOpen | null;
   /** The id the request opens: the bare id, or the answered agent's chat id. */
   readonly requestedArtifactId: string | undefined;
@@ -1074,8 +1069,7 @@ function answersFocusRequest(
  *
  * Asked once per request (`focusedAt`), never refetched: a request is answered
  * once, and an answer that moved under an open tile would re-key its session.
- * A chat answer files its expectation before it is published, so the tile the
- * route then opens states it. Mounted only while the route carries a public id.
+ * Mounted only while the route carries a public id.
  */
 export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const { epicId, tabId, publicId, focusedAt } = props;

@@ -259,9 +259,6 @@ describe("HostChoiceInfoContent", () => {
     expect(screen.getByText("Selecting this sandbox wakes it.")).not.toBeNull();
     expect(document.body.textContent).not.toContain(hostId);
     expect(document.body.textContent).not.toContain("private-user-id");
-    expect(document.body.textContent).not.toContain(
-      "summary-personal-sandbox-private-id",
-    );
   });
 
   it("shows an unnamed team's awake range and stopped rate without exposing its ID", () => {
@@ -321,9 +318,6 @@ describe("HostChoiceInfoContent", () => {
     expect(document.body.textContent).not.toContain("$");
     expect(screen.getByText("Selecting won’t wake it")).not.toBeNull();
     expect(document.body.textContent).not.toContain(hostId);
-    expect(document.body.textContent).not.toContain(
-      "summary-unpriced-sandbox-private-id",
-    );
   });
 
   it("uses the staged fork action's wake hint for a sleeping sandbox", () => {

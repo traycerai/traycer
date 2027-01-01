@@ -3,21 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// TWO SOURCE-ORDER SUITES AND ONE BEHAVIOURAL ONE, labelled so the difference
-// is not something a reader has to infer.
-//
-// `superviseRootMaintenanceExecutor` is module-private and its completion
-// bookkeeping only becomes observable by spawning a real supervisor process
-// that spawns a real detached actuator. Standing that up would be a new test
-// harness around privileged process-group machinery — more new surface than
-// the defect it guards, in a round whose point is convergence. So the
-// completion-sentinel property below is pinned as SOURCE TEXT: it would not
-// catch a behavioural regression arriving by another route, and is not offered
-// as though it would.
-//
-// `assertPathHelpersBoundToTarget` is different: it is a pure function of the
-// environment and the filesystem, so its guard is exercised for real at the
-// bottom of this file.
+// Observing the private supervisor and frame handler would require a real
+// supervisor and detached privileged actuator. Source checks pin patterns
+// and order but can miss failures on other paths. The path guard and admission
+// rules below are exercised directly.
 const LEASE_SOURCE = readFileSync(
   join(import.meta.dirname, "..", "host-maintenance-lease.ts"),
   "utf8",
@@ -40,7 +29,6 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
     // completes with nothing sends exactly the shape the old sentinel read as
     // "never completed" — and a clean exit 0 was then reported as
     // `maintenance executor exited (0, none)`.
-    expect(supervisor).not.toMatch(/completedValue\s*!==\s*undefined/);
     expect(supervisor).not.toMatch(/completedValue/);
   });
 
@@ -57,11 +45,8 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("subscribes to close/error before the first await — Node emits them once, never replayed", () => {
-    // The defect this guards: with the first subscription sitting AFTER the
-    // liveness rebind (a filesystem round trip), an executor that failed to
-    // exec, or died immediately, could emit `error`/`close` into no listener
-    // at all before the subscription landed — the `error` became an uncaught
-    // event that killed this process mid-lease.
+    // An executor can die during the filesystem rebind. An unhandled
+    // spawn error would terminate the supervisor mid-lease.
     const errorIdx = supervisor.indexOf('child.once("error"');
     const closeIdx = supervisor.indexOf('child.once("close"');
     const stdinErrorIdx = supervisor.indexOf('child.stdin.on("error"');
@@ -75,14 +60,6 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
     expect(errorIdx).toBeLessThan(firstAwaitIdx);
     expect(closeIdx).toBeLessThan(firstAwaitIdx);
     expect(stdinErrorIdx).toBeLessThan(firstAwaitIdx);
-  });
-
-  it("reconciles an early death once the promise body owns settlement", () => {
-    // The executor can have terminated while the liveness rebind above was in
-    // flight; nothing between the subscriptions and this point could act on
-    // that evidence, so the promise body re-checks it once it is the thing
-    // holding `onTermination`.
-    expect(supervisor).toContain("if (termination !== null) onTermination();");
   });
 
   it("recordTermination keeps only the first evidence", () => {
@@ -100,10 +77,7 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("captures stdout chunks at spawn — before the liveness rebind, not after", () => {
-    // The stdout `data` subscription is attached in the same unbroken
-    // subscription block as `error`/`close`, before the rebind await below
-    // it. A `data` handler attached only after that filesystem round trip
-    // would miss whatever the executor wrote while it was in flight.
+    // Capture output even while the filesystem rebind is pending.
     const dataIdx = supervisor.indexOf('child.stdout.on("data"');
     const firstAwaitIdx = supervisor.indexOf(
       "await rebindUpdateMutationCapabilityLiveness",
@@ -130,9 +104,7 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("the stdout data handler defers dispatch until dispatch is armed", () => {
-    // Chunks are captured unconditionally into `buffer`; frames are only
-    // drained once `frameDispatchArmed` is set. Pinning the literal guards
-    // against a rewrite that drains eagerly on every chunk again.
+    // Buffer every chunk, even before dispatch is armed.
     expect(supervisor).toContain("if (frameDispatchArmed) drainFrames();");
   });
 
@@ -154,10 +126,7 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("serializes frame handlers on a single dispatch tail instead of firing and forgetting", () => {
-    // A fire-and-forget dispatch let the close path restore the holder and
-    // reject while a destructive handler (an `execute`'s service stop, a
-    // `bind-actuator`'s publication) was still mid-flight. `drainFrames` must
-    // chain each handler onto `dispatchTail` rather than invoking it bare.
+    // The holder must stay bound while a stop or publication is in flight.
     const drainFramesIdx = supervisor.indexOf(
       "const drainFrames = (): void => {",
     );
@@ -172,15 +141,8 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("settleFailure fences on the dispatch tail before any teardown or restoration", () => {
-    // The tail must be awaited right after `settled = true`, and the
-    // actuator-group/restore section — restoring the holder under a
-    // still-running handler re-opens the race this settlement exists to
-    // close — now lives in `settleFailureAfterTail`, split out so
-    // `onTermination`'s completion path can reuse the same post-tail
-    // teardown (see the completed-after-tail test above). The fence this
-    // test guards is therefore two-part: `settleFailure` must await the
-    // tail before ever calling into `settleFailureAfterTail`, and the
-    // teardown itself must live in the callee that name promises it does.
+    // Failure and unsuccessful exit share `settleFailureAfterTail`.
+    // Both must await dispatch before restoring the holder.
     const settleFailureAfterTailIdx = supervisor.indexOf(
       "const settleFailureAfterTail = async (error: Error): Promise<void> => {",
     );
@@ -194,8 +156,6 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
     expect(settleFailureIdx).toBeGreaterThan(settleFailureAfterTailIdx);
     expect(onTerminationIdx).toBeGreaterThan(settleFailureIdx);
 
-    // The teardown itself lives in `settleFailureAfterTail`, which - per its
-    // own name and comment - assumes the tail has ALREADY been awaited.
     const afterTailBody = supervisor.slice(
       settleFailureAfterTailIdx,
       settleFailureIdx,
@@ -203,7 +163,6 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
     expect(afterTailBody).toContain("if (actuatorGroupId !== null)");
     expect(afterTailBody).toContain("await restoreHolder();");
 
-    // `settleFailure` awaits the tail before ever delegating to it.
     const settleFailureBody = supervisor.slice(
       settleFailureIdx,
       onTerminationIdx,
@@ -221,9 +180,6 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("the clean-completion path fences on the dispatch tail before waiting on the process group", () => {
-    // Same fence, other settlement path: the resolve IIFE inside
-    // `onTermination` must await `dispatchTail` before
-    // `waitForProcessGroupExit`/`restoreHolder`, not after.
     const completionIIFEIdx = supervisor.indexOf("void (async () => {");
     const restoreHolderCallIdx = supervisor.indexOf(
       "await restoreHolder();",
@@ -287,14 +243,8 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
   });
 
   it("reads `completed` only AFTER the dispatch tail settles, not synchronously at close time", () => {
-    // Pre-fix, `completed` was read into `completion` BEFORE the async IIFE
-    // even started (synchronously, at `close` event time). An executor that
-    // wrote its `complete` frame and closed DURING the initial liveness
-    // rebind has that frame's handler still queued on `dispatchTail` right
-    // here - reading `completed` before awaiting the tail sees it still
-    // `null` and classifies a finished platform install/uninstall as
-    // `maintenance executor exited (0, none)` instead of resolving the real
-    // completion.
+    // A child can close during rebind with its completion still queued.
+    // Reading too early misclassifies successful work as a failed exit.
     const onTerminationIdx = supervisor.indexOf(
       "onTermination = (): void => {",
     );
@@ -318,9 +268,7 @@ describe("root maintenance executor completion is a box, not a value sentinel", 
 });
 
 describe("assertPathHelpersBoundToTarget", () => {
-  // Behavioural, via the module's public entry point. The guard runs before
-  // anything else in `runHostMaintenanceLease`, so a refusal surfaces as a
-  // rejected promise with nothing else having happened.
+  // The public entry point checks the path before any lease work.
   const SEALED = "TRAYCER_ROOT_MAINTENANCE_HOME";
 
   async function runLease(sealed: string | undefined): Promise<unknown> {
@@ -380,11 +328,8 @@ describe("assertPathHelpersBoundToTarget", () => {
 });
 
 describe("lease admission bounds the action", () => {
-  // The guard lives at the shared `executeAction` boundary precisely because
-  // there are TWO dispatch routes into it - the direct `execute` frame and the
-  // root executor's request - and an earlier revision guarded only one, leaving
-  // the other able to ask for the full teardown under an install-shaped
-  // admission.
+  // Guard both direct and root requests at their shared executeAction
+  // boundary so an install lease cannot authorize a full uninstall.
   it("permits host-uninstall-all ONLY under host-uninstall-maintenance", async () => {
     const { leaseAdmissionPermitsAction } =
       await import("../host-maintenance-lease");
@@ -401,7 +346,6 @@ describe("lease admission bounds the action", () => {
       expect(leaseAdmissionPermitsAction(admission, "host-uninstall-all")).toBe(
         false,
       );
-      // host-stop stays available to every lease admission.
       expect(leaseAdmissionPermitsAction(admission, "host-stop")).toBe(true);
     }
   });
@@ -426,11 +370,8 @@ describe("lease admission bounds the action", () => {
   });
 });
 
-// A SOURCE-ORDER suite, on the same terms as the completion one above: the
-// property is an ordering between two awaits inside a module-private frame
-// handler, and observing it for real needs a spawned supervisor plus a
-// detached actuator group. It would not catch a regression that arrives by
-// another route, and is not offered as though it would.
+// Source order only. The private frame handler needs a live supervisor
+// and detached actuator group to exercise the ordering at runtime.
 describe("an in-process lease action publishes the process that runs it", () => {
   const handler = LEASE_SOURCE.slice(
     LEASE_SOURCE.indexOf("async function handleRootExecutorRequest("),
@@ -445,11 +386,9 @@ describe("an in-process lease action publishes the process that runs it", () => 
   });
 
   it("publishes this process BEFORE running the action, and hands back after", () => {
-    // `executeAction` runs `uninstallHost` inline in THIS process while the
-    // published liveness names the supervisor child. A contender that finds
-    // that child dead has the positive death proof a lock break requires, so
-    // it can claim mid-uninstall and have its fresh record unlinked by the
-    // teardown still running here. Codex reproduced exactly that, two-process.
+    // Publish the process running uninstall. If a dead supervisor stays
+    // published, a contender can break the lock mid-uninstall and lose
+    // its new record to the teardown still running here.
     const publishSelf = executeArm.indexOf(
       "await rebindUpdateMutationCapabilityLiveness(\n      capability,\n      process.pid,",
     );

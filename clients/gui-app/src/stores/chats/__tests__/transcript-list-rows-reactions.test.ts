@@ -132,7 +132,7 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
       minimapKeys: chatTurnMinimapItems({
         rows,
         window,
-        senderFirst: false,
+        teammateChat: false,
         cache: createChatTurnMinimapItemsCache(),
       }).map((item) => item.key),
     };

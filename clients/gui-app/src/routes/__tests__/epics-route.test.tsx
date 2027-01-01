@@ -136,12 +136,8 @@ describe("/epics route guard", () => {
 });
 
 /**
- * The `/epics` loader's History first-page prefetch moved from
- * `auth.status !== "signed-in"` to `!admitsLocalPlane(auth.status)`.
- * `beforeLoad` already admits `unverified` onto this route via
- * `requireSignedIn` (= `admitsLocalPlane`), so before the fix that cohort
- * reached the route with a cold History - the prefetch this loader issues is
- * the same local-first `initial` leg the panel would otherwise wait on.
+ * `beforeLoad` admits unverified users. Prefetch the local-first initial
+ * History page when eligible so the panel need not wait for it.
  *
  * Invoked directly against `Route.options.loader`, the same way
  * `draft-entry-routes.test.ts` exercises `beforeLoad` - the route's context

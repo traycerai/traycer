@@ -63,7 +63,6 @@ function verbReached(
   }
 }
 
-/** Says where a lifecycle verb left the sandbox. */
 export function toastSandboxVerbOutcome(
   verb: SandboxLifecycleVerb,
   outcome: SandboxVerbOutcome,
@@ -276,7 +275,6 @@ export function sandboxBatchEnds(
 
 const DESTROY_WORD = "destroy";
 
-/** Whether the word the batch asks for is typed. */
 export function sandboxDestroyWordTyped(typed: string): boolean {
   return typed.trim().toLowerCase() === DESTROY_WORD;
 }

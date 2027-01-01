@@ -239,9 +239,7 @@ describe("the region registry covers every region", () => {
     for (const id of dockMembers) {
       const entry = regionFacts(id);
       expect(entry.surface, id).toBe("composer");
-      // Full row / Chip is `RegionDisplayControl`'s own display control now
-      // (L-128 overturned), read off the value shape rather than off a
-      // grammar row (there is no more "size" row kind).
+      // RegionDisplayControl reads Full row / Chip from the value shape.
       expect("size" in SHIPPED_DEFAULT_VALUES[id], id).toBe(true);
       expect(entry.quickVerbs.includes("chip"), id).toBe(true);
       expect(entry.quickVerbs.includes("full"), id).toBe(true);
@@ -517,8 +515,7 @@ describe("the Position row against the default arrangement (L-57)", () => {
     expect(dockBack.dock).toEqual(DEFAULT_ARRANGEMENT.dock);
     expect(dockBack.minimapSide).toBe("left");
 
-    // A bar reading has two Position rows now, and the whole-region revert
-    // puts both of its own back without touching the other reading (L-156).
+    // Location resets both host and side for just this reading.
     const usageBack = revertPositionRow(moved, "usageLimits");
     expect(usageBack.usageHost).toBe(DEFAULT_ARRANGEMENT.usageHost);
     expect(usageBack.usageSide).toBe(DEFAULT_ARRANGEMENT.usageSide);

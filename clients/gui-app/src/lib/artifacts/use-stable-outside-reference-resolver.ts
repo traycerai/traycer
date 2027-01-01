@@ -33,7 +33,6 @@ export type OutsideLookup = "live" | "paused" | "none";
 
 const PAUSED: ScopedResolver = () => "unavailable";
 
-/** The delegate lookups go to, and the demand they hold while it is. */
 interface MountedResolver {
   readonly resolve: ScopedResolver;
   readonly demand: AbortSignal;

@@ -1,11 +1,6 @@
 import { runCommand } from "../../runner";
 
-// Worker for `json-stdout-console.test.ts`. A command whose body logs the way
-// the shared client libraries do - `console.log` / `console.info` /
-// `console.debug` - run through the REAL runner, in the output mode named by
-// `WORKER_JSON` ("1" for `--json`).
-//
-// `runCommand` owns the exit, so nothing after it runs.
+// Log through console like the shared clients. The runner owns exit.
 await runCommand(
   async (ctx) => {
     ctx.progress({

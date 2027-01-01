@@ -3,8 +3,6 @@ import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt"
  * End-to-end FileTokenStore tests against a real temp-dir credentials file
  * (lock + WAL via `createCredentialsMutationStore`). Pressure projection also
  * uses a recording mutation-store boundary to deliver background callbacks.
- *
- * Spec: credentials-file token-store tech plan §2 / §3 / §4.
  */
 import {
   chmodSync,
@@ -22,7 +20,7 @@ import {
 } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
 import { basename, dirname, join } from "node:path";
 import {
   clearTimeout as clearRealTimeout,
@@ -116,9 +114,7 @@ const IDENTITY = {
  * Waits that cross a REAL `fs.watch` need a regression-scale bound, not the
  * implicit 1000 ms `vi.waitFor` default. OS event delivery is unbounded, and
  * the store's own 50 ms debounce only starts once the watcher callback runs,
- * so the default is a wall-clock bet on a loaded machine - and it loses. CI
- * observed `external write fires subscribe...` failing at 1017 ms, and 12
- * parallel local copies of this file reproduce it.
+ * so the default can expire on a loaded machine.
  *
  * A watcher that genuinely never delivers still fails here in seconds, while
  * ordinary scheduler latency no longer does. Only real-delivery waits use
@@ -131,8 +127,7 @@ const WATCHER_DELIVERY_TIMEOUT_MS = 10_000;
  * TEST_TIMEOUT_BUFFER_MS`, not a bare sum: the enclosing Vitest timer starts
  * before the `signIn`/`rotate`/write calls that precede each `vi.waitFor`,
  * so a sum-only budget leaves zero room for those calls or their
- * assertions. Sized well above that fixed overhead rather than tuned to the
- * minimum that passes.
+ * assertions.
  */
 const TEST_TIMEOUT_BUFFER_MS = 5_000;
 const RESERVE_PIECE_COUNT = 16;
@@ -236,7 +231,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("electron", () => ({
   app: {
-    getPath: (): string => join(homedir(), "desktop-userdata"),
+    getPath: (): string => join(homedir(), "desktop-userdata"), // home-use homedir read Electron data directory fixture
   },
 }));
 
@@ -316,7 +311,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
   let homeDir: string;
   let testDataRoot: string;
-  let previousHome: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let restoreFetch: () => void = () => undefined;
   let testPathGraph: TestPathGraph | null = null;
   let testPathGraphReloadIdentity: object | null = null;
@@ -766,8 +761,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
     );
     testDataRoot = join(homeDir, "credential-data-root");
-    previousHome = process.env.HOME;
-    sandboxHome(homeDir);
+
+    restoreHome = sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
     diskWriteFault.blockedWalPrefix = null;
@@ -778,7 +773,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.afterReadError = null;
     vi.resetModules();
     await reloadTestPathModules();
-    // Default: any refresh mints a deterministic rotated pair.
     restoreFetch = installFetch((input) => {
       const url = typeof input === "string" ? input : String(input);
       if (url === REFRESH_URL) {
@@ -797,11 +791,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     stores.length = 0;
     vi.useRealTimers();
     restoreFetch();
-    if (previousHome === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = previousHome;
-    }
+    restoreHome?.();
     // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
@@ -2492,7 +2482,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     expect(await relaunched.get()).toBeNull();
   });
 
-  // A missing durable marker does not block the live removal notification.
   it.each(["in the app", "by the CLI while the app runs"] as const)(
     "publishes a live removal for an account signed out %s past an unwritable marker",
     async (where) => {
@@ -2810,23 +2799,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   /**
-   * Replaces a test that asserted `subscribe` "never fires". It does fire:
-   * the watcher is installed in the constructor and deliberately notifies on
-   * SELF-writes as well as external ones (see the contract note on
-   * `FileTokenStore` and on `subscribe` itself), so the old assertion only
-   * held while the 50 ms debounce had not yet elapsed - i.e. it was a race
-   * that a fast machine won. CI lost it: `expected 1 to be +0`. The suite
-   * already knew better one screen down, where a sibling test drains "the
-   * self-write emit from signIn" before asserting on a delete.
-   *
-   * What is actually worth pinning is the unsubscribe contract, and it is
-   * pinned without any sleep: a SECOND live listener acts as a positive
-   * acknowledgement that a post-unsubscribe write travelled the whole real
-   * path (fs.watch delivery -> debounce -> read -> fan-out). Once the probe
-   * has observed that event, the unsubscribed listener demonstrably had its
-   * chance and did not fire. Sleeping past 50 ms instead would not work:
-   * `fs.watch` delivery itself has no upper bound, and the debounce only
-   * starts once the watcher callback runs.
+   * The watcher emits for self-writes too. A second listener confirms the
+   * post-unsubscribe write went through delivery, debounce, read and fan-out.
+   * Sleeping past the debounce cannot prove this because `fs.watch` delivery
+   * has no upper bound.
    */
   it(
     "unsubscribing stops delivery while the watcher keeps notifying others",
@@ -2874,9 +2850,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(firstCount).toBe(countAtUnsubscribe);
       unsubscribeProbe();
     },
-    // Two sequential WATCHER_DELIVERY_TIMEOUT_MS waits: give the test itself
-    // headroom above their sum, or Vitest's 5s default per-test timeout aborts
-    // the test before either wait's own (longer) deadline can take effect.
     2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
   );
 
@@ -3197,12 +3170,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     it(
       "debounce coalesces a burst of external writes into one emit",
       async () => {
-        // The debounce runs on a fake clock and the test delivers the watch
-        // events itself, so the whole burst lands inside one debounce window
-        // however long each write's real I/O takes. Through a real watcher a
-        // slow runner delivered the three writes' events more than a window
-        // apart, and each one emitted. Real watcher delivery is covered by the
-        // cases above. Only `setTimeout` is faked: the writes stamp real mtimes.
+        // Deliver events manually and fake setTimeout and clearTimeout so
+        // slow I/O cannot split the burst. File timestamps stay real.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const watchListeners: Array<
           (event: string, filename: string | Buffer | null) => void
@@ -3223,8 +3192,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           changes.push(change);
         });
 
-        // A burst of rapid renames through the protocol write primitive, each
-        // followed by the event the watcher reports for it.
         for (const token of ["burst-1", "burst-2", "burst-3"]) {
           await writeCredentialsFile(
             credentialsPath(),

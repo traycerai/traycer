@@ -31,12 +31,10 @@ export function conversationNumber(thread: string | null): string | null {
   return /^#\d+/.exec(thread ?? "")?.[0] ?? null;
 }
 
-/** A place's name, with the number of the conversation in it: "acme/web #42". */
 export function conversationName(name: string, thread: string | null): string {
   return [name, conversationNumber(thread)].filter(Boolean).join(" ");
 }
 
-/** What a sentence calls a row, which is a place or a thread of one. */
 function rowName(
   { thread, name, kind }: ConnectorPlaceRow,
   provider: string,
@@ -45,7 +43,6 @@ function rowName(
   return name === "" ? listeningWords(provider).unnamedThread : name;
 }
 
-/** What the service lists a place under, as a channel's team. */
 export function placeGroup({
   thread,
   group,
@@ -81,7 +78,6 @@ export function namedThread(
     : placeAndThread(inPlace, row.name, threadOf);
 }
 
-/** A row's own first line. */
 export function rowTitle(row: ConnectorPlaceRow, provider: string): string {
   const named = namedThread(row, provider);
   if (named !== null) return named;

@@ -820,11 +820,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
 
       // Hashing and inserting the pending chip are local. No attachment bytes
       // leave the window until this task is adopted.
-      await waitFor(() =>
-        expect(
-          screen.getByLabelText("Attached file report.pdf"),
-        ).not.toBeNull(),
-      );
+      await screen.findByLabelText("Attached file report.pdf");
       expect(answers.confirm).toEqual(expect.any(Function));
 
       try {

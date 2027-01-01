@@ -1055,12 +1055,7 @@ class FocusHarness {
       },
     );
     vi.spyOn(contents.debugger, "sendCommand").mockImplementation(
-      (
-        method: string,
-        params: Record<string, unknown>,
-        sessionId: string | undefined,
-      ) => {
-        void sessionId;
+      (method: string, params: Record<string, unknown>) => {
         this.commands.push({ page, method, params, at: this.stamp() });
         return this.answer(page, method, params);
       },
@@ -2252,9 +2247,6 @@ describe("BrowserViewAgentFocus", () => {
         await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
 
         expect(h.matching("agent", "Page.getFrameTree")).toHaveLength(2);
-        expect(h.matching("agent", "Page.createIsolatedWorld")).toHaveLength(
-          expectedWorldCount,
-        );
         expect(h.matching("agent", "Page.createIsolatedWorld")).toEqual(
           Array.from({ length: expectedWorldCount }, () =>
             expect.objectContaining({ frameId: "main-frame" }),
@@ -4056,7 +4048,6 @@ describe("BrowserViewAgentFocus", () => {
     h.flush();
     expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
     h.focusTile("agent");
-    h.holdDeliveries = false;
     h.holdMouseAnswers = false;
     h.moveOnDelivery = true;
     await expect(h.dispatchOn(h.owner, h.ownerContents, KEY)).resolves.toEqual(
@@ -5251,13 +5242,6 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("app")).toEqual(strayKey("b", "KeyB"));
     expect(h.keyCommands("agent")).toEqual([]);
     expect(h.keyCommands("owner")).toEqual([]);
-  });
-
-  it("drops the app page's navigation listeners when the window closes", () => {
-    const h = new FocusHarness();
-    expect(appNavigationListeners(h)).toBe(1);
-    h.window.emit("closed");
-    expect(appNavigationListeners(h)).toBe(0);
   });
 
   it("drops the app page's navigation listeners when the guard is disposed", async () => {

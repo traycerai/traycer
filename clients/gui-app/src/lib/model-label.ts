@@ -1,11 +1,5 @@
 import type { GuiAgentModelOption } from "@traycer/protocol/host/index";
-
-export function isClaudeDefaultModel(
-  harnessId: GuiAgentModelOption["harnessId"],
-  modelSlug: string,
-): boolean {
-  return harnessId === "claude" && modelSlug === "default";
-}
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 
 export function modelLabelForDisplay(
   model: Pick<GuiAgentModelOption, "harnessId" | "slug" | "label">,

@@ -18,13 +18,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
-/**
- * The queue pill's tooltip, end to end through the tile: the tile feeds the
- * REAL `ChatLowerDock` and the REAL `QueuedMessagePanel` (the dock is NOT
- * mocked), and the routing state lives on the registered session store, so a
- * tooltip that depends on a liveness predicate read at the wrong seam shows up
- * here. Under a routing pause the pill says ONE thing in every state.
- */
+// Test fold persistence through the real ChatLowerDock and QueuedMessagePanel.
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<

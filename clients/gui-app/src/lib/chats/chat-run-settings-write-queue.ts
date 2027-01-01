@@ -31,8 +31,6 @@ const pending = new Map<
   }
 >();
 
-/** Test-only: number of chats with a chain currently tracked (idle chats are
- *  removed once their chain settles - see the module comment above). */
 export function __chainCountForTests(): number {
   return chains.size;
 }

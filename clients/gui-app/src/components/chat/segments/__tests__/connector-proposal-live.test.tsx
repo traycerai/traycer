@@ -529,9 +529,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() =>
       expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]),
     );
-    expect(
-      await screen.findByText(markedLine("Connect Slack to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect Slack to Personal"));
     expect.soft(screen.queryByText("Webhook")).toBeNull();
 
     await act(async () => {
@@ -659,9 +657,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeTruthy();
     });
-    expect(
-      await screen.findByText(markedLine("Connect Slack to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect Slack to Personal"));
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
@@ -725,9 +721,7 @@ describe("ConnectorProposalLive", () => {
     }
     const request = within(card);
     expect(await request.findByText("Needs you")).toBeTruthy();
-    expect(
-      await request.findByText(markedLine("Connect Slack to Personal")),
-    ).toBeTruthy();
+    await request.findByText(markedLine("Connect Slack to Personal"));
     await waitFor(() =>
       expect(request.getByRole("button", { name: "Connect" })).toHaveProperty(
         "disabled",
@@ -785,9 +779,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(
-      await screen.findByText(markedLine("Connect Slack to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect Slack to Personal"));
     const button = await pressableConnect();
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -808,9 +800,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(
-      await screen.findByText(markedLine("Reconnect Slack to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Reconnect Slack to Personal"));
     expect(
       await screen.findByRole("button", { name: "Reconnect" }),
     ).toBeTruthy();

@@ -48,17 +48,8 @@ const HOST_OPTION_LABEL_TICK_MS = 60_000;
 /**
  * THE answer to "what hosts does this account have, and can I reach them".
  *
- * Every host picker in the app reads this and nothing else. It used to be
- * private to `useHostScopeFor`, which meant Settings answered the question from
- * the merged view (directory + account registry + this machine's own service)
- * while the composer, the file tree, the git-diff panel and the terminal picker
- * answered it from the raw directory alone. The two lists disagreed by design:
- * a host you own but cannot currently dial existed in one and simply did not
- * exist in the others, so "my other laptop is gone" and "my other laptop is
- * offline" were the same picture depending on which picker you happened to open.
- *
- * What a surface DOES with a listed host still differs — see `HostPickIntent` —
- * but which hosts exist no longer does.
+ * Share the merged list so owned but unreachable hosts stay visible.
+ * Host pickers can use `HostPickIntent` to decide what to allow.
  */
 export interface HostOptions {
   /** Every host this account owns or this client can dial, merged and sorted. */
@@ -78,10 +69,6 @@ export interface HostOptions {
    * same weight for every surface. The registry can only ever ADD rows that
    * cannot be dialled, so a surface whose whole job is to point the app at a
    * host must not wait on a cloud call to show the machine sitting on the desk.
-   * Gating the Select host dialog on `isLoading` (which folds in the registry
-   * query) left it spinning "Loading hosts…" over a resolved, non-empty
-   * directory whenever that call was slow or refused — which is exactly when a
-   * person is most likely to be opening it.
    */
   readonly directoryResolved: boolean;
   /** The directory request itself failed — nothing dialable could be listed. */
@@ -157,13 +144,8 @@ export function useHostOptions(): HostOptions {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  // The SELECTION, not addressability. `useAddressableHostId()` answers
-  // "is the derived host addressable yet" and goes `null` while its directory
-  // row is still resolving; every picker here is narrating which host the
-  // authority chose, so the tag and the sort must not blink off for the length
-  // of a directory round trip. That distinction is P4.2's, written at the
-  // hook - narrators take this one, gates take that one - and this file is a
-  // narrator in all four of its consumers.
+  // Label and sort by the authority's selection. `useAddressableHostId()`
+  // can return null while the directory resolves, hiding the active tag.
   const activeHostId = useDerivedEffectiveHostId();
   // A minute: this clock only feeds relative-time labels, which are allowed to
   // be up to a tick behind. Nothing here holds a gate on it.
@@ -246,13 +228,8 @@ export function useHostOptions(): HostOptions {
     [scopeHostIds, hasLiveSession],
   );
 
-  // M5's "setting up" row state, sourced HERE rather than in the row component.
-  // Every picker suite mocks this module wholesale, so a runner-host read down
-  // in the row sat below that boundary and threw in each of them while
-  // production was fine - the fact belongs where its siblings
-  // (`connectable`, `health`) are built. Actor-agnostic by construction: the
-  // lane is the host controller's own, so it is busy whether the desktop's
-  // launch reconciler, the authority's ensure, or a user's Retry asked.
+  // Derive setup with the other row facts above the picker mock boundary.
+  // The controller owns the lane regardless of who requested the work.
   //
   // Read the SAME status source `useHostProvisioningProgress` reads (the
   // controller status query), not that hook itself: its view answers "what
@@ -263,12 +240,8 @@ export function useHostOptions(): HostOptions {
   const { localHostSettingUp, localHostTerminalRunNote } =
     localHostLaneFacts(controllerStatus);
 
-  // The authority's own verdicts, and the flag that says whether it has
-  // reached any. These are what make every row below say the same thing the
-  // tiles say: `use-host-lease.ts` has carried the rule as a doc comment:
-  // all status UI derives from the lease vocabulary, no surface reads
-  // sockets, probe caches or the cloud DTO directly - and until this read
-  // existed, Settings and the pickers were the sentence's counterexample.
+  // Use the authority's leases for consistent status across pickers and
+  // tiles. Do not infer health directly from sockets, probes or cloud rows.
   //
   // `attached` is threaded beside the leases rather than inferred from an
   // empty array: before the bridge mounts EVERY host has no lease, and a

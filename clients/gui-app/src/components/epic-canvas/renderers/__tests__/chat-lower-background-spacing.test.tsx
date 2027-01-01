@@ -11,10 +11,7 @@ import type { ChatLowerSurfaceTopSpacing } from "@/components/chat/chat-pinned-s
  * The dock's frame is drawn flush against whatever follows it (`-mb-px`, no
  * bottom border), so the surfaces below have to agree with the dock about
  * whether the Background section is there at all. A chat whose only background
- * work is a managed command is the case where the two used to disagree: the
- * dock joined the epic's command list, the composer only ever looked at the
- * harness's own background items, and the result was an open-bottomed box with
- * a gap under it.
+ * work is a managed command still needs a flush join.
  */
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
@@ -375,16 +372,9 @@ describe("background section and composer spacing", () => {
     expect(composerTopSpacing()).toBe("normal");
   });
 
-  // The case the whole Deliver affordance exists for, and the one the gate used
-  // to close: one shell ran, finished, and a committed Stop fence is holding
-  // its last output. The harness reports no background work, and a hold lingers
-  // only on a shell that has FINISHED - so both counts the gate used to read
-  // are zero, the dock returned null, and the only button that clears a hold
-  // was off screen while the hold itself survived restarts.
-  //
-  // Asserted from here rather than against the panel directly because every
-  // panel suite mounts `BackgroundItemsPanel` itself and so never crosses the
-  // gate, which is exactly why nothing caught this.
+  // A Stop fence can hold output past shell completion and across restarts.
+  // Mount the whole surface to ensure the dock gate leaves Deliver reachable
+  // even when nothing is running.
   it("opens the Background section for a hold with nothing running at all", () => {
     renderSurfaces();
 
@@ -396,8 +386,6 @@ describe("background section and composer spacing", () => {
     expect(screen.getByTestId("chat-lower-dock")).not.toBeNull();
     expect(screen.getByTestId("background-items-panel")).not.toBeNull();
     expect(screen.getByTestId("background-deliver-held")).not.toBeNull();
-    // ...and the surfaces below agree with the dock about it, or the frame the
-    // dock draws flush against them is an open-bottomed box.
     expect(composerTopSpacing()).toBe("connected");
   });
 

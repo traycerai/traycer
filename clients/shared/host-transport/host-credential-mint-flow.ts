@@ -82,11 +82,6 @@ export type HostCredentialMintOutcome =
        * how much of it is left. A constant here would have to be the longer of
        * the two for safety, which would idle a host through a claim that
        * expired seconds after it asked.
-       *
-       * The transport arms a timer for this and re-asks WITHOUT needing a new
-       * `openAck`, because in both cases the host's state does not change
-       * while the window runs: it keeps reporting `needs-reauth`, so there is
-       * no edge left to wake anybody.
        */
       readonly retryAfterMs: number;
     };
@@ -98,18 +93,13 @@ export type HostCredentialMintOutcome =
  * so there is no dialog, no OTP, and no headless special case. A delegated host
  * credential is a refresh family like any other - what bounds it is that the
  * owner sees the row in Devices & Sessions and can revoke it, exactly as for an
- * interactive session. (This reverses an earlier design that gated the mint on
- * step-up; see the mint route's doc comment for why that gate did not pay for
- * itself.)
+ * interactive session.
  *
- * One obligation survives that change, for a different reason than before. The
- * implementor must be **single-flight per hostId across the whole app**, because
+ * Mints must be **single-flight per hostId across the whole app**, because
  * a surface routinely holds several `WsStreamClient`s against one host (a
  * durable transport plus one-shot ones) and each is a separate instance with its
- * own state. That used to be about not stacking OTP dialogs; now it is about
- * correctness: the server supersedes older credentials for a host on every mint,
- * so concurrent mints would revoke each other's rows and settle as 409s, leaving
- * the host tokenless after a burst of work.
+ * own state. Concurrent delegated mints for the same user and host can
+ * race. An outdated mint retires its own row and can return a 409.
  */
 export type HostCredentialMintFlow = (
   request: HostCredentialMintRequest,

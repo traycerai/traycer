@@ -322,13 +322,6 @@ describe("<ProfileEditDialog /> per-profile API-key gate", () => {
     },
   ] as const;
 
-  // FALSIFICATION (run, and it reddens exactly the two unknown arms while the
-  // `supported:false` and `supported:true` arms stay green):
-  //   `profileApiKeyFormState`'s `profile.apiKey ?? null`
-  //     -> `profile.apiKey ?? { supported: true, configured: false }`
-  // FALSIFICATION for the `supported:false` arm alone:
-  //   `if (apiKey === null || !apiKey.supported) return null;`
-  //     -> `if (apiKey === null) return null;`
   it.each(cases)(
     "apiKey $state renders the paste form: $form",
     ({ profile, form }) => {
@@ -338,8 +331,6 @@ describe("<ProfileEditDialog /> per-profile API-key gate", () => {
     },
   );
 
-  // FALSIFICATION: the same `?? { supported: true, ... }` edit above reddens
-  // this too - under it the form MOUNTS for an unknown state and the hooks run.
   it.each(cases)(
     "apiKey $state mounts the form's mutation hooks: $form",
     ({ profile, form }) => {
@@ -377,8 +368,6 @@ describe("<ProfileEditDialog /> per-profile API-key gate", () => {
  * always shows Remove, reddens.
  */
 describe("<ProfileEditDialog /> API-key affordances by `configured`", () => {
-  // FALSIFICATION: `{apiKey.configured ? (` on the Remove button -> `{true ? (`
-  // reddens this arm alone (the configured arm still finds its Remove button).
   it("an unconfigured profile offers Add and no Remove", () => {
     renderDialog(profileWithApiKey({ supported: true, configured: false }));
 
@@ -398,10 +387,6 @@ describe("<ProfileEditDialog /> API-key affordances by `configured`", () => {
     expect(screen.queryByText(/running Personal/)).toBeNull();
   });
 
-  // FALSIFICATION: collapse the label ternary -
-  // `const saveLabel = apiKey.configured ? "Replace key" : "Add key";`
-  //   -> `const saveLabel = "Add key";`
-  // reddens this arm alone.
   it("a configured profile offers Replace and Remove", () => {
     renderDialog(profileWithApiKey({ supported: true, configured: true }));
 
@@ -415,9 +400,6 @@ describe("<ProfileEditDialog /> API-key affordances by `configured`", () => {
     // to echo even by accident - what this pins is the INPUT's own contract:
     // a credential field is `type=password`, not a text box, and a configured
     // profile opens with an empty draft rather than a placeholder-as-value.
-    //
-    // FALSIFICATION: the input's `type="password"` -> `type="text"` reddens
-    // this alone.
     renderDialog(profileWithApiKey({ supported: true, configured: true }));
 
     const field = keyField();
@@ -446,10 +428,6 @@ describe("<ProfileEditDialog /> empty key prompt", () => {
 });
 
 describe("<ProfileEditDialog /> API-key submission", () => {
-  // FALSIFICATION for both this test and the whitespace one below (one edit,
-  // two reds - the padded value survives to the request, and the whitespace
-  // draft stops counting as empty):
-  //   `const trimmed = props.draft.trim();` -> `const trimmed = props.draft;`
   it("sends the TRIMMED key scoped to this profile, and clears the draft", () => {
     renderDialog(profileWithApiKey({ supported: true, configured: false }));
 
@@ -513,9 +491,6 @@ describe("<ProfileEditDialog /> API-key submission", () => {
     // The scope is the whole reason these are separate methods: a profileId
     // dropped from the request does not degrade to "no scope", it degrades to
     // "every profile" against the provider-wide store.
-    //
-    // FALSIFICATION: drop `profileId: props.profile.profileId,` from the
-    // `clearApiKey.mutate({...})` call and this reddens alone.
     renderDialog(profileWithApiKey({ supported: true, configured: true }));
 
     fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
@@ -540,11 +515,6 @@ describe("<ProfileEditDialog /> API-key submission", () => {
     // point: a per-`mutate` bag would be dropped by TanStack in exactly the
     // Remove-then-Switch-account sequence this guards, because the form's
     // observer is gone by the time the removal settles.
-    //
-    // FALSIFICATION: stop passing the clear to
-    // `useClearProviderProfileApiKey(...)` - or hand it to
-    // `clearApiKey.mutate(vars, { onSuccess })` instead - and this reddens
-    // while the CONTROL below stays green.
     apiKeyMutation.clear.mutate.mockImplementation(() => {
       apiKeyMutation.onSuccess.clear?.();
     });
@@ -567,10 +537,7 @@ describe("<ProfileEditDialog /> API-key submission", () => {
     // one outlives the other's success - a stale "couldn't save" sitting under
     // a profile that now reads "Not set", and the mirror image the other way.
     // Only the most recently attempted mutation should be able to speak.
-    //
-    // FALSIFICATION: remove either `reset()` call and the matching assertion
-    // reddens. Asserted on the SIBLING each time, which is the whole point -
-    // resetting the one being started would clear nothing that was showing.
+    // Reset the sibling observer because it may still hold the visible error.
     renderDialog(profileWithApiKey({ supported: true, configured: true }));
 
     const field = keyField();
@@ -601,10 +568,6 @@ describe("<ProfileEditDialog /> API-key submission", () => {
     expect(keyField()?.value).toBe("sk-typed-but-not-saved");
   });
 
-  // FALSIFICATION:
-  //   `const busy = setApiKey.isPending || clearApiKey.isPending || props.disabled;`
-  //     -> `const busy = props.disabled;`
-  // reddens this alone.
   it("a pending save disables the field and the button WITHOUT changing the label", () => {
     apiKeyMutation.set.isPending = true;
     renderDialog(profileWithApiKey({ supported: true, configured: false }));

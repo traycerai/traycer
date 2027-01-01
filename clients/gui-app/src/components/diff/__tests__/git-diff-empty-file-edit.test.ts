@@ -9,13 +9,8 @@ import { Editor } from "@pierre/diffs/edit";
 
 // Empty untracked files have no clickable hunk. Exercise both editor surfaces
 // directly to distinguish the entry point from the first keystroke.
-// Both patches are restored in `afterAll`: an unrestored `window.postMessage`
-// override leaks into every other test file Vitest schedules onto the same
-// worker for the rest of the run (React's scheduler falls back to
-// `postMessage` for task scheduling in jsdom, so a forced-origin wrapper left
-// in place silently corrupts an unrelated test's retry/scheduling timing -
-// see `workspace-empty-file-edit.test.ts` for the incident this traced back
-// to).
+// Restore both patches in afterAll. React can schedule via postMessage in
+// jsdom, so a forced origin can change timing in later tests on this worker.
 // Captured as a descriptor (not a direct `.getContext` value reference) so
 // restoring it later never reads as an unbound method extraction.
 const originalGetContextDescriptor = Object.getOwnPropertyDescriptor(

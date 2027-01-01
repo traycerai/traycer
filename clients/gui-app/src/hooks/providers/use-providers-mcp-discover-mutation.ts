@@ -39,6 +39,8 @@ export type McpDiscoverVariables = {
   readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly serverName: string;
   readonly forceRefresh: boolean;
+  /** Starts the failure toast when the asked computer itself answered it. */
+  readonly failurePrefix?: string;
 };
 
 interface McpDiscoverContext {
@@ -159,7 +161,7 @@ export function useProvidersMcpDiscover(): UseMutationResult<
         });
       }
     },
-    onError: (error, _variables, ctx) => {
+    onError: (error, variables, ctx) => {
       if (ctx && ctx.hostId !== null) {
         const queryKey = providersNativeQueryKeys.mcpList(
           ctx.hostId,
@@ -178,7 +180,10 @@ export function useProvidersMcpDiscover(): UseMutationResult<
             error,
           );
       }
-      toastFromHostError(error, "Couldn't refresh MCP server tools.");
+      const from = isProviderNativeRpcError(error)
+        ? (variables.failurePrefix ?? "")
+        : "";
+      toastFromHostError(error, `${from}Couldn't refresh MCP server tools.`);
     },
   });
 }

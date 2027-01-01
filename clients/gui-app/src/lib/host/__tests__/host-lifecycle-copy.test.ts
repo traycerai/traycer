@@ -477,8 +477,6 @@ describe("hostQuitCountsLine", () => {
       const { hostQuitCountsLine } =
         await import("@/lib/host/host-lifecycle-copy");
 
-      // shells unreported, wakes known and positive: the known sentence
-      // comes first, then "Shells: not reported...".
       expect(
         hostQuitCountsLine({
           busy: false,
@@ -490,8 +488,6 @@ describe("hostQuitCountsLine", () => {
         "No agents or terminals are working on this host right now. Also on this host: 2 scheduled wakes. Shells: not reported by this host.",
       );
 
-      // wakes unreported, shells known and positive: the known sentence
-      // still comes first, then "Scheduled wakes: not reported...".
       expect(
         hostQuitCountsLine({
           busy: false,

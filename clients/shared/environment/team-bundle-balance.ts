@@ -13,20 +13,46 @@ const organizationBundleSchema = z.object({
   sandboxOfferRemaining: z.number().nonnegative().optional().catch(undefined),
 });
 
-/** Null when the organization has no bundle summary (no subscription). */
-export async function readTeamBundleRemaining(
-  cloud: EnvironmentCloud,
-  providerHandle: string,
-): Promise<number | null> {
-  const answer = await sendSettings(
+const teamCreditsSchema = organizationBundleSchema.extend({
+  organization: z.object({ id: z.string() }),
+  isOrgAdmin: z.boolean(),
+});
+
+function readOrganization(cloud: EnvironmentCloud, providerHandle: string) {
+  return sendSettings(
     cloud,
     "GET",
     `api/organization/${encodeURIComponent(providerHandle)}`,
     null,
   );
-  const parsed = parseSettings(answer, organizationBundleSchema);
-  if (parsed.bundleSummary === undefined) return null;
-  return (
-    parsed.bundleSummary.bundleRemaining + (parsed.sandboxOfferRemaining ?? 0)
-  );
+}
+
+/** Null when the organization has no bundle summary (no subscription). */
+export async function readTeamBundleRemaining(
+  cloud: EnvironmentCloud,
+  providerHandle: string,
+): Promise<number | null> {
+  const answer = await readOrganization(cloud, providerHandle);
+  return sandboxPotOf(parseSettings(answer, organizationBundleSchema));
+}
+
+function sandboxPotOf({
+  bundleSummary,
+  sandboxOfferRemaining,
+}: z.infer<typeof organizationBundleSchema>): number | null {
+  return bundleSummary === undefined
+    ? null
+    : bundleSummary.bundleRemaining + (sandboxOfferRemaining ?? 0);
+}
+
+/** A slug can be reassigned. Only advertise the selected team's own funds and role. */
+export async function readTeamCredits(
+  cloud: EnvironmentCloud,
+  team: { readonly id: string; readonly slug: string },
+) {
+  const answer = await readOrganization(cloud, team.slug);
+  const parsed = parseSettings(answer, teamCreditsSchema);
+  const remaining = sandboxPotOf(parsed);
+  if (parsed.organization.id !== team.id || remaining === null) return null;
+  return { remaining, isOrgAdmin: parsed.isOrgAdmin };
 }

@@ -1,11 +1,8 @@
 /**
  * Where a replica publishes what the UI reads.
  *
- * This replaces the direct `StoreApi<OpenEpicState>.setState` call the
- * projector holds today. That coupling is what makes the projection kernel -
- * otherwise ~3.4k lines of pure, React-free, plain-serializable-output code -
- * un-relocatable: `setState` is a zustand handle living on the main thread,
- * and the kernel is scheduled to run in a worker.
+ * Keep Zustand store handles on the main thread so projection can run in a
+ * worker.
  *
  * The sink is deliberately a WRITE surface with a read-back, not a store.
  * Subscription, equality-based re-render skipping, and React integration stay
@@ -40,13 +37,8 @@ export interface ProjectionSink<TProjection> {
   /**
    * Run `body` with publication suspended, then publish once.
    *
-   * The transaction concept that replaces the projector's `suspend()` /
-   * `resume()` pair. Those exist because applying snapshot bytes to a `Y.Doc`
-   * fires a burst of `observeDeep` events, each of which would schedule its own
-   * partial update; the snapshot path suspends, applies, and re-projects once.
-   * A scoped call is the same guarantee without the "who is responsible for
-   * calling resume on the throwing path" question - `body` throwing still ends
-   * the transaction.
+   * Batch the burst of `observeDeep` updates from applying a `Y.Doc` snapshot.
+   * The transaction ends even if `body` throws.
    *
    * Nesting is allowed and only the OUTERMOST exit publishes. A transaction in
    * which nothing was published publishes nothing: an empty transaction must
@@ -82,11 +74,8 @@ export type ProjectionDelivery<TProjection> = (
 /**
  * The reference sink: buffers inside transactions, delivers outside them.
  *
- * Scaffolding rather than the production sink - it defines what `transact`
- * MEANS so the three planes that will use it cannot each invent a different
- * answer for nested transactions and empty transactions. Compose it (deliver
- * into a zustand `setState`, or into a `postMessage`) rather than
- * reimplementing the buffering.
+ * Reuse this buffering for `setState` and `postMessage` deliveries so all
+ * planes handle nested and empty transactions alike.
  *
  * `initial` is `NoInfer` deliberately: **the seed value is not the authority on
  * what the projection type is.** Left inferable, a narrow seed pins the whole
@@ -116,8 +105,6 @@ export function createTransactionalProjectionSink<TProjection>(
   let current: TProjection = initial;
   let depth = 0;
   let dirty = false;
-  // Named apart from the `revision()` accessor below so a reader is never
-  // asking whether the method shadows the binding inside its own body.
   let deliveredRevision = 0;
 
   function flush(): void {

@@ -51,16 +51,11 @@ const SKIP_DIRS = new Set([
 // annotation must be co-located with the owning registry, not
 // imported from `_internal/`.
 const FORBIDDEN_IMPORT_PATTERN =
-  /["']@traycer\/protocol\/[^"']*\/_internal\/[^"']*["']/g;
+  /["']@traycer\/protocol\/[^"']*\/_internal\/[^"']*["']/;
 
 /**
- * A file is an authorized `_internal/` importer only because it wraps
- * record schemas into a versioned contract - not because someone once
- * added its name to a list. A literal allow-list goes stale the moment a
- * new legitimate registry is added (`persistence/chat-sync-registry.ts`
- * did exactly that); deriving the set from what a file actually IS keeps
- * it self-updating and makes a fifth registry a conscious, well-messaged
- * edit instead of a silent gap.
+ * Derive authorized importers from registry definitions so a list of
+ * filenames cannot silently fall out of date.
  *
  * Eligible means all three:
  *  (a) the file sits directly under `protocol/src/<area>/` - one
@@ -165,7 +160,6 @@ function findForbiddenImportsInText(
   const matches: { lineNumber: number; line: string }[] = [];
 
   contents.split("\n").forEach((line, index) => {
-    FORBIDDEN_IMPORT_PATTERN.lastIndex = 0;
     if (FORBIDDEN_IMPORT_PATTERN.test(line)) {
       matches.push({ lineNumber: index + 1, line: line.trim() });
     }
@@ -247,13 +241,6 @@ describe("@traycer/protocol _internal/ privacy boundary: authorized-importer der
         "protocol/src/persistence/registry.ts",
       ].sort(),
     );
-  });
-
-  it("a fifth registry only qualifies by satisfying all three eligibility rules, never by name alone", () => {
-    // This test documents the failure message a future registry addition
-    // gets if the derivation ever regresses to name-matching alone: the
-    // count above must move only when a file genuinely earns it.
-    expect(AUTHORIZED_IMPORTERS.size).toBe(4);
   });
 });
 

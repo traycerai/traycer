@@ -862,7 +862,6 @@ const terminalRequestAnchors = new Map<
   RememberedTerminalRequestAnchor
 >();
 
-/** Binds `surfaceKey`'s `clientRequestId` to its saved-request `anchor`. */
 export function rememberTerminalRequestAnchor(
   surfaceKey: string,
   clientRequestId: string,
@@ -871,7 +870,6 @@ export function rememberTerminalRequestAnchor(
   terminalRequestAnchors.set(surfaceKey, { clientRequestId, anchor });
 }
 
-/** Forgets `surfaceKey`'s remembered anchor if it still matches `clientRequestId` and `anchor`. */
 export function forgetTerminalRequestAnchor(
   surfaceKey: string,
   clientRequestId: string | null,

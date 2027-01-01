@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,55 +13,17 @@ import {
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// `host restart` and `host free-port-and-restart`
-// today proceed to stop/kill/relaunch a LIVE FOREGROUND run (a `traycer host
-// start` in a terminal - see `host/foreground-host-run.ts`) exactly as if it
-// were the service's own host. `host stop` already refuses this
-// (`refuseIfForegroundHostSurvived` in `../host-stop.ts`, exercised by
-// `host-stop-foreground.test.ts`, this file's fixture template) - restart and
-// free-port-and-restart have no equivalent guard yet. This is the missing
-// guard, not the async/sync-spawning concern the rest of this brief covers.
+// Desktop restart must refuse a live terminal-owned host before probing
+// for busy work or stopping the service. Check both effects and the code.
 //
-// `HostRestartArgs` (`../host-restart.ts`) does not have a `lifecycleOrigin`
-// field on current, unmodified production bytes - verified by reading the
-// file. These tests are written AGAINST THE NEW SHAPE, as the fix is
-// expected to add it: `vitest` here runs through esbuild transforms only
-// (`vitest.config.ts` has no `test.typecheck`), so passing an extra
-// `lifecycleOrigin` field on an object literal is not a compile-time error at
-// test-run time - it is simply an inert extra field on current code, since
-// nothing reads it yet. The RED this file proves is therefore behavioral:
-// current code has no rejection at all and proceeds to call the service
-// controller, not a TypeScript excess-property error.
-//
-// Assertion shape (a later correction, round 3): every desktop-origin case
-// asserts the FIXED (post-guard) expected mechanism values FIRST - the
-// controller (and, for `--if-idle`, the busy probe) must never be touched -
-// and only THEN asserts the refusal code. This is what keeps these tests
-// conventional red-now/green-after-the-fix tests: on head the mechanism
-// assertion is the one that fails (the controller WAS called), and once the
-// guard lands, that same assertion passes and the refusal assertion (already
-// written against the target behavior) passes too, with nothing left to flip.
-//
-// HOME isolation: a per-test `mkdtempSync` HOME plus a hoisted `vi.mock
-// ("node:os")` override of `homedir()` (not a partial `store/paths` mock,
-// which would leave sibling path helpers reading the real `~/.traycer`) -
-// copied from `host-stop-foreground.test.ts`'s own fixture, not imported
-// from it (that file is off-limits to edit and this is a fresh file).
-// `store/paths` captures `homedir()` once at module load, so every module
-// under test is re-imported fresh via `vi.resetModules()` after the
-// redirect, exactly like `host-restart.test.ts`'s own established pattern
-// for this command. `beforeEach` also asserts `hostHomeDir()` itself resolves
-// under this test's own temp HOME, right after the reset - a positive proof
-// the redirect took, not just an absence of leaked writes.
+// Mock `homedir()` so sibling path helpers use the same private home.
+// After resetting modules, verify `hostHomeDir()` resolves inside it.
 //
 // "Live foreground run": real `supervisor.json` / `supervisor-run.json`
 // records naming THIS TEST PROCESS's own pid and its own start identity, so
 // `readLiveSupervisorRun` (inside `findForegroundHostRun`, left UNMOCKED)
 // runs its genuine OS liveness/identity probe against a process that is
-// actually alive. `findLiveIncumbentHost` (a live *host*, not a live
-// *supervisor*) is mocked to report a fake reachable host, per
-// `host-stop-foreground.test.ts`'s own note that this is an acceptable
-// substitute for a genuine reachable host.
+// actually alive. Mock findLiveIncumbentHost for the reachable host.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -119,12 +82,8 @@ vi.mock("../../service", async (importOriginal) => {
   };
 });
 
-// Same reasoning as `host-restart.test.ts`: the real
-// `publishHostStartAdoption` waits (up to 30s) for a service-manager child
-// that never spawns under a stubbed controller. This suite never crosses the
-// real service spawn edge (the stub above never calls `atServiceSpawnEdge`),
-// so this mock is a safety net rather than load-bearing for any assertion
-// here.
+// The stub controller never crosses the spawn edge. Stub adoption too so it
+// cannot wait 76s for an acknowledgement from a child that never spawns.
 vi.mock("../../host/host-start-adoption", () => ({
   publishHostStartAdoption: async (
     _capability: unknown,
@@ -175,8 +134,7 @@ import {
   writeLastingSupervisorRecord,
 } from "./lasting-supervisor-record-support";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -288,8 +246,7 @@ aroundEach(commandTest.run);
 beforeEach(async () => {
   osHome.current = mkdtempSync(join(tmpdir(), "traycer-host-restart-fg-test-"));
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -302,16 +259,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
@@ -364,13 +312,6 @@ describe("host restart - foreground-run guard", () => {
     expect(mocks.busyCalls).toEqual([]);
   });
 
-  // A plain `host restart` carrying
-  // `lifecycleOrigin: "desktop"` over a live foreground run must reject
-  // E_HOST_NOT_SERVICE_RUN before touching the controller at all. RED on
-  // current (unmodified) code: `HostRestartArgs` has no `lifecycleOrigin`
-  // field, so the guard does not exist, and the command proceeds to
-  // `stopForRestart` + `relaunchAfterRestart` instead of leaving
-  // `controllerCalls` empty - that mechanism assertion is what fails first.
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop', never touching the controller", async () => {
     await writeLiveForegroundRun();
 
@@ -416,13 +357,8 @@ describe("host restart - foreground-run guard", () => {
     });
   });
 
-  // `--force` must NOT bypass the guard - unlike
-  // `host stop --force` (which legitimately kills a terminal-owned host
-  // directly), `host restart --force` only widens the busy gate on the
-  // SERVICE's stop/relaunch cycle; it has no meaning against a host the
-  // service never started. RED on current code: `--force` has no interaction
-  // with any foreground check today (none exists), so the controller is
-  // still called.
+  // Desktop `--force` skips the cooperative shutdown claim. It gives
+  // no authority over a host the service never started.
   it("--force does not bypass the guard over the same live foreground run", async () => {
     await writeLiveForegroundRun();
 
@@ -445,14 +381,8 @@ describe("host restart - foreground-run guard", () => {
     });
   });
 
-  // `--if-idle` with
-  // `lifecycleOrigin: "desktop"` over the same live foreground run. The
-  // refusal must come BEFORE the busy probe ever runs - a foreground run is
-  // not the service's host, so probing whether IT is busy is meaningless,
-  // and the busy probe touches the host over its RPC endpoint, which is
-  // exactly the kind of contact with a terminal-owned host this guard exists
-  // to prevent. RED on current code: no guard exists, so `--if-idle` runs
-  // its busy probe and then proceeds to the controller as usual.
+  // Refuse before the busy probe because its RPC would contact the
+  // terminal-owned host.
   it("--if-idle refuses before the busy probe ever runs, over the same live foreground run", async () => {
     await writeLiveForegroundRun();
 
@@ -476,13 +406,6 @@ describe("host restart - foreground-run guard", () => {
     });
   });
 
-  // With no `lifecycleOrigin` field at all (today's
-  // only reachable shape - `terminal` is not yet a meaningful distinct code
-  // path since the field doesn't exist on current `HostRestartArgs`), the
-  // same live foreground run is untouched by any guard and the command
-  // reaches the controller and restarts, exactly as it does today. This must
-  // PASS on current code, proving the fixture itself (live foreground run +
-  // mocked incumbent host) is not what makes the desktop-origin tests fail.
   it("terminal-origin restart proceeds over an in-motion run", async () => {
     await claimSupervisorRecord();
 
@@ -502,12 +425,6 @@ describe("host restart - foreground-run guard", () => {
     ]);
   });
 
-  // A later correction (round 4): a `--force` restart with lifecycleOrigin
-  // 'terminal' is the legitimate use of force - a terminal-owned host is
-  // NOT what force is meant to reach here (that is the whole point of
-  // tests 1/2 above), but a `terminal`-origin restart over a run that is
-  // in fact the SERVICE's own (this fixture) must still force-restart
-  // normally, exactly like the plain terminal control above.
   it("(control) --force with lifecycleOrigin 'terminal' still reaches the controller normally", async () => {
     await writeLiveForegroundRun();
 

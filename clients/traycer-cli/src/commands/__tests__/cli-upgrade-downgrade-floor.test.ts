@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -34,18 +35,8 @@ import {
 //
 // The CLI release feed publishes STABLE builds only, so its `version` is not
 // an upper bound: a machine on 1.5.2-rc.1 is ABOVE a feed serving 1.5.1.
-// The command used to decide "is there anything to do?" by STRING EQUALITY
-// against the feed's version, which answers "yes" there and installs 1.5.1
-// over the prerelease - measured on a 1.5.2-rc.1 Linux box, where
-// `cli upgrade --dry-run` targeted 1.5.1.
-//
-// These cases pin the ordering comparison that replaces it, including the
-// two boundaries equality got right and must keep getting right (equal, and
-// a genuinely newer feed), and all four readings of a feed below the
-// installed version - which are `host update`'s, by design: same
-// comparator, same `--allow-downgrade` consent needing an explicit version
-// beside it, and an explicitly-requested-but-undelivered version raised as
-// an error rather than reported as a no-op.
+// Match host update ordering. A downgrade requires an explicit target
+// and --allow-downgrade. Reject a target the feed does not serve.
 //
 // Same seams as `cli-upgrade-target-version.test.ts`: `fetchCliVersions`
 // and `downloadToFile` are mocked to stay off the network, while the
@@ -176,8 +167,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const LIVE_BYTES = "original-live-bytes";
 
 function fakeCtx(): CommandContext {
@@ -401,8 +391,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       join(tmpdir(), "traycer-cli-upgrade-floor-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.pinnedKey = null;
@@ -420,16 +409,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
@@ -547,7 +527,6 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       version: "1.5.2-rc.1",
       pendingUpgrade: { version: "1.5.1", allowDowngrade: true },
     });
-    // A deferral, not a publish: the live binary still holds its own bytes.
     expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   });
 
@@ -613,15 +592,8 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   });
 
-  // An EARLIER rc of the release the machine is already on - the CLI-side
-  // shape of the Windows venue's `host update --release 1.5.2-rc.1` over an
-  // installed rc.2. This is the case that genuinely requires PRE-RELEASE
-  // ordering: rc.1 and rc.2 share a core triplet, so a comparison that
-  // stripped prerelease identifiers reads them as equal, declines to
-  // refuse, and - because the two strings still differ, so the
-  // already-current check does not fire either - downloads rc.1 and
-  // installs it over rc.2. Measured: flattening `comparePreRelease` to
-  // "equal" in the protocol comparator reds this case and no other here.
+  // rc.1 and rc.2 share a core version. Ignoring prerelease order lets
+  // rc.1 replace rc.2 because their strings still differ.
   it("leaves an installed rc alone when the feed publishes an EARLIER rc of the same release", async () => {
     writeManifest("1.5.2-rc.2");
     await setFeedVersion("1.5.2-rc.1");
@@ -642,9 +614,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     expect(readManifest()).toMatchObject({ version: "1.5.2-rc.2" });
   });
 
-  // The GA release of the installed prerelease, which must NOT be refused:
-  // the floor's job is to stop backwards moves, and an rc reaching its own
-  // stable release is the forward move the whole command exists for.
+  // An rc reaching its own stable release is an upgrade.
   it("upgrades a prerelease to the stable release of the same version", async () => {
     writeManifest("1.5.2-rc.1");
     await setFeedVersion("1.5.2");

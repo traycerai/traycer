@@ -53,16 +53,19 @@ const LINE_COLORS: Record<CreditLeftLine["pays"], string> = {
 
 export function CreditLeftView({
   account,
+  personalTitle,
   updating,
 }: {
   readonly account: AccountCreditLeft;
+  /** The heading over a personal account's credit; a team's names the team. */
+  readonly personalTitle: string;
   /** The amounts disagree with the offers, so none is shown yet. */
   readonly updating: boolean;
 }): ReactNode {
   useRefreshCreditsAtChange((now) => accountChangedAt(account, now));
   return account.kind === "personal" ? (
     <AccountCreditLeftView
-      title="Credit left"
+      title={personalTitle}
       note={null}
       creditLeft={account.creditLeft}
       updating={updating}

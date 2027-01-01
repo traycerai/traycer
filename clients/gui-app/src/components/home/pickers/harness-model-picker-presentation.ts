@@ -29,7 +29,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
-import { isClaudeDefaultModel } from "@/lib/model-label";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 
 export function modelPickerLabel(
   selection: HarnessModelSelection,

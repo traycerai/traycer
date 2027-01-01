@@ -12,13 +12,10 @@ import { SettingsRow } from "@/components/settings/settings-row";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 
 /**
- * Where things sit and how much shows. Not a second form: the Presets block
- * and each surface's rows are the ones the editor inspector draws
- * (`inspector/layout-form.tsx`), here in Settings' own cards. Under the Layout
- * tab's `LayoutUsageProvider`, `LayoutFormHostContext` and `LayoutTabContext`.
+ * Reuse the inspector's presets and surface rows inside Settings cards under
+ * LayoutUsageProvider, LayoutFormHostContext and LayoutTabContext.
  */
 
-/** The presets, then the way back to the shipped layout. */
 export function LayoutPresetsSection(): ReactNode {
   const { showPresets } = useLayoutTab();
   return (
@@ -48,7 +45,6 @@ export function LayoutPresetsSection(): ReactNode {
   );
 }
 
-/** One surface's form: the task tabs, the sidebar, and so on. */
 export function LayoutSurfaceSection(props: {
   readonly surface: SurfaceGroupId;
 }): ReactNode {

@@ -24,44 +24,14 @@ import { registrableDomain } from "@traycer/protocol/host/browser/registrable-do
  * {@link BARRIER_ACTION_TIMEOUT_MS}. Bounding the QUEUE is the caller's job -
  * the applier admits a frame through its per-connection budget before it
  * queues.
- */
-/**
- * How long a whole-jar barrier may hold the gate closed before it is forced
- * open (browser-security-hardening H11).
  *
- * NOT an ordering decision, and not an estimate of how long a forget takes:
- * ordering here rests on a fact - the gate opens when the barrier's own work
- * settles, and every path through `runOnEveryDomain` opens it on settlement,
- * success or failure, expired or not (an expired barrier keeps the gate for
- * its action's in-flight call to land, up to `BARRIER_SETTLE_GRACE_MS`, since
- * an abort cancels no Electron call already made). That fact covers
- * everything except the one
- * case no fact can: a Chromium call that never settles at all (a wedged CDP
- * attach inside "forget all browser logins"). A promise that never resolves
- * emits no event to order against, so the only way to bound it is elapsed
- * time. Without this, one wedged call froze every cookie operation in the
- * process for its whole lifetime.
+ * Local clears usually take under a second. The 30 s budget keeps a hung
+ * Chromium call from blocking every cookie operation. It includes the wait
+ * for earlier work, so an expired queued clear fails without running late.
+ * An abort cannot cancel an Electron call already in flight, so the gate
+ * allows time for it to settle. The forget ledger revision and host ack
+ * order clears against observations even if the timer fires.
  *
- * Chosen an order of magnitude above any real forget (which clears partitions
- * locally, in well under a second) so it can only ever fire on a wedge, never
- * on a slow machine.
- *
- * Two things it is NOT. It is not a per-action budget: the bound is armed
- * before the wait for the work ahead, so a barrier queued behind another
- * shares the elapsed time with it and a chain of them is bounded in total
- * rather than each getting a fresh 30s to act in - and a barrier whose time
- * runs out while it is still waiting GIVES UP (its caller learns so, its
- * action never runs) rather than running late under no barrier; a forget-all
- * confirmed while a login import reads a large jar or sits on a minutes-long
- * keystore prompt (both inside the import's barrier, from its confirmation
- * on) fails and is retried after, it does not empty the jar behind the
- * user's back. And it is not what orders a
- * forget against a host's observations - that is the forget ledger's revision
- * and its ack (`browser-forget-ledger.ts`), which decide on facts and would
- * still hold if this bound fired mid-forget. This only stops a wedged call
- * from freezing every cookie operation in the process for its lifetime.
- */
-/**
  * The whole-jar barrier's budget for forget-all: a clear that has not settled
  * in this long is wedged, and the per-domain work queued behind it is let
  * through. A caller with a longer bounded action (the login import, which

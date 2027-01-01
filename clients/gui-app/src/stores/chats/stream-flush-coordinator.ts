@@ -89,9 +89,7 @@ export interface StreamFlushCoordinator {
 }
 
 /**
- * Flushes synchronously inside `requestFlush`. Test seam mirroring the old
- * `IMMEDIATE_STREAM_FLUSH_SCHEDULER`: assertions observe the applied delta on
- * the same tick, with no timers involved.
+ * Flushes synchronously inside `requestFlush` for same-tick assertions.
  */
 export const IMMEDIATE_STREAM_FLUSH_COORDINATOR: StreamFlushCoordinator = {
   register: (input) => ({

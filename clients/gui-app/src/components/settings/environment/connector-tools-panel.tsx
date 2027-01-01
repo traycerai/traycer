@@ -5,6 +5,7 @@ import {
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
+import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -23,6 +24,7 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorLine } from "./connector-list-row";
 import { connectionReason, type ToolListQuery } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
+import { useConnectorFailurePrefix } from "./use-connector-failure-prefix";
 import { providersUsing, type McpToolToggles } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useConnectorToolSaves } from "./use-connector-tool-saves";
@@ -43,7 +45,7 @@ function ToolsPanelFrame(props: {
       data-connector-panel=""
       role="group"
       aria-label={COPY.tools}
-      className="flex min-w-0 flex-col gap-2.5 outline-none"
+      className="flex min-w-0 flex-col gap-2.5 wrap-anywhere outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h3 className="flex items-center gap-1 text-ui-sm font-semibold">
@@ -226,6 +228,7 @@ function EmptyTools(props: {
   readonly providers: readonly ProviderId[];
   readonly name: string | undefined;
 }): ReactNode {
+  const prefix = useConnectorFailurePrefix();
   const catalog = useProvidersList({ enabled: true, subscribed: true });
   const discover = useProvidersMcpDiscover();
   const arriving = useConnectorArrivalPending(props.serverId, props.name);
@@ -241,9 +244,12 @@ function EmptyTools(props: {
     const answers = props.lists.flatMap((list) =>
       list.data ? [list.data] : [],
     );
-    if (answers.length > 0 && answers.every((list) => list.missingNativeList))
-      return <ConnectorLine tone="plain">Not checked yet</ConnectorLine>;
-    return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+    if (answers.length === 0)
+      return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+    const reason = answers.every((list) => list.missingNativeList)
+      ? "Not checked yet"
+      : COPY.notConnected;
+    return <ConnectorLine tone="plain">{`${prefix}${reason}`}</ConnectorLine>;
   }
   if (enabled.length === 0)
     return <ConnectorLine tone="plain">{ENABLE_TOOLS}</ConnectorLine>;
@@ -289,11 +295,14 @@ function EmptyTools(props: {
       workspaceRoot: null,
       serverName: server.name,
       forceRefresh: true,
+      failurePrefix: prefix,
     });
   };
   return (
     <ToolsUnavailableState
-      message={checking ? "Connecting…" : connectionReason(server)}
+      message={
+        checking ? "Connecting…" : `${prefix}${connectionReason(server)}`
+      }
       status={server.status}
       pending={checking !== undefined}
       onLogin={null}
@@ -309,11 +318,18 @@ function ToolReads(props: {
   readonly empty: ReactNode;
   readonly onRetry: () => void;
 }): ReactNode {
+  const prefix = useConnectorFailurePrefix();
   if (props.reading) return <MutedAgentSpinner />;
   if (props.unread.length === 0) return props.empty;
+  // Any other failure may never have reached that computer.
+  const from = props.unread.every((list) =>
+    isProviderNativeRpcError(list.error),
+  )
+    ? prefix
+    : "";
   return (
     <>
-      <ConnectorLine tone="failed">Couldn't read the tools</ConnectorLine>
+      <ConnectorLine tone="failed">{`${from}Couldn't read the tools`}</ConnectorLine>
       <div>
         <Button type="button" variant="outline" onClick={props.onRetry}>
           {COPY.tryAgain}

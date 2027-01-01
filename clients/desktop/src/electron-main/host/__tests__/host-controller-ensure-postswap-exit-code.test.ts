@@ -5,31 +5,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 
-// `host-install.ts`
-// / `host-ensure.ts` now return `exitCode: 1` when the post-swap service
-// start failed, and the desktop's streaming CLI runner
-// (`streamTraycerCliJsonWithInvocation` in `../../cli/traycer-cli.ts`) trusts
-// a completed terminal `ok` result over that non-zero exit (`sawTerminalOk`).
-// Every OTHER `HostController` suite (`host-controller.test.ts`) mocks
-// `../../cli/traycer-cli` wholesale, so `streamBundledTraycerCliJson` never
-// really runs and the exit code never reaches `convergeReadyCliOwned`'s
-// `postSwapError` mapping - a regression that reintroduced
-// "non-zero exit throws away a parsed ok payload" would still show every
-// one of those tests green.
-//
-// This file leaves `../../cli/traycer-cli` UNMOCKED and fakes only the
-// `node:child_process` spawn beneath it (the same seam
-// `traycer-cli-envelope.test.ts` drives), so `HostController.convergeReady`
-// runs through the REAL streaming runner end to end: a fake child emits a
-// terminal ok `host ensure` envelope carrying `postSwapError`, then exits
-// non-zero, and the assertion is that the controller still reports the
-// service-start failure (not silently "ok" from a thrown-away exit, and not
-// a generic "no terminal result" failure from a runner that stopped trusting
-// the envelope).
+// Mock spawn beneath the real streaming runner so the controller sees
+// how it handles exit code 1 after a terminal ok envelope. The runner
+// must preserve postSwapError so the controller can report the failed
+// service start.
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -45,10 +28,6 @@ vi.mock("electron-log", () => ({
     debug: vi.fn(),
   },
 }));
-
-// Deliberately NOT mocked: `../../cli/traycer-cli`. The real
-// `streamBundledTraycerCliJson` / `resolveBundledTraycerCliInvocation` run,
-// and only the OS-level spawn underneath them is faked below.
 
 vi.mock("../../cli/cli-discovery", () => ({
   // Non-null so `resolveBundledTraycerCliInvocation` resolves without
@@ -164,15 +143,14 @@ import { waitForHostReady } from "../host-readiness";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(
     join(tmpdir(), "traycer-host-controller-ensure-exit-code-"),
   );
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
   spawnImpl = null;
@@ -189,16 +167,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   spawnImpl = null;
   vi.clearAllMocks();
@@ -252,9 +221,6 @@ describe("convergeReadyCliOwned postSwapError mapping survives a real non-zero e
       new FakeChild({
         stdoutLines: [terminalLine],
         stderr: "",
-        // The exit-code half of the fix under test: `host ensure` now
-        // returns exitCode 1 whenever `postSwapError !== null`, even though
-        // its JSON payload is a fully-formed `ok` envelope.
         exitCode: 1,
       });
 
@@ -265,18 +231,8 @@ describe("convergeReadyCliOwned postSwapError mapping survives a real non-zero e
       "keep-installed",
     );
 
-    // Had the streaming runner tested the exit code before `sawTerminalOk`,
-    // this would instead reject through the "exited with
-    // code 1" branch and the message below would never appear. Had
-    // `convergeReadyCliOwned` lost the `postSwapError` check,
-    // this outcome is STILL `kind: "failed"` - but for an
-    // unrelated reason (the fixture's `waitForHostReady` mock resolves
-    // version "1.0.0" against the expected "1.8.0", so
-    // `confirmActivationReadiness`'s own CAS mismatch fires instead) - which
-    // is exactly why this assertion pins the MESSAGE, not just `outcome.kind`:
-    // ablating the `postSwapError` check measurably proved that a `kind`-only assertion cannot tell
-    // the two apart (host-controller.test.ts's "fixup B7" test pins the
-    // message for the same reason).
+    // Pin the message because discarding postSwapError can still yield
+    // "failed" when readiness reports 1.0.0 instead of the expected 1.8.0.
     expect(outcome).toEqual({
       kind: "failed",
       message: expect.stringContaining(

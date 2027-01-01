@@ -34,11 +34,9 @@ const mocks = vi.hoisted(
     data: ProviderRateLimitEnvelope | undefined;
     isPending: boolean;
     isError: boolean;
-    error: unknown;
     isFetching: boolean;
     refetch: Mock<() => Promise<Record<string, never>>>;
     fetchProviderRateLimits: Mock<(...args: unknown[]) => Promise<unknown>>;
-    hostId: string;
     turnRefreshCalls: TurnRefreshCall[];
     fetchScope: { hostId: string };
     refreshOnMount: Mock<(...args: unknown[]) => void>;
@@ -46,20 +44,15 @@ const mocks = vi.hoisted(
     data: undefined,
     isPending: false,
     isError: false,
-    error: undefined,
     isFetching: false,
     refetch: vi.fn(() => Promise.resolve({})),
     fetchProviderRateLimits: vi.fn((..._args: unknown[]) => Promise.resolve()),
-    hostId: "host-1",
     turnRefreshCalls: [],
     fetchScope: { hostId: "host-b" },
     refreshOnMount: vi.fn(),
   }),
 );
 
-// A fresh, cold-start envelope wrapping a single response - matches what the
-// production `mapResponseToProviderRateLimitEnvelope` wrapper would produce
-// for a provider's first successful pull.
 function envelope(data: ProviderRateLimitSnapshot): ProviderRateLimitEnvelope {
   return envelopeFromRateLimits(data, Date.now());
 }
@@ -69,7 +62,7 @@ vi.mock("@/hooks/host/use-host-provider-rate-limits-query", () => ({
     data: mocks.data,
     isPending: mocks.isPending,
     isError: mocks.isError,
-    error: mocks.error,
+    error: undefined,
     isFetching: mocks.isFetching,
     refetch: mocks.refetch,
   }),
@@ -88,7 +81,7 @@ vi.mock("@/hooks/host/use-refresh-provider-rate-limits-on-mount", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => mocks.hostId,
+  useAddressableHostId: () => "host-1",
 }));
 vi.mock("@/hooks/rate-limits/use-provider-rate-limit-fetch-scope", () => ({
   useProviderRateLimitFetchScope: () => mocks.fetchScope,
@@ -182,12 +175,10 @@ describe("ProviderRateLimitForProvider", () => {
     mocks.data = undefined;
     mocks.isPending = false;
     mocks.isError = false;
-    mocks.error = undefined;
     mocks.isFetching = false;
     mocks.fetchProviderRateLimits = vi.fn((..._args: unknown[]) =>
       Promise.resolve(),
     );
-    mocks.hostId = "host-1";
     mocks.turnRefreshCalls = [];
     mocks.refreshOnMount.mockClear();
   });
@@ -214,7 +205,6 @@ describe("ProviderRateLimitForProvider", () => {
     const refreshButton = screen.getByRole("button", {
       name: "Refresh usage limits",
     });
-    expect(refreshButton).toBeTruthy();
     fireEvent.click(refreshButton);
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
       mocks.fetchScope,
@@ -744,15 +734,10 @@ describe("ProviderRateLimitForProvider", () => {
     expect(spendLimitRow).not.toBeNull();
     const spendLimitScope = within(spendLimitRow as HTMLElement);
     expect(spendLimitScope.getByText("42.00 / 100.00")).toBeTruthy();
-    // Regression: `CodexSpendControlRow` used to hardcode `weekly={false}`,
-    // always forcing a relative countdown regardless of the real reset time.
-    // `CODEX_SPEND_LIMIT_RESETS_AT` is 5 days out, so the reset line now
-    // correctly reads as an absolute calendar date/time, not "Resets in ...".
-    expect(
-      spendLimitScope.getByText(
-        `Resets ${formatSettingsDate(CODEX_SPEND_LIMIT_RESETS_AT, true)}`,
-      ),
-    ).toBeTruthy();
+    // A reset five days away should show an absolute date and time.
+    spendLimitScope.getByText(
+      `Resets ${formatSettingsDate(CODEX_SPEND_LIMIT_RESETS_AT, true)}`,
+    );
     expect(spendLimitScope.queryByText(/^Resets in /)).toBeNull();
   });
 
@@ -784,10 +769,7 @@ describe("ProviderRateLimitForProvider", () => {
     expect(mocks.refetch).not.toHaveBeenCalled();
   });
 
-  // `isRefreshing` (and so the button's disabled state) is now a direct
-  // read of this target's OWN `query.isFetching` - there is no more
-  // lane-wide phase to fold in, so a background fetch on an unrelated
-  // provider (a different cache key entirely) cannot reach this button.
+  // For an eligible target, only its own query signals a refresh.
   it("disables the refresh button while this target's own query is fetching", () => {
     mocks.data = envelope(CODEX_RATE_LIMITS);
     mocks.isFetching = true;

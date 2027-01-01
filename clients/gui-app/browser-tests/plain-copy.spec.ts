@@ -100,7 +100,7 @@ test("typing into a blank plain row and deleting a character updates the row, ed
   await line.click();
   await expect(
     page.locator('diffs-container [contenteditable="true"]'),
-  ).toBeAttached();
+  ).toBeFocused();
   await page.keyboard.type("middle!");
   await page.keyboard.press("Backspace");
   await expect(line).toHaveText("middle");

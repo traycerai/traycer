@@ -1129,6 +1129,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "worktree.getAutoCleanupPolicy": "target-host",
   "worktree.getAutoCleanupRun": "target-host",
   "worktree.getBinding": "target-host",
+  "worktree.getRepoScripts": "target-host",
   "worktree.import": "target-host",
   "worktree.listAllForHost": "target-host",
   "worktree.listAutoCleanupRuns": "target-host",

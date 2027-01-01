@@ -12,9 +12,6 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
  * projection test in `environment-wire.test.ts` runs on an empty `providers`
  * array, so it cannot see that class of regression; this one carries a provider
  * row WITH profiles.
- *
- * `project100` and `parse101` are the only two lines that name the schemas
- * under test, so a negative control can swap them for a mutated copy.
  */
 const providersListLine = hostRpcRegistry["providers.list"][10];
 const project100 = (response: unknown) =>

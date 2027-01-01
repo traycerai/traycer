@@ -29,11 +29,8 @@ export interface ArtifactRowDisplay {
 }
 
 /**
- * Shared resolution for an artifact change row (per-turn group + accumulated
- * panel): live title/kind by id (`useArtifactCardFacts`), with the captured
- * tag as fallback, plus an opener that adds the artifact tile to the
- * canvas. Only an artifact live now is openable: not a deleted one, one whose
- * id has not resolved, or one drawn from the last answer while its pin waits.
+ * Prefer live artifact facts to the captured tag. Only a live, resolved
+ * artifact can open a tile. A held display alone is insufficient.
  */
 export function useArtifactRowDisplay(input: {
   readonly artifactId: string | null;

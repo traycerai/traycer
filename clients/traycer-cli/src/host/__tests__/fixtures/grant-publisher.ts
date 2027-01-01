@@ -58,8 +58,8 @@ export async function startGrantPublisher(
   const child = spawn("bun", ["-e", PUBLISHER_SOURCE], {
     cwd: process.cwd(),
     env: {
-      HOME: home,
-      USERPROFILE: home,
+      HOME: home, // home-use HOME child grant publisher subprocess
+      USERPROFILE: home, // home-use USERPROFILE child grant publisher subprocess
       PATH: process.env.PATH,
       PUBLISHER_HOME: home,
       PUBLISHER_LABEL: serviceLabel,

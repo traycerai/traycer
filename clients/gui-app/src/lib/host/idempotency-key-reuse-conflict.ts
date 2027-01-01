@@ -17,8 +17,7 @@ import { IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT } from "@traycer/protocol/framew
  *    is genuinely the only discriminator available against it. The fragment is
  *    `IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT`, imported from the protocol
  *    package - the SAME constant the host builds its sentence from, so the two
- *    halves can no longer drift. It used to be a literal written out here and
- *    again in the host, each with a docblock pointing at the other.
+ *    halves stay in sync.
  *
  * The fallback cannot be deleted until no pre-code host is in the field. When
  * that day comes, delete the second test and the constant together.

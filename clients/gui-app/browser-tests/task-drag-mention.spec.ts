@@ -145,8 +145,7 @@ async function boxTop(page: Page): Promise<number> {
 }
 
 /**
- * Presses `from`, moves past the activation distance, runs `during`, then
- * moves to `to` in steps and runs `over` before releasing.
+ * Drag past activation to `to`, run `over` if supplied, then release.
  */
 async function dragTo(
   page: Page,

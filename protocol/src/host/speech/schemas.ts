@@ -1,15 +1,6 @@
-/**
- * Shared shapes for the host-hosted speech-to-text (dictation) surface.
- *
- * Dictation runs entirely on-device inside the host (Sherpa ONNX): the
- * renderer streams PCM16 mono audio over `speech.dictate`, the host buffers
- * the utterance and decodes it with an offline transducer in a worker thread.
- * Models are downloaded once into `~/.traycer/models/stt/`; the unary contracts
- * (`speech.getModelStatus` / `speech.ensureModel`) drive that lifecycle so the
- * mic only appears once the model is ready.
- *
- * Allowed dependencies: `zod` and other protocol modules only - browser-safe.
- */
+// For host dictation, a worker decodes buffered PCM16 mono audio offline
+// with Sherpa ONNX. The mic requires a ready engine and model.
+// Keep these schemas browser-safe by importing only zod and protocol modules.
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 

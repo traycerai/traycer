@@ -32,9 +32,6 @@ afterEach(() => {
 
 describe("usePressStartActivation", () => {
   it("fires once for a primary press followed by its click", () => {
-    // The ordinary case, and the one a double-fire would break: the pointer
-    // press activates, and the click the browser derives from it must not
-    // activate a second time.
     const { activate } = renderProbe();
     const button = screen.getByTestId("probe");
 
@@ -45,8 +42,7 @@ describe("usePressStartActivation", () => {
   });
 
   it("fires on the press alone, without any click", () => {
-    // The whole point: in a real browser this is what a press across a surface
-    // swap looks like - press, no click, ever.
+    // Swapping surfaces during a press can prevent a click entirely.
     const { activate } = renderProbe();
 
     fireEvent.pointerDown(screen.getByTestId("probe"), {

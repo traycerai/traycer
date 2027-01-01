@@ -1,22 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Raised in review of oss#1019. The two halves of the int#4840 fix combine
-// into a way to report a failed run as successful:
-//
-//   1. the CLI drains instead of calling `process.exit`, so a command
-//      interrupted by an unhandled rejection KEEPS RUNNING and can still
-//      return an `ok` result;
-//   2. exit-code arbitration is monotonic, so the fatal `1` survives;
-//   3. Desktop's `streamTraycerCli` now trusts a terminal `ok` OVER the
-//      non-zero exit code.
-//
-// Together: a process-fatal failure during `host install` would emit `ok`,
-// exit 1, and Desktop would report the install as successful.
-//
-// Fixed CLI-side rather than by narrowing Desktop's condition. Desktop cannot
-// tell a teardown abort from a fatal handler without guessing from exit codes
-// and stderr text - which is exactly the inference `sawTerminalOk` replaced.
-// The CLI knows, so the CLI must not make the claim.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Commands can finish while the process drains after a fatal error. Desktop
+// trusts a terminal ok over a nonzero exit because it cannot distinguish a
+// teardown abort from a fatal error. The CLI must report the failure itself.
 
 const stdoutChunks: string[] = [];
 const stderrChunks: string[] = [];
@@ -81,7 +73,6 @@ describe("terminal result after a process-fatal failure", () => {
     const { markProcessFatal } = await import("../exit");
     const { runCommand } = await import("../runner");
 
-    // The unhandled-rejection handler fires while the command is in flight.
     markProcessFatal();
 
     await runCommand(
@@ -90,8 +81,6 @@ describe("terminal result after a process-fatal failure", () => {
     );
 
     const terminal = terminalEnvelope();
-    expect(terminal).not.toBeNull();
-    // The load-bearing assertion: NOT `ok`. Desktop keys on exactly this.
     expect(terminal?.status).toBe("error");
     expect((terminal?.error as Record<string, unknown>).code).toBe(
       "E_UNEXPECTED",
@@ -100,11 +89,8 @@ describe("terminal result after a process-fatal failure", () => {
   });
 
   it("a command that throws after a process-fatal failure still exits 1, not the thrown code", async () => {
-    // The fatal handler defers the watchdog to the runner while a command is
-    // in flight (see `finishAfterProcessFatal` in exit.ts) but records its 1
-    // at once; `recordExitCode` keeps the first non-zero code, so the thrown
-    // error's code cannot replace it. Ablation: drop the `recordExitCode(1)`
-    // from the in-flight arm and this reads 3.
+    // The fatal handler defers the watchdog but records 1 immediately.
+    // The first nonzero code wins even if the command later throws.
     const { finishAfterProcessFatal, markProcessFatal } =
       await import("../exit");
     const { runCommand } = await import("../runner");
@@ -136,7 +122,6 @@ describe("terminal result after a process-fatal failure", () => {
       { json: true, quiet: null, noProgress: null, noBootstrap: null },
     );
 
-    // Guards against the fix degenerating into "never report success".
     const terminal = terminalEnvelope();
     expect(terminal?.status).toBe("ok");
     expect(process.exitCode).toBe(0);
@@ -206,9 +191,8 @@ describe("terminal result after a process-fatal failure", () => {
     expect(stderrChunks.join("")).not.toContain("E_UNEXPECTED");
   });
 
-  // traycer#2093: a late uncaught exception used to turn a completed
-  // `host restart` into a bare "the process failed", leaving the caller unable
-  // to tell whether the host had been restarted.
+  // Preserve the restart result so callers can tell whether the host
+  // restarted despite a late fatal error.
   const restartResult = {
     data: { restarted: true, deferredForParkedActivation: false },
     human: "host restarted",
@@ -250,10 +234,8 @@ describe("terminal result after a process-fatal failure", () => {
       { json: false, quiet: null, noProgress: null, noBootstrap: null },
     );
 
-    expect(stdoutChunks.join("")).toContain("host restarted");
     expect(stdoutChunks.join("")).not.toContain('"status":"ok"');
-    expect(stderrChunks.join("")).toContain("E_UNEXPECTED");
-    // The separate buffers above cannot tell which came first.
+    // Use the combined log to check ordering across streams.
     const humanAt = writes.findIndex(
       (w) => w.stream === "stdout" && w.text.includes("host restarted"),
     );

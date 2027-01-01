@@ -1105,8 +1105,14 @@ describe("<TopLevelTabHost />", () => {
         clientX: 10,
         clientY: 10,
       });
-      fireEvent.pointerMove(source, { pointerId: 2, clientX: 30, clientY: 10 });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
+        pointerId: 2,
+        clientX: 30,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -1588,7 +1594,7 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
 });
 
 /**
- * F3: `activateHostedTopLevelSurface`'s own unit tests above
+ * `activateHostedTopLevelSurface`’s own unit tests above
  * prove its routing logic, but not that a real hosted pointerdown reaches it
  * at all - that depends on the `onPointerDownCapture`/`onFocusCapture` JSX
  * wiring on `TopLevelTabHost`'s hosted-plane wrapper (a sibling of every
@@ -1968,10 +1974,7 @@ describe("TopLevelTabHost: a draft whose Send is pending", () => {
  * the coordinator: both hosted bodies stayed painted at their pre-swap rects
  * while the tab strips and sidebars around them had already crossed over,
  * overlapping the other side's sidebar. This pins the remeasure
- * `TopLevelTabHost` now performs on every placement change. The
- * `ControllableResizeObserver` installed above never fires unless triggered,
- * and this test deliberately never triggers it - that IS the real-world
- * condition for a position-only move.
+ * `TopLevelTabHost` performs on placement changes even without a resize.
  */
 describe("TopLevelTabHost re-measures hosted geometry on a position-only placement change (Reverse views)", () => {
   const CHAT_A = "reverse-views-chat-a";
@@ -2159,15 +2162,14 @@ describe("TopLevelTabHost re-measures hosted geometry on a position-only placeme
 });
 
 /**
- * Desktop 1.3.0-rc.1 "the Start Page tab does nothing": with an Epic tab
- * active whose hosted chat shows a pending interview card, clicking the Start
- * Page tab silently snapped straight back to the Epic.
+ * Guard against a pending interview card reclaiming focus when the user
+ * switches from the Epic to a Start Page with no saved focus target.
  *
  * The card registers itself in the composer focus registry with the hosted
  * body's raw `isActive` - `tabSelected && canvasPaneActive`, which
  * deliberately excludes top-level tab focus - so a BACKGROUND Epic tab's card
- * stays in the registry as an active, eligible composer. When the newly
- * focused Start Page restores focus it falls through to
+ * stays in the registry as an active, eligible composer. In the failure
+ * scenario, the newly focused Start Page falls through to
  * `focusRegisteredActiveComposer()`, picks that card, and
  * `HTMLElement.focus()` runs synchronously - before the hosted record's own
  * `useSyncExternalStore` re-render has made it inert. The focus bubbles to the

@@ -101,11 +101,7 @@ import {
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
-
-// `HostOverviewOperationCard` renders measured byte progress
-// (`host-overview-operation-bytes`) independently of percentage — the
-// counterpart to the landing banner's own bytes coverage, since both surfaces
-// share `operationProgressBytes`/`showsProgressBar`.
+import { appFloorManifest } from "@/components/settings/panels/__tests__/host-overview-updates-fixture";
 
 const ALL_OVERVIEW_METHODS = [
   "host.status",
@@ -152,10 +148,7 @@ function scopeFrom(
 }
 
 /**
- * A host binding whose `directory` answers with an empty listing and inert
- * change subscription — this suite never asserts on the directory itself,
- * only on the fact that `HostRestartSessions` can mount beneath it without
- * throwing.
+ * HostRestartSessions needs a directory to mount. Its contents are unused.
  */
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
@@ -190,13 +183,8 @@ function renderPanel(): QueryClient {
   return queryClient;
 }
 
-// Same `QueryClient`/tree kept alive across a `rerender` - the shape
-// `host-overview-lifecycle-gate.test.tsx`'s `renderPanelPersistent` uses -
-// so a later mutation of `scopeOverrides.current`/`hostBindingMock.current`
-// (a Settings host swap) is observed by the SAME mounted subtree rather than
-// torn down and rebuilt with it. A fresh element on every call, not a
-// captured/reused one: React bails out of re-rendering a subtree entirely
-// when the SAME element reference is passed to `rerender` twice.
+// Keep the same tree and QueryClient across Settings host swaps. Build a
+// fresh element each time because React can skip a reused reference.
 function renderPanelPersistent(): { rerender: () => void } {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -260,11 +248,8 @@ function statusWith(
   };
 }
 
-// Same as `statusWith`, but lets the coarse `updateProgress` marker vary
-// independently of the attempt record - the shipped legacy `traycer host
-// update` path reports `updateOperation: {kind:"none"}` with the marker
-// carrying the whole signal, and that is exactly the shape this suite's
-// coarse-progress tests below exercise.
+// Legacy `traycer host update` can report progress with no attempt,
+// so vary the coarse marker independently.
 function statusWithCoarseProgress(
   operation: HostStatusUpdateOperationV2,
   updateProgress: ResponseOfMethod<
@@ -275,12 +260,6 @@ function statusWithCoarseProgress(
   return { ...statusWith(operation), updateProgress };
 }
 
-// Same shape as `statusWith`, but with `hostVersion`/`busy`/`busySessionCount`
-// all explicit - `statusWith` hardcodes `hostVersion: "1.5.0"`, which the
-// staged-wait fixture below must NOT inherit: the facts read `busy` and
-// `busySessionCount` off this SAME `host.status` reply, and reusing
-// `statusWith`'s fixed version would mismatch the fixture's own installed
-// record and manufacture a spurious activation debt.
 /**
  * Negotiate the two minors the store-format floor reads - `host.update.install`
  * at 3 (loss consent and the typed refusal) and `host.status` at 4 (the
@@ -307,6 +286,8 @@ function floorCapableMinorFor(method: string): number {
   return 0;
 }
 
+// Match the running and installed versions in staged-wait tests. A
+// version mismatch would introduce unrelated activation debt.
 function statusWithBusy(
   hostVersion: string,
   operation: HostStatusUpdateOperationV2,
@@ -361,12 +342,6 @@ function statusOperationNull(
   };
 }
 
-/**
- * The minimum-viable `HostInstallRecord`/`HostStagedRecord` pair for the
- * record-derived park suite below - every field the wire schema requires
- * (`protocol/src/config/installation-records.ts`), populated with benign
- * placeholders except `version`/`runtimeVersion`, which each test varies.
- */
 function installRecord(
   version: string,
   runtimeVersion: string | null,
@@ -449,18 +424,12 @@ function clearStagedManifest(version: string): HostAvailableManifest {
 }
 
 /**
- * ONE manifest, TWO versions with opposite floors: the staged rc.3 installs on
- * this host's tools, and a NEWER rc.4 does not. The summary walk picks rc.4 (it
- * scans newest first and a floored candidate still wins the walk), so
- * `updates.cliFloor` is non-null while a park on rc.3 is not floored at all.
- *
- * This is the separating case the two `floorParkFixture` cases cannot be: both
- * of those stage exactly the version the walk picks, so the walk's floor and
- * the park's floor coincide by construction and any predicate keyed on either
- * one passes.
+ * The catalog picks the newer rc.4 even though the CLI cannot install
+ * it. Staging installable rc.3 distinguishes the target's CLI requirement
+ * from the catalog's. Staging the newest version would hide a mix-up.
  */
 function splitFloorManifest(): HostAvailableManifest {
-  // Both builders return exactly one version (their own doc says so), so the
+  // Both builders return exactly one version, so the
   // index is safe by construction rather than by a check the types reject.
   return {
     schemaVersion: 1,
@@ -614,12 +583,6 @@ describe("HostOverviewOperationCard — measured byte progress (G5)", () => {
   });
 });
 
-// The coarse `updateProgress` marker, carried BESIDE `updateOperation:
-// {kind:"none"}` - the shipped legacy `traycer host update` path's whole
-// vocabulary for "in flight" or "just failed". Before this field was wired
-// through, a @1.3 host running that path rendered as "Host is up to date"
-// (the pre-fix `idle` card) on the very Overview whose Update had just
-// started - the incident `isQuietUpdateView`'s gate exists to prevent.
 describe("HostOverviewOperationCard - the coarse updateProgress marker beside {kind:'none'}", () => {
   it("updateOperation:{kind:'none'} with no coarse marker renders no card and no stale 'Host is up to date' text", async () => {
     const fixture = buildOverviewHostFixture({
@@ -695,31 +658,15 @@ describe("HostOverviewOperationCard - the coarse updateProgress marker beside {k
 });
 
 /**
- * Q11, at the CARD rather than at the projector.
- *
- * The projector's own suite pins the routing; this pins that the Overview
- * actually MOUNTS it — the seam and its consumers are separate failures, and
- * this epic has already shipped a fix whose call site was unwired.
- *
- * The situation: `traycer host update` verified the host healthy at the target
- * and then could not durably conclude the attempt record. The CLI leaves the
- * record alone and exits non-zero, so the host reports a `verifying` attempt
- * whose executor is gone while serving the target version. Before this, that
- * rendered the destructive failure card — "update failed" over a machine
- * provably running the new version.
+ * Check the mounted card too. The CLI can verify a running target but
+ * fail to write completion and exit nonzero, leaving a `verifying`
+ * attempt with no executor. The running version distinguishes success
+ * from an update that died before activation.
  */
 describe("HostOverviewOperationCard — a refused completion write is not a failure", () => {
   /**
-   * `statusWith`, but the running version is the thing under test — and the
-   * COARSE MARKER is present, because that is the production shape.
-   *
-   * The CLI's refusal arm writes nothing at all, which means it also does not
-   * clear its own `{state:"updating"}` marker: what a host actually reports
-   * here is that marker BESIDE the untouched `verifying` record. Pinning with
-   * `updateProgress: null` would have tested a shape that never occurs and
-   * left the marker's precedence unverified — the projector consults the
-   * coarse marker only for `operation === null` / `{kind:"none"}`, and this is
-   * what holds it to that.
+   * A refused write leaves the `updating` marker beside `verifying`.
+   * Only a missing operation or `kind: "none"` should use the marker.
    */
   function statusRunning(
     operation: HostStatusUpdateOperationV2,
@@ -762,9 +709,6 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
         "Updated to v2.1.0. The update record is still open; the next update reconciles it.",
       );
     });
-    // The failure treatment, asserted as ABSENT rather than assumed: the card
-    // picks its border/fill/text colour off `view.kind === "failed"`, so this
-    // is the difference between a red card and a neutral one.
     expect(card.className).not.toContain("destructive");
     // And not announced as an alert — nothing here interrupts anyone.
     expect(card.getAttribute("aria-live")).toBe("polite");
@@ -805,12 +749,8 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
         "Installed v2.1.0. The host is running but refused Traycer's authenticated check, so the update was not verified — see Diagnostics",
       );
     });
-    // On THIS surface the destructive treatment is the whole of the failure
-    // arm — the Overview card has no Retry and no Diagnostics button, and
-    // `offersForceRestart` is false for a terminal record — so asserting its
-    // absence is asserting the absence of every destructive affordance the card
-    // can express. The banner suite holds the Retry half, which is where a
-    // retry affordance actually exists.
+    // The terminal card has no force control, Retry or Diagnostics.
+    // The banner suite checks Retry.
     expect(card.className).not.toContain("destructive");
     expect(card.getAttribute("aria-live")).toBe("polite");
     expect(
@@ -822,9 +762,6 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
   });
 
   it("running the OLD version still renders the destructive failure card", async () => {
-    // The control, and the half that must not regress: an executor that died
-    // in `verifying` on a host still serving the old version IS a failed
-    // update, and it keeps every bit of its failure treatment.
     const card = await renderWithRunningVersion("2.0.0");
     await waitFor(() => {
       expect(
@@ -836,11 +773,8 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
   });
 });
 
-// The two record-derived parks (`legacy-update-facts.ts`), mounted end to
-// end through `HostSettingsPanel`: the Overview derives `legacyFacts` from
-// `host.getInstallationInfo` beside `host.status`, and the card renders
-// exactly one control per park - Restart for activation debt, Force update…
-// for a staged wait blocked on live work.
+// Overview combines installation records and status to offer Restart for
+// activation debt or Force update for a staged wait blocked by live work.
 describe("HostOverviewOperationCard — record-derived parks", () => {
   it("shows the idle activation a sandbox host reports", async () => {
     const status = statusWith(
@@ -960,9 +894,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       "Update installed — restart host to finish",
     );
     await screen.findByTestId("host-overview-operation-restart");
-    // Falsification: gating `onForceUpdate` on the view kind instead of the
-    // `stagedWait` fact, or gating `onForceRestart`'s button on the wrong
-    // predicate, would put one of these on screen beside Restart.
     expect(
       screen.queryByTestId("host-overview-operation-force-update"),
     ).toBeNull();
@@ -1027,24 +958,13 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
 
     const card = await screen.findByTestId("host-overview-operation-card");
     expect(card.textContent).toContain("Update failed: health probe failed");
-    // Falsification: keying `onRestart` off `view.kind === "waiting-to-activate"`
-    // instead of the `activationDebt` fact would make this null once the
-    // coarse marker outranked the park's own kind.
+    // Restart depends on debt even when the failure sets the view kind.
     await screen.findByTestId("host-overview-operation-restart");
   });
 
   it("a TERMINAL superseded attempt beside real debt still renders the debt sentence AND Restart (D-49)", async () => {
-    // The mounted end of `fleet-update-view.test.ts`'s D-49 pins, and the
-    // state D-47 produces: another actor delivered rc.3, this host is still
-    // running rc.2, and the executor ended ITS attempt `superseded` - no
-    // error, nothing owed on the attempt. The records are the only thing that
-    // knows a restart is owed.
-    //
-    // Falsification: drop the terminal fall-through in `fleet-update-view.ts`
-    // and the attempt arm takes the frame, `superseded` projects `idle`,
-    // `isQuietUpdateView` hides the card, and BOTH assertions below go red -
-    // which is the "nothing on screen after an Updating… toast" outcome the
-    // rule exists to prevent.
+    // Another actor installed rc.3 while rc.2 still runs. The superseded
+    // attempt owes nothing, but the records show a restart is due.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1081,10 +1001,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // The card exists at all, which `superseded` -> `idle` would not produce:
-    // `idle` is quiet and the Overview renders nothing for it.
     await screen.findByTestId("host-overview-operation-card");
-    // And it is the DEBT park's sentence, not the attempt's.
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Update installed — restart host to finish");
@@ -1251,40 +1168,21 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // The remedy sentence is the answer card's own answer, on Updates; the
-    // operation card itself lives in the notices strip and is on screen on
-    // every tab regardless.
     await selectHostOverviewTab("updates");
     await screen.findByText(
       "Traycer couldn't determine how its command-line tools were installed on host-a.",
     );
     await screen.findByTestId("host-overview-operation-card");
-    // The negatives below are half a pin on their own: a card rendered in some
-    // other view would also have no force controls. Anchor them to the
-    // staged-wait phase they are about.
-    //
-    // The anchor is the TOOLS sentence, not the count, and that is the point
-    // of the substitution rather than a weakening of this pin: this fixture is
-    // a park under an unmet floor, and the two sessions it names are not what
-    // is holding the update. Closing them would resume nothing — the floored
-    // stage is unreachable to this host's CLI at any session count, which is
-    // exactly why the two force controls below are withheld. See
-    // `host-update-operation-copy.test.ts` for the rule and its floor-met half.
+    // Anchor the missing controls to the tools message. Closing both
+    // sessions cannot make a staged version installable by an older CLI.
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe(
       "Update waits for Traycer's command-line tools to be updated — see installation help",
     );
-    // Removing `!updates.stagedEntryOfferable` from the panel's Force gate
-    // would expose Force update for this CLI-floor refusal (the floored
-    // staged version is not offerable); this negative affordance pin must
-    // turn RED under that ablation.
     expect(
       screen.queryByTestId("host-overview-operation-force-update"),
     ).toBeNull();
-    // Restoring a non-null onForceRestart for a staged wait would offer a
-    // fallback restart control that cannot activate the floored stage; this
-    // negative no-restart pin must turn RED under that ablation.
     expect(
       screen.queryByTestId("host-overview-operation-force-restart"),
     ).toBeNull();
@@ -1319,13 +1217,9 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     const queryClient = renderPanel();
 
     await screen.findByTestId("host-overview-operation-card");
-    // The answer card withholds its own answer while an update is in flight
-    // (this park has neither a CLI-floor remedy nor activation debt to
-    // except it), and a current host's answer is quiet anyway, so no answer
-    // card renders here. The settled-render anchor is the check's
-    // OWN answer landing in the cache — not merely REQUESTED
-    // (`checkCalls > 0` can pass during the still-loading frame, before the
-    // negative assertions below have anything to be negative ABOUT).
+    // There is no answer card during this update. Wait for the check to
+    // land in cache because a request count can pass during loading,
+    // before the missing controls mean anything.
     await waitFor(() => {
       const queries = queryClient.getQueryCache().findAll({
         queryKey: hostQueryKeys.methodScope("host-a", "host.update.check"),
@@ -1335,19 +1229,13 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       );
     });
     await act(async () => {});
-    // Same anchor as above: the absent controls must be absent FROM the
-    // staged-wait card, not from some other view.
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Update waits for 2 sessions to finish");
-    // Treating an absent staged entry as clear would make Force reachable while
-    // its floor is unknown; this negative unknown-evidence pin must turn RED.
+    // An absent entry leaves its CLI requirement unknown.
     expect(
       screen.queryByTestId("host-overview-operation-force-update"),
     ).toBeNull();
-    // Restoring a non-null onForceRestart for a staged wait would offer a
-    // fallback restart control that cannot activate the absent stage; this
-    // negative no-restart pin must turn RED under that ablation.
     expect(
       screen.queryByTestId("host-overview-operation-force-restart"),
     ).toBeNull();
@@ -1404,8 +1292,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
 
     await waitFor(() => {
-      // Removing click-time revalidation would dispatch the stale staged
-      // version; this negative mutation pin must turn RED under that ablation.
       expect(installCalls).toEqual([]);
       expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
       expect(
@@ -1474,9 +1360,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
   });
 
   it("no park (install matches running, host idle, nothing staged) - no card at all", async () => {
-    // Regression pin. Falsification: `legacyFactsView` (or the panel's own
-    // `legacyFacts` derivation) returning a non-null park here would put the
-    // card back on screen for a host with nothing to report.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1491,11 +1374,8 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const queryClient = renderPanel();
 
-    // Wait for a render derived from the status/installation reply before
-    // asserting absence, exactly as the sibling "no coarse marker" test above
-    // does - otherwise the assertion would pass vacuously during the loading
-    // frame. Read the same status query the panel uses to establish that its
-    // reply has arrived.
+    // Wait for the panel's status reply before checking absence, or the
+    // loading frame alone could pass.
     await waitFor(() => {
       expect(statusHostVersion(queryClient, "host-a")).toBe("1.5.0");
     });
@@ -1503,18 +1383,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
   });
 
   it("activation debt + staged wait: an UNUSABLE scope keeps the sentence (qualified as retained) but withdraws Restart", async () => {
-    // Mirrors `host-overview-lifecycle-gate.test.tsx`'s (c2): the retained
-    // record-derived facts survive an unusable scope (nothing about the
-    // READ changes - same cached `host.status`/`host.getInstallationInfo`
-    // responses), but `hasLiveSource`/`connected` (both wired to `usable`)
-    // demote the projection to `unknown` with a retained `lastKnownKind`,
-    // which `describeUpdateOperation` renders as an inline "Last seen: …"
-    // qualification (`carriesQualificationInline`) rather than the separate
-    // `(last known)` marker - so the phase sentence itself is the proof of
-    // qualification here, exactly as (c2) reads it for the live attempt. The
-    // panel's own `!usable` guard on `onRestart` (`host-overview-panel.tsx`)
-    // withdraws the control entirely rather than merely disabling it - the
-    // same rule (c2) pins for the header actions.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1540,14 +1408,8 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     expect(card.textContent).not.toContain("Last seen:");
     await screen.findByTestId("host-overview-operation-restart");
 
-    // Nothing about the read changes - only the scope stops being usable,
-    // the way a negotiated peer going unreachable would leave it. The
-    // notices strip's `!offline` gate (`host-overview-panel.tsx`'s
-    // `operationShown`) withholds the operation card entirely once the scope
-    // is unusable — the offline notice is the strip's only wording then, and
-    // it carries the retained phase clause itself — so the qualification
-    // this pin is about now shows there instead of on
-    // `host-overview-operation-phase`.
+    // Keep both cached reads. When the scope becomes unusable, the offline
+    // notice takes over the retained phase and the card disappears.
     scopeOverrides.current = {
       ...scopeFrom("host-a", fixture),
       status: "unreachable",
@@ -1562,31 +1424,14 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
     expect(screen.queryByTestId("host-overview-operation-restart")).toBeNull();
 
-    // The offline notice's clause alone does not prove demotion: a live
-    // `waiting-to-activate` view prints the identical "with vX installed and
-    // waiting for a restart" phrase, since `describeLastSeenUpdateClause`'s
-    // table is keyed on the phase, not on `qualified`. The surface that used
-    // to make that distinction (the header pill's own table) is gone along
-    // with the pill, and the operation card that still carries a
-    // demoted-vs-live phrase table is itself withdrawn here by the same
-    // `!offline` gate. The demotion mechanism stays covered independent of
-    // this unusable-scope scenario — see the retained-bytes test above
-    // (a genuine live-to-demoted transition on a scope that stays USABLE,
-    // where the card is still on screen to show it) and the
-    // `inFlightUpdateKind` retained-view cases in
-    // `host-overview-notices.test.tsx`.
+    // The same phrase appears for a live phase, so it cannot prove
+    // demotion. The retained-bytes test keeps the card visible to check
+    // that transition on a usable scope.
   });
 
   it("staged wait: an UNUSABLE scope keeps the sentence (qualified as retained) but withdraws Force update…", async () => {
-    // Doubly guaranteed here, unlike the Restart case above: `offersForceRestart`
-    // (`fleet-update-view.ts`) requires `view.kind === "waiting-for-work"`,
-    // and the SAME demotion that qualifies the sentence also flips `view.kind`
-    // to `unknown` - so the button's absence is not a clean isolation of the
-    // panel's own `!usable` guard on `onForceUpdate` the way the Restart
-    // button's absence isolates its `!usable` guard (that one has no
-    // `view.kind`-based gate of its own). Both guards agree here; this pins
-    // the observable requirement (no dispatch route on an unusable scope),
-    // not which of the two guards is doing the work for THIS control.
+    // Both the unusable scope and an unknown phase can block Force update.
+    // This checks the absence of a dispatch route without isolating either.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1622,10 +1467,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     };
     panel.rerender();
 
-    // The notices strip's `!offline` gate withholds the operation card
-    // entirely once the scope is unusable (the offline notice is the
-    // strip's only wording then, and it carries the retained phase clause
-    // itself).
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-offline-notice").textContent,
@@ -1636,25 +1477,13 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       screen.queryByTestId("host-overview-operation-force-update"),
     ).toBeNull();
 
-    // Same as the activation-debt pin above: a live `waiting-for-work` view
-    // prints the identical "waited for work to finish" phrase, so the
-    // offline notice's clause alone cannot prove demotion, and the surface
-    // that used to prove it (the header pill) is gone along with the card
-    // it would have discriminated against. See that pin's comment for where
-    // the demotion mechanism stays covered.
+    // The live phase uses the same wording, so this clause alone cannot
+    // establish demotion.
   });
 
   it("(c4) an OPEN force-update offer CLOSES when the scope turns unusable — the withdrawal of the Force update… control, one commit late", async () => {
-    // Companion to `host-overview-lifecycle-gate.test.tsx`'s (c3), for the
-    // OTHER dialog `host-overview-panel.tsx`'s `!usable` rule closes:
-    // `if (!usable && forceUpdateOffer !== null) setForceUpdateOffer(null);`.
-    // The sibling test above ("staged wait ... withdraws Force update…")
-    // pins that the CONTROL disappears on an unusable scope; this pins the
-    // stronger claim - an offer already OPEN before the scope turned
-    // unusable does not survive either, because confirming it would dispatch
-    // `host.update.install {force: true}` over a client the scope no longer
-    // vouches for. Falsification: comment out that `if` in the panel and the
-    // final `waitFor` below goes red while the dialog stays on screen.
+    // Close an existing dialog too. Confirmation would force an install
+    // over a client the scope no longer vouches for.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1693,9 +1522,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     panel.rerender();
     expect(screen.getByTestId("host-busy-force-defer-dialog")).toBeTruthy();
 
-    // THE FIX: the scope turns unusable — same predicate the sibling test
-    // above demotes the phase sentence and withdraws the control on — and
-    // the already-open offer closes, one commit late.
     scopeOverrides.current = {
       ...scopeFrom("host-a", fixture),
       status: "unreachable",
@@ -1726,19 +1552,10 @@ function deferredInstallationResponse(): {
   return { promise, resolve };
 }
 
-// `useHostInstallationInfoQuery` (`host-overview-rpc.ts`): keyed by the
-// RUNNING version the caller has observed (`cacheKeyIdentity: [runningVersion]`)
-// and disabled until one is known. Both pins ablate by reverting to the OLD
-// shape - no key, no gate - which is exactly what let a record fetched under
-// the PREVIOUS running version answer a comparison against a version that has
-// since moved.
+// Wait for a known running version and use it as the installation query
+// key so an old record cannot answer for a newer version.
 describe("HostOverviewOperationCard — installation query keyed by running version", () => {
   it("a running-version change does not compare the OLD install record against the NEW version", async () => {
-    // Falsification: drop `cacheKeyIdentity: [runningVersion]` from
-    // `useHostInstallationInfoQuery` (set `undefined`) and the SAME query
-    // keeps serving the rc.2 install record while `host.status` already
-    // reports rc.3 - the debt card renders "v1.3.0-rc.2 is installed" for a
-    // host that has already moved past it.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let statusCalls = 0;
     let installationCalls = 0;
@@ -1759,12 +1576,6 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
         },
         "host.getInstallationInfo": () => {
           installationCalls += 1;
-          // WHICH running version this read was issued under, which is the
-          // property the pin is actually about. A raw call COUNT is not: the
-          // old key has its own 10 s poll, and whether that fires before or
-          // after the status response re-keys the query is timer-interleaving,
-          // not behaviour — an extra read on a key the observer is about to
-          // abandon changes nothing on screen.
           installationReadsByStatusCall.push(statusCalls);
           if (installationCalls === 1) {
             return managedInstallation(installRecord("1.3.0-rc.2", null), null);
@@ -1795,18 +1606,10 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
     await waitFor(() => {
       expect(statusHostVersion(queryClient, "host-a")).toBe("1.3.0-rc.3");
     });
-    // AT LEAST two, not exactly two: the installation query's own 10 s poll
-    // and the status poll that re-keys it fire from the same tick, and their
-    // order is not this pin's to assume - when the installation poll lands
-    // first it is the second call (served the pending read below) and the
-    // re-key is the third. Every call past the first returns the still-pending
-    // read, so the count says only that the re-key asked afresh; the
-    // load-bearing assertions are the two card checks below.
+    // The 10 s status and installation polls can fire in either order.
+    // The old key may poll again before status changes the key, so check
+    // for a read under the new version without assuming an exact count.
     await waitFor(() => {
-      // A read issued UNDER the new running version — the re-key actually
-      // happened — rather than "exactly two reads have happened", which the
-      // old key's own poll can make false without changing anything the pin
-      // is about.
       expect(
         installationReadsByStatusCall.filter((call) => call > 1),
       ).not.toHaveLength(0);
@@ -1831,14 +1634,6 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 
   it("a failed installation read withdraws the activation-debt park and its Restart - the status leg alone is projected", async () => {
-    // Falsification: drop `!installationLive` from the `legacyFacts`
-    // derivation in `host-overview-panel.tsx` (back to a bare data check)
-    // and the card keeps showing the LAST successful record's debt, with a
-    // live Restart, through a read that has since started failing.
-    // `canonicalReadIsLive` withdraws on `isError` too, so this pin
-    // exercises that arm specifically; the "activation debt + staged wait:
-    // an UNUSABLE scope…" pin above exercises the status-leg demotion via
-    // `usable`, which is the one that keeps a qualified sentence.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let installationCalls = 0;
     const fixture = buildOverviewHostFixture({
@@ -1868,15 +1663,9 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
       screen.getByTestId("host-overview-operation-card").textContent,
     ).not.toContain("Last seen:");
 
-    // The next installation poll throws - the status read keeps succeeding
-    // beside it, so this failure is the installation leg's alone. The
-    // record leg is WITHDRAWN, not demoted: `host.status` reports no
-    // operation, so with no facts there is nothing for the card to show -
-    // no "Last seen" sentence, no Restart. (An UNUSABLE scope is the case
-    // that keeps the sentence qualified; that demotion travels through the
-    // status leg - see the unusable-scope pins. Expiring the whole
-    // observation here instead would demote a live attempt on one failed
-    // record read.)
+    // Only the installation read fails. Withdraw its facts while keeping
+    // status live so a failure here cannot demote a live attempt. With no
+    // operation in status, the card disappears.
     await vi.advanceTimersByTimeAsync(11_000);
     await waitFor(() => expect(installationCalls).toBe(2));
     await waitFor(() => {
@@ -1897,14 +1686,8 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 
   it("a failed STATUS read withdraws the debt park's Restart while its last-known sentence stays - the offer needs a live status read, the projection keeps the evidence", async () => {
-    // The status leg's twin of the installation-read pin above. `legacyFacts`
-    // keeps the retained status payload on purpose - its `hostVersion` is
-    // what lets the projection render the park qualified - but the OFFERS
-    // are gated on `statusLive` (`canonicalReadIsLive` over the status
-    // read's health, `usable` included): a Restart pressed off an old
-    // `hostVersion` would restart a host that may already have activated.
-    // Falsification: gate `onRestart` on `usable` alone again and the
-    // Restart below stays pressable under the "Last seen:" sentence.
+    // Retained status can still supply the last known version for display.
+    // Restart needs live status because the host may already have activated.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let statusCalls = 0;
     const fixture = buildOverviewHostFixture({
@@ -1934,10 +1717,6 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
       screen.getByTestId("host-overview-operation-card").textContent,
     ).not.toContain("Last seen:");
 
-    // The next status poll throws; the installation read keeps succeeding
-    // beside it, so this is the status leg's own failure. The park is
-    // DEMOTED, not withdrawn - the retained payload still says what was last
-    // seen - and the control that would act on it is gone.
     await vi.advanceTimersByTimeAsync(11_000);
     await waitFor(() => expect(statusCalls).toBe(2));
     await waitFor(() => {
@@ -1951,24 +1730,9 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 
   it("a failed installation read withdraws the staged-wait park and Force update…, not merely the debt row", async () => {
-    // The sibling of the activation-debt pin above, for the OTHER row
-    // `legacyFacts` feeds: `deriveLegacyUpdateFacts` computes `activationDebt`
-    // and `stagedWait` off the SAME object, so an isError read must withdraw
-    // both, not just whichever one an earlier pin happened to check.
-    // `host.status` keeps answering the whole time - the busy/session-count
-    // sentence and the Force offer both come from ONE `legacyFacts`
-    // derivation, so this is still the installation leg's own
-    // `!installationLive` gate, not a `host.status`-side demotion (the
-    // production doc's other two `canonicalReadIsLive` arms - `paused` and
-    // `isStale` - are exercised directly against the function in
-    // `canonical-status-observation.test.ts`; this app's queries run with
-    // `networkMode: "always"`, so a real installation-read outage always
-    // surfaces as `isError` here, per the production comment above
-    // `installationLive`).
-    //
-    // Falsification: drop `!installationLive` from the `legacyFacts`
-    // derivation and the card keeps offering Force update… through a read
-    // that has started failing.
+    // Activation debt and staged waits both need a live installation read.
+    // Here the second read throws with retries off. The canonical status
+    // tests cover paused and stale reads separately.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let installationCalls = 0;
     const fixture = buildOverviewHostFixture({
@@ -2008,9 +1772,7 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Update waits for 2 sessions to finish");
 
-    // The next installation poll throws - `host.status` keeps succeeding
-    // beside it, so this failure is the installation leg's alone. The
-    // sentence is retained and qualified; Force update… is withdrawn.
+    // Only installation polling fails. Status keeps answering.
     await vi.advanceTimersByTimeAsync(11_000);
     await waitFor(() => expect(installationCalls).toBe(2));
     // Withdrawn, not demoted - see the sibling pin above.
@@ -2034,29 +1796,9 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 
   it("an OPEN force-update offer stays open while the installation read is merely unobserved - only an OBSERVED record leg that drops the stage closes it", async () => {
-    // Companion to "(c4)" (which closes the dialog on `!usable`): a demoted
-    // installation read is a DIFFERENT signal from scope reachability. The
-    // panel's close guard is `legacyFacts !== null && stagedVersion
-    // mismatch` - an unobserved read (`legacyFacts === null`) fails that
-    // first clause and leaves the dialog alone, because "we don't know
-    // right now" is not "the stage is gone".
-    //
-    // "Unobserved" is `installationQuery.data === undefined` - which, per
-    // the production comment above `installationLive`
-    // (`host-overview-panel.tsx`), only arises on first load or when the
-    // RUNNING version moves and the install query re-keys onto a fresh,
-    // still-pending read (`cacheKeyIdentity: [runningVersion]`). A read that
-    // has merely started failing is NOT this: `canonicalReadIsLive` demotes
-    // it, but the cache still carries its last successful payload, so
-    // `legacyFacts` stays non-null (retained) - the case the sibling pins
-    // above pin as a DEMOTION of the sentence, not an absence of facts. This
-    // pin therefore drives "unobserved" through a running-version bump
-    // whose fresh key is left pending, not through an `isError` read.
-    //
-    // Falsification: drop the `legacyFacts !== null` guard (close whenever
-    // `(legacyFacts?.stagedWait ?? null)?.stagedVersion !== offer.stagedVersion`,
-    // treating null facts as a mismatch) and the dialog closes as soon as
-    // the running version moves, before the fresh read ever answers.
+    // The new version in this test has no cached installation data. Keep
+    // the offer while its read is pending. A live read can confirm that
+    // the stage is gone.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let statusCalls = 0;
     let installationCalls = 0;
@@ -2141,12 +1883,8 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 });
 
-// `HostOverviewOperationCard` — `onForceRestart` (an ATTEMPT park's Force
-// restart…, as opposed to a legacy staged wait's Force update…): gated on
-// `legacyFacts !== null && legacyFacts.stagedWait === null` in
-// `host-overview-panel.tsx` - an attempt park offers no route to activate a
-// stage the records still describe, and an UNOBSERVED record leg does not
-// vouch that no stage waits either.
+// Force restart cannot activate a pending stage. Wait for installation
+// records to confirm there is no staged wait before offering it.
 describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
   function attemptParkStatus(
     busySessionCount: number,
@@ -2162,19 +1900,12 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
   }
 
   it("an attempt park with an UNOBSERVED installation read offers no Force restart…", async () => {
-    // Falsification: drop the `legacyFacts !== null` half of the gate
-    // (offer whenever `stagedWait === null`, treating an unobserved read as
-    // "no stage") and the button below appears despite the installation
-    // read never having answered.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
       hostVersion: "1.5.0",
       overrideHandlers: {
         "host.status": () => attemptParkStatus(2),
-        // Never answers - `legacyFacts` stays "not observed" (`undefined`
-        // data), same gate `installationQuery.data === undefined` already
-        // gives it, no isError/isStale needed to prove this half.
         "host.getInstallationInfo": () => new Promise(() => {}),
       },
     });
@@ -2279,13 +2010,8 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
 
 describe("HostOverviewOperationCard — capability gates", () => {
   it("Restart is withheld when host.restart is not negotiated, and an OPEN confirm closes the moment it drops out", async () => {
-    // The card's controls sit behind the same capability gates as the
-    // header's Restart: a method the handshake declined is not offered from
-    // the card either. Two halves, two falsifications: drop
-    // `restartDegrade === null` from the card's `onRestart` gate in
-    // `host-overview-panel.tsx` and the button survives the drop; drop the
-    // render-time close on `restartDegrade !== null` and the confirm stays
-    // open over a control the page no longer offers.
+    // Losing host.restart closes an idle cooperative confirmation. The
+    // bridge route needs no such method.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2330,12 +2056,8 @@ describe("HostOverviewOperationCard — capability gates", () => {
   });
 
   it("Force update… is withheld when host.update.install is not negotiated, while the check still runs and the staged entry is offerable", async () => {
-    // `installDegrade` retires the updates REGION but leaves the check
-    // query enabled, so the manifest still lists the staged version and
-    // `stagedEntryOfferable` is true - the only thing between this button
-    // and a dispatch the host would refuse is the card's own
-    // `updates.degrade !== null` gate. Falsification: drop it from
-    // `onForceUpdate` in `host-overview-panel.tsx` and the button renders.
+    // The check still runs and lists the staged version even when install
+    // is unavailable. The card must therefore check support separately.
     let checks = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -2380,18 +2102,9 @@ describe("HostOverviewOperationCard — capability gates", () => {
 });
 
 /**
- * The WIRING for the CLI-floor park sentence, from a matrix run on real
- * hardware: an rc-era CLI in the slot (below the projected release's floor), a
- * host sitting `Online · Idle`, and an attempt parked at `waiting-for-work`
- * with a claim. The page must use its own CLI-floor finding for the remedy;
- * the zero session count does not name the reason the host cannot resume.
- *
- * `host-update-operation-copy.test.ts` pins the substitution RULE against the
- * copy table directly. What that cannot see is whether this surface passes the
- * flag at all, or passes a constant: `describeUpdateOperation` is handed a
- * boolean and will honour `false` for a floored host exactly as faithfully as
- * it honours `true`. So this mounts the real panel and lets the region's own
- * summary walk find the floor, which is the fact `cliFloorBlocked` claims.
+ * A zero session count cannot explain a blocked update. Mount the panel
+ * to verify that it supplies the CLI requirement to the copy helper,
+ * which would otherwise accept either boolean.
  */
 describe("HostOverviewOperationCard — a work park under an unmet CLI floor", () => {
   function floorParkFixture(
@@ -2460,18 +2173,12 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     expect(
       screen.queryByTestId("host-overview-operation-installation-help"),
     ).toBeNull();
-    // The affordance the sentence points at is genuinely on screen. Without
-    // this the pin would pass for a sentence sending people to a button the
-    // floor gate never rendered.
     expect(
       screen.getByRole("button", { name: "Show installation help" }),
     ).toBeTruthy();
   });
 
   it("positive control — the SAME zero-count park with the floor met stays unquantified", async () => {
-    // Discriminates on the floor rather than on the park: everything but the
-    // manifest is identical, so a `cliFloorBlocked` hard-wired to `true` (or a
-    // substitution that ignored the flag) turns this red.
     const fixture = floorParkFixture(clearStagedManifest("1.3.0-rc.3"));
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -2487,10 +2194,8 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
 });
 
 /**
- * The three ways the floor-park sentence's PREDICATE can be wrong while its
- * RULE is right, each found by a mounted probe rather than by reading. The
- * first shipped version keyed on `updates.cliFloor !== null`, which is neither
- * what puts the help button on screen nor a fact about the park's own version.
+ * The catalog's CLI requirement alone establishes neither the target's
+ * requirement nor the visibility of installation help.
  */
 describe("HostOverviewOperationCard — the floor sentence and its affordance", () => {
   function parkStatus(
@@ -2569,13 +2274,41 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     ).toBe("Update waits for work to finish");
   });
 
+  it("does not say that a waiting update waits for the app when the app is too old", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.3.0-rc.2",
+      installation: managedInstallation(
+        installRecord("1.3.0-rc.2", "1.3.0-rc.2"),
+        stagedRecord("1.3.0-rc.3"),
+      ),
+      overrideHandlers: {
+        "host.status": () => parkStatus("1.3.0-rc.3", 0),
+        "host.update.check": () => ({
+          outcome: "ok" as const,
+          effectiveIncludePreReleases: true,
+          includePreReleasesSource: "explicit-include" as const,
+          manifest: appFloorManifest("1.3.0-rc.3"),
+        }),
+      },
+    });
+    bindFixture(fixture, ALL_OVERVIEW_METHODS);
+    renderPanel();
+    await selectHostOverviewTab("updates");
+
+    // The app's remedy is on screen, so the floor was read.
+    await screen.findByText(/This host update needs a newer version/);
+    expect(
+      screen.getByTestId("host-overview-operation-phase").textContent,
+    ).toBe("Update waits for work to finish");
+    expect(
+      screen.queryByRole("button", { name: "Show installation help" }),
+    ).toBeNull();
+  });
+
   it("(J1b) a scope that turns UNUSABLE takes the help button with it, and the retained sentence drops the floor clause", async () => {
-    // The floor is read while everything is healthy, then only the SCOPE
-    // changes — same client, same cached manifest, nothing about the read
-    // moves. The whole region sits behind `!usable`, the card does not. The
-    // shipped predicate left "Last seen: Update waits for Traycer's
-    // command-line tools… — see installation help" on screen with no help
-    // anywhere on the page.
+    // Change reachability while keeping the same client and cached manifest.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2621,12 +2354,8 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
         screen.queryByRole("button", { name: "Show installation help" }),
       ).toBeNull();
     });
-    // The Status tab withholds the update card entirely once the host
-    // can't be reached - the offline notice is the tab's only unreachable
-    // wording then, and its clause (`describeLastSeenUpdateClause`) never
-    // names the CLI-floor fix at all (it is built with `cliFloorBlocked:
-    // false` unconditionally) - so there is no route left to a "Last seen: …
-    // — see installation help" sentence with no button anywhere on the page.
+    // The offline notice replaces the card. Its phase clause omits CLI
+    // advice because installation help is unavailable.
     expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
     const notice = screen.getByTestId(
       "host-overview-offline-notice",
@@ -2638,10 +2367,7 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
   // ── J2: the floor named must be the PARK's, not the summary walk's ───────
 
   it("(J2a) a park on an INSTALLABLE version keeps the count sentence, though the walk's own candidate is floored", async () => {
-    // `splitFloorManifest`: the walk picks the floored rc.4, so
-    // `updates.cliFloor` is non-null — but the park is on rc.3, which this
-    // host's tools install perfectly well. The sentence must describe the
-    // park. Falsifies any predicate keyed on the walk's candidate.
+    // The catalog selects rc.4, but the parked rc.3 is installable.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2673,8 +2399,6 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
   });
 
   it("(J2b) the same manifest, with the park ON the floored version, does substitute", async () => {
-    // The positive half of J2a: identical fixture but the park targets rc.4.
-    // Discriminates on the park's version alone.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2748,15 +2472,9 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
   });
 
   it("(3b zero count) a BOUND park with NO live work substitutes, and renders no Force at all", async () => {
-    // The cell that isolates the RENDER half of condition 3, and the observed
-    // hardware case besides. `host.update.continue` IS negotiated here, so
-    // `parkForceControl` is non-null exactly as in (3b) — but at a zero count
-    // `offersForceRestart` is false and the card draws no button, so there is
-    // no working control for the sentence to contradict and it must
-    // substitute. Falsifies narrowing condition 3 to the HANDLER alone
-    // (`!(parkForceControl !== null)`), which (3b) and its control both
-    // survive: the first has a live count and the second has no bound method,
-    // so neither one moves when the `offersForceRestart` half is dropped.
+    // Negotiating `host.update.continue` supplies a handler, but at zero
+    // sessions `offersForceRestart` hides the button. The tools sentence
+    // therefore contradicts no working control.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2795,11 +2513,8 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
   });
 
   it("(3b positive control) the RECORD-derived staged wait under the same floor substitutes, and offers no Force", async () => {
-    // Same manifest, same count, `host.update.continue` NOT negotiated — so
-    // the park routes to `legacyStagedForce`, which the floor withholds
-    // (a floored stage is not `stagedEntryOfferable`). Nothing to contradict
-    // the sentence, so the sentence stands. This and the case above differ by
-    // one negotiated method.
+    // Without `host.update.continue`, the CLI requirement blocks the
+    // legacy Force update route even with two sessions.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -2836,15 +2551,10 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
   });
 });
 
-// `useHostUpdateCompletion` (`hooks/host/use-host-update-completion.ts`):
-// a completed/finalizing-record update is SETTINGS-ONLY. The landing banner
-// never renders that kind at all and never calls this hook (G9,
-// `host-update-banner-bound.test.tsx`), so there is no cross-surface contract
-// to pin for a success — this card owns the manual dismiss, the auto-collapse
-// timer, and its own write into `landingDismissedAttemptIds`. A FAILURE is
-// dismissible here as well, by hand only, through the same per-attempt list
-// the landing banner writes: one dismissal hides the failure on both
-// surfaces, and a newer attempt id arrives undismissed.
+// Only Settings shows success and auto-collapses it. Failed attempts
+// require manual dismissal. Settings and the landing banner share
+// `landingDismissedAttemptIds`, so one dismissal hides that failure on both
+// and spares newer attempts.
 describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", () => {
   const HOST_ID = "host-a";
 
@@ -2911,10 +2621,6 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
   });
 
   it("a finalizing-record view (a refused completion write, running the target version) is dismissible the same way", async () => {
-    // Same shape the "a refused completion write is not a failure" suite
-    // above uses to reach `finalizing-record`: an abandoned `verifying`
-    // executor, host running the target, coarse `{state:"updating"}` marker
-    // beside the untouched record.
     const fixture = buildOverviewHostFixture({
       hostId: HOST_ID,
       isLocalMachine: true,
@@ -2969,9 +2675,7 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
       expect(queryClient1.isFetching()).toBe(0);
     });
 
-    // Remount: unmount the tree and mount a fresh one, same attempt id. The
-    // dismissal is persisted zustand state (not component state), so it
-    // survives a genuine unmount/remount, not merely a rerender.
+    // Remount to verify the dismissal survives outside component state.
     cleanup();
     hostBindingMock.current = null;
     bindComplete("attempt-old-settings");
@@ -3055,9 +2759,6 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
   });
 
   it("a FAILED attempt already dismissed (by id) on the landing banner is dismissed on Settings too, and a NEWER failed attempt id is not", async () => {
-    // A prior landing dismissal writes this attempt id into the SAME
-    // per-attempt list the Settings card consults, so the failure is hidden
-    // on both surfaces at once.
     useHostUpdateBannerStore
       .getState()
       .dismissLandingAttempt("attempt-failed-shared");
@@ -3124,11 +2825,8 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
     },
   );
 
-  // Disconnecting demotes a live view to
-  // `unknown`/`lastKnownKind` with the same attemptId, and the completion
-  // hook used to resolve an id only off `view.kind` — so a retained success
-  // lost its dismiss/timer, and a fresh dismissal stopped matching once the
-  // kind changed and the card reappeared.
+  // Disconnect keeps the attempt id while the view changes to `unknown`.
+  // Dismissals and the completion timer must still follow that id.
   describe("retained (stale) success — PR2069 regression", () => {
     function bindDisconnectable(operation: HostStatusUpdateOperationV2): {
       readonly disconnect: () => void;
@@ -3152,14 +2850,7 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
     }
 
     it("a completed attempt is dismissible while reachable; once the scope goes unusable the offline notice takes over and the card (with it) withdraws", async () => {
-      // The Status tab changes what "retained" MEANS for this card: it now
-      // withholds the update card entirely while the host can't be reached
-      // (`offline`) and shows the ONE offline notice in its place — carrying
-      // whatever phase clause applies, which for `complete` is none (see
-      // `LAST_SEEN_CLAUSE.complete === null` in `host-update-operation-copy.ts`).
-      // So a stale completed attempt is no longer dismissible from a scope
-      // that has gone unusable; dismissing it is still live right up to that
-      // point, which is what this pin now proves.
+      // The offline notice has no phase clause for a completed attempt.
       const { disconnect } = bindDisconnectable(
         completeOperation("attempt-retained-dismiss"),
       );
@@ -3212,15 +2903,8 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
     });
 
     it("a FAILED attempt is dismissible while reachable; once the scope goes unusable the offline notice replaces the card and the dismissal holds", async () => {
-      // A terminal `failed` phase: staleness retains the raw phase, so only
-      // a phase that already IS "failed" retains as failed. The Status tab
-      // withholds the update card entirely once the host can't be reached —
-      // the offline notice is the tab's only unreachable wording then — so
-      // the retained "Last seen: Update failed" sentence this pin used to
-      // read off the card now lives there instead (with no phase clause:
-      // `LAST_SEEN_CLAUSE.failed === null`). The dismiss is offered for the
-      // failure exactly as for a success, and a dismissal taken while
-      // reachable is not resurrected by the demotion to `unknown`.
+      // Failures have no offline phase clause. A dismissal made while
+      // reachable must survive the transition to `unknown`.
       const { disconnect } = bindDisconnectable(
         attemptOperation({
           attemptId: "attempt-retained-failed",
@@ -3254,15 +2938,8 @@ describe("HostOverviewOperationCard — terminal acknowledgement (Settings)", ()
     });
 
     it("a fresh success that demotes to retained mid-window still auto-collapses at the original deadline, not a restarted one", async () => {
-      // The timer this pin is about (`useHostUpdateCompletion`) lives at
-      // PANEL level, not on the card, specifically so it keeps running
-      // whatever the card is showing — see that hook's own doc comment. Once
-      // the scope goes unusable the Status tab withholds the card in favor
-      // of the offline notice, which makes `host-overview-operation-card`
-      // absent from the moment of disconnect regardless of the timer — so
-      // this pin now reads the timer's effect off the STORE it writes to,
-      // the one observable that still distinguishes "still counting down"
-      // from "fired".
+      // The panel owns the timer. Disconnect hides the card immediately,
+      // so only the store shows whether the original deadline fired.
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const { disconnect } = bindDisconnectable(
         completeOperation("attempt-deadline"),

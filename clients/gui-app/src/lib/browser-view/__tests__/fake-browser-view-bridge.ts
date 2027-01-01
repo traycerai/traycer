@@ -41,12 +41,7 @@ import type {
   LoginImportSource,
 } from "@traycer-clients/shared/platform/browser-view";
 
-/**
- * Shared test double for `BrowserViewBridge`. It lives outside any one suite
- * because several need it now, and duplicating ~40 stubbed members is how two
- * copies drift into disagreeing about the same bridge. Not named `*.test.ts`,
- * so the runner does not collect it.
- */
+// Share the bridge stub so suites agree on how its methods behave.
 export class FakeBrowserViewBridge implements BrowserViewBridge {
   private saveLoginsValue: boolean;
   /**

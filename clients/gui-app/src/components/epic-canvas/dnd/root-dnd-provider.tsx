@@ -35,6 +35,7 @@ import {
   dragCancelled,
   forgetDragCancel,
   readHeaderTabDragGhost,
+  botOrderTargets,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import { EpicRootDragOverlayContent } from "@/components/epic-canvas/dnd/drag-overlay-chip";
@@ -316,8 +317,18 @@ function reportStripGeometryFailure(strip: "header" | "tile"): void {
   );
 }
 
-function trackPointer(event: PointerEvent): void {
-  latestPointer = { x: event.clientX, y: event.clientY };
+function trackPointer(event: PointerEvent | Touch): PointLike {
+  const point = { x: event.clientX, y: event.clientY };
+  latestPointer = point;
+  // The sensor reports drag moves in an effect. Move the visible head
+  // before paint, leaving target selection and reordering with the sensor.
+  const preview = useEpicDndStore.getState().dropPreview;
+  if (
+    preview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    preview.type === "bot"
+  )
+    botOrderTarget?.follow(point);
+  return point;
 }
 
 /**
@@ -335,8 +346,17 @@ function trackPointer(event: PointerEvent): void {
 let lastPointerDown: PointLike | null = null;
 
 function trackPointerDown(event: PointerEvent): void {
+  // Neither another finger nor the row menu's synthetic press owns the grab.
+  if (!event.isPrimary) return;
   lastPointerDown = { x: event.clientX, y: event.clientY };
   latestPointer = lastPointerDown;
+}
+
+function initiatingTouch(touches: TouchList, id: number | undefined) {
+  for (const touch of touches) {
+    if (touch.identifier === id) return touch;
+  }
+  return null;
 }
 
 /**
@@ -653,9 +673,76 @@ function updateCanvasSourcePreview(
   dndStore.dropPreviewChanged(preview);
 }
 
+function startCanvasDrag(
+  active: EpicCanvasDragSourceData,
+  event: DragStartEvent,
+  reparentRefs: ReparentRefs,
+): EpicCanvasDragSourceData {
+  const bot = grabBot(active, event.activatorEvent);
+  const source = bot?.source ?? active;
+  // Kept for the whole gesture (`readActiveDragSource`): a row can
+  // unmount mid-gesture, and an artifact row re-stamps its payload when
+  // its session changes. An artifact row's drag is bound to what its
+  // tab reads now, before anything reads the source.
+  if (source.kind === SIDEBAR_NODE_DND_TYPE) {
+    keepSidebarNodeDragSource(String(event.active.id), source);
+    if (!isTaskPanelRowSource(source)) {
+      bindSidebarDrag(source);
+      stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
+        useEpicDndStore.getState().activeSourceStaleChanged(!holds);
+        if (!holds) withdrawSidebarDragHover(reparentRefs);
+      });
+    }
+  }
+  useEpicDndStore
+    .getState()
+    .canvasDragStarted(source, resolveOverlayTileForSource(source));
+  bot?.seed(reparentRefs);
+  return source;
+}
+
+/** Capture the actual pressed row while it is still at its home position. */
+function grabBot(source: EpicCanvasDragSourceData, event: Event) {
+  if (
+    source.kind !== SIDEBAR_NODE_DND_TYPE ||
+    (source.rowKind !== "bot" && source.rowKind !== "teammate-bot") ||
+    !(event.target instanceof Element)
+  )
+    return null;
+  const shell = event.target.closest<HTMLElement>("[data-row-key]");
+  const scroller = shell?.parentElement?.parentElement;
+  if (!shell?.dataset.rowKey || !scroller) return null;
+  const target = botOrderTargets.get(scroller);
+  if (!target) return null;
+  const press = grabPoint(event);
+  const touch =
+    typeof TouchEvent !== "undefined" && event instanceof TouchEvent
+      ? event.changedTouches.item(0)
+      : null;
+  const grabbed = {
+    ...source,
+    botGrab: {
+      rowKey: shell.dataset.rowKey,
+      offset: press.y - shell.getBoundingClientRect().top,
+      touchId: touch?.identifier,
+    },
+  };
+  return {
+    source: grabbed,
+    seed: (refs: ReparentRefs) => {
+      if (target.accepts(grabbed))
+        updateBotOrderPreview(
+          grabbed,
+          target,
+          currentReleasePointerPoint() ?? press,
+          refs,
+        );
+    },
+  };
+}
+
 /**
- * A bot row over its Bots list: the line goes where the list says a release
- * would land, and nowhere while a release there would move nothing.
+ * The accepting Bots list owns its lift or thread highlight.
  */
 function updateBotOrderPreview(
   source: EpicCanvasDragSourceData,
@@ -706,7 +793,7 @@ function isTaskPanelRowSource(
 }
 
 /**
- * Hands a release to the Bots list it landed on, with the place its line was
+ * Hands a release to the Bots list it landed on, with the place it was
  * showing just before (`displayed`); a throw is logged.
  */
 function commitBotOrderDrop(
@@ -1362,9 +1449,8 @@ function resolveTearOff(input: {
   readonly canvasTearOffAllowed: boolean;
 }): HeaderTab | null {
   const { event, session } = input;
-  // The activator position plus the final delta keeps advancing after the
-  // pointer has left every target, unlike collision coordinates. Used for
-  // tear-off detection only - drop math still reads the collision point.
+  // Tear-off can happen outside all targets. Prefer the latest pointer
+  // position and fall back to the last collision point.
   const point = currentReleasePointerPoint();
   const headerTab = readHeaderTabDragData(event.active.data.current);
   if (headerTab !== null) {
@@ -1567,8 +1653,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
   // pending `setTimeout` would fire and `expand()` a stale tab/panel.
   useEffect(() => {
     const handlePointerMove = (event: PointerEvent): void => {
-      trackPointer(event);
-      const point: PointLike = { x: event.clientX, y: event.clientY };
+      if (!event.isPrimary) return;
+      const point = trackPointer(event);
       const store = useEpicDndStore.getState();
       const headerTab = store.activeHeaderTab;
       const session = activeHeaderStripSession;
@@ -1594,6 +1680,35 @@ export function RootDndProvider(props: RootDndProviderProps) {
         updateTileStripPreview(source, point, reparentRefs);
       }
     };
+    // TouchSensor can keep dragging after native pointer events stop.
+    const handleTouchMove = (event: TouchEvent) => {
+      const source = useEpicDndStore.getState().activeSource;
+      if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
+      const touch = initiatingTouch(event.touches, source.botGrab.touchId);
+      if (
+        touch &&
+        (touch.clientX !== latestPointer?.x ||
+          touch.clientY !== latestPointer.y)
+      )
+        trackPointer(touch);
+    };
+    // A release can arrive ahead of the sensor's final move.
+    const handleBotRelease = (event: PointerEvent | TouchEvent) => {
+      if ("isPrimary" in event && !event.isPrimary) return;
+      const source = useEpicDndStore.getState().activeSource;
+      if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
+      const point =
+        "changedTouches" in event
+          ? initiatingTouch(event.changedTouches, source.botGrab.touchId)
+          : event;
+      if (point) latestPointer = { x: point.clientX, y: point.clientY };
+    };
+    window.addEventListener("pointerup", handleBotRelease, true);
+    window.addEventListener("touchend", handleBotRelease, true);
+    window.addEventListener("touchmove", handleTouchMove, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener("pointermove", handlePointerMove, {
       capture: true,
       passive: true,
@@ -1603,6 +1718,11 @@ export function RootDndProvider(props: RootDndProviderProps) {
       passive: true,
     });
     return () => {
+      window.removeEventListener("pointerup", handleBotRelease, true);
+      window.removeEventListener("touchend", handleBotRelease, true);
+      window.removeEventListener("touchmove", handleTouchMove, {
+        capture: true,
+      });
       window.removeEventListener("pointermove", handlePointerMove, {
         capture: true,
       });
@@ -1643,23 +1763,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
       clearKeptSidebarNodeDragSource();
       stopWatchingSidebarDrag();
       const dndStore = useEpicDndStore.getState();
-      const source = readActiveDragSource(event.active);
-      if (source !== null) {
-        // Kept for the whole gesture (`readActiveDragSource`): a row can
-        // unmount mid-gesture, and an artifact row re-stamps its payload when
-        // its session changes. An artifact row's drag is bound to what its
-        // tab reads now, before anything reads the source.
-        if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-          keepSidebarNodeDragSource(String(event.active.id), source);
-          if (!isTaskPanelRowSource(source)) {
-            bindSidebarDrag(source);
-            stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
-              useEpicDndStore.getState().activeSourceStaleChanged(!holds);
-              if (!holds) withdrawSidebarDragHover(reparentRefs);
-            });
-          }
-        }
-        dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
+      const active = readActiveDragSource(event.active);
+      if (active !== null) {
+        const source = startCanvasDrag(active, event, reparentRefs);
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
           if (source.isPreview) {
             useEpicCanvasStore
@@ -1777,23 +1883,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
    * THE single teardown for a gesture. Every exit from drag-end and drag-cancel
    * goes through this, and it is idempotent so a double call is harmless.
    *
-   * It exists because the three near-duplicate teardown blocks it replaces had
-   * already drifted - one statement was written twice at two indent levels -
-   * and two early returns (sidebar reparent, composer attachment) performed
-   * only PART of it. Both are ordinary supported gestures, and both left
-   * module-scoped state alive into the NEXT drag:
-   *
-   *   `activeTileDrag`          `rootDragOverlayModifier` tests it BEFORE it
-   *                             decides the drag kind, so the next drag of any
-   *                             kind is positioned with a dead tile's grab
-   *                             offset - the overlay sits at an arbitrary x for
-   *                             the whole gesture.
-   *   `promotedPreviewOnDrag`   a later Esc runs `restorePreviewInTab` against
-   *                             a stale tile, re-marking an unrelated promoted
-   *                             tile as a preview - the exact residual the
-   *                             promote/restore pair exists to prevent.
-   *
-   * Extracting it makes the drift unrepresentable rather than merely absent.
+   * Even early exits for sidebar reparenting or composer attachments must
+   * clear all state. A stale activeTileDrag shifts the next overlay, and
+   * a stale promotedPreviewOnDrag lets Escape restore an unrelated preview.
    */
   const endGesture = useCallback(() => {
     clearSpringLoad(springLoadRef);
@@ -1826,13 +1918,16 @@ export function RootDndProvider(props: RootDndProviderProps) {
     (event: DragEndEvent) => {
       releasePointerDragFocus(event.activatorEvent);
       const source = readActiveDragSource(event.active);
-      // What the person saw at release, before the refresh below repaints it:
-      // a Bots list saves only the place its line was showing.
       const displayed = useEpicDndStore.getState().dropPreview;
-      // Pointer-up can race the final collision update. Refresh first so an
-      // explicit in-app target wins over the viewport-edge tear-off affordance
-      // on overlapping edge pixels.
-      updateDropPreview(event);
+      const botOrderDrop = acceptedBotOrderDrop(source, event);
+      // A bot drop takes the final step itself, against the last preview.
+      // Other targets refresh before resolving a possible edge tear-off.
+      if (
+        !botOrderDrop ||
+        displayed?.kind !== TASK_BOT_ORDER_DROP_TARGET_TYPE ||
+        displayed.type !== "bot"
+      )
+        updateDropPreview(event);
       const composerDrop = acceptedComposerDrop(source, event);
       const detach = resolveTearOff({
         event,
@@ -1900,7 +1995,6 @@ export function RootDndProvider(props: RootDndProviderProps) {
         endGesture();
         return;
       }
-      const botOrderDrop = acceptedBotOrderDrop(source, event);
       if (botOrderDrop !== null) {
         // As a reparent: the gesture ends whatever the list's drop does.
         commitBotOrderDrop(botOrderDrop, displayed);

@@ -29,28 +29,16 @@ export interface HostStoreFormatOffer {
    * (`host.status@1.5`), or `null` for a peer that reported none: an older
    * host, or one with no install record at all.
    *
-   * This is what lets the pre-check judge a row the way the CLI's commit tail
-   * will. The CLI decides from BOTH install records' provenance whether a move
-   * takes the version shortcut (`StoreFloorTargetIdentity`), and a desktop
-   * provisions from its bundled archive - a `local-file` record under the
-   * CLI's own version - so its first registry upgrade EVALUATES there. A
-   * pre-check that only saw `runningVersion` called that upgrade unrestricted
-   * and then met the CLI's refusal; with the record's provenance and the
-   * sidecar's declaration it reaches the same verdict up front. `null` is
-   * judged as a registry install, which is what every row was judged as
-   * before the field existed.
+   * A bundled archive's recorded version can be a build label, so
+   * evaluate upgrades over local files too. Without an install record
+   * use the running version for the registry comparison.
    */
   readonly install: HostStatusInstall | null;
   /**
-   * Whether the NEGOTIATED `host.update.install` carries the store-format
-   * floor - the `@1.3` contract that added per-dispatch loss consent and the
-   * typed refusal.
-   *
-   * Separate from "can this host downgrade at all", which is `@1.2`. Those two
-   * minors are the whole finding: a host in between advertises downgrades and
-   * has no floor behind them, so it neither surveys before installing nor has
-   * anywhere to put the consent this page collects - the framework projects
-   * `acceptStoreFormatLoss` away on the way down.
+   * Whether the negotiated host.update.install supports store-loss consent
+   * and typed refusal details. Version 1.2 supports downgrades but drops
+   * acceptStoreFormatLoss. A host upgrading the request to 1.3 defaults
+   * consent to false and can still survey stores.
    */
   readonly installSupportsStoreFloor: boolean;
 }
@@ -252,56 +240,26 @@ export function describeHostTaskStoreFloorRefusal(
 export function hostStoreFormatRestriction(
   input: HostStoreFormatOffer,
 ): HostStoreFormatRestriction | null {
-  // Read BEFORE the `storeFormats === null` return below, because whether the
-  // floor APPLIES does not depend on what the host reported about its stores.
+  // A downgrade needs consent support even when the survey is missing.
   const { applies, versionDowngrade } = storeFloorReach(input);
-  // A peer that cannot be told about store-format loss must not be offered a
-  // downgrade at all - not even behind Install anyway, because there is no
-  // way for it to honour the consent that button collects. It predates the
-  // floor: it will not survey, and `acceptStoreFormatLoss` is projected away
-  // before it arrives. Withholding is the only honest answer, and it is
-  // deliberately independent of `storeFormats`: a host that cannot honour
-  // consent stays withheld whether or not it happens to report its formats.
-  //
-  // Gated on the VERSION relation, not on `applies`, and the difference is
-  // the whole of this row's copy. Provenance widens what the floor EVALUATES
-  // (a local-file install evaluates its upgrades too); it must not widen what
-  // this branch WITHHOLDS, whose sentence is about being unable to downgrade.
-  // The combination is nearly unreachable anyway - a host that reports its
-  // install record speaks `host.status@1.5`, hence `host.update.install@1.3` -
-  // but it is reachable transiently while the negotiated version reads null,
-  // and there it would disable every row, upgrades included, under
-  // downgrade-only copy.
+  // Require consent support when the version check calls for a floor,
+  // including a release target with an unknown installed version. Using
+  // the local archive rule here could block upgrades while support is
+  // unknown, even though this refusal describes a downgrade.
   if (versionDowngrade && !input.installSupportsStoreFloor) {
     return unsupportedFloorRestriction(input.version);
   }
   // Nothing reported, and the peer CAN honour the floor: leave the row alone
   // and let the host's own pre-dispatch survey refuse it authoritatively.
   if (input.storeFormats === null) return null;
-  // A move the floor does not evaluate is UNRESTRICTED, decided ONCE here so
-  // every clause below reads as the survey question it actually is.
-  // The CLI exits on `target-not-older` before it reads anything, so it never
-  // sees the disk; every clause under this point consults survey data and can
-  // therefore reach `newerStoresRestriction` for a move the CLI exempts
-  // outright. That is how a plain upgrade over a source build still serving
-  // newer stores lost its ordinary Update offer and demanded loss consent for
-  // a move that loses nothing.
+  // The CLI skips the survey for exempt moves. Consulting it here could
+  // demand loss consent for an upgrade that the CLI would allow.
   if (!applies) return null;
   const target = resolveHostStoreFormats(input.version, input.publishedFormats);
   const chatDb = input.storeFormats.chatDb;
-  // Formats FIRST, before either uncertain survey state. A target that reads
-  // at least the installed side's format cannot make any store newly
-  // unreadable, so nothing a survey could find - pending, failed or complete
-  // - changes the answer. An rc.4 → rc.1 move inside one chat-store format is
-  // the everyday case: both stamp 9, and holding it on "Checking chat stores…"
-  // would wait for a walk whose result cannot matter.
-  //
-  // `storeFloorClearedByFormats` rather than a local `>=` because this is the
-  // same predicate the CLI clears a move with before it walks the disk and
-  // the host clears a refusal with before it sends one. Three ends, one rule;
-  // a fourth spelling here is how they drift. The installed operand is the one
-  // the CLI will hold, not always this build's own stamp - see
-  // `installedSideKnowledge`.
+  // Use the CLI and host predicate before checking pending or failed surveys.
+  // If the target reads the installed format, no survey result can change
+  // that verdict. The installed format may differ from the running build.
   if (
     storeFloorClearedByFormats(
       target,
@@ -347,26 +305,13 @@ export function hostStoreFormatRestriction(
 }
 
 /**
- * How far the floor reaches for this row, decided the way the CLI's commit
- * tail decides it (`StoreFloorTargetIdentity`).
+ * Mirror the CLI's StoreFloorTargetIdentity. For registry artifacts compare
+ * versions without a declaration. Published formats describe the target,
+ * while an archive's own version.json forces evaluation.
  *
- * `versionDowngrade` is the relation between two VERSIONS, which is what the
- * catalog row's copy is about. Between two registry artifacts it is also the
- * whole answer, because there the version IS the identity and the string
- * shortcuts apply. `null` for the declaration there, deliberately: a
- * declaration makes `storeFloorApplicability` evaluate unconditionally
- * because it is an ARCHIVE's own `version.json`, the word of a tree that named
- * itself. A catalog row is a signed registry artifact, and the manifest's
- * published formats describe it rather than override it; they still resolve
- * the target's format in the caller, where they belong.
- *
- * `applies` is the wider question: does the floor evaluate at all. With a
- * local archive on the INSTALLED end the recorded version is not the tree's
- * identity (`host ensure --from` records a bundled archive under the CLI's
- * OWN version), so the CLI withholds it from applicability and every move
- * evaluates - a forward move included. It is then cleared from formats when
- * the installed side can be placed, and walked when it cannot; the caller
- * mirrors both.
+ * A local archive's recorded version may not identify its contents.
+ * Evaluate forward moves too. Use formats to clear the move when
+ * possible, otherwise consult the survey.
  */
 function storeFloorReach(input: HostStoreFormatOffer): {
   readonly applies: boolean;
@@ -383,44 +328,20 @@ function storeFloorReach(input: HostStoreFormatOffer): {
 }
 
 /**
- * The version the floor compares the target against: the INSTALL RECORD's,
- * which is the operand the CLI passes for a registry artifact
- * (`readInstalledFloorOperands`, then `applicabilityOperands`). The CLI reads
- * the record's runtime version where it has one; `host.status` does not report
- * that, so a `--from` install's label stands in for it here.
- *
- * Not the running process's, and activation debt is where the two part: the
- * bytes on disk are ahead of the host still serving, so with 1.4.0 installed
- * over a running 1.2.0 a 1.3.0 row is an UPGRADE from the process and a
- * DOWNGRADE from the record. The CLI lands over the record, so the record
- * decides - otherwise this pre-check calls that row unrestricted and the CLI
- * surveys it, which is the disagreement the install report exists to end. The
- * panel already takes the same baseline for its catalog comparisons
- * (`comparisonBaseline`).
- *
- * `runningVersion` remains the fallback for a peer too old to report an
- * install, which is what every row was judged by before the field existed.
+ * Compare against the install record because activation debt can leave
+ * the running process behind the bytes the CLI replaces. For local installs
+ * host.status lacks the runtime version, so the recorded label stands in.
+ * Fall back to the running version only without an install record.
  */
 function installedVersionOperand(input: HostStoreFormatOffer): string | null {
   return input.install === null ? input.runningVersion : input.install.version;
 }
 
 /**
- * The installed side as the CLI will place it: the RECORD's version and the
- * declaration the installed tree carries, through the same resolver the CLI
- * uses (`readInstalledFloorOperands` → `resolveHostStoreFormats`). A local
- * install with no declaration is the exception: the CLI resolves its runtime
- * version, which `host.status` does not report.
- *
- * Deliberately the record rather than this build's own `chatDb.current`, for
- * both provenances. The two disagree in exactly the states where the record is
- * right and `current` is not: under activation debt the install is ahead of
- * the running process, and an unreadable sidecar above the table's ceiling is
- * an installed side nobody can place - which the CLI answers by surveying, so
- * clearing here on a number the CLI never reads would be the permissive
- * disagreement this field exists to end. Only a peer too old to report an
- * install (`null`) falls back to `current`, which is what every row was
- * judged by before the field existed.
+ * Use the record and its declaration even when the running build disagrees.
+ * An unreadable sidecar above the table's ceiling calls for a survey.
+ * For local installs without a declaration the CLI can use a runtime version
+ * unavailable here. Fall back to current only when no record was reported.
  */
 function installedSideKnowledge(
   install: HostStatusInstall | null,
@@ -472,21 +393,8 @@ export function hostStoreFormatRestrictionFromRpc(
     : unreadableStoresRestriction(refusal.targetVersion);
 }
 
-/**
- * The row is WITHHELD: this host is too old to be downgraded safely, and no
- * consent this page could collect would change that.
- *
- * `confirmation: null` is the whole mechanism - `VersionRow` reads a null
- * confirmation as "no Install anyway", so a non-null `reason` with no
- * confirmation disables the row and prints why. That is the same shape
- * `pending` already uses; this one is permanent until the host moves.
- *
- * Named `floor-unsupported` rather than `unsupported` because this folder
- * already has an `unsupported`: `OverviewDegradeReason`'s, which retires the
- * whole update region when a METHOD is absent. Different union, different
- * scope, and one word for both would have to be disambiguated by whoever read
- * it next.
- */
+// Withhold Install anyway for this row because the host cannot honor
+// consent. Missing update check or install support blocks the whole region.
 function unsupportedFloorRestriction(
   version: string,
 ): HostStoreFormatRestriction {
@@ -555,13 +463,8 @@ function newerStoresRestriction(
     unreadable === null || unreadable.count === 0
       ? ""
       : ` ${describeEpicGroup(unreadable.count, unreadable.epicIds)} couldn't be read, so Traycer can't verify v${version} can open them.`;
-  // The remedy names the FORMAT rather than a direction. This restriction is
-  // no longer downgrade-only: over an install whose own formats nobody can
-  // place, the floor evaluates an upgrade too, and "update forward" is
-  // nonsense on the newest row - there may be nothing forward of it. What is
-  // true in both directions is that access returns under a build that reads
-  // what is on disk, and the picker this sentence appears in is where one is
-  // chosen.
+  // Name the required format when known. Even the newest version may
+  // be blocked over a local archive, so suggesting an upgrade can fail.
   const remedy = restoringBuild(onDiskMax);
   return {
     kind: "blocked",
@@ -636,15 +539,8 @@ function describeUnreadableClause(
   return ` ${group} could not be read.`;
 }
 
-/**
- * "3 epics (a, b, …)" - a count, with as many ids as the refusal carried.
- *
- * The counts are unbounded while the id lists are capped at
- * `HOST_STORE_FLOOR_EPIC_ID_LIMIT`, so the ellipsis is the only thing telling
- * a reader the names are a sample rather than the whole set. One helper for
- * both groups, so the proven-newer and unreadable lists cannot drift into two
- * different truncation stories.
- */
+// Counts are unbounded but HOST_STORE_FLOOR_EPIC_ID_LIMIT caps the ids.
+// Add an ellipsis to each nonempty list that omits some task ids.
 function describeEpicGroup(count: number, epicIds: readonly string[]): string {
   const omitted = count > epicIds.length ? ", …" : "";
   const named =
@@ -663,8 +559,5 @@ function targetFormatDescription(
 }
 
 function overrideGuidance(version: string): string {
-  // Direction-neutral for the same reason the restriction copy above is: the
-  // refusal this renders can now arrive on an upgrade, where "update forward"
-  // names nothing.
   return `Install a version that can open them instead, or choose Install anyway for v${version} to proceed and lose access to affected agents until one is installed.`;
 }

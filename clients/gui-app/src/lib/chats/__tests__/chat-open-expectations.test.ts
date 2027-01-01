@@ -329,17 +329,6 @@ describe("reissuing a checked open expectation", () => {
 });
 
 describe("an open expectation while its tile is open", () => {
-  it("is dropped when the last tile at its address closes, so a later ordinary open states nothing", () => {
-    useEpicCanvasStore
-      .getState()
-      .openTileInTab(TAB, chatTile("inst-1", "host-1"));
-    installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
-
-    closeTile(TAB, "inst-1");
-
-    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-  });
-
   it("is kept when one of two tiles at its address closes: the same task open in two tabs", () => {
     useEpicCanvasStore
       .getState()

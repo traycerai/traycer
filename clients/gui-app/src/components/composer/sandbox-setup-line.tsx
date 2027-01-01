@@ -866,7 +866,6 @@ function SandboxProgressLine(props: {
   );
 }
 
-/** What the line's parts read of the stage. */
 interface ProgressView {
   readonly stage: StagedSandbox;
   readonly failure: StagedSandboxFailure | null;

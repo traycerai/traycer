@@ -118,7 +118,6 @@ describe("Settings after the window's computer moved out of a team", () => {
       harness.queryClient.setQueryDefaults(key, { gcTime: Infinity });
       harness.queryClient.setQueryData(key, []);
     }
-    // Same handoff as the review in one-plan-move-dialog-e2e-and-errors.
     act(() => {
       const picks = useSettingsEnvironmentPickStore.getState();
       picks.waitForMove({

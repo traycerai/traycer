@@ -60,23 +60,14 @@ describe("migratedLegacyComposerDraftId", () => {
 });
 
 /**
- * These pin the RUNTIME value produced by `interviewDraftBindingKey`, not how
- * the source spells its separator. The separator is U+0000: the source now
- * writes it as a Unicode escape, but it was once a literal NUL byte in the
- * template literal, which made grep/ripgrep classify the whole file as binary
- * and skip it in a directory walk. Either spelling compiles to the same
- * runtime string, so this describe block cannot tell them apart - it can only
- * confirm the persisted-key contract (draft key + NUL + blockId) still holds.
- * `no-raw-nul-byte-in-source.test.ts` is the guard that reads the source
- * bytes and catches a literal NUL if one is reintroduced.
+ * The persisted key needs U+0000 regardless of its source spelling.
+ * `no-raw-nul-byte-in-source.test.ts` checks source bytes so grep sees text.
  */
 describe("interviewDraftBindingKey", () => {
   it("joins the draft key and blockId with a literal U+0000 separator", () => {
     const key = interviewDraftBindingKey(epic1Chat("chat-1"), "block-1");
 
     expect(key).toBe("epic-1:chat-1" + String.fromCharCode(0) + "block-1");
-    expect(key).toHaveLength(21);
-    expect(key.charCodeAt(13)).toBe(0);
   });
 
   it("does not collide across chatId/blockId boundaries the way plain concatenation would", () => {

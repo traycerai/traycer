@@ -1,10 +1,6 @@
 /**
- * Clock-hand geometry, in radians clockwise from twelve.
- *
- * Pure and separate from the drawing so it can be checked: the hands are the
- * one part of the wall clock that can be subtly wrong - an hour hand that
- * jumps between hours instead of creeping, or a minute hand a quarter-turn
- * out - and none of that is visible to a test that only asserts nothing threw.
+ * Clock-hand angles in radians clockwise from twelve. Keep the math separate
+ * so tests can catch angle errors that still render without throwing.
  */
 export interface OfficeClockAngles {
   readonly hour: number;

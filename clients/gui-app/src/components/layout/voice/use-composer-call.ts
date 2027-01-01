@@ -10,6 +10,7 @@ import {
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useDraftTaskReservation } from "@/stores/home/pending-task";
 import {
@@ -54,9 +55,6 @@ export function useComposerCallShown(
   );
 }
 
-/**
- * Whether the last call was placed from this chat.
- */
 function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
   const placed = state.placedFrom;
   return (
@@ -70,11 +68,12 @@ function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
 /**
  * Only a writable conversation on a spoken-message connection can take a call.
  * While the chat's host still asks for access it is offered as well: a press
- * waits for the answer (`HeldPresses`).
+ * waits for the answer (`HeldPresses`). A chat that could take one stays
+ * `reconnecting` while its connection is down.
  */
 export function useCallAvailability(
   target: CallTarget,
-): "ready" | "pending" | "hidden" {
+): "ready" | "reconnecting" | "pending" | "hidden" {
   const { epicId, chatId, hostId } = target;
   const conversation = useIsCourierChat(chatId);
   const asksAccess = use(AsksAccessContext);
@@ -87,22 +86,31 @@ export function useCallAvailability(
   return useSyncExternalStore(subscribe, () => {
     const state = session?.store.getState();
     if (state === undefined) return "pending";
-    const canAct = state.access?.canAct;
-    const spoken = state.takesSpokenMessages();
-    if (conversation && spoken && (asksAccess || canAct === true))
-      return "ready";
+    const mayCall =
+      conversation && (asksAccess || state.access?.canAct === true);
+    if (mayCall && state.takesSpokenMessages()) return "ready";
+    if (refusesCalls(state)) return "hidden";
     if (
-      canAct === false ||
-      state.chatRole.kind === "agent" ||
-      state.accessVerdict.kind === "refused" ||
-      state.fatalClose !== null ||
-      (state.connectionStatus === "open" && !spoken)
+      mayCall &&
+      state.connectionStatus !== "closed" &&
+      state.spokenSendProtocolSupported === true
     )
-      return "hidden";
+      return "reconnecting";
     return !state.snapshotLoaded || state.chatRole.kind === "pending"
       ? "pending"
       : "hidden";
   });
+}
+
+/** Whether this chat takes no call, also once its connection is back. */
+function refusesCalls(state: ChatSessionState): boolean {
+  return (
+    state.access?.canAct === false ||
+    state.chatRole.kind === "agent" ||
+    state.accessVerdict.kind === "refused" ||
+    state.fatalClose !== null ||
+    (state.connectionStatus === "open" && !state.takesSpokenMessages())
+  );
 }
 
 /** The bot a call in this chat is with: a thread's bot, not its title. */

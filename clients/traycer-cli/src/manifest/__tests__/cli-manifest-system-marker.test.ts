@@ -20,12 +20,8 @@ let sandboxRoot = "";
 
 // Pin every environment-aware path helper at a sandbox under tmpdir so the
 // reader probes the test workspace rather than the real ~/.traycer.
-// `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
-// load - any export this mock leaves un-overridden would otherwise resolve
-// against the REAL production `~/.traycer`, not this sandbox. Redirect the
-// `os` boundary itself so `vi.importActual`'s fresh module evaluation picks
-// up the sandbox (falling back to the real tmpdir, never the real home,
-// before the first `beforeEach` has set `sandboxRoot`).
+// Path helpers resolve the data root on use. Mock homedir with a tmpdir
+// fallback so even calls before setup stay clear of the real home.
 // `vi.mock` factories are hoisted above this file's own top-level `let
 // sandboxRoot` - a direct reference hits a TDZ `ReferenceError`, so the
 // live value has to live in `vi.hoisted` instead.
@@ -57,8 +53,7 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-// Imports must come AFTER vi.mock so the mocked store/paths is in
-// place when cli-manifest resolves its dependencies.
+// Hoist the paths mock so cli-manifest resolves it at import time.
 import {
   __setSystemSourceMarkerDirForTest,
   readCliManifest,
@@ -241,9 +236,6 @@ describe("readCliManifest - system-marker fallback (Linux .deb / .rpm)", () => {
   });
 
   it("Per-user manifest takes precedence over the system marker on prod", async () => {
-    // When the user's manifest file IS present, the system marker is
-    // never consulted - the in-home manifest is authoritative for
-    // version/source. Seed both and assert the in-home wins.
     writeSystemMarker(markerDir, "apt", {
       binaryPath: "/usr/bin/traycer",
       version: "0.0.1-apt",

@@ -4,20 +4,13 @@
  * Two halves, deliberately separable:
  *
  *   - {@link buildProxiedStreamFactories} constructs the three typed stream
- *     wrappers over a proxied `IStreamClient`. This is the code that moved out
- *     of `epic-session-provider.tsx` - and moving it is the POINT, because the
- *     method-typed zod decode lives in those wrappers and it is the CPU this
- *     relocation exists to shift.
+ *     wrappers over a proxied `IStreamClient` so method-specific Zod decoding
+ *     runs off the main thread.
  *   - {@link createEpicRuntimeComposition} takes those factories as an
  *     EXPLICIT option and constructs the runtime.
  *
- * The factories are an option rather than something this module derives, and
- * that is one seam with two users rather than a testing convenience: the
- * production bootstrap passes the proxy-built ones, and a caller that supplies
- * its own stream (the provider's override seam, and `store.test.ts`'s fake)
- * passes those. Before this cut those callers took an in-process bypass; there
- * is no bypass now, so they reach the real host, the real core and this module
- * through an in-process worker instead. One path, exercised by everyone.
+ * Production builds the factories over the proxy. Tests can pass their
+ * own factories through an in-process worker to exercise the same core.
  *
  * What this module does NOT do is decide where its live reads come from. The
  * negotiated manifest and the signed-in user are main-thread facts, pushed in
@@ -132,12 +125,6 @@ export function buildProxiedStreamFactories(
 
 export interface EpicRuntimeCompositionOptions {
   readonly epicId: string;
-  /**
-   * No `hostId`, matching `EpicReplicaRuntimeOptions`. It was forwarded
-   * straight through to the runtime, and 4e removed the last reader there;
-   * carrying it on this options object would be an input nothing consumes,
-   * which is the shape a future caller fills in wrongly and never learns.
-   */
   readonly environment: RuntimeEnvironment;
   /** EXPLICIT, never derived here - see this module's header. */
   readonly factories: EpicRuntimeStreamFactories;
@@ -161,10 +148,8 @@ export interface EpicRuntimeCompositionOptions {
    *
    * Explicit and with NO default, for the same reason the stream factories are:
    * a default here would be a value import of the process accountant from a
-   * module the worker composes, which is precisely the singleton fork 4e
-   * exists to close. Today both arms are handed the main-side,
-   * process-backed port; at the flip this one becomes the worker's pushing
-   * implementation and main keeps the books.
+   * module the worker composes, creating a second accountant. The worker
+   * reports through the port so main owns the process-wide books.
    */
   readonly accounting: EpicRuntimeAccountingPort;
 }

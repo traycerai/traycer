@@ -32,11 +32,9 @@ export function ChatSandboxesPanel(props: {
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
   readonly row: (sandbox: SandboxSummary) => ReactNode;
   readonly scrollRegionMaxHeightClass: string;
-  /** A hairline above this panel, because a sibling drew before it in the
-   *  dock's shared frame (L-97). */
+  /** Separate this panel from a preceding sibling in the dock. */
   readonly separated: boolean;
 }): ReactNode {
-  // Attached above the composer because its pill is the open one (L-142).
   const attached = useChatDockSectionAttached("sandboxes");
   const [open, setOpen] = useState(false);
 

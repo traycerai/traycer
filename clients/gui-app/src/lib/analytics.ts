@@ -1,5 +1,10 @@
 import posthog, { type CaptureResult, type PostHogConfig } from "posthog-js";
 import {
+  HOST_LOSS_REASONS,
+  type HostLossReason,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { isCanonicalReleaseVersion } from "@traycer/protocol/host/version-order";
+import {
   LAYOUT_SETTING_PROPERTY_KEYS,
   type LayoutDurationBucket,
   type LayoutSnapshotProperties,
@@ -318,6 +323,16 @@ export function analyticsCountBucket(
   return "21+";
 }
 
+/**
+ * A host version as analytics may carry it: a published release, `unknown`
+ * when the app never learned it, or `other`. A build name can hold a branch,
+ * a commit or a path, so it never leaves the app.
+ */
+export function analyticsHostVersion(version: string | null): string {
+  if (version === null || version === "unknown") return "unknown";
+  return isCanonicalReleaseVersion(version) ? version : "other";
+}
+
 export type AnalyticsDraftSurface = "start_page" | "avatar_menu";
 export type AnalyticsDraftInput = "keyboard" | "pointer";
 export type AnalyticsDraftEntryPoint =
@@ -333,6 +348,11 @@ export type AnalyticsCallSurface = "chat" | "start_page";
 
 /** Why a call never connected; `cancelled` is one ended while it dialled. */
 export type AnalyticsCallFailure = VoiceRefusal | "cancelled";
+/**
+ * `app-closed`: the app quit, reloaded or crashed during the call. Reported
+ * at the next start, dated when the length was last saved.
+ */
+export type AnalyticsCallEnd = VoiceEndReason | "app-closed";
 
 /** Session age of the renderer process at sample time. Resource retention
  * bugs show up as heap correlating with this bucket, so it is the axis every
@@ -652,7 +672,7 @@ export enum AnalyticsEvent {
   SettingsOpened = "settings_opened",
   SettingChanged = "setting_changed",
   // Layout is deliberately the one Settings section that fires no
-  // per-control `setting_changed`: these three replace it (L-46, L-54).
+  // per-control `setting_changed`. These three events replace it.
   LayoutSnapshot = "layout_snapshot",
   LayoutEditorSession = "layout_editor_session",
   LayoutQuickVerb = "layout_quick_verb",
@@ -766,12 +786,15 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.HostSetupFailed]: BlockedProperties;
   /**
    * The DERIVATION moved the app, with no gesture behind it - the selection
-   * authority's `failover` / `recovery` cause. Property-less
-   * on purpose: what happened is the whole event, and a host id here would be
-   * an identifier for a machine, attached to a signal nobody segments by.
+   * authority's `failover` cause - and the lost host serving again. The
+   * version goes through `analyticsHostVersion`. No host id: it would be an
+   * identifier for a machine.
    */
-  readonly [AnalyticsEvent.HostFailover]: null;
-  readonly [AnalyticsEvent.HostRecovered]: null;
+  readonly [AnalyticsEvent.HostFailover]: {
+    readonly reason: HostLossReason;
+    readonly host_version: string;
+  };
+  readonly [AnalyticsEvent.HostRecovered]: { readonly host_version: string };
   readonly [AnalyticsEvent.HostUpdateStarted]: SourceProperties;
   readonly [AnalyticsEvent.HostUpdateSucceeded]: null;
   readonly [AnalyticsEvent.HostUpdateFailed]: {
@@ -1178,7 +1201,7 @@ export interface AnalyticsEventProperties {
     readonly reason: AnalyticsCallFailure;
   };
   readonly [AnalyticsEvent.CallEnded]: {
-    readonly reason: VoiceEndReason;
+    readonly reason: AnalyticsCallEnd;
     // From connected to ended, in whole seconds.
     readonly duration_seconds: number;
   };
@@ -1191,7 +1214,7 @@ export interface AnalyticsEventProperties {
   };
   /**
    * At most once per 24h per device, on app launch, for every user including
-   * an untouched layout (the denominator) - L-46, L-54, L-55. One statically
+   * an untouched layout (the denominator). One statically
    * declared `layout_<region>_<key>` property per `LayoutValues` setting,
    * ALWAYS present (`"default"` at the shipped Default) so `STRICT_EVENTS`
    * never drops the event for a missing declared key, plus the base preset,
@@ -1201,13 +1224,10 @@ export interface AnalyticsEventProperties {
    */
   readonly [AnalyticsEvent.LayoutSnapshot]: LayoutSnapshotProperties;
   /**
-   * Once on Customize layout exit (L-46, L-54). `source` is the gesture that
-   * opened the session and `entry` is the one extra property L-54 adds,
-   * because it measures L-30's own gate. There is no `scene`: every session
-   * edits the sample workspace (L-87), and a property with one possible value
-   * is noise. The rest is the
-   * session's change summary: `changed_count` is the value delta against the
-   * last-applied preset at exit (the Styles lines on the change list),
+   * Once on Customize layout exit. `source` identifies the opener and
+   * `entry` distinguishes keyboard from pointer. The sample workspace
+   * needs no `scene`. At exit `changed_count` counts style and panel
+   * changes against the last-applied preset,
    * `regions_touched_count` is the distinct regions that moved between entry
    * and exit, and `discarded` is whether the session ended in Discard rather
    * than a separate exit-reason property.
@@ -1222,9 +1242,9 @@ export interface AnalyticsEventProperties {
     readonly discarded: boolean;
   };
   /**
-   * One right-click quick verb (L-19, L-46), sent when its toast resolves -
-   * undone, dismissed or left to expire - rather than as a second event, so a
-   * verb a user takes back costs no extra noise over one that stands.
+   * Report one quick verb when its toast resolves or another replaces it.
+   * Include whether it was undone so Undo needs no second event. Drop a
+   * pending verb on account change.
    */
   readonly [AnalyticsEvent.LayoutQuickVerb]: {
     readonly region: RegionId;
@@ -1510,14 +1530,8 @@ const ANALYTICS_PROVIDERS = new Set<string>([
 ]);
 
 /**
- * Built from a `satisfies Record<AnalyticsSettingsSection, true>` rather than
- * a bare string list, because the bare list is a seam that fails SILENTLY:
- * this set is what `sanitizeAnalyticsProperties` validates `section` against,
- * and a value in the union but missing here makes `Analytics.track` return
- * `false` and drop the event — no type error, no runtime error, just a
- * section whose navigation is never recorded. Both `devices` and `usage` had
- * already gone missing that way. The `satisfies` makes adding a section to
- * the union without listing it here a COMPILE error instead.
+ * Require every AnalyticsSettingsSection at compile time. A missing key
+ * would make the sanitizer silently drop navigation events.
  */
 const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
   Object.keys({
@@ -1562,13 +1576,8 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
 );
 
 /**
- * Built from a `satisfies Record<AnalyticsSetting, true>` for the same reason
- * `ANALYTICS_SETTINGS_SECTIONS` is: this set is what
- * `sanitizeAnalyticsProperties` validates `setting` against, so a union member
- * missing here drops every one of its `setting_changed` events silently.
- * `steerOnModEnterEnabled`, `summonHotkeyChord` and `summonHotkeyEnabled` all
- * went missing that way from the day their controls shipped. The `satisfies`
- * makes the next such omission a COMPILE error.
+ * Require every AnalyticsSetting at compile time. The sanitizer silently
+ * drops setting_changed events whose setting is missing here.
  */
 const ANALYTICS_SETTINGS = new Set<string>(
   Object.keys({
@@ -1780,6 +1789,7 @@ const ANALYTICS_CALL_FAILURES = new Set<string>(
 const ANALYTICS_CALL_END_REASONS = new Set<string>(
   Object.keys({
     account: true,
+    "app-closed": true,
     background: true,
     connection: true,
     credits: true,
@@ -1791,7 +1801,7 @@ const ANALYTICS_CALL_END_REASONS = new Set<string>(
     unreachable: true,
     "voice-unavailable": true,
     "voice-unconfirmed": true,
-  } satisfies Record<VoiceEndReason, true>),
+  } satisfies Record<AnalyticsCallEnd, true>),
 );
 
 const ANALYTICS_EVENTS = new Set<string>(Object.values(AnalyticsEvent));
@@ -1808,6 +1818,8 @@ function eventKeyEntries(
 }
 
 const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
+  ...eventKeyEntries([AnalyticsEvent.HostFailover], ["reason", "host_version"]),
+  ...eventKeyEntries([AnalyticsEvent.HostRecovered], ["host_version"]),
   ...eventKeyEntries(
     [AnalyticsEvent.AppOpened],
     ["source", "launch_reason", "restored_tabs"],
@@ -2196,8 +2208,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
 
 const EVENTS_WITHOUT_PROPERTIES = new Set<AnalyticsEvent>([
   AnalyticsEvent.SignInSucceeded,
-  AnalyticsEvent.HostFailover,
-  AnalyticsEvent.HostRecovered,
   AnalyticsEvent.HostUpdateSucceeded,
   AnalyticsEvent.TaskShared,
   AnalyticsEvent.ChatMessageEdited,
@@ -2379,6 +2389,11 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
     [AnalyticsEvent.HostSetupStarted, AnalyticsEvent.HostSetupSucceeded],
     "reason",
     new Set(["launch", "recovery", "reinstall", "update"]),
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.HostFailover],
+    "reason",
+    new Set(HOST_LOSS_REASONS),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.CallStarted],
@@ -2755,18 +2770,15 @@ const EVENT_SCOPED_PROPERTY_KEYS = new Set<string>([
   "duration_seconds",
   "first_change_bucket",
   "has_more",
+  "host_version",
   "result_count_bucket",
   "status",
   "this_task",
 ]);
 
 /**
- * One validator per {@link EVENT_SCOPED_PROPERTY_KEYS} entry, dispatched by
- * key rather than chained through one big `if` ladder - the ladder's
- * cyclomatic complexity grew past the lint ceiling the moment
- * `first_change_bucket` (L-46, L-54) joined `blocker` and friends, and a
- * table keeps each key's rule (and its own complexity) independent of how
- * many other keys exist.
+ * Dispatch by key so each EVENT_SCOPED_PROPERTY_KEYS entry has an
+ * independent validation rule.
  */
 const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
   string,
@@ -2836,6 +2848,11 @@ const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
     // Whole seconds. A long call has more than a count may be.
     "duration_seconds",
     (_event, value) => Number.isInteger(value) && Number(value) >= 0,
+  ],
+  [
+    "host_version",
+    (_event, value) =>
+      typeof value === "string" && analyticsHostVersion(value) === value,
   ],
   ["status", (_event, value) => isAnalyticsStatus(value)],
 ]);
@@ -3057,7 +3074,7 @@ function safeAppGlobals(
       properties.platform,
     ) ||
     typeof properties.release_channel !== "string" ||
-    !new Set(["development", "other", "production"]).has(
+    !new Set(["development", "other", "production", "staging"]).has(
       properties.release_channel,
     )
   ) {
@@ -3129,6 +3146,9 @@ function stagedPersonProperties(
     : undefined;
 }
 
+/** The date of the event `trackAt` is capturing: the SDK captures at once. */
+let happenedAt: Date | null = null;
+
 export function sanitizePostHogCaptureResult(
   result: CaptureResult | null,
 ): CaptureResult | null {
@@ -3174,7 +3194,9 @@ export function sanitizePostHogCaptureResult(
   if (!isAnalyticsEvent(result.event)) return null;
   const identity = safeIngestionProperties(rawProperties, false);
   const globals = safeAppGlobals(rawProperties);
-  const session = safeSessionProperties(rawProperties);
+  // An event from before now belongs to no current session.
+  const session =
+    happenedAt === null ? safeSessionProperties(rawProperties) : {};
   const eventProperties = sanitizeAnalyticsProperties(
     result.event,
     rawProperties,
@@ -3185,7 +3207,7 @@ export function sanitizePostHogCaptureResult(
   return captureResult(
     result.event,
     { ...identity, ...globals, ...session, ...eventProperties },
-    result.timestamp,
+    happenedAt ?? result.timestamp,
   );
 }
 
@@ -3442,7 +3464,23 @@ export function analyticsPlatform():
   return "other";
 }
 
-function analyticsReleaseChannel(): "development" | "other" | "production" {
+let phoneStagingBuild = false;
+
+/**
+ * Called once by the phone app's entry, before the first render. Its staging
+ * build is a production bundle like the released one, so `MODE` cannot tell
+ * them apart, and its version has no staging mark either.
+ */
+export function setPhoneStagingBuild(value: boolean): void {
+  phoneStagingBuild = value;
+}
+
+function analyticsReleaseChannel():
+  | "development"
+  | "other"
+  | "production"
+  | "staging" {
+  if (phoneStagingBuild) return "staging";
   if (import.meta.env.MODE === "development") return "development";
   if (import.meta.env.MODE === "production") return "production";
   return "other";
@@ -3569,6 +3607,30 @@ export class Analytics {
     this.guarded(() =>
       posthog.capture(event, safeProperties, { send_instantly: true }),
     );
+    return true;
+  }
+
+  /** Whom reports go to now, by the SDK's own id; `null` when none go out. */
+  reporter(): string | null {
+    return this.guarded(() => posthog.get_distinct_id());
+  }
+
+  /**
+   * {@link trackNow}, for something that happened at `at`, before now. The SDK is
+   * not given that date: it would end the current session and start another.
+   */
+  trackAt<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+    at: Date,
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    happenedAt = at;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
+    happenedAt = null;
     return true;
   }
 }

@@ -29,6 +29,7 @@ import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/c
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactCardSegment } from "@/components/chat/segments/artifact-card-segment";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
+import { createDetachableIndex } from "@/components/epic-canvas/renderers/__tests__/detachable-index";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -190,6 +191,7 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
 });
 
 let rig: IndexLaneRig;
+const { DetachableIndex, detach: detachIndex } = createDetachableIndex();
 
 /** The chat scope's own client: what a capture or an older version is read through. */
 const chat = {
@@ -326,25 +328,29 @@ function mountChat(
           <ChatFindForceTileInstanceIdContext value="chat-tile">
             <EpicViewTabContext value={taskView ? TAB_ID : null}>
               <TabHostContext.Provider value="host-1">
-                <ChatAttachmentScopeContext.Provider value={scopeInUse.current}>
-                  {parts.row ? (
-                    <ArtifactRow
-                      toolCallId="tool-call-1"
-                      artifact={stamp}
-                      fallback={<div data-testid="fallback" />}
-                    />
-                  ) : null}
-                  {parts.card ? (
-                    <ArtifactCardSegment
-                      findUnitId={null}
-                      operation="update"
-                      artifactKind="spec"
-                      artifactId="plain"
-                      title="Plain card"
-                      change={null}
-                    />
-                  ) : null}
-                </ChatAttachmentScopeContext.Provider>
+                <DetachableIndex>
+                  <ChatAttachmentScopeContext.Provider
+                    value={scopeInUse.current}
+                  >
+                    {parts.row ? (
+                      <ArtifactRow
+                        toolCallId="tool-call-1"
+                        artifact={stamp}
+                        fallback={<div data-testid="fallback" />}
+                      />
+                    ) : null}
+                    {parts.card ? (
+                      <ArtifactCardSegment
+                        findUnitId={null}
+                        operation="update"
+                        artifactKind="spec"
+                        artifactId="plain"
+                        title="Plain card"
+                        change={null}
+                      />
+                    ) : null}
+                  </ChatAttachmentScopeContext.Provider>
+                </DetachableIndex>
               </TabHostContext.Provider>
             </EpicViewTabContext>
           </ChatFindForceTileInstanceIdContext>
@@ -575,6 +581,25 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(screen.queryByTestId("sandbox-frame")).toBeNull();
     });
 
+    it("still says it was deleted while a new lane has yet to answer", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      await mountToFrame(PAGE_STAMP, false);
+      act(() => {
+        rig.lane.remove([markerOf("page")]);
+      });
+      await screen.findByText("This artifact was deleted.");
+
+      rig.lane.mode = "queued";
+      await act(async () => {
+        rig.lane.changeAuthorityEpoch("authority-2");
+        rig.serveCurrentEpoch();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText("This artifact was deleted.")).toBeTruthy();
+      expect(screen.queryByText("Loading artifact")).toBeNull();
+    });
+
     it("shows the unavailable notice for an id the lane forgot", async () => {
       rig.lane.upsert([pageEntry(HEAD, {})]);
       await mountToFrame(PAGE_STAMP, false);
@@ -712,6 +737,28 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(screen.queryByText("Showing latest")).toBeNull();
     });
 
+    it("shows the capture again when the next computer comes, whatever the last one said meanwhile", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      const tree = mountChat(PAGE_STAMP, false, { row: true, card: false });
+      await screen.findByTestId("sandbox-frame");
+      const next = { ...SCOPE, hostId: "host-2" };
+      scopeInUse.current = { ...next, client: null };
+      tree.show({ row: true, card: false });
+      await loseCapture(latestSource(), STAMP_SHA);
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
+
+      scopeInUse.current = {
+        ...next,
+        client: makeArtifactReadClient(() => new Promise(() => undefined)),
+      };
+      tree.show({ row: true, card: false });
+
+      await waitFor(() => {
+        expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      });
+      expect(screen.queryByText("Showing latest")).toBeNull();
+    });
+
     it("ignores a missing file the stamp does not name", async () => {
       rig.lane.upsert([pageEntry(HEAD, {})]);
       const capture = await mountToFrame(PAGE_STAMP, false);
@@ -843,6 +890,24 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
     });
   });
 
+  describe("a session that comes back before its pin has answered", () => {
+    it("keeps a card on Latest on the same frame", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      const capture = await mountToFrame(PAGE_STAMP, false);
+      await loseCapture(capture, STAMP_SHA);
+      await screen.findByText("Showing latest");
+      const frame = screen.getByTestId("sandbox-frame");
+      act(() => detachIndex(true));
+
+      holdPinPending();
+      act(() => detachIndex(false));
+
+      expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+      expect(screen.getByText("Showing latest")).toBeTruthy();
+      expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
+    });
+  });
+
   describe("late data after a source switch", () => {
     it("drops a read held on the old reader when the authority changes, and reads through the new one", async () => {
       rig.lane.upsert([pageEntry(HEAD, {})]);
@@ -863,13 +928,10 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       held.open();
 
       expect(await delivered).toBe(false);
-      // A new epoch remounts the row, which opens on its capture again.
-      await loseCapture(latestSource(), STAMP_SHA);
-      await screen.findByText("Showing latest");
       await waitFor(() => {
-        expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
+        expect(latestSource().readSpan).not.toBe(latest.readSpan);
       });
-      expect(latestSource().readSpan).not.toBe(latest.readSpan);
+      expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
       expect(deliveredBytes(await readOf(latestSource(), HEAD_SHA))).toEqual(
         FIRST_PAGE_BYTES,
       );
@@ -1128,6 +1190,19 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
         "guide.html",
       ]);
       expect(screen.getByText("Showing latest")).toBeTruthy();
+    });
+
+    it("keeps loading until the live head lists an entry page", async () => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "style.js": HEAD_SHA }, 1_000), {}),
+      ]);
+      mountRow(stampWith({ "other.html": STAMPED_FILE }), true);
+      expect(await screen.findByText("Loading artifact")).toBeTruthy();
+      expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+      act(() => {
+        rig.lane.upsert([pageEntry(HEAD, {})]);
+      });
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
     });
 
     it("shows the unavailable notice when no head has answered", async () => {
@@ -1735,6 +1810,101 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(versionButtonLabel()).toBe("HTML version history: Latest");
       expect(latestSource()).toBe(source);
     });
+  });
+
+  describe("Latest across a new lane", () => {
+    /** Every capture-sha source drawn from the `from`th render on. */
+    function capturesDrawnSince(from: number): SandboxSource[] {
+      return mocks.sandboxProps
+        .slice(from)
+        .map((props) => props.source)
+        .filter(
+          (source) =>
+            source.kind === "artifact" &&
+            shaOf(source, "index.html") === STAMP_SHA,
+        );
+    }
+
+    it.each([
+      {
+        first: "answers live with no content",
+        leave: () => {
+          rig.lane.upsert([pageEntry(null, {})]);
+        },
+        recover: () => {
+          rig.lane.upsert([pageEntry(HEAD, {})]);
+        },
+      },
+      {
+        first: "answers unconfirmed",
+        leave: () => {
+          rig.lane.setIndexConfirmed(false);
+        },
+        recover: () => {
+          rig.lane.setIndexConfirmed(true);
+        },
+      },
+    ])(
+      "never draws the capture again after Latest, when the new lane first $first",
+      async ({ leave, recover }) => {
+        mocks.history = historyWithHead();
+        rig.lane.upsert([pageEntry(HEAD, {})]);
+        await mountToFrame(PAGE_STAMP, true);
+        await pickFromVersionMenu(/Latest/);
+        const latest = latestSource();
+        const frame = screen.getByTestId("sandbox-frame");
+        const drawn = mocks.sandboxProps.length;
+
+        act(() => {
+          leave();
+        });
+        await act(async () => {
+          rig.lane.changeAuthorityEpoch("authority-2");
+          rig.serveCurrentEpoch();
+          await Promise.resolve();
+        });
+        act(() => {
+          recover();
+        });
+
+        await waitFor(() => {
+          expect(latestSource().readSpan).not.toBe(latest.readSpan);
+        });
+        expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
+        expect(capturesDrawnSince(drawn)).toEqual([]);
+        expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+      },
+    );
+
+    it.each([false, true])(
+      "keeps the same frame on a Showing latest card whose scope client changes (held: %s)",
+      async (held) => {
+        rig.lane.upsert([pageEntry(HEAD, {})]);
+        const tree = mountChat(PAGE_STAMP, false, { row: true, card: false });
+        await screen.findByTestId("sandbox-frame");
+        await loseCapture(latestSource(), STAMP_SHA);
+        await screen.findByText("Showing latest");
+        const frame = screen.getByTestId("sandbox-frame");
+        if (held) holdPinPending();
+
+        scopeInUse.current = { ...SCOPE, client: null };
+        tree.show({ row: true, card: false });
+
+        expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+
+        scopeInUse.current = {
+          ...SCOPE,
+          client: makeArtifactReadClient(() =>
+            Promise.resolve({ kind: "unavailable", reason: "missing" }),
+          ),
+        };
+        tree.show({ row: true, card: false });
+        if (held) flushPin();
+
+        expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+        expect(screen.getByText("Showing latest")).toBeTruthy();
+      },
+    );
   });
 
   describe("pin grades", () => {

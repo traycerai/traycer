@@ -21,9 +21,7 @@ const ZERO_FRAME: CanvasBoardFrame = { x: 0, y: 0, w: 0, h: 0 };
 /**
  * `selectLiveBoards` takes one options object; this fills in the parts a
  * test does not care about so each case only states what it is exercising.
- * A point used to be the selector's whole notion of "near"; a
- * zero-size frame at that point reproduces it here, since nothing can
- * intersect a frame with no area.
+ * A zero-size viewport measures distance from a point before stage sizing.
  */
 function liveBoards(
   snapshot: CanvasLayoutSnapshot,
@@ -46,10 +44,11 @@ function liveBoards(
     viewport: ZERO_FRAME,
     fullscreenBoard: null,
     playingBoard: null,
+    revealingBoard: null,
     recentBoards: [],
     slotBudget: 8,
     ...overrides,
-  });
+  }).desired;
 }
 
 const NEAR = "boards/near.html";

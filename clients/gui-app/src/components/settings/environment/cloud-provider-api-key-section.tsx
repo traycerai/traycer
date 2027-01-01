@@ -139,7 +139,6 @@ function CloudProviderApiKeyField(props: {
   );
 }
 
-/** The field's markup: what the field above decided, drawn. */
 function CloudProviderApiKeyControls(props: {
   readonly inputId: string;
   readonly providerId: ProviderKeyProviderId;

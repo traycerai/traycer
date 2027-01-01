@@ -23,10 +23,6 @@ import {
 export function usePublishSurfaceSync(entry: SurfaceSyncEntry): void {
   const publish = useSurfaceSyncStore((state) => state.publish);
   const withdraw = useSurfaceSyncStore((state) => state.withdraw);
-  // This publisher's own slot. Two components may describe the SAME surface -
-  // one Epic open in two tabs, a keep-alive pane beside the visible one - and
-  // a slot keyed by the surface let whichever unmounted first delete the
-  // other's entry, taking the indicator down while a stream was still away.
   const token = useId();
   const { key, rank, label, wake } = entry;
   const { syncing, escalated } = entry.spell;

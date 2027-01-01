@@ -41,14 +41,11 @@ describe("active-model-picker-registry", () => {
       controller(overlay, "overlay"),
     );
 
-    // Overlay (top) wins while present.
     toggleActiveModelPicker();
     expect(overlay).toHaveBeenCalledTimes(1);
     expect(base).not.toHaveBeenCalled();
     expect(getActiveModelPicker()?.getSelectionSummary()).toBe("overlay");
 
-    // Popping the overlay hands the target back to the base composer - not a
-    // dead slot.
     disposeOverlay();
     expect(getActiveModelPicker()?.getSelectionSummary()).toBe("base");
     toggleActiveModelPicker();
@@ -61,7 +58,6 @@ describe("active-model-picker-registry", () => {
     const disposeA = registerActiveModelPicker(controller(a, "a"));
     registerActiveModelPicker(controller(b, "b"));
 
-    // Dispose the lower entry first; the top (b) stays active.
     disposeA();
     disposeA();
     expect(getActiveModelPicker()?.getSelectionSummary()).toBe("b");

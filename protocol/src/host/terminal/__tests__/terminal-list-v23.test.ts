@@ -1,9 +1,6 @@
 /**
- * `terminal.list@2.3` schema + negotiation coverage.
- *
- * Additive `lifecycleOwner` on every session. A v2.2 host fills `registry`
- * so a capable client fail-closes missing origin. Major downgrade strips the
- * field with `currentCwd`.
+ * Default unknown ownership on v2.2 sessions to registry to fail closed.
+ * The v1.0 downgrade strips lifecycleOwner and currentCwd.
  */
 import { describe, expect, it } from "vitest";
 import {

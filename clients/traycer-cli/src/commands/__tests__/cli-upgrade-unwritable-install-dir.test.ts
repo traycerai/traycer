@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -15,13 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 
-// `buildCliUpgradeCommand` used to fall back to staging in
-// `mktemp(tmpdir())` when the install directory wasn't writable, then
-// download a full binary before discovering publication couldn't
-// possibly succeed (atomic publish means creating a file NEXT TO the
-// live binary) - leaking a downloaded executable and a temp dir on
-// every retry. The fix refuses immediately after resolving the asset,
-// BEFORE any download, with `E_CLI_UPGRADE_REPLACE_FAILED`.
+// Atomic publication must create a file beside the live binary.
+// Refuse before downloading so retries cannot leak staged executables.
 //
 // `fetchCliVersions` and `downloadToFile` are mocked to avoid the
 // network (and so the test can assert `downloadToFile` was never
@@ -93,8 +89,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function fakeCtx(): CommandContext {
@@ -186,8 +181,7 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
       join(tmpdir(), "traycer-cli-upgrade-unwritable-test-"),
     );
     osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+    restoreHome = useHome(workHome);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.downloadCalls = [];
@@ -195,16 +189,7 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(workHome, { recursive: true, force: true });
     vi.restoreAllMocks();
   });

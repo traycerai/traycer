@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,36 +15,10 @@ import type { CommandContext } from "../../runner/runner";
 import type { ServiceInstallArgs } from "../service-install";
 import { writeInstalledHostFixture } from "./service-install-host-fixture";
 
-// The ruling is "the desktop leaves a host that a
-// person started in a terminal untouched; the mode governs the service run
-// only." `buildServiceInstallCommand`'s `--takeover` path moves host
-// management from Traycer Desktop to the CLI-owned service - but on current
-// (unmodified) code it does this over ANY live host under the target
-// service label, including one a person started with `traycer host start`
-// in a terminal (a "foreground run" - see `../../host/foreground-host-run.ts`).
-// Under `lifecycleOrigin: "desktop"`, that must instead be refused with
-// `E_HOST_NOT_SERVICE_RUN`, exactly as `host stop`/`host restart`/
-// `host free-port-and-restart` already refuse it
-// (`refuseForegroundHostRun`/`foregroundRunRefusal`).
-//
-// `buildServiceInstallCommand` has no such guard today, and does not import
-// `foreground-host-run.ts` at all (verified by reading `../service-install.ts`
-// in full) - so `takeoverDesktopRegistrationWithAttempt` and
-// `installHostServiceWithAttempt` (both from `../../host/update-mutation`,
-// mocked below as spies) are today called unconditionally whenever
-// `args.takeover` is true. That is the mechanism this suite's desktop-origin
-// test proves RED against, before asserting the refusal shape.
-//
-// HOME isolation: this file follows `host-restart-foreground.test.ts`'s own
-// fixture (a hoisted `vi.mock("node:os")` override of `homedir()`, NOT a
-// partial `store/paths` mock) rather than `service-install.test.ts`'s
-// existing pattern. `service-install.test.ts` mocks `../../store/paths`
-// directly, hand-rolling `hostHomeDir` as `join(osHome.current, "host",
-// environment)` instead of exercising the real `store/paths` module - a
-// weaker isolation than the mandated form, since it never proves the real
-// `hostHomeDir` resolves under the redirected home. It is still HOME-safe
-// (the hand-rolled path is still under the per-test temp dir), but it is a
-// discrepancy worth flagging, not a pattern to copy here.
+// A desktop `--takeover` must refuse a live foreground host with
+// `E_HOST_NOT_SERVICE_RUN` before either takeover or install. Terminal
+// takeover still proceeds. Mock `homedir()` so the test can verify that
+// the real `hostHomeDir` resolves under the isolated home.
 //
 // `store/paths` computes `TRAYCER_HOME` from `homedir()` ONCE AT MODULE
 // LOAD, so redirecting `node:os` after `store/paths` has already been
@@ -61,9 +36,6 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // actually alive. `findLiveIncumbentHost` (a live *host*, not a live
 // *supervisor*) is mocked to report a fake reachable host - the same
 // substitute `host-restart-foreground.test.ts` uses.
-//
-// `../../host/foreground-host-run.ts` itself is never mocked - the refusal
-// this suite is proving RED will live there.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -181,8 +153,7 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -309,8 +280,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-install-fg-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -338,24 +308,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceInstallCommand - takeover over a foreground run", () => {
-  // Test 1 (RED): `--takeover` with `lifecycleOrigin: "desktop"` over a live
-  // foreground run must refuse before touching either mutation actuator.
-  // RED on current code: no guard exists, so both actuators ARE called and
-  // the mechanism assertions below fail first.
   it("desktop-origin takeover over a live foreground run refuses E_HOST_NOT_SERVICE_RUN without calling either actuator", async () => {
     await writeLiveForegroundRun();
 
@@ -399,10 +356,6 @@ describe("buildServiceInstallCommand - takeover over a foreground run", () => {
     });
   });
 
-  // Test 2 (control, GREEN): the same live foreground run, but
-  // `lifecycleOrigin: "terminal"` - the ruling's guard is specific to the
-  // desktop mode, so a terminal-origin takeover proceeds exactly as today.
-  // Must PASS on current (unmodified) code and remain passing after the fix.
   it("(control) terminal-origin takeover over the same live foreground run still proceeds through both actuators", async () => {
     await writeLiveForegroundRun();
 
@@ -420,12 +373,6 @@ describe("buildServiceInstallCommand - takeover over a foreground run", () => {
     });
   });
 
-  // Test 3 (control, GREEN): `lifecycleOrigin: "desktop"`, but the running
-  // host under the CLI-owned label is NOT a foreground run - no supervisor
-  // records at all, i.e. the normal "the service already runs a host under
-  // this label, takeover reloads it" case. The new guard must be unaffected:
-  // this is the ordinary, currently-working takeover path. Must PASS on
-  // current (unmodified) code and remain passing after the fix.
   it("(control) desktop-origin takeover with no foreground run present still proceeds through both actuators", async () => {
     writeNoForegroundRun();
 

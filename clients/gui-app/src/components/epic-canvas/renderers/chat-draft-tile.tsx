@@ -1,3 +1,8 @@
+import {
+  currentLandingDeadline,
+  holdReservedChat,
+  phoneLandingPress,
+} from "@/lib/composer/phone-stop-hold";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { toast } from "sonner";
@@ -100,7 +105,6 @@ import {
   hasPendingDictation,
   useSendOnceReady,
 } from "@/hooks/composer/use-send-once-ready";
-import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { readHostOwner } from "@/lib/host/host-owner";
@@ -264,6 +268,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import {
+  openingStopFor,
+  requestDraftStop,
+  releaseDraftStop,
   closeSentDraft,
   markSentDraftDelivered,
   showSentDraft,
@@ -281,6 +288,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   awaitsHandOver,
+  knownUnsentDraft,
   changeChatDraft,
   choosesPlace,
   editChatDraft,
@@ -2061,6 +2069,11 @@ function shownInPlace(toolbar: ComposerToolbarState) {
   };
 }
 
+/** Who pays can be known only from the bot's settings, where a chat names it. */
+function useWaitsForBot(hostId: string | null, away: boolean): boolean {
+  return useNamesTraycerAccounts(hostId) !== false || away;
+}
+
 /** What of the agent shown holds Send, and the reason to say. */
 function useShownAgentGate(input: {
   readonly hostId: string | null;
@@ -2411,6 +2424,7 @@ function DraftEditor(props: {
   const local = useLocalDocument(initial, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
+  const openingStop = useDraftStop(sentTo, draft, activeHostId, isMobile);
   const captureOpeningPress = useOpeningPress(sentTo, active);
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
@@ -2554,9 +2568,7 @@ function DraftEditor(props: {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
-  // Who pays can be known only from the bot's settings, where a chat names it.
-  const waitsForBot =
-    useNamesTraycerAccounts(activeHostId) !== false || place.away;
+  const waitsForBot = useWaitsForBot(activeHostId, place.away);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !agentGate.accountPending,
@@ -2594,6 +2606,7 @@ function DraftEditor(props: {
   const showAsSent = (chatId: string) => {
     const typed = local.read();
     const next = takeSentText(draft, typed);
+    holdReservedChat(draft.id, currentLandingDeadline());
     showSentDraft({
       draftId: draft.id,
       userId,
@@ -2907,7 +2920,7 @@ function DraftEditor(props: {
       draft={draft}
       settingsPending={settingsPending}
       problem={problem}
-      retry={submit}
+      retry={isMobile ? () => phoneLandingPress(submit) : submit}
       canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
@@ -2962,6 +2975,7 @@ function DraftEditor(props: {
         }
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
+        openingStop={openingStop}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
         header={null}
@@ -3005,7 +3019,11 @@ function DraftEditor(props: {
             // The message drawn above the box has its captures.
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
+            locked={sent}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
+            replaceContent={(content) =>
+              editorRef.current?.changeAttachments(content)
+            }
             saveFailed={saveFailed}
           />
         }
@@ -3137,6 +3155,8 @@ async function restoreUnsentDraft(pressed: ChatDraft): Promise<void> {
 
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {
+  const draft = useChatDrafts.getState().get(draftId);
+  if (draft && knownUnsentDraft(draft)) releaseDraftStop(draft);
   const content = restoreSentText(draftId);
   closeSentDraft(draftId);
   return content;
@@ -3307,13 +3327,17 @@ function DraftAttachments({
   draft,
   captures,
   content,
+  locked,
   remove,
+  replaceContent,
   saveFailed,
 }: {
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
+  locked: boolean;
   remove: (id: string) => void;
+  replaceContent: (content: JsonContent) => void;
   saveFailed: () => void;
 }) {
   const fetcher = useMemo<ScopedImageBytesFetcher>(
@@ -3331,33 +3355,42 @@ function DraftAttachments({
     }),
     [draft.userId, draft.id, draft.crops],
   );
-  const removeCapture = (id: string) => {
+  const changeCaptures = (
+    change: (
+      current: ChatDraft,
+    ) => Pick<ChatDraft, "browserAnnotations" | "crops">,
+  ) => {
     void changeChatDraft(draft, (current) => ({
       ...current,
+      ...change(current),
       revision: current.revision + 1,
-      browserAnnotations: current.browserAnnotations.filter(
-        (item) => item.annotationId !== id,
-      ),
-      crops: current.crops.filter((item) => item.id !== id),
     })).catch(saveFailed);
   };
-  const cards = captures.map((record) => (
-    <BrowserAnnotationCard
-      key={record.annotationId}
-      record={record}
-      onRemove={removeCapture}
-      imageFetcher={fetcher}
-      sessionObjectUrl={sessionObjectUrl}
-      opensIn={{ epicId: draft.epicId, onOpen: null }}
-    />
-  ));
+  const removeCaptures = (ids: ReadonlySet<string>) => {
+    changeCaptures((current) => ({
+      browserAnnotations: current.browserAnnotations.filter(
+        (item) => !ids.has(item.annotationId),
+      ),
+      crops: current.crops.filter((item) => !ids.has(item.id)),
+    }));
+    const { browserAnnotations, crops } = draft;
+    return () => changeCaptures(() => ({ browserAnnotations, crops }));
+  };
   return (
     <AttachmentStrip
       content={content}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
-      leadingAttachments={cards.length ? cards : undefined}
+      onReplaceContent={replaceContent}
+      locked={locked}
+      comments={{
+        records: captures,
+        remove: removeCaptures,
+        imageFetcher: fetcher,
+        sessionObjectUrl,
+        opensIn: { epicId: draft.epicId, onOpen: null },
+      }}
     />
   );
 }
@@ -3468,4 +3501,21 @@ function DraftNotice({
       {issueAction}
     </div>
   );
+}
+
+function useDraftStop(
+  sentTo: OpeningChat | null,
+  draft: ChatDraft,
+  hostId: string,
+  phone: boolean,
+) {
+  const stopping = useInitialChatHandoffStore(
+    (state) =>
+      sentTo !== null &&
+      openingStopFor(state, sentTo)?.target.clientActionId ===
+        draft.clientActionId,
+  );
+  return sentTo
+    ? { stopping, request: () => requestDraftStop({ ...draft, hostId }, phone) }
+    : null;
 }

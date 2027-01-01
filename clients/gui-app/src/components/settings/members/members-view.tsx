@@ -183,8 +183,6 @@ function refusalFromSetRole(
 }
 
 /**
- * The members read while it is not ready: loading, the failure on one line
- * with Retry, or a host that does not serve it, which only an update fixes.
  * An admin's failure names the one-time notice the same read carries.
  */
 function MembersReadFallback(props: {

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import commands from "../commands.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -126,8 +127,7 @@ if (
 }
 
 const slot = `restoreproof-${id}`;
-process.env.HOME = root;
-process.env.USERPROFILE = root;
+useHome(root);
 process.env.DEV_DESKTOP_SLOT = slot;
 const windows = process.env.SystemRoot ?? "C:\\Windows";
 const powershell = join(
@@ -275,8 +275,6 @@ interface TaskInstanceAncestryProof {
   readonly engineIsWrapper: boolean;
   readonly engineIsWrapperParent: boolean;
   readonly engineIsLauncherParent: boolean;
-  readonly taskDefinitionUnchanged: true;
-  readonly sameInstanceReRead: true;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -631,8 +629,6 @@ if ([int]$registered.State -ne 4 -or $currentInstances.Count -ne 1 -or [Guid]::P
     engineIsWrapper: parsed.engineIsWrapper,
     engineIsWrapperParent: parsed.engineIsWrapperParent,
     engineIsLauncherParent: parsed.engineIsLauncherParent,
-    taskDefinitionUnchanged: true,
-    sameInstanceReRead: true,
   };
 }
 
@@ -764,14 +760,8 @@ async function holdTaskInvocation(
     );
   }
   if (
-    (actualLogonType !== expectedLogonType &&
-      !(
-        actualLogonType === null && principal.logonType === expectedComLogonType
-      )) ||
-    (actualRunLevel !== expectedRunLevel &&
-      !(
-        actualRunLevel === null && principal.runLevel === expectedComRunLevel
-      )) ||
+    (actualLogonType !== null && actualLogonType !== expectedLogonType) ||
+    (actualRunLevel !== null && actualRunLevel !== expectedRunLevel) ||
     principal.logonType !== expectedComLogonType ||
     principal.runLevel !== expectedComRunLevel ||
     !principal.userMatches ||
@@ -1387,8 +1377,8 @@ async function prepareTask(): Promise<void> {
   };
   const launcherPath = windowsHiddenHostLauncherPath(label);
   const fixtureVariables = [
-    ["HOME", root],
-    ["USERPROFILE", root],
+    ["HOME", root], // home-use HOME launcher Windows restoration task
+    ["USERPROFILE", root], // home-use USERPROFILE launcher Windows restoration task
     ["DEV_DESKTOP_SLOT", slot],
     ["TEMP", scratch],
     ["TMP", scratch],

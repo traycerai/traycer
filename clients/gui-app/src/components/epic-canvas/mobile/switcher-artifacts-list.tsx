@@ -187,8 +187,6 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SwitcherListHeader
-        // Gated exactly as the sidebar's affordance is: withheld only on an epic
-        // with nothing to match, never rendered as a dead control.
         search={
           hasSource && searchAvailable ? (
             <SwitcherSearchField

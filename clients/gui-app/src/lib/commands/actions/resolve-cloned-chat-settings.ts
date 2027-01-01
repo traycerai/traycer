@@ -48,10 +48,10 @@ import {
   resolvedProfileRow,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import { pickDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import {
   autoModeOfferableHere,
   composerOffersPermissionMode,
-  findDefaultModel,
   type HarnessOption,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
@@ -383,7 +383,7 @@ function readListedCloneModel(input: {
       : null;
     return (
       cachedModels.find((model) => model.slug === remembered)?.slug ??
-      findDefaultModel(cachedModels)?.slug ??
+      pickDefaultModel(cachedModels)?.slug ??
       null
     );
   }

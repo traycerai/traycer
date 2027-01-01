@@ -116,6 +116,8 @@ export interface SandboxHostContext {
 export type SandboxStatus = "loading" | "ready" | "crashed" | "disposed";
 
 export interface SandboxSize {
+  /** Whether the artifact can scroll vertically at the current zoom. */
+  readonly overflows?: boolean;
   readonly width: number | null;
   readonly height: number | null;
 }
@@ -289,6 +291,8 @@ export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
+/** A shell request can hold up load for at most five active minutes. */
+const MAX_DOCUMENT_LOAD_MS = 5 * 60_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
@@ -334,6 +338,7 @@ const APP_METHODS: ReadonlySet<string> = new Set([
 
 const BEFORE_DOCUMENT_PROOF: ReadonlySet<string> = new Set([
   "traycer/notifications/document-ready",
+  "traycer/notifications/document-loading",
   "traycer/notifications/early-error",
   "ping",
 ]);
@@ -573,6 +578,8 @@ export class SandboxBridgeHost {
   private linkDeclinedAt: number | null = null;
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
+  private loadDeadline = 0;
+  private loadPausedAt: number | null = null;
   private loadWatchdog: number | null = null;
   private waitingOffScreen = false;
   private connectionAway = false;
@@ -1083,6 +1090,12 @@ export class SandboxBridgeHost {
     this.options = options;
     this.hostContext = options.hostContext;
     if (options.document.kind === "served") this.phase = "delivered";
+    this.startLoadWatchdog();
+  }
+
+  private startLoadWatchdog(): void {
+    this.loadPausedAt = null;
+    this.loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
     this.armLoadWatchdog();
   }
 
@@ -1092,12 +1105,26 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
-    if (this.waitingOffScreen || this.connectionAway) return;
-    const timer = window.setTimeout(() => {
-      this.timers.delete(timer);
-      this.loadWatchdog = null;
-      this.markCrashed();
-    }, LOAD_TIMEOUT_MS);
+    const now = Date.now();
+    if (this.waitingOffScreen || this.connectionAway) {
+      // One pause spans both blockers, even if the page keeps signalling.
+      this.loadPausedAt ??= now;
+      return;
+    }
+    if (this.loadPausedAt !== null) {
+      this.loadDeadline += now - this.loadPausedAt;
+      this.loadPausedAt = null;
+    }
+    const timer = window.setTimeout(
+      () => {
+        this.timers.delete(timer);
+        this.loadWatchdog = null;
+        this.markCrashed();
+      },
+      this.options.document.kind === "served"
+        ? Math.min(LOAD_TIMEOUT_MS, this.loadDeadline - now)
+        : LOAD_TIMEOUT_MS,
+    );
     this.loadWatchdog = timer;
     this.timers.add(timer);
   }
@@ -1141,7 +1168,7 @@ export class SandboxBridgeHost {
       settle(null);
     }
     this.canvasResponses.clear();
-    this.armLoadWatchdog();
+    this.startLoadWatchdog();
     this.options.events.onStatus("loading");
   }
 
@@ -1178,18 +1205,10 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Clearing the two timers is what keeps a stand-in an ANSWER rather than a
-   * hang: the page proved itself and said what it is, so neither the page
-   * handshake nor the load watchdog may go on to call it a crash.
-   *
-   * With no page port there is nobody to tell, and a stand-in must NOT be left
-   * standing as a healthy load: it proves its nonce and reports ready like any
-   * document, so `onDocumentReady` has already cleared the watchdog that used
-   * to catch this. Every surface that renders an artifact without page
-   * navigation - a canvas board, an MCP App row, a wireframe - has a crashed
-   * path with an affordance, and a document that draws nothing is a crash by
-   * any reading. Without this a refused board read would be a blank board the
-   * app called healthy, with no way back.
+   * Clear both timers so neither the handshake nor the watchdog can turn an
+   * answered page into a crash. Without a page port, report a crash explicitly.
+   * A stand-in can prove its nonce and clear the watchdog while leaving the
+   * surface blank with no way to retry.
    */
   private reportPageAnswer(tell: (pages: SandboxServedPages) => void): void {
     if (this.phase === "disposed") return;
@@ -1274,21 +1293,21 @@ export class SandboxBridgeHost {
    * screen.
    */
   setWaitingOffScreen(waiting: boolean): void {
+    if (waiting === this.waitingOffScreen) return;
     this.waitingOffScreen = waiting;
-    if (waiting) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "ready") this.checkHealth();
+    if (this.status === "loading") this.armLoadWatchdog();
+    else if (!waiting && this.status === "ready") this.checkHealth();
   }
 
   /**
    * A page can't get its files while the connection to their computer is away,
-   * so that time doesn't count against its load. The time starts over once the
-   * connection is back, since a file may have to be asked for again.
+   * so that time doesn't count against its load. A new check on return can
+   * use only the time left for this document.
    */
   setConnectionAway(away: boolean): void {
     if (away === this.connectionAway) return;
     this.connectionAway = away;
-    if (away) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "loading") this.armLoadWatchdog();
+    if (this.status === "loading") this.armLoadWatchdog();
   }
 
   /**
@@ -1308,7 +1327,6 @@ export class SandboxBridgeHost {
     return this.phase === "disposed" ? null : this.documents;
   }
 
-  /** The frame element fired `load`. */
   frameLoaded(): void {
     if (this.phase === "disposed") return;
     this.loads += 1;
@@ -1604,9 +1622,36 @@ export class SandboxBridgeHost {
     }
   }
 
+  private onDocumentLoading(params: unknown): void {
+    const { document } = this.options;
+    if (
+      document.kind === "served" &&
+      this.status === "loading" &&
+      // A tick due with the watchdog must leave its timer in place.
+      Date.now() < this.loadDeadline &&
+      isRecord(params) &&
+      params.nonce === document.nonce
+    )
+      this.armLoadWatchdog();
+  }
+
+  private relaySize(params: unknown): void {
+    if (isRecord(params)) {
+      this.options.events.onSize({
+        width: finiteSize(params.width),
+        height: finiteSize(params.height),
+        overflows:
+          typeof params.overflows === "boolean" ? params.overflows : undefined,
+      });
+    }
+  }
+
   private dispatch(message: InboundMessage): void {
     const { method, id, params } = message;
     switch (method) {
+      case "traycer/notifications/document-loading":
+        this.onDocumentLoading(params);
+        return;
       case "traycer/notifications/document-ready":
         this.onDocumentReady(params);
         return;
@@ -1626,12 +1671,7 @@ export class SandboxBridgeHost {
         this.relayShortcut(params);
         return;
       case "ui/notifications/size-changed":
-        if (isRecord(params)) {
-          this.options.events.onSize({
-            width: finiteSize(params.width),
-            height: finiteSize(params.height),
-          });
-        }
+        this.relaySize(params);
         return;
       case "traycer/notifications/html-view":
         this.relayHtmlView(params);

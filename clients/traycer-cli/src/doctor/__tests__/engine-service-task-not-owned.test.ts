@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,25 +16,8 @@ import "../engine";
  * ONE issue, `HOST_SERVICE_TASK_NOT_OWNED`, with no fix, and none of the
  * missing / stopped / stale / disabled issues a task that is not this account's
  * would otherwise raise - every repair they offer is a write the ownership gate
- * refuses. (Structure follows `engine-service-registration-disabled.test.ts`.)
- *
- * The rest of this comment is that file's, whose harness this reuses:
- * `HOST_SERVICE_REGISTRATION_DISABLED`,
- * emitted by `serviceRegistrationIssues` (engine.ts) whenever
- * `readServiceRegistrationDisabled` reads `{kind:"disabled"}` - in ANY
- * lifecycle mode, unlike the definition issues above it which the
- * Background mode suppresses.
- *
- * Mocks `../../service/registration-disabled` (real exports via
- * `importOriginal`, plus a `vi.fn` `readServiceRegistrationDisabled`) so the
- * read is fully controlled. Follows `engine-service-definition.test.ts`'s
- * pattern: a real temp host home for the lifecycle-policy read, only the
- * install record / bootstrap log / service controller mocked.
- *
- * HOME isolation: the hoisted `node:os` mock below redirects `homedir()` to
- * a fresh per-test temp dir, and `HOME`/`USERPROFILE` are pointed at the
- * same dir - the same two-part isolation `engine-service-definition.test.ts`
- * uses. Nothing here touches the real `~/.traycer`.
+ * refuses. Isolate the real lifecycle read by pointing homedir(), HOME
+ * and USERPROFILE at the same temporary directory.
  */
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -72,8 +56,7 @@ vi.mock("../../service/registration-disabled", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
@@ -82,8 +65,7 @@ beforeEach(() => {
     join(tmpdir(), "traycer-doctor-service-registration-test-"),
   );
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   mocks.readServiceRegistrationDisabled.mockReset();
   mocks.readServiceRegistrationOwnership.mockReset();
@@ -91,16 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -282,9 +255,7 @@ describe("runDoctor over a service registration another Windows user owns", () =
     expect(JSON.stringify(issue)).not.toMatch(/S-1-\d/);
   });
 
-  // T08 ruling 13: a task whose owner could not be confirmed is the same
-  // issue code and the same "no fix", but it is not reported as another
-  // user's - nothing confirmed that it is.
+  // Unconfirmed ownership cannot establish that another user owns the task.
   it("(o1u) unconfirmed: the same issue code, no fix, but the copy says ownership could not be confirmed and never another Windows user", async () => {
     stageQuietEnvironment();
     writePolicy("ask");

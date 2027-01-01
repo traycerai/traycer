@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,17 +13,14 @@ import {
 } from "vitest";
 import { config } from "../../config";
 
-// Native Packaging legacy-JSON migration
-// (ticket:e86b8372-…/a9fa5e4c-…). The previously plain-JSON commands -
-// whoami, config shell get, config env list, config env get - now go
-// through the shared NDJSON runner. The contract is:
-//
+// The shared NDJSON runner covers whoami, config shell get, config env list
+// and config env get.
 //   1. JSON mode emits exactly one terminal `result` event on stdout
 //      (no free-form text, no `console.log` shapes).
 //   2. The terminal event carries either `status: "ok"` + `data` or
 //      `status: "error"` + `error.{code, message, details}`.
-//   3. The runner owns process.exit - command bodies must not call
-//      process.exit themselves.
+//   3. Command bodies must leave exit to the runner. It sets
+//      `process.exitCode` so the event loop can drain.
 //
 // We invoke `runCommand(...)` directly so the test boundary matches
 // what the entry-point wires up via `withRunner`, capturing stdout
@@ -36,8 +34,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 let exitSpy: MockInstance;
@@ -49,8 +46,7 @@ let stderrChunks: string[];
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-legacy-json-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   stdoutChunks = [];
   stderrChunks = [];
   // `write`'s completion callback is load-bearing, not decoration: the
@@ -74,8 +70,7 @@ beforeEach(() => {
     if (callback !== undefined) callback();
     return true;
   }) as never);
-  // The runner owns process.exit - translate to a throw so the test
-  // can `await` the call and then inspect captured stdout.
+  // Turn abrupt exits into failures so the test process survives.
   exitSpy = vi.spyOn(process, "exit").mockImplementation(((
     code: number | undefined,
   ) => {
@@ -85,16 +80,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   // The runner now signals failure by SETTING `process.exitCode` rather than
   // calling `process.exit`, so a test driving a failing command leaves it set
@@ -133,12 +119,7 @@ async function runAndCapture(
   } catch (err) {
     process.exitCode = priorExitCode;
     if (err instanceof Error && err.message.startsWith("__test_exit_")) {
-      // Deliberately fatal rather than translated. This harness USED to report
-      // the thrown code as the run's exit code, which meant every
-      // `expect(out.exitCode)` below passed under either implementation - so
-      // none of them was evidence for int#4840's drain fix. Reaching
-      // `process.exit` is now the failure, because on win32 that is the
-      // teardown abort coming back.
+      // An exit status alone would hide abrupt teardown on Windows.
       throw new Error(
         `${err.message.replace("__test_exit_", "process.exit(")}) was called: the runner must record process.exitCode and let the loop drain, never exit abruptly`,
       );

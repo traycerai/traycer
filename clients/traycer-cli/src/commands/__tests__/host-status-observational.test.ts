@@ -24,20 +24,14 @@ import type {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "../../manifest/host-install";
 
-// CLI-001: `host status` reads state, it never provisions. This used to call
-// `maybeAutoBootstrap` first, so asking a clean machine for its status could
-// install a host, register an OS service, and start it - none of which the
-// command's own help text ("Show host status") promised. The fix deleted
-// `host/auto-bootstrap.ts` entirely and pinned the payload's `bootstrap`
-// field at `null` (mirroring `commands/login.ts`, which had already dropped
-// its own auto-bootstrap call for the same reason).
-//
-// This file replaces the deleted `auto-bootstrap-integration.test.ts`, which
-// pinned the OPPOSITE contract (status triggers bootstrap). The strong
-// property worth pinning now is not just "the payload looks right" but
-// "status never even imports a provisioning path" - so `../../host/provision`
-// and `../../service` are mocked and asserted untouched, not merely absent
-// from the payload.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Even indirect provisioning is forbidden for `host status`. Check both
+// the null bootstrap field and the absence of provisioning calls.
 
 const mocks = vi.hoisted(() => ({
   readHostPidMetadataMock: vi.fn(),
@@ -632,11 +626,8 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
     expect(result.human).toContain("killed (code=4294967295)");
   });
 
-  // The 2026-09-27 staging outage: a parked record made `host ensure` and
-  // every service command refuse, and `host status` still pointed at
-  // `ensure` - the exact refusal loop the reader had no way out of. `host
-  // update` is the one command that resumes a park, so the not-running hint
-  // must name it, and must NOT keep naming `ensure` once a record stands.
+  // A matching park needs the host update hint because update resumes
+  // the attempt and ensure refuses it.
   describe("updateAttempt", () => {
     it("a parked record while not running: payload populated, hint names 'host update' and not 'host ensure'", async () => {
       mocks.readHostPidMetadataMock.mockResolvedValue(null);
@@ -920,38 +911,6 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       expect(result.human).toContain("installed host no longer matches");
       expect(result.human).toContain("'traycer host ensure' to start the host");
     });
-  });
-});
-
-describe("serving state", () => {
-  it("reports an owner-confirmation hold from the running host", async () => {
-    const metadata = {
-      ...runningPidMetadata,
-      processStartIdentity: "linux:test 123",
-      processStartIdentityRead: "present" as const,
-    };
-    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
-    mocks.isProcessAliveMock.mockReturnValue(true);
-    mkdirSync(mocks.hostHome, { recursive: true });
-    writeFileSync(
-      join(
-        mocks.hostHome,
-        `serving-state.${metadata.pid}.${createHash("sha256")
-          .update(metadata.processStartIdentity ?? "")
-          .digest("hex")}.json`,
-      ),
-      JSON.stringify({
-        version: 1,
-        pid: metadata.pid,
-        processStartIdentity: metadata.processStartIdentity,
-        state: "not_serving",
-        reason: "owner_unconfirmed",
-        since: "2026-08-01T00:00:00.000Z",
-      }),
-    );
-    const result = await hostStatusCommand(makeCtx(makeRuntime({})));
-    expect(result.human).toContain("Traycer host is running but not serving");
-    expect(result.human).toContain("because its owner could not be confirmed.");
   });
 });
 

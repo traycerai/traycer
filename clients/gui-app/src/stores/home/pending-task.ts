@@ -1,3 +1,4 @@
+import { holdReservedChat } from "@/lib/composer/phone-stop-hold";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
@@ -24,7 +25,6 @@ export interface PendingTaskView {
   readonly deliveryError?: string;
 }
 
-/** The ids a Send's task is created and shown under. */
 export interface TaskLaunchIds {
   readonly epicId: string;
   readonly chatId: string;
@@ -49,7 +49,6 @@ export interface TaskReservation extends TaskLaunchIds {
   readonly state: "reserved" | "adopted";
 }
 
-/** A reserved task: its ids and the account and host its record is under. */
 export interface ReservedTask {
   readonly ids: TaskLaunchIds;
   readonly hostId: string;
@@ -91,6 +90,7 @@ export interface TaskReservationStores {
    * withdraws `task`'s record and its names' marks.
    */
   readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
+  readonly retireIssuedStop: (clientActionId: string) => void;
   /** Ends the window's "just sent" presentation of the task. */
   readonly retireOpening: (epicId: string) => void;
   readonly isTabOpen: (tabId: string) => boolean;
@@ -98,8 +98,8 @@ export interface TaskReservationStores {
   readonly releaseTab: (tab: EpicViewTab) => void;
 }
 
-/** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
+  readonly stopDeadline?: number | null;
   /** The draft's document, as the attempt will carry it. */
   readonly content: JsonContent;
   readonly hostId: string;
@@ -122,7 +122,6 @@ export const pendingTasks = createStore<ReadonlyMap<string, PendingTask>>(
   () => new Map(),
 );
 
-/** Each draft's task reservation, by draft id. */
 const taskReservations = createStore<ReadonlyMap<string, TaskReservation>>(
   () => new Map(),
 );
@@ -170,7 +169,6 @@ function reservationForTab(
   return null;
 }
 
-/** The task the draft's pending Send shows in its tab, or `null`. */
 export function useDraftTaskReservation(
   draftId: string | null,
 ): TaskReservation | null {
@@ -181,7 +179,6 @@ export function useDraftTaskReservation(
   });
 }
 
-/** Every draft whose tab shows its pending task, by draft id. */
 export function useDraftTaskReservations(): ReadonlyMap<
   string,
   TaskReservation
@@ -251,7 +248,6 @@ function createPendingIn(
  */
 const heldTexts = new Map<string, JsonContent>();
 
-/** Keeps the box's text while the task's create is pending. */
 export function holdPendingTaskText(
   epicId: string,
   content: JsonContent,
@@ -267,7 +263,6 @@ export function pendingTaskText(epicId: string): JsonContent | null {
 /** Where the caret is in each held text, by epic id, kept with the text. */
 const heldSelections = new Map<string, DraftSelection>();
 
-/** Keeps where the caret is in the box's text while the create is pending. */
 export function holdPendingTaskSelection(
   epicId: string,
   selection: DraftSelection,
@@ -275,7 +270,6 @@ export function holdPendingTaskSelection(
   if (isTaskCreatePending(epicId)) heldSelections.set(epicId, selection);
 }
 
-/** Where the caret was in `pendingTaskText`. */
 export function pendingTaskSelection(epicId: string): DraftSelection | null {
   return heldSelections.get(epicId) ?? null;
 }
@@ -324,6 +318,7 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
+  readonly stopDeadline: number | null;
   readonly tab: EpicViewTab;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
@@ -365,6 +360,27 @@ export class PendingTask {
   readonly view = createStore<PendingTaskView | null>(() => null);
   private attempt: DraftSubmissionAttempt | null = null;
   private reservation: HeldReservation | null = null;
+  private retryStop: ((ids: TaskLaunchIds | null) => void) | null = null;
+
+  holdRetryStop(
+    actionId: string,
+    settle: (ids: TaskLaunchIds | null) => void,
+  ): boolean {
+    if (
+      !this.sharesIssuedRecord() ||
+      this.reservation?.ids.clientActionId !== actionId ||
+      this.attempt?.createStarted
+    )
+      return false;
+    this.retryStop = settle;
+    return true;
+  }
+
+  private settleRetryStop(ids: TaskLaunchIds | null): void {
+    const settle = this.retryStop;
+    this.retryStop = null;
+    settle?.(ids);
+  }
   /** Whether the draft's tab shows the reserved task; not once it closed. */
   private shown = false;
   private billing: AccountContext | null = null;
@@ -480,11 +496,14 @@ export class PendingTask {
       close();
       return false;
     }
+    const stopDeadline = input.stopDeadline ?? null;
+    holdReservedChat(ids.chatId, stopDeadline);
     this.unmade = null;
     this.nothingMade = null;
     this.shown = true;
     this.hold({
       ids,
+      stopDeadline,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
@@ -524,6 +543,10 @@ export class PendingTask {
     )
       return null;
 
+    // A late launch change can leave the edit under the old ids until
+    // the lookup answers. Its Stop must never join the original on error.
+    if (issued.ids === reservation.ids)
+      this.reservation = { ...reservation, launch };
     return issued.check().then((outcome) => {
       if (this.attempt !== attempt || this.issued !== issued) return false;
       if (outcome === "unknown") {
@@ -536,7 +559,11 @@ export class PendingTask {
       this.issued = null;
       // The draft changed since the press took the lost create's ids.
       const underLostIds = this.reservation?.ids === issued.ids;
-      if (outcome === "absent") return !underLostIds || this.moveToFreshIds();
+      if (outcome === "absent") {
+        // The old chat cannot appear, even if saving the edit's new IDs fails.
+        reservation.stores.retireIssuedStop(issued.ids.clientActionId);
+        return !underLostIds || this.moveToFreshIds();
+      }
       // The original is open in another tab. The edited draft stays unsent.
       this.giveBack(underLostIds);
       this.hide();
@@ -553,7 +580,9 @@ export class PendingTask {
     if (from === null) return false;
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
+    holdReservedChat(ids.chatId, from.stopDeadline);
     from.stores.moveTask(from, ids);
+    this.settleRetryStop(ids);
     const selection = pendingTaskSelection(from.ids.epicId);
     const held = takeHeldText(from.ids.epicId);
     if (held !== null) heldTexts.set(ids.epicId, held);
@@ -595,6 +624,7 @@ export class PendingTask {
       hostId: view.hostId,
       ids: reservation.ids,
     };
+    this.settleRetryStop(reservation.ids);
     return this.issued.request;
   }
 
@@ -634,6 +664,24 @@ export class PendingTask {
   filesStopped(attempt: DraftSubmissionAttempt, message: string): void {
     if (this.attempt !== attempt) return;
     this.view.setState({ deliveryError: message });
+  }
+
+  // Attachment preparation precedes reconciliation. Only an exact repeat can
+  // pass its press to the unanswered create under these provisional ids.
+  private keepIssuedStop(attempt: DraftSubmissionAttempt): void {
+    const { issued, reservation } = this;
+    if (
+      this.retryStop &&
+      issued &&
+      reservation?.ids === issued.ids &&
+      sameSentTask(
+        issued,
+        reservation.hostId,
+        attempt.content,
+        reservation.launch,
+      )
+    )
+      this.settleRetryStop(issued.ids);
   }
 
   /**
@@ -693,6 +741,7 @@ export class PendingTask {
 
   finish(attempt: DraftSubmissionAttempt): void {
     if (this.attempt !== attempt) return;
+    if (!attempt.abortController.signal.aborted) this.keepIssuedStop(attempt);
     this.attempt = null;
     if (this.view.getState() === null) return;
     if (attempt.abortController.signal.aborted && !attempt.createStarted) {
@@ -739,14 +788,14 @@ export class PendingTask {
   }
 
   /**
-   * The Send ends without its task: its tab shows the draft again, holding
-   * what was typed in the task meanwhile. When the task may exist (a create
-   * went out and was not refused) its record stays, minus the queue; when it
-   * certainly does not, the record goes and its ids are free for a retry.
+   * Return the tab to the draft and restore any text takeBack releases.
+   * A possible task keeps its record. A matching opening can keep its
+   * queue across a lost reply. Discard the record if no task was made.
    */
   private giveBack(taskMayExist: boolean): void {
     const reservation = this.reservation;
     if (reservation === null) return;
+    this.settleRetryStop(null);
     this.reservation = null;
     this.shown = false;
     let paragraphs: JsonContent[] = [];
@@ -822,4 +871,14 @@ export class PendingTask {
       }
     }
   }
+}
+
+/** Until reconciliation, a second press can still move to another task. */
+export function deferRetryStop(
+  actionId: string,
+  settle: (ids: TaskLaunchIds | null) => void,
+): boolean {
+  for (const task of pendingTasks.getState().values())
+    if (task.holdRetryStop(actionId, settle)) return true;
+  return false;
 }

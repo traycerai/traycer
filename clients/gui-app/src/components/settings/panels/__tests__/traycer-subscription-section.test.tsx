@@ -311,7 +311,6 @@ describe("TraycerSubscriptionSection", () => {
         .getState()
         .setAccountContext({ type: "TEAM", teamId: "team-1" });
     });
-    // Plan bucket: 100 consumed of 500 total.
     expect(screen.getByText("$100.00 / $500.00")).toBeDefined();
   });
 

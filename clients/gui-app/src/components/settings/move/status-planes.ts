@@ -1,8 +1,5 @@
-/**
- * `environment.status@1.1` fields read here: `planes`, `returnedFromTeam`,
- * and `stoppedAt` when the host sends it. A 1.0 answer has no `planes`; the
- * caller draws no cohort or dated line (E4 greys that row).
- */
+// A 1.0 answer lacks planes. Omit the cohort and date. The picker may
+// show a disabled update row for a host that has yet to move.
 import type {
   EnvironmentStatusResponse,
   EnvironmentStatusResponseV11,
@@ -15,10 +12,6 @@ export function isStatusV11(
   return "planes" in status;
 }
 
-/**
- * The three planes, or `null` when this answer predates 1.1 (the caller
- * must not invent them; E4 greys that row).
- */
 export function planesFromStatus(
   status: EnvironmentStatusResponse,
 ): EnvironmentPlanes | null {
@@ -26,7 +19,6 @@ export function planesFromStatus(
   return status.planes;
 }
 
-/** `status.returnedFromTeam.at`, or `null` when the field is missing. */
 export function returnedFromTeamAt(
   status: EnvironmentStatusResponse,
 ): number | null {

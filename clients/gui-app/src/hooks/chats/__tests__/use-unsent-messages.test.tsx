@@ -1137,15 +1137,18 @@ describe("a spoken send", () => {
   });
 
   function keepSpoken(settings: ChatRunSettings): void {
-    harness.handle.store.getState().keepSpokenMessage({
-      content: sendable(WIRE),
-      sender: { type: "user", userId: "user-1" },
-      settings,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: null,
-      spoken: true,
-    });
+    harness.handle.store.getState().keepSpokenMessage(
+      {
+        content: sendable(WIRE),
+        sender: { type: "user", userId: "user-1" },
+        settings,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: null,
+        spoken: true,
+      },
+      "resume",
+    );
   }
 
   it.each(["unnamed", "named", "older"])(

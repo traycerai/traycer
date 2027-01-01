@@ -62,10 +62,6 @@ describe("fallback card visibility", () => {
   });
 });
 
-/**
- * A frame with the host's plan spelled out: the committed target and the
- * impending action are the only two things `routingCountdownPlan` reads.
- */
 function frame(input: {
   readonly state: (typeof pendingFallbackStateSchema.options)[number];
   readonly targetTuple: typeof TARGET_CODEX_TUPLE | null;

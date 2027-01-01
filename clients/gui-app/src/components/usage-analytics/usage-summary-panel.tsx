@@ -251,10 +251,8 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
     useState<UsageBreakdownGroupBy>("model");
   const [chartGroupBy, setChartGroupBy] =
     useState<UsageChartGroupBy>("harness");
-  // Defaults to "All hosts" - the whole point of ONE dashboard with a host
-  // filter rather than a second per-host surface (user ruling
-  // 2026-08-10). Kept in this component rather than in the request memo so
-  // switching hosts is a normal query-key change, not a remount.
+  // Default to All hosts. Keep the selection here so switching hosts
+  // changes the query key without remounting.
   const [hostId, setHostId] = useState<string | null>(null);
   const request = useMemo(
     () =>
@@ -286,9 +284,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // confirmed `host.usage.summary` is supported AND settled the reader
   // question - either the session holds a cloud verdict, or the host
   // negotiated `@2.0` and `props.plane` is `"local-only"` (see
-  // `UsageSettingsPanelBody`'s early returns). Until `@2.0` the host alone
-  // picked the reader and there was no third answer, so a verdict-less
-  // session had the whole panel withheld rather than this one fetch. No
+  // `UsageSettingsPanelBody`'s early returns). No
   // polling here - unlike the ambient epic cost badge, this is an
   // actively-viewed screen with its own refetch triggers (window/metric
   // change, manual Retry).
@@ -376,11 +372,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   //
   // The shared aggregator applies the `hostId` filter to the FACTS before it
   // groups them, so a filtered response's `hostBuckets` holds only the host
-  // that was asked for. Rebuilding the picker from the current response alone
-  // therefore collapsed it the moment a host was chosen: every other host the
-  // account has usage for but the directory cannot name vanished from the
-  // list, and reaching one of them meant going back to All hosts and waiting
-  // for a second round trip. Only an unfiltered response is evidence about
+  // that was asked for. Only an unfiltered response is evidence about
   // hosts OTHER than the selected one, so only that one updates this.
   const [discoveredHostIds, setDiscoveredHostIds] = useState<readonly string[]>(
     [],
@@ -772,12 +764,9 @@ function localPlaneHostName(
  * `endAtExclusive` is the first instant outside the window, so
  * `endAtExclusive - 1` is the last one it includes - local midnight tomorrow
  * minus a millisecond, i.e. "today so far" (see `resolveUsageSummaryWindow`
- * in packages/common). Anchoring on a mount-time `Date.now()` instead was
- * the earlier shape, and this panel outlives a local midnight easily: any
- * later refetch - window switch, Retry, host reconnect, window refocus -
- * would return buckets for the new day against an axis that still ended on
- * the old one, dropping the newest bucket from the chart while it stayed in
- * the totals, and leaving the range label a day behind.
+ * in packages/common). This panel can stay mounted past midnight. A
+ * mount-time axis would omit the newest bucket on refetch and leave the
+ * range label a day behind.
  *
  * No usage response yet means no range to describe, so the axis is empty and
  * the label renders nothing - the body is showing its loading or error state
@@ -896,10 +885,8 @@ function UsageSummaryPanelBody(props: {
     // `usage-chart-root` carries the series and harness palettes, and it has
     // to sit on the common ancestor rather than on the chart alone:
     // `UsageHarnessSplit` is the chart's SIBLING here and colors its dots and
-    // bars from the same scale, so while the scope lived only on
-    // `UsageDailyChart` those palette-variable reads resolved against
-    // nothing and the split rendered colorless. `UsageDailyChart` keeps its
-    // own copy of the class for the epic dialog, where it stands alone.
+    // bars from the same scale. `UsageDailyChart` also needs the class
+    // when it stands alone in the epic dialog.
     <div className="usage-chart-root flex flex-col gap-5">
       {/* The image-export capture region: headline through the activity
           calendar, deliberately not the breakdown tables below - "what did

@@ -185,10 +185,7 @@ describe("useAuthFetchUserSessions", () => {
     // Switching identity leaves A's query with no observer. Because the query
     // function consumes the signal, TanStack cancels-and-reverts that read
     // instead of letting it settle, so A's late response is discarded outright
-    // rather than parked in A's cache. Stronger than the by-key isolation this
-    // case was originally written for: the answer nobody asked for is gone, and
-    // a later switch back to A refetches instead of showing a pre-switch
-    // snapshot.
+    // rather than parked in A's cache for the next switch back.
     expect(accountASignal.aborted).toBe(true);
     expect(
       queryClient.getQueryData(authQueryKeys.userSessions(auth, "account-a")),

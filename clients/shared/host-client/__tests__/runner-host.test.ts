@@ -482,7 +482,6 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       offerId: 7,
       unreachableForMs: 600_000,
     });
-    // A pid or an offer id other than the reported one is declined.
     await expect(
       host.forceRestartUnresponsiveHost({ pid: 9999, offerId: 7 }),
     ).resolves.toEqual({

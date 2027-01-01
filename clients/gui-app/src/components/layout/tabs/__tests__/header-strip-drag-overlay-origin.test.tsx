@@ -1,27 +1,8 @@
 /**
- * Regression for the strip drag overlay's origin.
- *
- * A split pair's dragged MEMBER sits inside the strip FRAME at its own
- * offset rect (its own border/padding, and - for the second member - its own
- * position within the frame). dnd-kit's `DragOverlay` positions itself at the
- * dragged NODE's (the member's) own initial rect (`PositionedOverlay`'s
- * `top`/`left`, frozen at drag start) and layers the root modifier's
- * `transform` on top of that - so the modifier has to correct FROM the
- * member's rect TO the frame's measured origin, not merely apply a delta
- * relative to the frame's own start.
- *
- * `root-dnd-provider-vertical.test.tsx`'s split coverage never catches this:
- * its harness makes the draggable button ITSELF the `data-strip-item-id`
- * element, so frame and member rects are always identical there. This
- * harness reproduces the real `SplitTabItem`/`TabItem` shape instead: the
- * FRAME div carries `data-strip-item-id`; each member's own draggable root
- * (`TabItem`'s `chrome="member"`, `includeMotionFrame={false}`) carries none.
- * That gap is exactly what let a member's own offset leak into the rendered
- * overlay position: a real Chrome repro had a vertical split frame at
- * (8, 242, 224x72) with its second member at (10, 280, 220x32) render the
- * overlay at (10, 290) after a 10px downward drag instead of the
- * frame-anchored (8, 252). The horizontal strip's origin is
- * `drag-overlay-chip.test.tsx`'s real split-drag cases.
+ * Only the split frame carries data-strip-item-id. Member padding and position
+ * offset each draggable from that frame. Keep their rects distinct here because
+ * root-dnd-provider-vertical.test.tsx uses one element for both and cannot
+ * expose an origin error. Horizontal cases live in drag-overlay-chip.test.tsx.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -247,7 +228,6 @@ interface PressAndActivateOptions {
   readonly pointerId: number;
 }
 
-/** Press at `(x, y)`, then cross the activation distance toward `(activateX, activateY)`. */
 function pressAndActivate(
   source: HTMLElement,
   options: PressAndActivateOptions,
@@ -264,6 +244,7 @@ function pressAndActivate(
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: activateX,
       clientY: activateY,
@@ -275,6 +256,7 @@ function pressAndActivate(
 function moveTo(drag: Drag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerMove(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,
@@ -285,6 +267,7 @@ function moveTo(drag: Drag, x: number, y: number): void {
 function releaseAt(drag: Drag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,
@@ -304,13 +287,9 @@ function overlayElement(): HTMLElement {
 }
 
 /**
- * dnd-kit's `PositionedOverlay` freezes `top`/`left` to the dragged NODE's
- * initial rect and layers the modifier's `transform` on top - so the
- * rendered position is the sum of both, not the transform alone. Reading
- * only the transform (as `root-dnd-provider-vertical.test.tsx` does for its
- * frame-is-the-member rows) can't see a member-vs-frame origin bug: for
- * those rows the two rects are identical, so the base term is a constant
- * that cancels out of every comparison.
+ * dnd-kit freezes top and left at the dragged member’s initial rect. Add the
+ * modifier transform to that origin to check the rendered frame position. The
+ * transform alone misses member offsets.
  */
 function renderedOverlayPosition(): {
   readonly top: number;
@@ -354,8 +333,7 @@ describe("strip drag overlay origin: split frame vs grabbed member", () => {
       grabbedMemberRect: rect(10, 280, 220, 32),
     });
     const member = view.getByTestId("split-member-right");
-    // Press at the member's centre (120, 296) so the grab offset is measured
-    // from a real point on it.
+    // Grab the member at its centre to exercise a real grab offset.
     const drag = pressAndActivate(member, {
       x: 120,
       y: 296,
@@ -365,10 +343,8 @@ describe("strip drag overlay origin: split frame vs grabbed member", () => {
     });
     moveTo(drag, 120, 306); // +10px down
     expect(renderedOverlayPosition()).toEqual({ top: 252, left: 8 });
-    // Same target again: proves the fix latches the member's initial rect
-    // ONCE rather than re-measuring it every frame - dnd-kit's own
-    // `active.rect.current.initial` updates on every layout effect, which
-    // is exactly what made a naive "subtract the live rect" fix unstable.
+    // Repeat the target to catch drift if the modifier uses the moving
+    // source rect instead of the origin captured at drag start.
     moveTo(drag, 120, 306);
     expect(renderedOverlayPosition()).toEqual({ top: 252, left: 8 });
     releaseAt(drag, 120, 306);
@@ -392,18 +368,13 @@ describe("strip drag overlay origin: split frame vs grabbed member", () => {
       activateY: 296 + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
       pointerId: 23,
     });
-    // More than 24px past the left strip's band (0..240) tears off. The
-    // store flag flips via the app's own `onDragMove` effect, which commits
-    // AFTER this event's modifier already ran - so the overlay only reflects
-    // the new tear-off state on the NEXT dnd-kit-driven position update, not
-    // this one. A second move at the same point exercises exactly that.
+    // Tear-off starts over 24px beyond the 0..240px band. onDragMove sets the
+    // flag after the modifier runs, so repeat the move to observe it.
     moveTo(drag, 265, 306);
     expect(useEpicDndStore.getState().headerTearOffPreview).toBe(true);
     moveTo(drag, 265, 306);
-    // Frame-anchored would read (252, 8); tear-off intentionally keeps the
-    // member's own origin plus the raw pointer delta instead, so the tab
-    // visibly peels away from under the pointer rather than snapping back
-    // to the frame mid-gesture: (290, 10).
+    // Keep the member origin plus pointer delta during tear-off to avoid
+    // snapping back to the frame at (252, 8).
     expect(renderedOverlayPosition()).toEqual({ top: 290, left: 10 });
     releaseAt(drag, 265, 306);
     expect(requestOpen).toHaveBeenCalledTimes(1);

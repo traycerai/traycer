@@ -6,9 +6,7 @@ import type {
 /**
  * Copy for the Shells surface. There is ONE entity here -
  * a shell - but what the UI CALLS one follows its monitor state: a shell that
- * is watching is a "Monitor", a shell that is not is a "Shell". Product
- * decision, 2026-08-09; it supersedes the earlier rule that the noun stays
- * "Shell" whatever the flag says.
+ * is watching is a "Monitor", otherwise it is a "Shell".
  *
  * The flag is live-tunable, so the noun changes under a row that stays put.
  * That is the point rather than a cost: the name is the loudest place to tell
@@ -41,9 +39,7 @@ export function managedCommandNoun(monitoring: boolean): string {
  * "Shell · ": the separator promises a name after it. Whitespace counts as no
  * description - an agent that passed " " meant nothing by it, and a title
  * ending in a separator and a space is the same broken promise. The guard
- * lives here so every surface inherits it - it used to be a
- * resource-monitor-only rule, which is exactly how a second spelling of the
- * same title gets written.
+ * lives here so every surface inherits it.
  */
 export function managedCommandTitle(
   command: Pick<ManagedCommand, "description" | "monitoring">,
@@ -76,11 +72,6 @@ export function relaunchOnHostRestartLabel(enabled: boolean): string {
     : "Stays down after a host restart";
 }
 
-/**
- * The restart card's header verb, in the shell's own noun: "Restarted Monitor ·
- * deploy watcher". Same guard as `managedCommandTitle` for a shell with no
- * description, and for the same reason.
- */
 export function managedCommandRestartTitle(
   command: Pick<ManagedCommand, "description" | "monitoring">,
 ): string {

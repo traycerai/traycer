@@ -6,11 +6,8 @@ import * as Y from "yjs";
  * `Y.Array<{ key, val }>` that compacts overwritten keys instead of growing
  * tombstones the way a frequently-rewritten `Y.Map`/`Y.Array<value>` does.
  *
- * Why this exists: a streaming chat turn re-persists its message ~100x. With the
- * old `Y.Array<Message>` storage every checkpoint did `delete(i)+insert(i)`,
- * re-encoding the whole message (all blocks) each time; the un-GC'd local pending
- * update then retained every superseded copy (~100x bloat). Keying messages and
- * blocks by id lets a checkpoint rewrite only the one block that changed.
+ * Key messages and blocks separately so a streaming checkpoint can replace
+ * one block without retaining a full message copy at each update.
  *
  * Values MUST be plain JSON - YKeyValue's compaction deletes/re-inserts backing
  * entries, which would corrupt a nested Y-type's identity. This is the invariant

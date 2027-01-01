@@ -60,10 +60,7 @@ export function useOlderTraycerHostIds(
   );
 }
 
-/**
- * What a task whose own computer runs an older Traycer says, at its top and
- * when a chat would be started there: nothing can be typed into it from here.
- */
+/** Shown at the task top and when starting a chat on its older computer. */
 export const OLDER_TASK_COMPUTER_NOTICE =
   "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
 
@@ -212,10 +209,7 @@ export function refuseChatOnOlderComputer(
   if (refusal !== null) throw new OlderComputerError(refusal);
 }
 
-/**
- * What a chat on such a host says in place of its message box, naming it by
- * its kind ("This bot is on…").
- */
+/** Replaces the message box here when the chat's host runs older Traycer. */
 export function olderComputerNotice(
   computerName: string | null,
   chatKind: ChatTitleKind,

@@ -11,7 +11,6 @@ import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-v
  */
 export const DEFER_WORKTREE_PROVISIONING_MINOR = 2;
 
-/** The two creates that can carry the opt-in. */
 export type DeferWorktreeProvisioningMethod = "epic.create" | "epic.createChat";
 
 export interface DeferWorktreeProvisioningFacts {

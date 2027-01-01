@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readTeamBundleRemaining } from "../team-bundle-balance";
+import {
+  readTeamBundleRemaining,
+  readTeamCredits,
+} from "../team-bundle-balance";
 import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 const bundleSummary = { bundleRemaining: 4.5 };
@@ -37,5 +40,24 @@ describe("readTeamBundleRemaining", () => {
       transport: async () => ({ status: 200, text: JSON.stringify(body) }),
     };
     expect(await readTeamBundleRemaining(cloud, "acme")).toBe(expected);
+  });
+});
+
+it("counts the team's sandbox offers in the credits it reads for a named team", async () => {
+  const cloud = {
+    ...createEnvironmentCloud("token"),
+    transport: async () => ({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        isOrgAdmin: false,
+        bundleSummary,
+        sandboxOfferRemaining: 1.75,
+      }),
+    }),
+  };
+  expect(await readTeamCredits(cloud, { id: "team-1", slug: "acme" })).toEqual({
+    remaining: 6.25,
+    isOrgAdmin: false,
   });
 });

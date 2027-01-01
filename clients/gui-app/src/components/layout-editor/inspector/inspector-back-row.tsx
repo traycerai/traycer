@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
 interface InspectorBackRowProps {
-  /** "All regions" from a section, the parent's name from a deeper level (L-89). */
+  /** The parent level's name, "All settings" for a section. */
   readonly label: string;
   readonly onBack: () => void;
 }
@@ -11,14 +11,8 @@ interface InspectorBackRowProps {
  * The way back out of every level below the index (L-89): `.backrow` in the
  * prototype, drawn above whatever the level renders.
  *
- * One shared element rather than a row each level draws for itself, which is
- * how the section level came to have none at all: the provider level asked for
- * a breadcrumb and got one, and the level that did not ask was silently a dead
- * end (I-01).
- *
- * It takes focus as it mounts, which is the other half of that fix. Selecting
- * a region unmounts the index row the keyboard was on, so without this the
- * first key press after opening a section went to `<body>`.
+ * Focus the shared back button on mount. Opening a section can unmount
+ * the focused index row and leave focus on the document body.
  */
 export function InspectorBackRow(props: InspectorBackRowProps): ReactNode {
   const ref = useRef<HTMLButtonElement | null>(null);

@@ -10,12 +10,9 @@ export interface SeedStorage {
  * Seed a persisted store's key, ONCE, from a value carried by other stores'
  * records — before that store hydrates.
  *
- * The sibling of `adoptLegacyPersistedKey`, for the case it cannot serve. That
- * one moves a whole blob from one key to another and deletes the original,
- * which is right when a store is simply re-bucketed. Here the legacy records
- * are still LIVE stores that keep the rest of their state (a popover's tab and
- * size, a panel's ordering), and only one field of theirs is moving out — so
- * this copies a derived value and leaves both originals untouched.
+ * Copy the derived field without deleting the source records. Their stores
+ * still use the remaining fields.
+ * An existing record at the new key always wins.
  *
  * Seeding before hydration rather than inside `merge` is what makes it once:
  * zustand does not write a store back after an ordinary merge, so a `merge`
@@ -23,9 +20,6 @@ export interface SeedStorage {
  * and a deliberate return to the default could never survive a relaunch. After
  * this runs, the new key exists, and its own record is the only thing the store
  * ever reads again.
- *
- * The precedence rule is the same one `adoptLegacyPersistedKey` states: a
- * record already written under the new key wins outright.
  *
  * Storage is best-effort throughout. A corrupt legacy record, a storage that
  * throws (Safari private mode, a browser set to block site data), or a value

@@ -12,7 +12,6 @@ import {
   DEFAULT_REPLAY_WINDOW_SIZE,
   NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
-  type NoiseHandshakeState,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
 import {
@@ -37,6 +36,10 @@ import {
   type OutboundMessage,
   type ReassembledMessage,
 } from "@traycer/protocol/host-transport/chunking";
+import {
+  encodeResumeFrame,
+  parseResumeFrame,
+} from "@traycer/protocol/host-transport/resume-ledger";
 import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
 import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
 import type {
@@ -86,8 +89,9 @@ export class FakeSocket implements StreamWebSocketLike {
 
 interface FakeConnection {
   readonly socket: FakeSocket;
+  readonly sid: number;
   noise: NoiseSession | null;
-  handshake: NoiseHandshakeState | null;
+  receivedFrames: number;
   readonly reassembler: ChunkReassembler;
   readonly seqByStream: Map<number, number>;
   /**
@@ -178,6 +182,9 @@ export class FakeRelayHost {
   /** Length of each Noise message 0 a client sent, in arrival order. */
   readonly firstMessageLengths: number[] = [];
   private readonly connections: FakeConnection[] = [];
+  /** Opt into claim dials with no missing frames on the host side. */
+  claimReply: "same" | "fresh" | null = null;
+  readonly claims: string[] = [];
   readonly attachGrants: string[] = [];
   readonly relayControlFrames: string[] = [];
   readonly openBearers: string[] = [];
@@ -285,25 +292,32 @@ export class FakeRelayHost {
 
   readonly factory: IStreamWebSocketFactory = {
     create: (url): StreamWebSocketLike => {
-      this.attachGrants.push(new URL(url).searchParams.get("grant") ?? "");
+      const params = new URL(url).searchParams;
+      this.attachGrants.push(params.get("grant") ?? "");
+      const claim = params.get("resume");
+      if (claim !== null) this.claims.push(claim);
+      const resumed =
+        claim !== null && this.claimReply === "same"
+          ? this.connections.at(-1)
+          : undefined;
       const connection: FakeConnection = {
+        sid: resumed?.sid ?? this.connections.length + 1,
         socket: new FakeSocket(
           (data) => this.enqueue(connection, data),
           () => {
             connection.closed = true;
           },
         ),
-        noise: null,
-        handshake: null,
-        reassembler: new ChunkReassembler(undefined),
-        seqByStream: new Map(),
-        inboundSeqByStream: new Map(),
-        terminalStreamIds: new Set(),
+        noise: resumed?.noise ?? null,
+        receivedFrames: resumed?.receivedFrames ?? 0,
+        reassembler: resumed?.reassembler ?? new ChunkReassembler(undefined),
+        seqByStream: resumed?.seqByStream ?? new Map(),
+        inboundSeqByStream: resumed?.inboundSeqByStream ?? new Map(),
+        terminalStreamIds: resumed?.terminalStreamIds ?? new Set(),
         queue: Promise.resolve(),
         closed: false,
       };
       this.connections.push(connection);
-      const sid = this.connections.length;
       queueMicrotask(() => {
         if (connection.closed) {
           return;
@@ -311,7 +325,12 @@ export class FakeRelayHost {
         connection.socket.onopen?.({ type: "open" });
         connection.socket.onmessage?.({
           type: "text",
-          data: JSON.stringify({ type: "attach_ack", role: "client", sid }),
+          data: JSON.stringify({
+            type: "attach_ack",
+            role: "client",
+            sid: connection.sid,
+            resumeKey: this.claimReply === null ? undefined : "test-key",
+          }),
         });
         if (!this.hostAvailable) {
           connection.socket.onmessage?.({
@@ -564,7 +583,6 @@ export class FakeRelayHost {
         return;
       }
       const msg1 = await handshake.writeMessage(new Uint8Array(0));
-      connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(
         handshake,
         DEFAULT_REPLAY_WINDOW_SIZE,
@@ -580,6 +598,19 @@ export class FakeRelayHost {
     const frame = decodeMuxFrame(muxBytes);
     // Recorded before the tombstone drop: a frame the host drops was still sent.
     this.clientFrames.push(frame);
+    if (frame.type === MuxFrameType.RESUME && this.claimReply === "same") {
+      const resume = parseResumeFrame(frame);
+      if (resume === null) throw new Error("invalid resume");
+      this.deliverBinary(
+        connection,
+        await connection.noise.encrypt(
+          encodeResumeFrame(connection.receivedFrames, resume.attempt),
+          EMPTY_AD,
+        ),
+      );
+      return;
+    }
+    connection.receivedFrames += 1;
     // Before `accept()`, as the host's `feedInbound`: a tombstoned id must not seed a
     // reassembler or pass a SUBSCRIBE.
     if (connection.terminalStreamIds.has(frame.streamId)) {
@@ -703,6 +734,7 @@ export class FakeRelayHost {
           },
           binary: null,
         });
+        // Record after encryption so tests can safely advance virtual time.
         this.unaryResponses.push({ method, error: response.error });
       };
       const responseDelayMs = this.unaryResponseDelayMs;
@@ -715,8 +747,6 @@ export class FakeRelayHost {
           }, responseDelayMs);
         });
       }
-      // After the send resolves, so this records delivery: `sendMux` awaits encryption,
-      // and a test that jumps virtual time on this entry would race it.
       return;
     }
     if (message.type === MuxFrameType.CLOSE) {

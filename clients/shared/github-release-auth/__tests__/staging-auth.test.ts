@@ -96,13 +96,8 @@ describe("staging GitHub release credentials", () => {
   });
 
   it("does not cache a token discarded while it was still being read", async () => {
-    // `checkForUpdatesNow()` calls `prepareStagingUpdateToken()` BEFORE it
-    // consults `checkInFlight`, so concurrent IPC, startup and resume checks
-    // can be inside `resolveOrThrow()` together. When one takes a 401 and
-    // discards while another is still reading `gh auth token`, the late read
-    // must not become the cached answer - otherwise the token the server just
-    // rejected is reused for the process lifetime and every later staging
-    // request fails identically, with no way back short of a restart.
+    // A read that finishes after a 401 must not put the rejected token
+    // back in the cache for later requests.
     Reflect.deleteProperty(process.env, STAGING_RELEASE_TOKEN_ENV);
     setPlatform("win32");
     ghFixture("stale-token");
@@ -110,8 +105,6 @@ describe("staging GitHub release credentials", () => {
 
     const pending = resolver.resolveOrThrow();
     resolver.discardLease();
-    // The in-flight caller still receives its answer; what must not happen is
-    // that answer being REMEMBERED.
     await expect(pending).resolves.toMatchObject({ token: "stale-token" });
 
     ghFixture("fresh-token");
@@ -121,8 +114,6 @@ describe("staging GitHub release credentials", () => {
   });
 
   it("joins concurrent resolutions rather than racing them", async () => {
-    // Two callers entering together must share one resolution, so there is a
-    // single result to accept or discard rather than two that can disagree.
     Reflect.deleteProperty(process.env, STAGING_RELEASE_TOKEN_ENV);
     setPlatform("win32");
     ghFixture("shared-token");
@@ -205,15 +196,12 @@ describe("staging GitHub release credentials", () => {
       "traycer-and-gh-cli-tokens",
     );
     expect(output).toEqual({ PATH: "/bin" });
-    // The input is untouched - only the returned copy is stripped.
     expect(input[STAGING_RELEASE_TOKEN_ENV]).toBe("traycer-secret");
     expect(input.GH_TOKEN).toBe("gh-secret");
     expect(input.GITHUB_TOKEN).toBe("github-secret");
   });
 
   it("traycer-token-only keeps GH_TOKEN and GITHUB_TOKEN so gh auth token still resolves", () => {
-    // This is the pin against "simplifying" the scope away: the resolver's own
-    // `gh auth token` subprocess call depends on these two surviving here.
     const input = {
       PATH: "/bin",
       [STAGING_RELEASE_TOKEN_ENV]: "traycer-secret",
@@ -258,7 +246,7 @@ describe("staging GitHub release credentials", () => {
   });
 
   it("returns the same object reference when nothing in it matches (identity fast path)", () => {
-    const input = { PATH: "/bin", HOME: "/home/user" };
+    const input = { PATH: "/bin", HOME: "/home/user" }; // home-use HOME fixture sample registry environment
     expect(
       stripGitHubReleaseCredentialsFromEnv(
         input,

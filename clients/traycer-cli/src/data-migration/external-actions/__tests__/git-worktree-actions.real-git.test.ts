@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../../scripts/test-home";
 import { execFileSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../../../../scripts/git-output-limit.cjs";
 import { createHash } from "node:crypto";
@@ -46,15 +47,15 @@ import {
 
 let base = "";
 let home = "";
-const savedHome = process.env.HOME;
+let restoreHome: (() => void) | undefined;
 
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (!/^GIT_/iu.test(name)) env[name] = value;
   }
-  env.HOME = home;
-  env.USERPROFILE = home;
+  env.HOME = home; // home-use HOME child worktree Git configuration
+  env.USERPROFILE = home; // home-use USERPROFILE child worktree Git configuration
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(home, "gitconfig");
   env.GIT_TERMINAL_PROMPT = "0";
@@ -106,12 +107,11 @@ beforeAll(async () => {
     join(home, "gitconfig"),
     "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
   );
-  process.env.HOME = home;
+  restoreHome = useHome(home);
 });
 
 afterAll(async () => {
-  if (savedHome === undefined) Reflect.deleteProperty(process.env, "HOME");
-  else process.env.HOME = savedHome;
+  restoreHome?.();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -190,8 +190,7 @@ async function initRepo(path: string): Promise<void> {
 /**
  * Repository A with one managed linked worktree under `<root>/src`, dirty
  * (tracked edit + untracked files), plus an unrelated repository B with a
- * linked worktree of its own. The destination copy is made by `copyAfter`
- * (default: right away), so a case can change the source first.
+ * linked worktree of its own. `mutateSource` runs before the copy.
  */
 async function makeFixture(options: {
   readonly mutateSource: (fixture: Fixture) => Promise<void>;
@@ -301,7 +300,6 @@ describe(
         );
       }
 
-      // Planning is read-only.
       expect(await capture(fixture)).toEqual(initial);
       const adminId = basename(fixture.adminDir);
 

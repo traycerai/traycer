@@ -1,7 +1,3 @@
-// Tests for scripts/machine-slot.sh, the machine-wide counted semaphore used
-// by the local pre-commit hooks (both this repo's and the internal
-// monorepo's) to bound how many memory-heavy type-checks run at once.
-//
 // Every test gets a fresh TRAYCER_MACHINE_SLOT_DIR (a mkdtemp'd directory) so
 // runs never contend with each other or with a real developer's lock files.
 // Concurrency is driven with async `spawn`, never `spawnSync`, because these
@@ -23,7 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { usePrivateHome } from "../vitest-private-home";
 
+const home = usePrivateHome();
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const SCRIPT = join(HERE, "..", "machine-slot.sh");
 
@@ -64,8 +62,6 @@ function baseEnv() {
   return env;
 }
 
-/** Spawn one `machine-slot.sh` invocation. Returns the live child plus a
- * promise that resolves once it exits. */
 function runSlot(args, env) {
   const child = spawn("/bin/bash", [SCRIPT, ...args], {
     env: { ...baseEnv(), ...env },
@@ -91,10 +87,8 @@ function readLogLines(logFile) {
     .filter((line) => line !== "");
 }
 
-/** Finds and SIGKILLs any process whose command line mentions `needle`
- * (typically a test's unique slot directory). Used to reap a holder that a
- * test deliberately orphaned - the startup-race test's run against a
- * reverted copy is the one case that can leave one spinning forever. */
+/** Try to stop orphaned holders that could spin forever. The test's unique
+ * slot directory identifies matching command lines for cleanup. */
 function killLeftoverProcessesForDir(needle) {
   let output = "";
   try {
@@ -137,7 +131,7 @@ function realMachineSlotDir() {
   ) {
     return process.env.XDG_RUNTIME_DIR;
   }
-  return join(process.env.HOME ?? "", ".cache");
+  return join(home, ".cache");
 }
 
 let dirsToClean;
@@ -183,8 +177,6 @@ describe("machine-slot.sh executable mode", () => {
 
     const lines = readLogLines(logFile);
     expect(lines).toHaveLength(4);
-    // Whichever run acquired the slot first must fully finish (start+end)
-    // before the other run's start line appears at all.
     const first = lines[0].endsWith(":A") ? "A" : "B";
     const second = first === "A" ? "B" : "A";
     expect(lines).toEqual([
@@ -209,8 +201,6 @@ describe("machine-slot.sh executable mode", () => {
 
     const lines = readLogLines(logFile);
     expect(lines).toHaveLength(4);
-    // Both slots free means both starts land before either end: the first
-    // two lines are the two starts, the last two are the two ends.
     expect(new Set(lines.slice(0, 2))).toEqual(new Set(["start:A", "start:B"]));
     expect(new Set(lines.slice(2, 4))).toEqual(new Set(["end:A", "end:B"]));
   }, 8000);
@@ -359,8 +349,7 @@ describe("machine-slot.sh executable mode", () => {
 
       process.kill(holderPid, "SIGTERM");
 
-      // The old behaviour ran B within one 0.2 s poll of the holder dying; this
-      // window is long enough for that to have happened while A still holds the slot.
+      // Observe several 0.2 s polls while A still holds the slot.
       await new Promise((resolve) => setTimeout(resolve, 1000));
       expect(readLogLines(logFile)).toEqual(["start:A"]);
     } finally {
@@ -408,23 +397,9 @@ describe("machine-slot.sh executable mode", () => {
   }, 8000);
 
   it("does not hold the slot when the parent shell dies while python3 is still starting up", async () => {
-    // Regression for: a holder process used to read its OWN os.getppid() as
-    // "the parent" at whatever moment its Python interpreter got around to
-    // starting. If the wrapper shell was SIGKILLed before that moment, the
-    // now-orphaned holder was already reparented (to pid 1, or a subreaper)
-    // by the time it checked - so it captured the wrong "parent", and its
-    // `while os.getppid() == parent` hold-loop then ran forever because that
-    // condition stayed true. The fix passes the real parent pid as argv and
-    // checks it immediately, before any other work, so a holder that starts
-    // after its true parent is already gone exits right away instead of
-    // ever taking the lock.
-    //
-    // To exercise the race deterministically, a shim `python3` placed first
-    // on PATH delays exactly the holder's own invocation (identified by its
-    // argument count - the "does fcntl exist" probe earlier in
-    // machine_slot_acquire is a much shorter argv and passes straight
-    // through) long enough that the wrapper shell can be killed before the
-    // real python3 ever runs.
+    // A holder reparented to PID 1 or a subreaper could wait forever.
+    // Check the shell PID passed in argv before taking the lock.
+    // Delay the holder so the wrapper can die before Python starts.
     const dir = freshSlotDir();
     const shimDir = mkdtempSync(join(tmpdir(), "machine-slot-python-shim-"));
     dirsToClean.push(shimDir);
@@ -452,8 +427,6 @@ describe("machine-slot.sh executable mode", () => {
     );
     chmodSync(shimPath, 0o755);
 
-    // Defaults to the real script. Point MACHINE_SLOT_SCRIPT at a copy with
-    // the startup parent check removed to watch this test go red.
     const script = process.env.MACHINE_SLOT_SCRIPT ?? SCRIPT;
     const slotEnv = {
       TRAYCER_MACHINE_SLOT_DIR: dir,
@@ -534,7 +507,6 @@ describe("machine-slot.sh executable mode", () => {
       expect(
         existsSync(join(privateTmp, `traycer-slot-${slotName}.0.lock`)),
       ).toBe(false);
-      // It should have gone to the real (non-TMPDIR) fallback instead.
       expect(existsSync(realLockFile)).toBe(true);
     } finally {
       rmSync(realLockFile, { force: true });
@@ -615,15 +587,11 @@ describe("machine-slot.sh executable mode", () => {
   });
 });
 
-// The `tests` pool takes one test file per run: a `vitest run` that names none
-// is refused with exit 2 before it queues. The stub below stands in for vitest
-// and logs its arguments, so the log says whether the command ever ran.
+// In the tests pool, reject bare `vitest run` before queueing.
 describe("machine-slot.sh refuses a `vitest run` with no test file in the tests pool", () => {
   const REFUSAL =
     /refusing a `vitest run` that names no test file in the 'tests' pool/;
 
-  /** Writes an executable that appends `ran:<args>` to $STUB_LOG, and returns
-   * its absolute path. */
   function writeStub(dir, name) {
     const path = join(dir, name);
     writeFileSync(
@@ -673,7 +641,6 @@ describe("machine-slot.sh refuses a `vitest run` with no test file in the tests 
     const dir = freshSlotDir();
     writeStub(dir, "vitest");
 
-    // What `vitest run "$file"` becomes when $file is empty.
     const result = await runSlot(["tests", "2", "vitest", "run", ""], {
       ...stubEnv(dir),
       PATH: `${dir}:${process.env.PATH}`,
@@ -709,7 +676,6 @@ describe("machine-slot.sh refuses a `vitest run` with no test file in the tests 
     expect(refused.stderr).toMatch(REFUSAL);
     expect(refused.stderr).not.toMatch(/busy on this machine; waiting/);
     expect(elapsedMs).toBeLessThan((holderSleepSeconds * 1000) / 2);
-    // The holder was still running when the refusal came back.
     expect(readLogLines(logFile)).toEqual(["start:A"]);
     expect(readLogLines(join(dir, "stub.log"))).toEqual([]);
 
@@ -903,8 +869,7 @@ describe("machine-slot.sh in the tests pool when the wait for a slot runs out", 
 // is held, or while MemAvailable is at least 16 GiB plus 12 GiB for every held
 // slot file). TRAYCER_MACHINE_SLOT_MEMINFO is a test-only seam
 // that points both at a fake meminfo file, so these cases do not depend on the
-// memory of the machine running them. The fake values are above 32 GiB so the
-// pool differs from what a 16 GB CI runner would report for itself.
+// memory of the machine running them.
 const KIB_PER_GIB = 1024 * 1024;
 
 function meminfoText({ totalGib, availableGib }) {
@@ -927,8 +892,6 @@ function writeMeminfo(dir, values) {
   return path;
 }
 
-/** Sources the script and prints what machine_slot__count returns for
- * `requested`, with a fake meminfo (and optionally the override) applied. */
 function slotCount(requested, env) {
   return execFileSync(
     "/bin/bash",
@@ -1036,7 +999,6 @@ describe("machine-slot.sh auto admission", () => {
   const LOW = { totalGib: 62, availableGib: 5 };
   const HIGH = { totalGib: 62, availableGib: 30 };
 
-  /** Env for a run against a fake meminfo. */
   function admissionEnv(dir, extra) {
     return {
       TRAYCER_MACHINE_SLOT_DIR: dir,

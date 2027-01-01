@@ -5,9 +5,7 @@
  *
  * EIGHTY MILLISECONDS is about twelve publishes a second under a continuous
  * stream. That is faster than a reader can tell rows apart, so a graph filling
- * from history still visibly fills, and it is one to two orders of magnitude
- * fewer renders than one per wire frame, which is what an epic's history
- * arriving used to cost.
+ * from history still visibly fills without rendering every frame.
  */
 export const COMM_GRAPH_DATA_COMMIT_WINDOW_MS = 80;
 

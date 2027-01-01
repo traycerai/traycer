@@ -1,4 +1,3 @@
-/** A task host that answers for one artifact's sharing, and the account asking it. */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";

@@ -1,13 +1,5 @@
-/**
- * Pins the epic `HeaderTab` variant's `hostId` field: a PROJECTION of the
- * epic session's own host (`epic-session-registry.ts` / `kinds/epic.tsx`),
- * never a second decider. Drives the real `getHeaderTabs()` projection path
- * (the non-hook counterpart of `useHeaderTabs`) against the actual
- * `useTabsStore` / `useEpicCanvasStore` state and the real module-scoped
- * `OpenEpicSessionRegistry` singleton, so the memoization cache in
- * `use-header-tabs.ts` (`epicHeaderTabCacheKey`, `memoizedEpicHeaderTab`) is
- * exercised for real rather than asserted against in isolation.
- */
+// HeaderTab projects the live registry's host. Exercise getHeaderTabs so
+// these checks include the real projection cache.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   getOpenEpicRegistry,
@@ -94,25 +86,12 @@ describe("epic tab host projection", () => {
     const first = findEpicTab(getHeaderTabs(), tabId);
     expect(first.hostId).toBe("host-a");
 
-    // Case 4: projecting again with NOTHING changed (same `EpicViewTab`
-    // source object, same lock state, same registered handle/host) must
-    // return the exact same `HeaderTab` object - `memoizedEpicHeaderTab`
-    // caches by source-object identity + `epicHeaderTabCacheKey`, and
-    // neither input moved. Header rows must not re-render off an unrelated
-    // revision bump.
+    // Unrelated revisions mustn't cause header rows to re-render.
     const second = findEpicTab(getHeaderTabs(), tabId);
     expect(second).toBe(first);
 
-    // Case 3 (load-bearing): `replaceMounted` re-points this SAME epic tab
-    // at a NEW handle/host without touching the canvas store's
-    // `EpicViewTab` object at all - `tabsById[tabId]` is untouched, so the
-    // key `epicHeaderTabCache` (a `WeakMap<EpicViewTab, ...>`) is keyed on
-    // has NOT changed. The only thing that changed is what
-    // `epicSessionHostId()` reads from the registry. If
-    // `epicHeaderTabCacheKey` ignored its `hostId` argument (keyed on lock
-    // state alone), this call would still hit the case-2 cache entry for
-    // "unlocked" and keep serving "host-a" forever - the assertions below
-    // only pass because the cache key genuinely folds in the projected host.
+    // replaceMounted leaves the source object and lock state intact.
+    // The cache key needs hostId too or it will keep serving host-a.
     const handleB = buildHandle(epicId);
     handleHostIds.set(handleB, "host-b");
     const replaced = getOpenEpicRegistry().replaceMounted(

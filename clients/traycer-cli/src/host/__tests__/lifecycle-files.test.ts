@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   mkdirSync,
   mkdtempSync,
@@ -23,8 +24,7 @@ import {
 import type { SupervisorRecords } from "../lifecycle-files";
 
 // `store/paths` binds its home root from `os.homedir()` at module load. Keep
-// the environment mutation below, but redirect `homedir()` too - copied from
-// `src/doctor/__tests__/engine-service-stopped.test.ts`.
+// the environment mutation below, but redirect homedir() too.
 const osHome = vi.hoisted(() => ({ current: "" }));
 const renameWindow = vi.hoisted(() => ({
   target: null as string | null,
@@ -37,32 +37,21 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-lifecycle-files-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../store/process-identity");
@@ -1107,9 +1096,7 @@ describe("a record whose claimer died with it aside", () => {
 // `admission` this CLI already tracks privately: `granted` and `unattended`
 // both collapse to `"service"` (a labelled, mode-governed start - an
 // explicit admission proof or a service-manager relaunch), and `foreground`
-// stays `"foreground"` (never parked). Read via raw JSON / `toHaveProperty`
-// so this runs unmodified on current bytes, where the field does not exist
-// yet - vitest does not type-check.
+// stays "foreground" (never parked).
 describe("writeSupervisorRecords stamps supervisor.json's admittedAs from the run state's admission", () => {
   async function readRawSupervisorRecordJson(): Promise<unknown> {
     const { supervisorRecordPath } =

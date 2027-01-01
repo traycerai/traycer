@@ -18,9 +18,7 @@ const ROW_GRAB_SELECTOR = "[data-row-grab]";
 /**
  * Focus one row, given the card `layoutRegionRowSelector` found.
  *
- * Silent when the row is not there or has no grab: every caller is reacting to
- * something the user did elsewhere - a key in a field, a search result - and
- * neither has anything to say about a row that has since been filtered away.
+ * A filtered row or its focus target can be absent when the user lands.
  */
 export function focusSortableRowGrab(row: Element | null): void {
   if (row === null) return;

@@ -5,10 +5,7 @@
  * `epic.resolveArtifactByPath` resolves a folder-name chain to an artifact
  * id via a Y.Doc index walk on the host; there is no reverse RPC (id ->
  * path). Both `parentId` (tree) and `folderName` (artifact metadata) are
- * already projected client-side, so the chain can be rebuilt locally and fed
- * into the EXISTING path-shaped resolution flow instead of adding a new host
- * RPC (the host lives in a separate, closed-source repo this change cannot
- * touch).
+ * projected locally, so we can rebuild the chain for path-based resolution.
  */
 import type { ArtifactsSlice, TreeSlice } from "@/stores/epics/open-epic/types";
 

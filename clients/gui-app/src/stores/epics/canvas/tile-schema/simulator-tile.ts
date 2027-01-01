@@ -1,12 +1,3 @@
-/**
- * Schema + factory for the `simulator` tile: one iOS Simulator or Android
- * Emulator on one host, viewed live.
- *
- * Follows the `browser-session` precedent: non-record-backed and bound to the
- * host that supervises the simulator. `parse` RECOMPUTES the tile `id` from
- * the persisted host and simulator rather than trusting the stored value, so
- * dedup is self-healing with no migration step.
- */
 import { v4 as uuidv4 } from "uuid";
 import {
   SIMULATOR_PLATFORMS,
@@ -33,9 +24,8 @@ function isSimulatorPlatform(value: unknown): value is SimulatorPlatform {
 }
 
 /**
- * The tile's canvas node id, derived from the host and the simulator it
- * shows. Shared so a lookup by id (the sidebar's reveal, dedup on open)
- * cannot drift from what open does.
+ * Recompute the id from host and simulator on load so sidebar reveal and
+ * deduplication on open use the same key.
  */
 export function simulatorTileId(args: {
   readonly hostId: string;

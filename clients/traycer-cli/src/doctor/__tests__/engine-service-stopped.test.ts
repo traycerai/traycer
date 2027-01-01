@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,22 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Doctor's `SERVICE_STOPPED` issue used to surface
-// `traycer host start --environment …` as both the GUI `fixAction` and
-// the copyable terminal command. That's the wrong recovery path for a
-// user-facing shell: `host start` is the OS-service supervisor
-// entrypoint (launchd / systemd-user / Windows Scheduled Task)
-// - running it from an interactive shell blocks the terminal until
-// the user kills it AND risks racing the OS-managed supervisor for
-// the same socket.
-//
-// The fix here: keep `fixAction: "host-start"` (the GUI label
-// remains user-friendly; Desktop's CLI bridge maps that key to
-// `restartHost()` which is the safe path) but rewrite the
-// copyable `terminalCommand` to `traycer host restart …`, the
-// idempotent CLI-owned service-control command. This isolation test
-// pins the contract by stubbing every other doctor data source so
-// the SERVICE_STOPPED branch is the only signal in the result.
+// Keep host-start for the GUI, which queues a restart repair. Offer the
+// idempotent traycer host restart in a shell. The supervisor entry point
+// host start blocks an interactive shell and can race the OS service for
+// the same socket. Stub other probes to isolate SERVICE_STOPPED.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
@@ -32,30 +21,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-stopped-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -221,10 +199,7 @@ describe("runDoctor SERVICE_STOPPED recovery routing", () => {
   });
 
   it("emits an info-only SERVICE_EXTERNALLY_MANAGED card (no fix) for a Desktop/SMAppService-owned label instead of the not-registered error", async () => {
-    // The old behavior surfaced SERVICE_NOT_REGISTERED (error) whose
-    // suggested fix - `traycer host service install` - refuses
-    // SMAppService-owned labels by design: a permanent error card with no
-    // working fix on every Desktop-managed machine.
+    // Service installation refuses labels owned by SMAppService.
     const hostExecutablePath = join(workHome, "bin", "host");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(hostExecutablePath, "host-bin");
@@ -296,15 +271,8 @@ describe("runDoctor SERVICE_STOPPED recovery routing", () => {
   });
 
   it("offers the restart repair on a Desktop/SMAppService-owned label - a terminal card there must never be actionless", async () => {
-    // This used to assert the opposite, on the premise that `host restart`
-    // was "the wrong recovery path for a job the CLI doesn't manage". The
-    // CLI now restarts a Desktop-managed host by asking it to stand down
-    // over its own lifecycle RPCs and kickstarting the agent label: it
-    // drives the LIFECYCLE and mutates none of Desktop's REGISTRATION.
-    //
-    // Withholding the action left every Desktop-managed machine with a card
-    // that described a dead host and offered nothing to press or copy, which
-    // is the lockout shape this changeset exists to remove.
+    // CLI restart asks the host to stand down over lifecycle RPCs, then
+    // kickstarts the label without changing Desktop's registration.
     const hostExecutablePath = join(workHome, "bin", "host");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(hostExecutablePath, "host-bin");

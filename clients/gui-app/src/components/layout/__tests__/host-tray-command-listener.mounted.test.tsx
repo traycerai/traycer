@@ -350,8 +350,6 @@ describe("<HostTrayCommandListener /> - mounted in __root", () => {
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);
     });
-    // The consolidation is deliberate: the OLD `management.restartHost()`
-    // bridge call must never fire from this surface any more.
     expect(management.restartHost).not.toHaveBeenCalled();
     // Queueing twin, not the refusing one: a tray restart is "do it when
     // you can". `restartHostIfIdle` belongs to Settings surfaces that watch.
@@ -375,6 +373,7 @@ describe("<HostTrayCommandListener /> - mounted in __root", () => {
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(dialog.textContent).toContain("v1.5.0");
+    expect(dialog.textContent).toContain("Update waits for work to finish");
     expect(management.applyStaged).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("confirm-action"));

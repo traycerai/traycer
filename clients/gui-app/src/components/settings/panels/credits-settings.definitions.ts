@@ -1,17 +1,14 @@
-/**
- * Page copy for Account ▸ Credits. E4 owns the section id and wraps this
- * with `defineSettingsSection("credits", …)` when it adds the row. Until
- * then this is a plain object so the search-index assembly does not see a
- * collection it cannot list.
- */
+/** Shared page copy and formatters. credits-page.definitions owns search. */
 export const CREDITS_PAGE = {
   label: "Credits",
   description: "Credits pay for model use and sandboxes.",
   /** The card's figure: the balance as the card formats it, then "left". */
   remaining: (balance: string): string => `${balance} left`,
-  /** The figure from a server that does not say all that is left. */
-  remainingOutsideOffers: (balance: string): string =>
-    `${balance} left outside offers`,
+  /** The named account's balance, from a server that does not say all its credit. */
+  accountRemaining: (name: string, balance: string): string =>
+    `${name} · ${balance} left`,
+  /** Over the personal credit here, where no account picker names it. */
+  personalCreditLeft: "Your personal credit",
   readFailed: "Couldn't read your credits.",
   addCredits: "Add credits",
   /** Instead, for a team the reader is not known to be an admin of. */

@@ -27,10 +27,8 @@ function hasKeyboard(field: HTMLTextAreaElement): boolean {
 }
 
 /**
- * The field a text is retyped in. It shows the typed text from the first
- * keystroke until the board itself does: once the text is sent the field takes
- * no more typing, and the owner takes it away when the board is replaced. A
- * refusal shows in it, wherever the person has clicked meanwhile.
+ * Keep the field read-only while sending and after saving until the board
+ * displays the text. Show refusals here even after focus moves.
  */
 export function CanvasInlineTextEditor(props: {
   readonly revisions: LiveBoardRevisions;
@@ -42,7 +40,6 @@ export function CanvasInlineTextEditor(props: {
   readonly detached: boolean;
   /** The field holds a text the person would lose, so the owner keeps it. */
   readonly onKeep: () => void;
-  /** The text is being sent. */
   readonly onSend: () => void;
   /** The text is in the file, whose revision is now `sha256After`. */
   readonly onSaved: (sha256After: string) => void;

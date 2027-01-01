@@ -18,13 +18,6 @@ import type { SupportEnvironmentSection } from "@/lib/support-environment-sectio
  * lives ONLY here, never in {@link ReportIssueContext} (the public prefill) -
  * see `ReportIssueDraftContext`.
  *
- * This is the single nullable field the redesign adds for
- * surfaces that DO have a cause. It is not a new function parameter, so the
- * ~160 existing `createReportIssueContext`/`reportableErrorToast` call sites
- * that only ever pass a plain {@link ReportIssueContext} are untouched; only
- * the migrated surfaces (block-error-boundary, app-error-screen) construct
- * one of these.
- *
  * Built by `captureReportIssueError` (`report-issue-error-capture.ts`) at
  * catch time, never re-derived here.
  */
@@ -80,12 +73,8 @@ export interface ReportIssuePrivateDiagnostics {
 }
 
 /**
- * Draft context assembled once at report-open: `publicPrefill` is the
- * existing caller-declared public-safe contract (unchanged);
- * `privateDiagnostics` is the new private branch. The IPC wire shape that
- * carries `privateDiagnostics` to Electron main lives elsewhere; this module
- * exports {@link serializeReportIssuePrivateDiagnostics} as the plain-JSON
- * shape for that wire to plug into.
+ * A draft pairs caller-supplied public prefill with private diagnostics.
+ * For private IPC see {@link serializeReportIssuePrivateDiagnostics}.
  */
 export interface ReportIssueDraftContext {
   readonly publicPrefill: ReportIssueContext;
@@ -175,12 +164,8 @@ export function buildReportIssueDraftContext(
 }
 
 /**
- * Convenience factory for the migrated error surfaces: takes the same input
- * shape as `createReportIssueContext` plus a `capture` (see
- * `captureReportIssueError`), and returns the fully assembled draft.
- * `capture.cause`'s real message/stack reaches only `privateDiagnostics` -
- * `publicPrefill` goes through the unchanged `createReportIssueContext`
- * normalization exactly as before.
+ * Keep the captured cause's real message and stack in private diagnostics.
+ * `createReportIssueContext` reads only public fields from the full input.
  */
 export function createReportIssueDraftContext(input: {
   readonly title: string;
@@ -196,13 +181,9 @@ export function createReportIssueDraftContext(input: {
 }
 
 /**
- * Plain-JSON shape of {@link ReportIssuePrivateDiagnostics}. Exported
- * separately (rather than trusting callers to serialize the interface ad
- * hoc) so the exact field list is a single, testable contract for the
- * IPC wire shape to match: `cause` (type/message/stack/componentStack/
- * errorCode/sourceAction/timestamp/hostTimestamp/turnId), `registry`, `fingerprint`, `stackFamily`,
- * `correlationId`, `environment`. Taken as the report is sent, so the
- * environment carries the rotations read while it was open.
+ * {@link serializeReportIssuePrivateDiagnostics} defines the private IPC
+ * fields explicitly. Serialize at send time to include matching environment
+ * rotations recorded while the report was open.
  */
 export type SerializedReportIssuePrivateDiagnostics =
   ReportIssuePrivateDiagnostics;

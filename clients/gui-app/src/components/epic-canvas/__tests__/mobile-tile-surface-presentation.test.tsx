@@ -1,7 +1,6 @@
 /**
- * The phone canvas mounts ONE tile at a time, which makes it the only branch
- * where a hosted chat's environment publisher can vanish while the record it
- * published for is still a member. Every assertion here is a registry dump -
+ * In this single-tile phone layout a chat can lose its environment publisher
+ * while its record remains a member. We check registry presentation -
  * which records read as presented - because that predicate is what decides
  * whether a record paints, and two records reading presented at once means two
  * chat transcripts stacked at the same pane rect.
@@ -308,10 +307,9 @@ describe("mobile single-tile canvas: hosted surface presentation", () => {
     );
     render(mobileView(EPIC_A));
 
-    // Step 1: the shown chat has published and paints alone.
     expect(presentedInstanceIds()).toEqual(["inst-1"]);
 
-    // Step 2: switch chats, through the same store transition the mobile
+    // Switch chats through the same store transition the mobile
     // switcher drives. Only ONE tile mounts here, so `inst-1` loses its
     // publisher while pane retention keeps its record alive.
     act(() => {
@@ -324,7 +322,6 @@ describe("mobile single-tile canvas: hosted surface presentation", () => {
         );
     });
 
-    // Step 3: dump. Both are members, exactly one paints.
     expect([...getTileSurfaceMembership()].sort()).toEqual([
       "inst-1",
       "inst-2",

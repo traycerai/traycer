@@ -100,7 +100,6 @@ describe("an agent's usage widgets", () => {
       ]);
       await widget("tokens");
 
-      // Adds.
       const agents = agentsWidget(
         { columns: ["cost"], sortBy: "cost", limit: 10 },
         1,
@@ -131,7 +130,6 @@ describe("an agent's usage widgets", () => {
         "dashboard-agent-row-agent-canvas",
       ]);
 
-      // Sets: metric and title, columns, order and limit, shape and order.
       await agentSets([
         tabOf(tabId, [
           {
@@ -173,7 +171,6 @@ describe("an agent's usage widgets", () => {
         sortBy: "awake",
       });
 
-      // Moves.
       await agentSets([
         tabOf(tabId, [
           { ...DAILY_CHART, layout: { ...DAILY_CHART.layout, order: 2 } },
@@ -189,7 +186,6 @@ describe("an agent's usage widgets", () => {
         ]);
       });
 
-      // Hides.
       await agentSets([
         tabOf(
           tabId,
@@ -218,9 +214,7 @@ describe("the daily chart's choices", () => {
         "Claude Code",
       ]);
     });
-    expect(
-      within(card).getByText("* if billed at full API rate"),
-    ).toBeDefined();
+    within(card).getByText("* if billed at full API rate");
 
     await choose(user, "dashboard-chart-metric", "Tokens");
     await choose(user, "dashboard-chart-group", "model");

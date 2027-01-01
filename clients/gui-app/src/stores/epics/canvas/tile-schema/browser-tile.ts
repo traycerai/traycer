@@ -15,12 +15,8 @@ import type {
 import type { TileSchema } from "./index";
 import { readTileInstanceId } from "./instance-id";
 
-/**
- * Re-exported, not defined here: they are browser facts and now live in
- * `@/lib/browser-view/browser-tile-defaults`, which the shared tab-tile body
- * can import without reaching into the canvas store. This module keeps naming
- * them so its own callers do not have to learn a second import site.
- */
+// Keep the defaults outside the canvas store so the shared tile body can
+// import them independently.
 export {
   DEFAULT_BROWSER_TILE_URL,
   DEFAULT_BROWSER_VIEWPORT_PRESET,

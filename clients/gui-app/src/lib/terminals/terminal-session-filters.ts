@@ -16,12 +16,8 @@ export function isVisibleRawTerminalSession(
 }
 
 /**
- * The epic-scoped variant, for surfaces that list one epic's terminals. Since
- * `terminal.list` became scope-tagged, a host's independent (landing) sessions
- * travel alongside the epic ones, so an epic surface must narrow to its own
- * epic before applying the raw predicate - otherwise a landing PTY surfaces
- * inside an epic. That rule decides what an epic is allowed to show, so it
- * lives here rather than being restated at each call site.
+ * A host's terminal.list mixes landing sessions and sessions from different
+ * epics. Check scope first so a landing PTY cannot appear inside an epic.
  */
 export function isVisibleEpicTerminalSession(
   session: CanonicalTerminalSessionInfo,

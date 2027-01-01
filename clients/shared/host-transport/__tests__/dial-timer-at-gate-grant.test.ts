@@ -244,7 +244,6 @@ describe("dial timers start when the dial gate grants a slot", () => {
       expect(call.isSettled()).toBe(true);
 
       const result = await call.outcome;
-      expect(result.ok).toBe(false);
       if (result.ok || !(result.error instanceof Error)) {
         throw new Error("Expected the dial to fail with an Error");
       }
@@ -265,7 +264,6 @@ describe("dial timers start when the dial gate grants a slot", () => {
       const result = await call.outcome;
       await settle();
 
-      expect(result.ok).toBe(false);
       if (result.ok) {
         throw new Error("Expected the aborted request to fail");
       }
@@ -282,7 +280,6 @@ describe("dial timers start when the dial gate grants a slot", () => {
 
       lifetime.abort("host-replaced");
       const result = await call.outcome;
-      expect(result.ok).toBe(false);
       if (result.ok) {
         throw new Error("Expected the aborted request to fail");
       }

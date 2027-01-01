@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -403,8 +404,7 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 type RestartProgress = Mock<(info: ProgressInfo) => void>;
 
@@ -491,8 +491,7 @@ describe("buildHostRestartCommand", () => {
       join(tmpdir(), "traycer-host-restart-cmd-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test (and the dynamic import below) sees its
     // own tmp HOME, matching host-restart-finalize.test.ts's pattern.
@@ -507,16 +506,7 @@ describe("buildHostRestartCommand", () => {
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   });
 
@@ -2350,14 +2340,8 @@ describe("buildHostRestartCommand", () => {
     );
   });
 
-  // Codex P2 (round 5): `reconcilePostFinalizeMarker` used to drop the
-  // marker's `serviceStartError` on the floor while consuming the marker
-  // - the one durable record of why the host was left stopped rather
-  // than merely un-upgraded. `describeMarkerReconcile` is where that
-  // value (if any) is supposed to surface in `host restart`'s human
-  // output, so these two tests pin the human-output half of the fix
-  // (the reconcile-outcome half is covered by
-  // `upgrade/__tests__/finalize-helper.test.ts`).
+  // Report the prior helper's service-start failure when consuming its
+  // swap-failed marker so the user knows why the service stayed down.
   function writePriorSwapFailedMarker(opts: {
     readonly serviceStartError: string | null;
     readonly stagedBinaryName?: string;

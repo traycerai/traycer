@@ -29,7 +29,7 @@ export function createEmptyCanvas(): EpicCanvasState {
 
 type CanvasByTabId = Readonly<Record<string, EpicCanvasState | undefined>>;
 
-/** Every tile `instanceId` currently mounted across all open canvases. */
+/** Tile instance keys across all retained canvases in canvasByTabId. */
 export function collectLiveTileInstanceIds(
   canvasByTabId: CanvasByTabId,
 ): Set<string> {
@@ -40,7 +40,7 @@ export function collectLiveTileInstanceIds(
   );
 }
 
-/** Whether `instanceId` is still a live tile in any open canvas. */
+/** Whether any canvas in canvasByTabId retains this tile instance. */
 export function isTileInstanceLive(
   canvasByTabId: CanvasByTabId,
   instanceId: string,

@@ -187,7 +187,7 @@ describe("Sweep host list", () => {
     const onPick = renderList([LAPTOP, SLEEPING], 2);
     const laptop = screen.getByRole("option", { name: /Laptop/ });
     expect(laptop.getAttribute("aria-selected")).toBe("true");
-    expect(within(laptop).getByText("Laptop")).toBeTruthy();
+    within(laptop).getByText("Laptop");
     expect(within(laptop).getByTestId("sweep-host-count").textContent).toBe(
       "2 worktrees",
     );
@@ -195,9 +195,7 @@ describe("Sweep host list", () => {
     expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
       expect.arrayContaining([expect.stringContaining("Wakes on switch")]),
     );
-    expect(
-      within(option("sleeping-sandbox")).getByText(/Wakes on switch/),
-    ).toBeDefined();
+    within(option("sleeping-sandbox")).getByText(/Wakes on switch/);
 
     fireEvent.click(option("sleeping-sandbox"));
     expect(onPick).toHaveBeenCalledTimes(1);
@@ -384,9 +382,7 @@ describe("Sweep host list", () => {
     expect(state.listingReads.filter((read) => read.enabled)).toEqual([
       { hostId: "studio", enabled: true },
     ]);
-    expect(
-      within(option("sleeping-sandbox")).getByText(/Wakes on switch/),
-    ).toBeDefined();
+    within(option("sleeping-sandbox")).getByText(/Wakes on switch/);
     expect(option("offline-box").getAttribute("aria-disabled")).toBe("true");
     expect(option("no-requester").textContent).toContain(
       "Unavailable for Sweep",
@@ -410,9 +406,7 @@ describe("Sweep host list", () => {
     ];
     renderList(fleet, null);
     expect(screen.getAllByRole("option")).toHaveLength(4);
-    expect(
-      screen.getByRole("button", { name: "Browse all hosts" }),
-    ).toBeDefined();
+    screen.getByRole("button", { name: "Browse all hosts" });
     expect(state.listingReads.some((read) => read.enabled)).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
@@ -420,7 +414,7 @@ describe("Sweep host list", () => {
     const input = screen.getByPlaceholderText("Search computers and sandboxes");
     fireEvent.change(input, { target: { value: "Computer 35" } });
     expect(screen.getAllByRole("option")).toHaveLength(1);
-    expect(screen.getByRole("option", { name: /Computer 35/ })).toBeDefined();
+    screen.getByRole("option", { name: /Computer 35/ });
     expect(state.listingReads.some((read) => read.enabled)).toBe(false);
   });
 

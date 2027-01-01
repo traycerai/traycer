@@ -1,8 +1,7 @@
 /**
  * Production palette mount. Builds the `CommandContext` + pulls
  * items from every registered source (sync + React-backed), then
- * hands both to the shell. Tests use `CommandPaletteTestShell`
- * instead so they skip React sources.
+ * hands both to the shell.
  *
  * Pathname is read non-reactively from the router adapter: the
  * palette mounts above `RouterProvider` in `traycer-app.tsx`, so

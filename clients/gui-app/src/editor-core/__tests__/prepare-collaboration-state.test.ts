@@ -173,7 +173,9 @@ describe("prepared collaboration state", () => {
       }),
     });
     const before = Y.encodeStateAsUpdate(first.doc);
-    first.awareness.setLocalStateField("cursor", { anchor: null, head: null });
+    // The retiring view releases only a cursor it published itself.
+    document.body.append(editor.view.dom);
+    editor.view.focus();
     let reentries = 0;
     const reenter = () => {
       reentries += 1;

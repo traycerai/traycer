@@ -16,7 +16,6 @@ import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 
 const GRID = 10;
 
-/** The bodies this client draws. */
 export const MASCOT_SHAPES = [
   "blob",
   "flame",
@@ -27,11 +26,9 @@ export const MASCOT_SHAPES = [
 ] as const;
 type MascotShape = (typeof MASCOT_SHAPES)[number];
 
-/** What a mascot wears over its eyes; `none` is a choice to wear nothing. */
 export const MASCOT_EYEWEAR = ["none", "glasses", "shades", "visor"] as const;
 type MascotEyewear = (typeof MASCOT_EYEWEAR)[number];
 
-/** What a mascot carries on its head; `none` is a choice to carry nothing. */
 export const MASCOT_ACCESSORIES = [
   "none",
   "antenna",
@@ -519,7 +516,6 @@ function accessoryOf(
   }
 }
 
-/** What a mascot is drawn as: a body in a ramp, and what it wears. */
 export interface MascotLook {
   readonly shape: MascotShape;
   readonly ramp: MascotRamp;
@@ -693,7 +689,6 @@ function smallMascotCells(look: MascotLook, pose: MascotPose): MascotCells {
   return cells;
 }
 
-/** The colours a mascot's body is drawn in. */
 interface MascotRamp {
   /** The body's hue, in degrees. */
   readonly hue: number;
@@ -886,12 +881,9 @@ function ownPart<Part extends string>(
   return options[1 + ((hash >>> 10) % (options.length - 1))];
 }
 
-/** Most mascots wear nothing over their eyes. */
 const EYEWEAR_PLAIN_PER_MILLE = 600;
-/** A third of mascots carry nothing. */
 const ACCESSORY_PLAIN_PER_MILLE = 340;
 
-/** What a bot wears over its eyes when nothing was chosen. */
 function ownMascotEyewear(chatId: string): MascotEyewear {
   return ownPart(
     saltedHash("mascot-eyewear", chatId),
@@ -900,7 +892,6 @@ function ownMascotEyewear(chatId: string): MascotEyewear {
   );
 }
 
-/** What a bot carries when nothing was chosen. */
 function ownMascotAccessory(chatId: string): MascotAccessory {
   return ownPart(
     saltedHash("mascot-accessory", chatId),

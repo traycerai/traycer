@@ -34,9 +34,6 @@ declare global {
   }
 }
 
-// What the bubble-actions specs share: finding a message's group, reading
-// boxes and rows, and the keyboard and fade-in waits.
-
 export const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
 /** A bubble's own box: a bot's bubble, or a person's frame, which carries `data-courier-bubble-box` whether or not it is focusable. */

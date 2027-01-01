@@ -78,9 +78,6 @@ function refusalEndsAttempt(failure: SandboxControlFailure | null): boolean {
   }
 }
 
-/**
- * Sends a claimed Retry and releases the claim when its answer arrives.
- */
 async function sendClaimedRetry(
   send: () => Promise<SandboxCreateAccepted>,
   accountAndRow: string | null,

@@ -172,7 +172,7 @@ function expectShownPanel(panelId: string, name: string): void {
   const selected = screen.getAllByRole("tab", { selected: true });
   expect(selected).toHaveLength(1);
   expect(selected[0].dataset.testid).toBe(`mobile-switcher-tab-${panelId}`);
-  expect(within(selected[0]).getByText(name)).toBeTruthy();
+  within(selected[0]).getByText(name);
   const bodies = screen.getAllByRole("tabpanel");
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toBe(screen.getByRole("tabpanel", { name }));
@@ -236,9 +236,7 @@ describe("the phone drawer's tab row", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "More categories" }));
-    expect(
-      await screen.findByRole("menuitem", { name: "Browsers" }),
-    ).toBeTruthy();
+    await screen.findByRole("menuitem", { name: "Browsers" });
     for (const name of [
       "Bots",
       "Mobile simulators",
@@ -348,9 +346,7 @@ describe("the phone drawer's tab row", () => {
     expect(screen.queryByRole("tab", { name: "Workers" })).toBeNull();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More categories" }));
-    expect(
-      await screen.findByRole("menuitem", { name: "Sharing" }),
-    ).toBeTruthy();
+    await screen.findByRole("menuitem", { name: "Sharing" });
     expect(screen.queryByRole("menuitem", { name: "Workers" })).toBeNull();
   });
 

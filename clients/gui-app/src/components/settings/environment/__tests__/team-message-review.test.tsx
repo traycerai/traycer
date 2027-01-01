@@ -106,7 +106,6 @@ const putBodySchema = z.object({
   change: environmentA2aScreeningPolicyChangeSchema,
 });
 
-/** What the host answers `a2aReview.screening.status`, changed per test. */
 const screeningStatus: {
   answer: (
     environmentId: string,
@@ -125,10 +124,6 @@ const screeningStatus: {
   arrival: deferred(),
 };
 
-/**
- * The page, with a host that negotiates `a2aReview.screening.status` and
- * answers it through the real contract, as the review queue's tests do.
- */
 function mountWithStatus(source: ConfigurationSource): TeamPageHarness {
   const { client } = buildEnvironmentClient({
     hostId: STATUS_HOST_ID,
@@ -153,7 +148,6 @@ function policyPath(environmentId: string): string {
 
 interface FakeAuthn {
   policy: EnvironmentA2aScreeningPolicy;
-  /** Every body a PUT carried, in order. */
   readonly puts: z.infer<typeof putBodySchema>[];
   /** When set, the next PUT answers this instead of applying the change. */
   nextPut: { readonly status: number; readonly body: unknown } | null;
@@ -311,7 +305,6 @@ function expectNoEditor(): void {
   expect(screen.queryByRole("button", { name: "Human review" })).toBeNull();
 }
 
-/** Resolves once no read is in flight. */
 async function readsIdle(harness: TeamPageHarness): Promise<void> {
   const client = harness.queryClient;
   await act(async () => {
@@ -463,7 +456,6 @@ function twoEnvironments(harness: TeamPageHarness) {
   };
 }
 
-/** The queries that read the Auto status. */
 function statusQueries(harness: TeamPageHarness): Query[] {
   return harness.queryClient
     .getQueryCache()
@@ -473,7 +465,6 @@ function statusQueries(harness: TeamPageHarness): Query[] {
     );
 }
 
-/** The Auto segment, once the status read has made it choosable. */
 async function enabledAuto(): Promise<HTMLElement> {
   await waitFor(() => {
     expect(

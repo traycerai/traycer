@@ -187,6 +187,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
           }
           return null;
         },
+        onChange: () => () => undefined,
         getRequestContextUserId: landingMocks.getRequestContextUserId,
         createRequesterForHostId: (namedHostId: string) =>
           createRequester(() => namedHostId, landingMocks.namedRequests),
@@ -339,14 +340,8 @@ const imageStoreMocks = vi.hoisted(() => ({
   // The partition is EMPTY AND ALREADY ENUMERATED, which is one stand-in, not
   // five: `imageHashKeys` answering `[]` is only coherent alongside a hydration
   // that has finished and a presence set that agrees with it.
-  //
-  // `landingImageSizesHydrated` answers `true` for that reason and not because
-  // a case here depends on it - no assertion in this file moves when it is
-  // flipped, which was checked. A from-scratch factory never runs the startup
-  // pass, so `false` would not model "not yet measured"; it would model a
-  // partition whose contents are unknown while `imageHashKeys` beside it claims
-  // to know they are none, and `rootByteCost` prices those two answers very
-  // differently.
+  // This fixture skips startup hydration. Mark it complete because
+  // rootByteCost prices unknown contents differently from an empty set.
   ensureMeasuredImageSizes: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   landingImageSizesHydrated: vi.fn<() => boolean>(() => true),
   measuredLandingImageSize: vi.fn<(hash: string) => number | null>(() => null),
@@ -418,8 +413,6 @@ export function foldedChatIdFromCreateEpicPayload(
   return typeof chatId === "string" ? chatId : null;
 }
 
-// Same structural-narrowing shape as the chat-id reader above, for the
-// epic's own id on the `epic.create` payload.
 export function deferWorktreeProvisioningFromCreateEpicPayload(
   payload: unknown,
 ): boolean | "absent" {
@@ -515,28 +508,8 @@ export function setupLandingComposerActions(): void {
     landingMocks.namedTargetHost = null;
     landingMocks.namedHostDead = false;
     landingMocks.navigate.mockReset();
-    // Beside its siblings, for the same reason as the popover's recorder: this
-    // one lives in the SAME object as the mocks reset here and was the single
-    // member skipped, which is how a recorder drifts out of the reset
-    // discipline the rest of the fixture already follows.
-    //
-    // No false pass was measured here, and the assertion this feeds is an
-    // exact-array `toEqual`, which is already empty-refusing and already pins
-    // the count - so unlike the popover's, that assertion needs no change.
-    //
-    // Its untreated hazard was still the mirror image of the popover's, and
-    // runs in the direction execution does: an EARLIER sibling dispatching a
-    // floored create leaves a record this case then reads, so its exact-array
-    // `toEqual` sees two elements and reddens - a false FAILURE pointing at
-    // innocent code, rather than the popover's false pass. (The same residue
-    // the other way is this case contaminating a LATER sibling that grows its
-    // own exact-array assertion.) A later case cannot reach back and change an
-    // assertion that has already run; only what precedes it can.
+    // Earlier dispatches would contaminate exact counts and no-send checks.
     landingMocks.floorsRequested.length = 0;
-    // Same residue risk as `floorsRequested` just above: an earlier test's
-    // `drafts.putBlob` dispatch would otherwise still be sitting here when a
-    // later by-hash case asserts "no putBlob went out", reading as a false
-    // failure that has nothing to do with that later case's own behavior.
     landingMocks.dispatchOptions.length = 0;
     landingMocks.draftBlobRequests.length = 0;
     landingMocks.draftBlobRequest.mockReset();
@@ -705,6 +678,7 @@ export function editorHandleForPrompt(
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -727,8 +701,6 @@ export function jsonContentForPrompt(prompt: string): JsonContent {
   };
 }
 
-// A hash-only image draft (an `imageAttachment` node carrying a `hash`, never
-// `b64content`) plus a line of text — the shape the live landing editor produces.
 export function createdEpicIdFromRequests(): string {
   const call = landingMocks.request.mock.calls.find(
     (entry) => entry[0] === "epic.create",

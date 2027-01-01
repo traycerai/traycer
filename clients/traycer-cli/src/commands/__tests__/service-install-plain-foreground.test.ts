@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,20 +15,11 @@ import type { CommandContext } from "../../runner/runner";
 import type { ServiceInstallArgs } from "../service-install";
 import { writeInstalledHostFixture } from "./service-install-host-fixture";
 
-// Plain install, no `--takeover`: the same ruling family as
-// `service-install-foreground.test.ts` and `service-start-foreground.test.ts`,
-// applied to a PLAIN `traycer host service install` - no `--takeover` at all.
+// Plain `traycer host service install` runs without `--takeover`.
 // A live foreground run in the target slot must refuse `E_HOST_NOT_SERVICE_RUN`
 // for BOTH `lifecycleOrigin` values, before any write: no platform `install`
 // call, no plist/unit/task, no host-start-adoption grant published. `--force`
 // is never offered here either.
-//
-// Head behaviour instead: `controller.install` runs unconditionally
-// (bootout/bootstrap, `enable --now`, `/Create`+`/Run` depending on
-// platform). The new supervisor it launches declines to the live incumbent
-// (the foreground run), and - on a REAL controller - the command fails only
-// after the full host-start-adoption acknowledgement wait
-// (`HOST_START_ADOPTION_ACK_WAIT_MS`, `service/spawn-edge-bounds.ts`).
 //
 // KEY DIFFERENCE from `service-install-foreground.test.ts` (the `--takeover`
 // suite): that file mocks `installHostServiceWithAttempt` itself wholesale.
@@ -45,15 +37,10 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // so means the hook never fires, `held.lease` stays `null`, and
 // `held.lease?.waitForSpawn()` short-circuits to a resolved `undefined` -
 // no grant is ever published (`publishHostStartAdoption` never runs) and
-// nothing waits on an acknowledgement. NOTHING beyond the controller mock
-// was stubbed to make this true - it falls directly out of
-// `runWithLeaseAtServiceSpawnEdge`'s own control flow, confirmed empirically
-// below (no test here takes anywhere near the ack-wait bound to complete).
+// nothing waits on an acknowledgement.
 //
-// HOME isolation: the same hoisted `node:os` + real `store/paths` +
-// `vi.resetModules()` fixture as `service-install-foreground.test.ts`, with
-// the `rmSync(hostHomeDir("production"))` sweep in `beforeEach` applied from
-// the start.
+// Redirect `homedir()` before reloading the real `store/paths`. Clear the
+// isolated host home before each test so supervisor records cannot leak.
 //
 // "Live foreground run": real records via the production
 // `writeSupervisorRecords` helper (`../../host/lifecycle-files.ts`), naming
@@ -62,9 +49,6 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // left UNMOCKED) runs its genuine OS liveness/identity probe against a
 // process that is actually alive. `findLiveIncumbentHost` (a live *host*,
 // not a live *supervisor*) is mocked to report a fake reachable host.
-//
-// `../../host/foreground-host-run.ts` itself is never mocked - the refusal
-// this suite is proving RED will live there.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -165,8 +149,7 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -281,8 +264,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-install-plain-fg-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -304,25 +286,12 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceInstallCommand - plain install (no --takeover) over a foreground run", () => {
-  // Test 1 (RED): desktop origin, plain install, live foreground run - must
-  // refuse before any write: no `hostStartAdoptionLabel` resolution, no
-  // `install` call, no adoption grant file. RED on current code: no guard
-  // exists, so `installHostServiceWithAttempt` proceeds through the real
-  // facade, calling `hostStartAdoptionLabel` and `install` unconditionally.
+  // Refuse before even resolving `hostStartAdoptionLabel`.
   it("desktop-origin plain install over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before any write", async () => {
     await writeLiveForegroundRun();
 
@@ -371,8 +340,6 @@ describe("buildServiceInstallCommand - plain install (no --takeover) over a fore
     });
   }, 20_000);
 
-  // Test 2 (RED): same, terminal origin - identical refusal, no origin-based
-  // escape. RED on current code for the same reason as test 1.
   it("terminal-origin plain install over the same live foreground run refuses identically - no origin-based escape", async () => {
     await writeLiveForegroundRun();
 
@@ -400,9 +367,6 @@ describe("buildServiceInstallCommand - plain install (no --takeover) over a fore
     expect(message).not.toContain("--force");
   }, 20_000);
 
-  // Test 3 (control, GREEN): no foreground run present at all. Positive
-  // premise proven first, then the install proceeds exactly as today. Must
-  // PASS on current (unmodified) code and remain passing after the fix.
   it("(control) plain install with no foreground run present still proceeds through the actuator", async () => {
     const { readLiveSupervisorRun } =
       await import("../../host/live-supervisor-run");
@@ -417,10 +381,7 @@ describe("buildServiceInstallCommand - plain install (no --takeover) over a fore
     expect(result.exitCode).toBe(0);
   }, 20_000);
 
-  // Test 4 (control, GREEN): a live SERVICE-managed run (`admission:
-  // "granted"`) under the label - the ordinary, currently-working "install
-  // reaches an already-service-run host" case. The new guard must be
-  // unaffected: no refusal fires, and the actuator is reached.
+  // This service-managed fixture uses admission `granted`.
   it("(control) a live SERVICE-managed run under the label is never refused by the new guard", async () => {
     await writeServiceManagedRun();
 

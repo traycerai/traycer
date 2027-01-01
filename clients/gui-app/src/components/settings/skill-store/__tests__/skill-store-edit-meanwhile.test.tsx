@@ -43,11 +43,9 @@ describe("text typed into a skill stays", () => {
     shell.skills = [];
     readAgain();
 
-    expect(
-      await within(dialog).findByText(
-        "This skill was deleted. Copy what you typed before you close this.",
-      ),
-    ).toBeTruthy();
+    await within(dialog).findByText(
+      "This skill was deleted. Copy what you typed before you close this.",
+    );
     expect(screen.getByRole("dialog", { name: "notes" })).toBe(dialog);
     expect(textOf(dialog, "notes.md").value).toContain("Date them.");
     expect(controls()).toEqual([null, null, null, null]);
@@ -86,9 +84,7 @@ describe("text typed into a skill stays", () => {
       expect(whyOff(dialog)).toBe("notes.md was deleted from this skill.");
     });
     expect(textOf(dialog, "notes.md").value).toContain("Date them.");
-    expect(
-      within(dialog).getByRole("button", { name: "notes.md" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("button", { name: "notes.md" });
   });
 
   it("and the other files can be saved once the one that is gone is cancelled", async () => {

@@ -117,14 +117,11 @@ function keepUnchanged(
 }
 
 /**
- * Records-backed implementation of {@link CanvasLayoutStorePort} driven over
- * `canvas.subscribe`, which the task's current peer serves. The peer owns the
- * records client and passing task presence. This store shows server snapshots
- * with the edits the peer has not answered on top, takes those edits to the
- * next peer when this one goes away, and keeps the undo history.
- *
- * A `@1.0` peer answers no edits, so with one nothing is kept: the canvas is
- * read-only while it is disconnected, and undo is the peer's.
+ * The task peer serves canvas.subscribe and owns records and task presence.
+ * Overlay pending edits on snapshots. Numbered edits can carry over to a
+ * new peer and use local undo. A `@1.0` peer handles undo and cannot
+ * acknowledge edits. For that version, disable editing while disconnected
+ * and clear pending edits when the peer no longer holds the session open.
  */
 export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private client: CanvasStreamClient | null = null;
@@ -249,7 +246,6 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     };
   }
 
-  /** Follow the peer that now serves the task, null while there is none. */
   setPeer(
     peer: {
       readonly hostId: string;
@@ -269,7 +265,6 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.publish();
   }
 
-  /** Try the current peer again after it ended the stream for good. */
   reopenIfClosed(): void {
     if (this.disposed || this.client === null || this.closed === null) return;
     this.closed = null;
@@ -597,7 +592,6 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     };
   };
 
-  /** The person chose to lose these edits. */
   readonly discardUnsentEdits = (): void => {
     if (!this.outstanding.hasEdits) return;
     this.outstanding.clear();

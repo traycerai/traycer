@@ -7,8 +7,7 @@ import { Button } from "@/components/ui/button";
 
 /**
  * One-time admin notice naming who gained editing. It stays until the admin
- * dismisses it, and only Dismiss marks it seen; afterwards it is still
- * reachable through the rowDetails slot.
+ * dismisses it. Only Dismiss marks it seen.
  */
 export function LegacyRoleNotice(props: {
   readonly teamName: string;

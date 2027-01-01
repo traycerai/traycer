@@ -9,10 +9,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type {
-  DesktopPublishedHostSnapshot,
-  RegisteredHostsPush,
-} from "../../../ipc-contracts/host-types";
+import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import type {
   ConvergeReadyOk,
@@ -26,7 +23,7 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -44,6 +41,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   spawnDetachedBundledTraycerCliJson: vi.fn(),
@@ -117,13 +118,12 @@ import {
 } from "../desktop-selection-ports";
 import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "selection-ports-none-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
   vi.mocked(hostManagesHostLoginItem).mockResolvedValue(false);
@@ -133,16 +133,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setAppliedLocalHostCapability("managed");
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.clearAllMocks();
 });
@@ -223,7 +214,6 @@ function buildHostListItem(hostId: string): HostListItem {
 function buildFleetSource(host: FakeHostLifecycle): DesktopHostFleetSource {
   const authSession = new DesktopAuthSession();
   authSession.setVerified(signedInSnapshot(), authSession.beginSet());
-  const published: RegisteredHostsPush[] = [];
   return new DesktopHostFleetSource({
     authnBaseUrl: "http://localhost:5005",
     identity: new FakeIdentitySource(),
@@ -238,9 +228,7 @@ function buildFleetSource(host: FakeHostLifecycle): DesktopHostFleetSource {
         ],
       },
     }),
-    publishRegistryResponse: (push) => {
-      published.push(push);
-    },
+    publishRegistryResponse: () => undefined,
     now: () => 1_000,
     log: silentLog,
   });
@@ -291,7 +279,6 @@ describe("DesktopHostFleetSource in none mode", () => {
 
     const snapshot = fleet.snapshot();
     expect(snapshot.localHostId).toBeNull();
-    expect(snapshot.hosts.some((entry) => entry.kind === "local")).toBe(false);
     expect(snapshot.hosts).toEqual([
       {
         hostId: "local-host",

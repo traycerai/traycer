@@ -7,10 +7,8 @@ import type { EpicRuntimeCorePorts } from "../epic-runtime-core";
 /**
  * Ports with a no-op return leg.
  *
- * The leg carries a resident body's traffic back to main; nothing in this
- * file asserts on it, and threading two empty callbacks through eighteen call
- * sites would bury the argument that each test is actually about. A suite
- * that DOES care about the leg passes its own.
+ * This helper ignores resident body traffic back to main. Pass explicit
+ * callbacks to buildEpicRuntimeCorePorts when asserting on it.
  */
 function buildPorts(source: EpicRuntimeCorePortSource): EpicRuntimeCorePorts {
   return buildEpicRuntimeCorePorts(source, {
@@ -115,17 +113,9 @@ describe("bodies.materialize", () => {
   });
 
   it("answers AWAITING for a doc key the tier cannot encode yet, never empty bytes", async () => {
-    // The conflation this arm exists to prevent: a zero-length update applies
-    // cleanly and produces an EMPTY body, so answering `{ update: new
-    // Uint8Array() }` here would replace a body with nothing. That property is
-    // unchanged - the answer states NO bytes.
-    //
-    // What changed is which no-bytes answer it is. A doc key EXISTS for this
-    // artifact and the tier simply has nothing for it yet, which on the lane
-    // arm is every cold open: the lease taken above is the `artifact.subscribe`
-    // open, so the bytes are on their way precisely because the demand is held.
-    // Answering `null` here (which this did) made main read `unavailable`, drop
-    // its release, and close the subscription that was about to deliver them.
+    // Even empty bytes would signal a grant before the seed arrives. On
+    // lanes the lease opens `artifact.subscribe`, so `null` would signal
+    // unavailable and close the subscription before the bytes arrive.
     const ports = buildPorts(
       createSource({ bodyDocKey: () => "doc-1", encodeColdState: () => null }),
     );
@@ -251,12 +241,8 @@ describe("bodies.settle", () => {
   });
 
   it("reports settledBytes from what the TIER stored, not from the input", async () => {
-    // RE-HOMED from `in-process-runtime-port.test.ts`, which is retired: that
-    // suite pinned this on a port with no production caller, and the property
-    // belongs to whichever port actually serves a demote. The distinction is
-    // not cosmetic - the accountant's `settleCold` figure comes from this
-    // number, so reporting the input's length would charge the books for bytes
-    // the tier may have merged rather than stored.
+    // `settleCold` charges this many bytes. Input length would include
+    // bytes the tier may have merged instead of storing.
     const ports = buildPorts(
       createSource({
         settleColdState: () => ({ accepted: true as const, settledBytes: 512 }),
@@ -694,26 +680,17 @@ describe("bodies.materialize — the lease it stands on", () => {
     expect(rig.leases).toEqual(["art-1"]);
     // Retained: the main thread now holds the doc this lease stands for.
     expect(rig.releases).toEqual([]);
-    // RE-HOMED from `in-process-runtime-port.test.ts`, which is retired: the
-    // granted answer carries the tier's OWN seed mode and watermark rather
-    // than defaults minted here. `seedMode` decides merge-vs-replace on main
-    // and `hostStateVector` is what a later reattach offers, so a port that
-    // substituted its own values for either would be silently lossy on the
-    // resume path.
+    // Preserve the tier's values. `seedMode` controls merge vs replace on
+    // main and `hostStateVector` is offered on reattach.
     expect(materialized?.seedMode).toBe("full");
     expect(materialized?.hostStateVector).toBeNull();
     expect(materialized?.docGuid).toBe("guid-room-art-1");
   });
 
   it("RETAINS the demand when there is nothing to hand over yet", async () => {
-    // This pin used to assert the opposite, with the reasoning "no demote will
-    // ever come back to release this lease, and holding it would keep the body
-    // subscribed for the session". Both halves were right about `@1`, where a
-    // room arrives whether or not anything is looking, and exactly backwards
-    // about the lane arm - where the lease IS the subscribe, so releasing here
-    // closes the subscription that would have produced the bytes, and nothing
-    // ever asks again because the tile's effect keys on a docKey that does not
-    // move. Every artifact body on that arm was unreachable.
+    // On `@1` a room can arrive without demand. On lanes the lease opens
+    // the subscription. Releasing it would prevent delivery, and the tile
+    // effect cannot retry on an unchanged docKey.
     //
     // The demand is held instead, and main is told so (`update: null` with a
     // stated `docKey`), so it keeps a release to post and re-materializes when
@@ -822,7 +799,6 @@ describe("bodies.materialize — the lease it stands on", () => {
 
     expect(granted?.update).toEqual(new Uint8Array([4, 5]));
     expect(rig.leases).toEqual(["art-1", "art-1"]);
-    // Exactly ONE came off, and the doc is resident on one held demand.
     expect(rig.releases).toEqual(["art-1"]);
     expect(ports.bodies.heldDocKeys()).toEqual(["room-art-1"]);
   });
@@ -898,12 +874,8 @@ describe("bodies.materialize — the lease it stands on", () => {
     // `attachBodyObserver` runs on EVERY materialize that hands bytes over,
     // not only the first - a room leaving `ready` destroys the tier's replica
     // while a lease survives it, and the next materialize hands over a NEW
-    // `Y.Doc` under the SAME docKey. Before the fix, an early return on an
-    // existing `bodyObservers` entry kept the observer bound to the destroyed
-    // doc, so the re-materialized body's updates never reached main. This rig
-    // gives `observeBodyDoc` a distinct, COUNTED detach per call, which is
-    // the only way to see the ORDER these two things happen in rather than
-    // only that both happened.
+    // `Y.Doc` under the SAME docKey. A cached observer would still watch
+    // the destroyed doc. Count each detach to check the order.
     const events: string[] = [];
     let observeCount = 0;
     const rig = leasedSource({
@@ -927,10 +899,6 @@ describe("bodies.materialize — the lease it stands on", () => {
       sourceDocGuid: null,
     });
 
-    // THE REDDENING ASSERTION pre-fix: an early return on an existing binding
-    // would produce `["observe:0"]` and stop there - a SECOND materialize
-    // would never even ask to observe the new doc, let alone detach the old
-    // one first.
     expect(events).toEqual(["observe:0", "detach:0", "observe:1"]);
   });
 });
@@ -1044,9 +1012,7 @@ describe("the body return leg's ownership of its bytes", () => {
     emitUpdate(shared);
 
     expect(forwarded).toHaveLength(1);
-    // Equal bytes...
     expect(Array.from(forwarded[0] ?? [])).toEqual([9, 8, 7]);
-    // ...and NOT the same object, which is the whole claim.
     expect(forwarded[0]).not.toBe(shared);
   });
 });

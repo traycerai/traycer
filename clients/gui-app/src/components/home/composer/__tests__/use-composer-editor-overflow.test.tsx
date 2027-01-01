@@ -132,7 +132,6 @@ describe("useComposerEditorOverflow", () => {
       scrollTop: 0,
     });
 
-    // Trigger an initial observer pass with the instrumented editor metrics.
     act(() => {
       for (const observer of ControllableResizeObserver.instances) {
         observer.trigger(editor);
@@ -170,7 +169,6 @@ describe("useComposerEditorOverflow", () => {
     const observer = ControllableResizeObserver.instances.at(-1);
     expect(observer?.observed).toEqual(new Set([frame, editor, first, last]));
 
-    // Scrolling updates fade direction.
     metrics.scrollTop = 40;
     act(() => {
       editor.dispatchEvent(new Event("scroll"));

@@ -1,9 +1,5 @@
-// Every pre-commit-stage hook .pre-commit-config.yaml declares is covered by
-// pre-commit.yml. The `static` job bootstraps pinned Python and prepared hook
-// environments, falls back to pip only when the hook archive is unavailable,
-// and explicitly runs pre-commit. Local hooks that need runner programs are
-// skipped there and run as their own required lane. Hooks at other stages
-// (`dco-signoff`, at `commit-msg`) are outside this workflow and test.
+// Hooks skipped by the static job need separate required jobs with the
+// tools to run them. Other stages such as commit-msg are out of scope.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -107,9 +103,7 @@ const runsCommand = (run, command) => {
   return lines.length === 1 && lines[0] === command;
 };
 
-// A step whose failure fails the required check on every run that runs the
-// hooks: no `if` or `continue-on-error` of its own, the implicit shell, and a
-// job that runs whenever static does and that the required check needs.
+// When static runs, failure in a skipped hook's job must fail the check.
 function expectFailsRequiredCheck({ job, step }) {
   expect(job.id).not.toBe(hookJob.id);
   expect(job.if).toBe(hookJob.if);
@@ -120,7 +114,6 @@ function expectFailsRequiredCheck({ job, step }) {
   expect(step.shell ?? job.shell).toBeUndefined();
 }
 
-// The job and step that run a skipped hook.
 function runnerOf(hook) {
   const command = commandOf(hook);
   for (const job of jobs) {
@@ -138,8 +131,6 @@ describe("every pre-commit hook runs in a pre-commit.yml job that can execute it
     expect(preCommitHooks.map((hook) => hook.id)).toContain("workspace-checks");
   });
 
-  // The explicit command covers the pre-commit stage; only the separately
-  // gated local checks are skipped and covered by their own required lanes.
   it("runs the pinned hook command on every run of static", () => {
     expect(hookRunStep.if).toBeUndefined();
     expect(hookRunStep["continue-on-error"]).toBeUndefined();
@@ -150,6 +141,7 @@ describe("every pre-commit hook runs in a pre-commit.yml job that can execute it
       'echo "executed=true" >> "$GITHUB_OUTPUT"',
     ]);
     expect([...skipped].sort()).toEqual([
+      "format-staged",
       "local-definition-ratchet",
       "workspace-checks",
     ]);
@@ -545,8 +537,7 @@ jobs:
     expect(run.map((hook) => hook.id)).toEqual([]);
   });
 
-  // CI splits the hook into lanes: the matrix runs the script once per lane,
-  // and the format check its `all` lane runs is its own job.
+  // CI runs the workspace script once per matrix lane.
   it("workspace-checks runs every lane of its script", () => {
     const hook = hooks.find(({ id }) => id === "workspace-checks");
     const runner = runnerOf(hook);
@@ -568,16 +559,12 @@ jobs:
       ({ lane }) => lane,
     );
     expect([...matrix].sort()).toEqual([...lanes].sort());
-    const formatJob = jobs.find((job) =>
-      job.steps.some((step) => runsCommand(step.run, "bun run format:check")),
-    );
-    expect(formatJob, "no step runs: bun run format:check").toBeDefined();
-    expectFailsRequiredCheck({
-      job: formatJob,
-      step: formatJob.steps.find((step) =>
-        runsCommand(step.run, "bun run format:check"),
-      ),
-    });
+  });
+
+  it("sets up Bun before running the format hook in CI", () => {
+    const hook = hooks.find(({ id }) => id === "format-staged");
+    const { job, step } = runnerOf(hook);
+    expect(setsUpBefore(job, step, "bun")).toBe(true);
   });
 
   for (const hook of preCommitHooks.filter((hook) => skipped.has(hook.id))) {

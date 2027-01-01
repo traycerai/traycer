@@ -282,7 +282,6 @@ describe("the index memory sizer", () => {
         protection,
       );
 
-      // 10 rows are new; walking a tenth of the 190 held again would show here.
       expect(walkedBytes).toBeLessThan(rowBytes * 20);
     });
 

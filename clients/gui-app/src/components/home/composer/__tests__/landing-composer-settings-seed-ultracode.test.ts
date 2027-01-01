@@ -3,12 +3,6 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { landingComposerSettingsSeedForDraft } from "@/components/home/composer/landing-composer-settings-seed";
 import { parseChatRunSettings } from "@/stores/home/landing-draft-store";
 
-/**
- * A landing composer starts every new chat with the request off: the global
- * last-run seed never carries it and a draft is restored without it, but the
- * draft the person is editing right now keeps what they just chose.
- */
-
 const REQUESTED: ChatRunSettings = {
   ultracode: true,
   harnessId: "claude",

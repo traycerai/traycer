@@ -264,9 +264,6 @@ describe("link-login attempt fence", () => {
    * genuinely broke.
    */
   it("gives up on the approval window and reports timed-out", async () => {
-    // Nobody answers on the desktop. `LINK_LOGIN_APPROVAL_TIMEOUT_MS` and the
-    // `failCurrent({ kind: "timed-out" })` tail had no coverage, so a change
-    // to the deadline arithmetic would have failed nothing.
     const { service } = makeService();
     const { script, restore } = installLinkFetch();
     try {
@@ -275,8 +272,6 @@ describe("link-login attempt fence", () => {
       // reach it.
       script.claimResponse = () =>
         json({ status: "claimed", secret: "S".repeat(43), interval: 30 }, 200);
-      script.tokenResponse = () =>
-        json({ error: "authorization_pending" }, 428);
       const resultPromise = service.signInWithLinkCode("ABCDE-FGHJK");
       await vi.advanceTimersByTimeAsync(130_000);
       const result = await resultPromise;
@@ -295,14 +290,11 @@ describe("link-login attempt fence", () => {
     const { service } = makeService();
     const { script, restore } = installLinkFetch();
     try {
-      // The desktop approved and the token endpoint handed over credentials;
-      // authn is then briefly unreachable for the identity check.
       script.tokenResponse = () =>
         json(
           { token: "good-token", refreshToken: "good-refresh", familyId: "f" },
           200,
         );
-      script.validationResponse = () => new Response(null, { status: 401 });
       const resultPromise = service.signInWithLinkCode("ABCDE-FGHJK");
       await vi.advanceTimersByTimeAsync(1_100);
       const result = await resultPromise;
@@ -312,7 +304,7 @@ describe("link-login attempt fence", () => {
       expect(useAuthStore.getState().status).toBe("signed-out");
       // The global sign-in error is the SOLE presentation for this one: no
       // code verdict is stored, because "invalid or expired" would misdescribe
-      // a network blip after an approval that did land.
+      // a validation 401 after the desktop approved the code.
       expect(service.getLastError()).not.toBeNull();
     } finally {
       restore();
@@ -393,14 +385,10 @@ describe("link-login attempt fence", () => {
     const slotFor = (token: string): StoreSignInSlot => {
       let slot = slots.get(token);
       if (slot === undefined) {
-        let release: () => void = () => undefined;
-        let markEntered: () => void = () => undefined;
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const entered = new Promise<void>((resolve) => {
-          markEntered = resolve;
-        });
+        const { promise: gate, resolve: release } =
+          Promise.withResolvers<void>();
+        const { promise: entered, resolve: markEntered } =
+          Promise.withResolvers<void>();
         slot = { gate, release, entered, markEntered };
         slots.set(token, slot);
       }
@@ -545,19 +533,15 @@ describe("link-login attempt fence", () => {
     const gatedSaves = gateStoreSignInsByToken(realStore);
     const infoSpy = vi.spyOn(appLogger, "info");
     const queuedSaves = vi.spyOn(AuthTokenStore.prototype, "signIn");
-    let releaseFailedDelete: () => void = () => undefined;
-    const failedDeleteGate = new Promise<void>((resolve) => {
-      releaseFailedDelete = resolve;
-    });
+    const { promise: failedDeleteGate, resolve: releaseFailedDelete } =
+      Promise.withResolvers<void>();
     const settledDeletes: Array<{
       readonly token: string;
       readonly result: "deleted" | "kept";
     }> = [];
     let deleteIfTokenBroken = true;
-    let settleRetry: (result: "deleted" | "kept") => void = () => undefined;
-    const retrySettled = new Promise<"deleted" | "kept">((resolve) => {
-      settleRetry = resolve;
-    });
+    const { promise: retrySettled, resolve: settleRetry } =
+      Promise.withResolvers<"deleted" | "kept">();
     const realDeleteIfToken = realStore.deleteIfToken.bind(realStore);
     Object.defineProperty(realStore, "deleteIfToken", {
       configurable: true,

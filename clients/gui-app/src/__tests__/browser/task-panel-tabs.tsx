@@ -48,6 +48,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -79,18 +80,33 @@ import { createPageQueryClient } from "./page-query-client";
  * holds two artifacts (their rows show a time and a menu) and one
  * running terminal (the Open tab).
  */
+
+interface ActiveTileSnapshot {
+  readonly viewTabId: string;
+  readonly instanceId: string;
+  readonly type: string;
+  readonly id: string;
+}
+
 interface TaskPanelProbe {
   readonly addThreadWorker: () => void;
   readonly ready: true;
+  /** Switches the visible left-rail panel. */
   readonly showPanel: (panelId: string) => void;
-  /** Puts the rail in reverse order, whatever panel is shown. */
+  /** Reverses the left-rail panel order. */
   readonly reverseRail: () => void;
-  /** How many times the drawer's close ran (a row's tap, the panel's own X). */
+  /** Number of times the fixture drawer close callback ran. */
   readonly closeCount: () => number;
-  /** Draws the drawer again after a close, as opening it from the header does. */
+  /** Reopens the fixture drawer after a row closes it. */
   readonly reopenDrawer: () => void;
-  /** The tiles the task's canvas holds, as `type:id`. */
+  /** Tiles held by canvases in any view tab, as `type:id`. */
   readonly openedTiles: () => ReadonlyArray<string>;
+  /** Tile identities held by the task panel's target view tab. */
+  readonly targetTiles: () => ReadonlyArray<ActiveTileSnapshot>;
+  /** Tile identity active in the target view tab's active pane. */
+  readonly activeTile: () => ActiveTileSnapshot | null;
+  /** The fixture's task view-tab ID. */
+  readonly viewTabId: () => string;
 }
 
 declare global {
@@ -715,6 +731,30 @@ function openedTiles(): ReadonlyArray<string> {
   return tiles;
 }
 
+function targetTiles(): ReadonlyArray<ActiveTileSnapshot> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+  if (canvas === undefined) return [];
+  return Object.entries(canvas.tilesByInstanceId).flatMap(([instanceId, ref]) =>
+    ref === undefined
+      ? []
+      : [{ viewTabId: VIEW_TAB_ID, instanceId, type: ref.type, id: ref.id }],
+  );
+}
+
+function activeTile(): ActiveTileSnapshot | null {
+  const ref = makeSelectActiveTileRef(VIEW_TAB_ID)(
+    useEpicCanvasStore.getState(),
+  );
+  return ref === null
+    ? null
+    : {
+        viewTabId: VIEW_TAB_ID,
+        instanceId: ref.instanceId,
+        type: ref.type,
+        id: ref.id,
+      };
+}
+
 let closeCount = 0;
 
 export function Panel(): ReactNode {
@@ -773,6 +813,9 @@ export function Panel(): ReactNode {
         setDrawerOpen(true);
       },
       openedTiles,
+      targetTiles,
+      activeTile,
+      viewTabId: () => VIEW_TAB_ID,
     };
     return () => {
       window.__taskPanelProbe = undefined;

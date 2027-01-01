@@ -38,8 +38,7 @@ interface PickerLeaderScopeInput {
   readonly reasoning: ReasoningFooterConfig | null;
   readonly reasoningActionable: boolean;
   readonly serviceTier: ServiceTierFooterConfig | null;
-  /** The provider the profile dropdown is scoped to - always the locked
-   *  provider while a fork lock is active (the rail can't browse away from it). */
+  /** The provider the profile dropdown is scoped to. */
   readonly activeProviderId: ProviderId;
   /** Ordered profiles the dropdown renders, mirroring what it displays - fewer
    *  than `profileDropdownMinimumRows` means no dropdown, hence no ⌘⇧-digit
@@ -174,14 +173,10 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
               stateRef.current.profileEnablementPending,
               stateRef.current.activeProviderProfileAdmission,
             );
-            // Beyond digit 9, profiles stay click-only - mirrors the provider
-            // rail's own overflow behavior above.
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= profiles.length) return false;
             const commitId = profileCommitId(profiles[index]);
-            // Routes through the SAME commit path the dropdown's row clicks
-            // use (`handleProfileChange`), which already carries the
-            // locked-fork guard - no second commit path to keep in sync.
+            // Commit through the same path as a dropdown click.
             stateRef.current.onProfileChange(
               stateRef.current.activeProviderId,
               commitId,

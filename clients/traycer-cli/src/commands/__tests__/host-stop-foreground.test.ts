@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -20,16 +21,11 @@ import {
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// A plain or `--if-idle` `host stop` asks the
-// SERVICE manager, and a host started by `traycer host start` in a terminal
-// (a `foreground` supervisor run) is not the service's - the service stop
-// reaches nothing and the command used to report success while that host ran
-// on. `refuseIfForegroundHostSurvived` (`../host-stop.ts`) checks this AFTER
-// the service stop, inside the same lock: it withdraws the stop intent the
-// stop just announced (a foreground supervisor must not read it and refuse to
-// relaunch its own crashed child), then rejects `E_HOST_NOT_SERVICE_RUN`.
-// `--force` skips this refusal outright - that host is the terminal's, and
-// force means "kill it directly", which reaches it just fine.
+// Check for a foreground run before probing for busy work or stopping
+// the service. Terminal --force can bypass the check. Without force,
+// check again under the lock in case an existing run was unconfirmed.
+// Withdraw our stop intent before refusing so a crashed child can
+// relaunch.
 //
 // The "live foreground run" fixture writes REAL `supervisor.json` /
 // `supervisor-run.json` records naming this test PROCESS's own pid and its
@@ -125,8 +121,7 @@ import {
   writeLastingSupervisorRecord,
 } from "./lasting-supervisor-record-support";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -286,8 +281,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-host-stop-foreground-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   // Proves the redirect before any case can touch a host file.
   const { hostHomeDir } = await import("../../store/paths");
@@ -302,16 +296,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 

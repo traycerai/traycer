@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,17 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../engine";
 
 /**
- * The SECOND needs-reauth marker, and the one doctor could not see.
- *
- * `<host home>/auth/needs-reauth.json` (already probed) says the host's own
- * delegated credential was burned and a connected owner client has to mint a
- * replacement. `<identity home>/identity/needs-reauth.json` says something
- * else entirely: the host's coordination identity paused after a credential
- * refresh was rejected, and it un-pauses on its own the moment a user bearer
- * newer than the marker lands in the shared CLI credentials file - i.e. when
- * somebody signs in again here. Same filename, different plane, opposite
- * repair. A report that folds them together sends half its readers to a fix
- * that cannot work.
+ * <host home>/auth/needs-reauth.json calls for a new delegated credential
+ * from a connected owner client. <identity home>/identity/needs-reauth.json
+ * means coordination paused until the shared CLI credentials file holds
+ * a user bearer issued after the marker.
  *
  * The harder half is what this probe is NOT allowed to conclude. A host
  * resolves its identity home as `devIdentityHomeOverride ?? <host home>`, and
@@ -26,8 +20,7 @@ import "../engine";
  * walk - not in a file, not in an env var this CLI is spawned with. So on an
  * ELIGIBLE machine, "no marker in the default identity home" means this probe
  * looked somewhere the host may not be, and an ENOENT-is-clean answer there
- * would report a stranded dev-pool host as healthy. That is the environment
- * the original incident was filed from.
+ * would report a stranded dev-pool host as healthy.
  *
  * "Eligible" is load-bearing in both directions, which is why the scope rows
  * below run on a `dev` fixture and one row deliberately runs on production:
@@ -43,8 +36,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env.DEV_DESKTOP_SLOT;
 
 const IDENTITY_CODE = "HOST_IDENTITY_NEEDS_REAUTH";
@@ -64,20 +56,15 @@ let workHome: string;
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-identity-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
-  // A dev-desktop slot moves `hostHomeDir("dev")` to `host/dev-runs/<slot>`
-  // and takes the fixture's paths with it. Most rows here are about the plain
-  // dev home, so the variable is cleared rather than left to whatever launched
-  // the test runner; the two rows that DO exercise a slot set it themselves
-  // and are named for it.
+  restoreHome = useHome(workHome);
+  // A dev slot moves hostHomeDir("dev") to host/dev-runs/<slot>.
+  // Clear the inherited slot first. Slot tests set their own.
   delete process.env.DEV_DESKTOP_SLOT;
   vi.resetModules();
 });
 
 afterEach(() => {
-  restoreEnv("HOME", ORIGINAL_HOME);
-  restoreEnv("USERPROFILE", ORIGINAL_USERPROFILE);
+  restoreHome?.();
   restoreEnv("DEV_DESKTOP_SLOT", ORIGINAL_DEV_DESKTOP_SLOT);
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -109,12 +96,9 @@ function stageHostNotRunning(environment: string): void {
 }
 
 /**
- * The same machine with a LIVE host process, staged the way
- * `engine-layer0-degraded` stages one: a real pid.json read by the real
- * reader, carrying this process's own pid so `isProcessAlive` agrees. The
- * endpoint deliberately points at a port nothing listens on - reachability is
- * not what the identity probe keys on, and the unreachable-endpoint issue that
- * follows is asserted around rather than suppressed.
+ * Use this process's PID in a real pid.json so the host reads as live.
+ * Leave the endpoint unreachable. Process liveness determines the advice
+ * for an unverified identity home even if the endpoint probe fails.
  */
 function stageHostRunning(environment: string): void {
   stageInstalledHost(environment);
@@ -219,7 +203,6 @@ function writeIdentityMarker(environment: string, marker: unknown): void {
   writeIdentityMarkerInto(identityDir(environment), marker);
 }
 
-/** Seats an identity marker in an identity subtree named outright. */
 function writeIdentityMarkerInto(
   identityDirPath: string,
   marker: unknown,
@@ -294,11 +277,8 @@ describe("runDoctor host identity needs-reauth", () => {
   });
 
   it("names the recovery that applies to THIS plane, and rules out the other one", async () => {
-    // The whole reason this is a separate issue. Signing in again IS the
-    // repair here - the pause watches the CLI login file for a bearer issued
-    // after the marker - and it is precisely what does NOT repair a burned
-    // delegated credential. Asserted rather than left to prose because the
-    // message is the entire recovery path a reader gets.
+    // Login can supply a newer bearer while the host is stopped. Replacing
+    // the delegated credential requires a running host.
     stageHostNotRunning("production");
     writeIdentityMarker("production", {
       version: 1,
@@ -311,7 +291,6 @@ describe("runDoctor host identity needs-reauth", () => {
 
     expect(issue?.message).toContain("traycer login");
     expect(issue?.message).toContain("shared CLI credentials file");
-    // A sign-in is the repair, so the button that runs one is offered.
     expect(issue?.terminalCommand).toBe("traycer login");
     expect(issue?.fixAction).toBeNull();
     // The disambiguation, in the copy itself.
@@ -319,8 +298,6 @@ describe("runDoctor host identity needs-reauth", () => {
   });
 
   it("reports BOTH planes as two distinct issues when both markers are set", async () => {
-    // Never one conflated verdict: two faults, two issues, and the auth
-    // plane's own verdict is untouched by the identity probe running.
     stageHostNotRunning("production");
     writeIdentityMarker("production", {
       version: 1,
@@ -430,18 +407,9 @@ describe("runDoctor host identity needs-reauth", () => {
   });
 
   it("reads the marker from the dev-desktop RUN home when a slot is set", async () => {
-    // The first half of the one asymmetry in this feature. The marker path
-    // resolves through `hostHomeDir`, so a `make dev-desktop` run moves it to
-    // `host/dev-runs/<slot>/identity` - while the pool root the scope caption
-    // reads stays at the plain `host/dev/identities` (pinned by the sibling
-    // row in the scope suite). The plain dev home is written here too, with a
-    // DIFFERENT reason: it is another run's tree, so a marker-path resolution
-    // that lost its slot-awareness would find that one and be caught by the
-    // reason rather than merely by the absence of an issue.
-    //
-    // The slot is set here and nowhere else; the suite's `afterEach` restores
-    // the launching environment's value and `beforeEach` clears it, so it
-    // cannot reach a sibling row even if this one throws.
+    // The slot moves the marker while the pool stays at host/dev/identities.
+    // Give the plain dev home's marker a different reason so a lookup in
+    // the wrong tree still fails even though both files exist.
     process.env.DEV_DESKTOP_SLOT = DEV_RUN_SLOT;
     stageHostNotRunning("dev");
     stageDevIdentityPool("machine");
@@ -474,28 +442,10 @@ describe("runDoctor host identity needs-reauth", () => {
   });
 });
 
-/**
- * The scope caption, and why silence is not always available here.
- *
- * The caption is owed only to a host that could ACTUALLY have taken a pool
- * identity, and two independent negatives rule that out. Either one alone is
- * enough to make the absence just read the whole answer:
- *
- *   1. the environment is not `dev` - the host's own walk opens with
- *      `config.environment !== "dev" -> not-applicable`, so a production host
- *      always falls back to its own host home; and
- *   2. there is no pool - nothing has been seated under the pool root, so
- *      there is no other identity home to have taken.
- *
- * Both directions are the same failure wearing different clothes: captioning
- * an ineligible host is permanent false noise, and staying silent for an
- * eligible one reports a stranded host clean. These rows pin both.
- */
+// In dev, a missing default marker is inconclusive if the pool contains
+// directories or symlinks, or listing it fails for a reason other than ENOENT.
 describe("runDoctor identity-home scope", () => {
   it("stays silent on a dev machine with no identity pool", async () => {
-    // Eligible environment, but nothing to be uncertain about: with no pool,
-    // no host here can hold an overridden identity home, so the default one is
-    // the only one and this probe just answered for it.
     stageHostNotRunning("dev");
 
     const issues = await runDoctorFor("dev");
@@ -518,12 +468,7 @@ describe("runDoctor identity-home scope", () => {
   });
 
   it("stays silent for a PRODUCTION doctor even when the machine carries a dev pool", async () => {
-    // The regression this gate's second half exists for. One developer's
-    // internal `make dev-desktop` pool sits in the same `~/.traycer` tree as
-    // their production host - but a production host's pool walk is
-    // `not-applicable` before it looks at anything, so it always falls back to
-    // its own host home. Captioning here would tell every such machine,
-    // forever, that a home it definitively answered for was not verified.
+    // Production skips pool selection even if a dev pool shares this home.
     stageHostNotRunning("production");
     stageDevIdentityPool("machine");
 
@@ -536,8 +481,6 @@ describe("runDoctor identity-home scope", () => {
   });
 
   it("refuses to read clean on an eligible dev-pool machine with no host running", async () => {
-    // The acceptance case, negative half: the marker this probe cannot see
-    // would be under the pool identity's own home, and no host is up to ask.
     stageHostNotRunning("dev");
     stageDevIdentityPool("machine");
 
@@ -560,15 +503,11 @@ describe("runDoctor identity-home scope", () => {
       scope: "default-identity-home",
       authoritative: false,
     });
-    // Emphatically NOT the assertion: nothing here says the identity is
-    // paused, only that this check cannot say it is not.
     expect(issues.some((i) => i.code === IDENTITY_CODE)).toBe(false);
   });
 
   it("defers to the running host's own answer when one is up", async () => {
-    // The acceptance case, positive half. The authority exists and only it
-    // resolves the live identity home, so the caption points the reader at it
-    // rather than at a location this probe already knows may be the wrong one.
+    // Only the running host can resolve its live identity home.
     stageHostRunning("dev");
     stageDevIdentityPool("aux-0");
 
@@ -603,20 +542,8 @@ describe("runDoctor identity-home scope", () => {
   });
 
   it("still finds the machine-wide pool from inside a dev-desktop run slot", async () => {
-    // The second half of the asymmetry, and the half nothing else pins. The
-    // two paths this row spans resolve through DIFFERENT rules on purpose:
-    // `hostIdentityNeedsReauthPath` follows `hostHomeDir` into
-    // `host/dev-runs/<slot>/identity`, while `hostDevIdentityPoolRoot` is
-    // fixed at `host/dev/identities` because the pool is one per MACHINE, not
-    // one per run. Routing the pool root through `hostHomeDir` too - the
-    // tidying this deliberate split invites - would send it looking inside
-    // this run's own tree, find nothing, and drop the caption: a stranded
-    // dev-pool host reported clean, which is the exact regression the caption
-    // exists to prevent. Asserted through the issue's own details so it is
-    // production's resolution being pinned, not the fixture's.
-    //
-    // Slot handling as in the marker row above: set here only, cleared and
-    // restored by the suite's hooks.
+    // Resolve the marker under host/dev-runs/<slot>/identity. The pool
+    // belongs to the machine and stays at host/dev/identities.
     process.env.DEV_DESKTOP_SLOT = DEV_RUN_SLOT;
     stageHostNotRunning("dev");
     stageDevIdentityPool("machine");
@@ -665,14 +592,8 @@ describe("runDoctor identity-home scope", () => {
   });
 });
 
-/**
- * The third answer, on the identity plane: doctor could not look.
- *
- * Kept apart from both the assertion and the scope caption, because an issue
- * that names a repair must name the one that applies - "I could not read this
- * directory" is a filesystem permission, not a paused identity and not a
- * question about which home the host took.
- */
+// If doctor cannot search the identity directory, give filesystem advice.
+// It cannot tell whether the identity is paused or which home was used.
 describe("runDoctor when the host identity directory cannot be inspected", () => {
   it("does NOT claim the identity is paused, and does not report clean either", async () => {
     // A regular FILE where the identity directory belongs: reads under it fail
@@ -700,10 +621,7 @@ describe("runDoctor when the host identity directory cannot be inspected", () =>
   });
 
   it("answers for the directory even where the caption would not apply", async () => {
-    // "Could not look" is not an eligibility question. The environment gate
-    // suppresses the SCOPE caption on production; it must not suppress a real
-    // filesystem fault, which is why the two are separate codes reached by
-    // separate paths.
+    // Even without a dev pool, report an inaccessible identity directory.
     stageHostNotRunning("dev");
     mkdirSync(join(workHome, ".traycer", "host", "dev"), { recursive: true });
     writeFileSync(identityDir("dev"), "not a directory");

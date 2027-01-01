@@ -78,9 +78,10 @@ export interface SortableNode {
 
 export type NodeComparator = (a: SortableNode, b: SortableNode) => number;
 
-function compareByField(
-  a: SortableNode,
-  b: SortableNode,
+/** `a` against `b` by `field` alone, ascending; 0 where the field ties. */
+export function compareByField(
+  a: Omit<SortableNode, "id">,
+  b: Omit<SortableNode, "id">,
   field: SortField,
 ): number {
   switch (field) {

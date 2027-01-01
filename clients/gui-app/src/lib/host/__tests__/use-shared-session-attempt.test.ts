@@ -3,9 +3,6 @@ import { renderHook } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostStreamClientBuildParams } from "@/hooks/host/use-host-stream-client-for";
 
-// The subject is the hook that turns the app's live host inputs into one
-// attach attempt: which target and user it names, that it reads every input
-// live, and that a host with no entry or no signed-in user dials nothing.
 const mocks = vi.hoisted(() => {
   const userId: { current: string | null } = { current: "user-a" };
   const credentials: { current: string | null } = { current: "bearer-1" };

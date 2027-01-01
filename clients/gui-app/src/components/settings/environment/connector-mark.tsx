@@ -3,7 +3,6 @@ import { Webhook } from "lucide-react";
 import { TraycerIcon } from "@/components/home/pickers/harness-icons";
 import { cn } from "@/lib/utils";
 
-/** Where the marks live, relative to this file. */
 const MARK_DIR = "../../../assets/connector-marks/";
 
 /**

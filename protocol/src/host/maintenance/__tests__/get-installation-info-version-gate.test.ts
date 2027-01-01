@@ -7,16 +7,9 @@ import {
 
 // `host.getInstallationInfo` — the `@1.0` freeze and the `@1.1` growth.
 //
-// v1.2.0 released `@1.0` BEFORE `executableSha256` existed on the install and
-// staged records. T3 then added the field, which is additive on disk and a
-// host→client divergence on a RELEASED wire version — the two BREAKING findings
-// `released-baseline-compat` raised.
-//
-// The fix is a version split, not a filter. These tests pin the property that
-// makes it a fix: a `@1.0` peer CANNOT receive the key, because its contract
-// does not declare it and the dispatcher parses a resolver's canonical result
-// against the CALLER's schema. Same mechanism `host.update.install@1.0` relies
-// on to never emit `attemptId`.
+// The dispatcher checks the projected result against the caller's schema.
+// Preserve the @1.0 wire format by stripping executableSha256 from both
+// install and staged records.
 
 const SHA = "a".repeat(64);
 

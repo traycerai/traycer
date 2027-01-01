@@ -14,11 +14,8 @@ import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
 import type { DesktopAppResourceUsage } from "@/lib/resources/desktop-app-resource-usage";
 
 /**
- * What the segment does with the data it is handed — attribution above all,
- * since the strip watches a host at all times and the registry publishes ONE
- * projection for the window. `status-bar-resource-reading.test.ts` owns the
- * rule; this owns the wiring, which is the half a prop rename would break
- * silently.
+ * One window projection serves the watched host. Test attribution wiring
+ * here and the rule in status-bar-resource-reading.test.ts.
  */
 const registry: {
   projection: GlobalResourceProjection;
@@ -151,9 +148,7 @@ describe("<StatusBarResourceSegment />", () => {
 
   describe("the desktop shell", () => {
     it("is counted in the total when the watched host is this computer", () => {
-      // The same number the resource monitor's headline prints for this
-      // machine: the host tree plus the Electron app, so the strip and the
-      // panel can no longer disagree by the shell's working set.
+      // Match the resource panel total by including Electron on this machine.
       registry.projection = liveProjection("host-b");
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
         cpu: true,
@@ -323,9 +318,7 @@ describe("<StatusBarResourceSegment />", () => {
   });
 
   it("prints every metric with its label - the segment never shortens itself for a narrow window", () => {
-    // The usage cluster beside it is the box that gives way, by scrolling;
-    // this readout is pinned at its natural width and says the same thing at
-    // every width, so a reader never has to guess which number is which.
+    // The usage cluster scrolls so metric labels fit at their natural width.
     registry.projection = liveProjection("host-b");
 
     renderSegment({ hasExplicitPick: true });
@@ -353,9 +346,7 @@ describe("<StatusBarResourceSegment />", () => {
     registry.unsupported = true;
 
     renderSegment({ hasExplicitPick: true });
-    // The sentence lives on the tooltip, which is only reached for a metric
-    // with NO value - which is exactly why an unattributed projection used to
-    // swallow it.
+    // Only a metric without a reading exposes the unsupported tooltip.
     fireEvent.focus(screen.getByTestId("status-bar-resource-metric-cpu"));
 
     expect((await screen.findByRole("tooltip")).textContent).toContain(
@@ -372,8 +363,7 @@ describe("<StatusBarResourceSegment />", () => {
   });
 
   it("says so when every metric is switched off", () => {
-    // Reachable from Settings, which has one switch per metric. An icon with no
-    // readout beside it is what a broken segment looks like.
+    // Settings allows disabling every metric. Explain the empty readout.
     useLayoutStore.getState().setRegionValues("resourceMonitor", {
       cpu: false,
       memory: false,
@@ -384,20 +374,15 @@ describe("<StatusBarResourceSegment />", () => {
     renderSegment({ hasExplicitPick: false });
 
     expect(screen.getByTestId("status-bar-resource-no-metrics")).not.toBeNull();
-    // In the button's NAME, not in hidden text inside it: an `aria-label`
-    // replaces the flattened contents, so a sentence in there is announced to
-    // nobody - and here it is the only explanation there is.
+    // aria-label replaces button contents, including visually hidden text.
     expect(
       screen.getByRole("button", { name: "Resources, no metrics selected" }),
     ).not.toBeNull();
-    // Still the resource panel's trigger: the numbers are one click away.
     expect(screen.getByTestId("status-bar-resource-segment")).not.toBeNull();
   });
 
   it("names every metric and its reading, so the numbers survive the label", () => {
-    // The same `aria-label` rule the empty state relies on cuts the other way
-    // once there IS a readout: the name REPLACES the flattened contents, so a
-    // bare "Resources" hid every figure in the segment from a screen reader.
+    // The accessible name must include readings because it replaces the text.
     registry.projection = liveProjection("host-b");
 
     renderSegment({ hasExplicitPick: true });
@@ -504,7 +489,6 @@ describe("<StatusBarResourceSegment />", () => {
       expect(metric.lastElementChild?.className ?? "").not.toContain(
         RUNNING_LOW_TEXT_CLASS_NAME,
       );
-      // The other readings of the same sample still show.
       expect(metricText("processes")).toBe("procs14");
       expect(
         screen
@@ -540,10 +524,8 @@ describe("<StatusBarResourceSegment />", () => {
   });
 
   it("names a metric it cannot read as unavailable rather than dropping it", () => {
-    // `StatusBarMetric` writes that sentence as `sr-only` text INSIDE the
-    // button, where the label makes it unreachable - so the name has to carry
-    // it, or a reader who turned the metric on cannot tell it from one this
-    // build never draws.
+    // Include unavailable metrics in the name so readers can distinguish
+    // them from metrics this build omits.
     registry.projection = liveProjection("host-a");
 
     renderSegment({ hasExplicitPick: true });

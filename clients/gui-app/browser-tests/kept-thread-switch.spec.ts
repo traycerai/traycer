@@ -34,6 +34,7 @@ interface ThreadView {
   readonly scrollHeight: number;
   readonly clientHeight: number;
   readonly fromEnd: number;
+  readonly lastRowUp: number | null;
   readonly mode: string | null;
   readonly reading: {
     readonly rowKey: string;
@@ -411,6 +412,57 @@ test("a switch between two kept threads forces no layout and no style recalc", a
     [toLong.forcedStyles, toShort.forcedStyles],
     `forced style recalcs: ${JSON.stringify(summary)}`,
   ).toEqual([0, 0]);
+});
+
+test("a late code highlight forces no layout while switching away", async ({
+  page,
+}) => {
+  await loadShort(page, "");
+  // The first visible check schedules the frame that replaces the plain fence.
+  // Release that callback as soon as React commits the switch, before
+  // Chrome can lay out the new thread. Leave the other frames alone.
+  await page.getByTestId("strip-short").evaluate((button) => {
+    const request = window.requestAnimationFrame;
+    let hold = false;
+    HTMLPreElement.prototype.checkVisibility = function (
+      this: HTMLPreElement,
+      options,
+    ) {
+      const visible = Element.prototype.checkVisibility.call(this, options);
+      if (
+        visible &&
+        options?.checkOpacity &&
+        this.textContent.includes("handler39")
+      ) {
+        Reflect.deleteProperty(HTMLPreElement.prototype, "checkVisibility");
+        hold = true;
+      }
+      return visible;
+    };
+    window.requestAnimationFrame = (callback) => {
+      if (!hold) return request(callback);
+      window.requestAnimationFrame = request;
+      return request(() => {
+        const switched = new MutationObserver(() => {
+          switched.disconnect();
+          callback(performance.now());
+        });
+        switched.observe(button, { attributeFilter: ["aria-pressed"] });
+        performance.mark("highlight-held");
+      });
+    };
+  });
+  await switchTo(page, "long");
+  await page.waitForFunction(
+    () => performance.getEntriesByName("highlight-held").length > 0,
+  );
+  const fence = page.locator("pre").filter({ hasText: "handler39" });
+  expect(await fence.evaluate((pre) => pre.matches(".shiki"))).toBe(false);
+  const cdp = await page.context().newCDPSession(page);
+  const result = await traceSwitch(page, cdp, "short");
+  expect(await fence.evaluate((pre) => pre.matches(".shiki"))).toBe(true);
+  expect(result.windowOpened && result.layouts > 0).toBe(true);
+  expect(result.forcedBy).toEqual([]);
 });
 
 /** One part of a long answer: a heading, prose, a list, code and a table. */

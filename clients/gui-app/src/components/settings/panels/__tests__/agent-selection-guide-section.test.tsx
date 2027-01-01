@@ -29,6 +29,11 @@ vi.mock("@/components/settings/panels/host-environment-section", () => ({
   HostEnvironmentSection: () => <div data-testid="host-environment-section" />,
 }));
 
+vi.mock("@/components/settings/environment/environment-avatar-sheets", () => ({
+  EnvironmentAvatarSheets: () => <div data-testid="team-avatar-sheets" />,
+  PersonalAvatarSheets: () => <div data-testid="personal-avatar-sheets" />,
+}));
+
 type Deferred<T> = {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -38,7 +43,6 @@ type Deferred<T> = {
 const guideMocks = vi.hoisted(
   (): {
     activeHostId: string;
-    scopedHostId: string;
     /** A null sidebar pick follows the Settings default. */
     pickedHostId: string | null;
     queryData: GuideData | undefined;
@@ -51,8 +55,6 @@ const guideMocks = vi.hoisted(
       (input: Record<string, never>) => Promise<GuideData>
     >;
     setGlobalHostIds: string[];
-    resetGlobalHostIds: string[];
-    lastTransientTarget: { readonly hostId: string } | null;
     directoryEntries: ReadonlyArray<{
       readonly hostId: string;
       readonly label: string;
@@ -61,7 +63,6 @@ const guideMocks = vi.hoisted(
     }>;
   } => ({
     activeHostId: "local",
-    scopedHostId: "local",
     pickedHostId: null,
     queryData: {
       content: "claude guide",
@@ -72,8 +73,6 @@ const guideMocks = vi.hoisted(
     setGlobalMutateAsync: vi.fn(),
     resetGlobalMutateAsync: vi.fn(),
     setGlobalHostIds: [],
-    resetGlobalHostIds: [],
-    lastTransientTarget: null,
     directoryEntries: [
       {
         hostId: "local",
@@ -101,9 +100,6 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: { readonly hostId: string } | null) => {
-    guideMocks.lastTransientTarget = target;
-    guideMocks.scopedHostId =
-      target === null ? guideMocks.activeHostId : target.hostId;
     if (target === null) return null;
     return {
       getActiveHostId: () => target.hostId,
@@ -235,10 +231,9 @@ vi.mock(
     const runtime = await import("@/lib/host/runtime");
     return {
       useAgentSelectionGuideResetGlobalMutation: () => {
-        const hostId = requireHostId(runtime.useHostClient().getActiveHostId());
+        requireHostId(runtime.useHostClient().getActiveHostId());
         return {
           mutateAsync: (input: Record<string, never>) => {
-            guideMocks.resetGlobalHostIds.push(hostId);
             return guideMocks.resetGlobalMutateAsync(input);
           },
         };
@@ -313,11 +308,8 @@ describe("AgentSelectionGuideSection", () => {
     guideMocks.queryDataByHost = {};
     guideMocks.queryIsError = false;
     guideMocks.activeHostId = "local";
-    guideMocks.scopedHostId = "local";
     guideMocks.pickedHostId = null;
-    guideMocks.lastTransientTarget = null;
     guideMocks.setGlobalHostIds = [];
-    guideMocks.resetGlobalHostIds = [];
     guideMocks.directoryEntries = [
       {
         hostId: "local",
@@ -393,6 +385,22 @@ describe("AgentSelectionGuideSection", () => {
     renderPanel();
 
     expect(screen.queryByTestId("host-environment-section")).toBeNull();
+  });
+
+  it("shows personal avatar sheets on the host guide but not on Local", () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    const { rerender } = renderPanel();
+
+    expect(screen.getByTestId("personal-avatar-sheets")).toBeTruthy();
+    expect(screen.queryByTestId("team-avatar-sheets")).toBeNull();
+
+    act(() => {
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "local", hostName: "Local host" },
+      });
+    });
+    rerender(strictPanel());
+    expect(screen.queryByTestId("personal-avatar-sheets")).toBeNull();
   });
 
   // Regression: the scope refactor wrapped the loaded state in a frame that

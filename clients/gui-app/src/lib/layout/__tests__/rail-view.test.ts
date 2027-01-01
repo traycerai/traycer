@@ -6,12 +6,8 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 
-/**
- * The rail's "Move sidebar to..." writer, migrated onto
- * `writeArrangementField` - the same one writer the placement bar's drop and
- * the dock's `SidebarSideRow` use, so a move from any of the three
- * takes the same recorded-gesture path.
- */
+// The rail, placement bar and dock all use writeArrangementField so that
+// each sidebar move records one undo step during editing.
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -54,7 +50,6 @@ describe("setSidebarSide", () => {
 
     setSidebarSide("left");
 
-    // Every other field is the live one, the moved `usageHost` included.
     expect(useLayoutStore.getState().arrangement).toEqual({
       ...before,
       sidebarSide: "left",

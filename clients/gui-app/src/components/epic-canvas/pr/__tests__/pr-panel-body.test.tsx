@@ -70,8 +70,7 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 // wiring under test here. Stub it to a minimal clickable row that still exercises the
 // REAL row-click -> tile-open wiring in `pr-panel-body.tsx`, keeping the WS
 // transport as the only faked external boundary plus this one unrelated
-// presentational seam. Linked (nested submodule) rows render as their own
-// buttons so the panel's nesting decisions stay observable here.
+// presentational seam.
 vi.mock("@/components/epic-canvas/pr/pr-row", () => {
   const mockLabel = (item: PrLightItem): string =>
     item.base !== null
@@ -120,9 +119,6 @@ type MockWsStreamClient =
 const MockWsStreamClient =
   SharedMockWsStreamClient<PrSubscribeListForEpicServerFrame>;
 
-/** Minimal, fully-populated `PrLightItem` fixture builder - every required
- * field gets a realistic default; callers override only what the case cares
- * about. */
 function railRowKind(row: HTMLElement): string {
   if (row.querySelector("[data-testid=pr-stack-absent]") !== null) {
     return "absent";
@@ -276,7 +272,6 @@ describe("PrPanelBody card list", () => {
     const header = await screen.findByTestId("pr-repo-group-header");
     expect(header.textContent).toContain("acme/widgets");
     expect(header.textContent).toContain("2");
-    // Both cards render directly - no expansion affordance exists anymore.
     expect(screen.getByTestId("mock-pr-card-acme/widgets#1")).toBeTruthy();
     expect(
       screen.getByTestId("mock-pr-card-feature/unknown-base"),

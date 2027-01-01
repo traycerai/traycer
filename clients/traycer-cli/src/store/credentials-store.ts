@@ -102,22 +102,17 @@ export type SignInRotationResult = {
 
 /**
  * The CLI's on-`UNAUTHORIZED` bearer revalidator, backed by the locked `rotate`
- * mutation (§7). Replaces the retired `createBearerRevalidator` + `cliBearerStore`
- * pair, which spent a multi-attempt refresh directly, outside any lock; every
- * refresh now runs inside the shared credentials file lock, so a CLI refresh and
- * a concurrent desktop refresh can never double-spend the single-use refresh
- * token.
+ * mutation. CLI and desktop share the credentials lock to prevent
+ * spending the same single-use refresh token twice.
  *
  * Satisfies both transport consumers with one shape (`Promise<RevalidateOutcome>`,
  * assignable to the unary `AuthRevalidator`'s `Promise<unknown>`): the unary
  * auth-aware messenger observes the rotated lease; stream consumers key on the
  * outcome kind.
  *
- * The injected refresh closes over this process's configured authn origin and
- * the store reads the file's `refreshToken`, so — unlike the old revalidator —
- * no `authnBaseUrl` is threaded here. The lock also makes
- * the old reject-reread poll unnecessary: a concurrent winner's pair is observed
- * as `superseded` (adopt, spend nothing) rather than a lost race to recover from.
+ * Refresh uses this process's configured authn origin and the stored token.
+ * If another writer won, avoid a second refresh. Adopt a stored rotation
+ * only for the same user and token family.
  */
 export function createStoreBackedRevalidator(args: {
   readonly store: CredentialsMutationStore;
@@ -194,7 +189,7 @@ export function createStoreBackedRevalidator(args: {
     return queued;
   };
   const rotateSignIn = async (): Promise<SignInRotationResult> => {
-    // Boundary contract (matches the retired `createBearerRevalidator`): NEVER
+    // The revalidator never
     // throws — every failure, including a released lease or a store I/O fault,
     // maps to an outcome so the unary messenger and stream consumers decide
     // recovery without a try/catch and without risking an unhandled rejection.
@@ -351,11 +346,8 @@ export function createStoreBackedRevalidator(args: {
     revalidateCurrentContext,
     rotateSignIn,
     adoptStoredSignIn,
-    // The unary auth-aware messenger (#534) is authority-bound: it revalidates
-    // the exact bearer that produced the rejected open frame. Refresh only when
-    // that bearer is still THIS lease; a `superseded` bearer means a newer
-    // context already replaced it, so spend nothing (mirrors the retired
-    // `createBearerRevalidator`'s `revalidateExpectedBearer`).
+    // The unary messenger may refresh only the exact lease that opened
+    // the rejected frame. A replacement already supersedes it.
     async revalidateExpectedBearer(
       expected: OpenFrameBearerSource,
     ): Promise<RevalidateOutcome | "superseded"> {

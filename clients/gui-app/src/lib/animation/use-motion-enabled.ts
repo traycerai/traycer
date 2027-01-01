@@ -5,13 +5,8 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 /**
  * The one gate a transient, React-rendered animation asks before it runs.
  *
- * The app states "no motion" in three independent places and, until now, no
- * React consumer read all three:
- *
- * 1. The OS query, through the live `useReducedMotion` on the shared status
- *    clock - not `motion/react`'s hook of the same name, which is the media
- *    query alone and is what left `AnimatedPinnedInteger` animating the
- *    context-usage number with the app's own switch turned off.
+ * 1. The shared status clock's live OS preference. The media query alone
+ *    cannot account for the app switch.
  * 2. The app's own "Panel animations" switch (`theme-library-store`), which
  *    `theme-applier.ts` mirrors onto `<html data-reduce-panel-motion>` for
  *    the stylesheet and which `usePanelAnimationDuration` and
@@ -23,8 +18,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
  *    `display: none`, and an animation in a pane that cannot paint is the
  *    exact always-on cost `status-animation-clock.ts` exists to avoid.
  *
- * This is a gate, not a duration: a caller that needs the panel duration
- * still reads `usePanelAnimationDuration`.
+ * Read usePanelAnimationDuration separately when timing matters.
  */
 export function useMotionEnabled(): boolean {
   const paneVisible = usePaneVisible();

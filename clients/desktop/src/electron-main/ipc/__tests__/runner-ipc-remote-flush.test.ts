@@ -48,7 +48,6 @@ class FakeElectronCookieJar {
   private readonly jar: Cookie[] = [];
   private readonly listeners = new Set<CookieChangeListener>();
   readonly proxyConfigs: ProxyConfig[] = [];
-  failNextCookiesGet: Error | null = null;
 
   setPermissionRequestHandler(): void {}
   setPermissionCheckHandler(): void {}
@@ -89,11 +88,6 @@ class FakeElectronCookieJar {
 
   readonly cookies = {
     get: async (filter: CookiesGetFilter): Promise<Cookie[]> => {
-      if (this.failNextCookiesGet !== null) {
-        const error = this.failNextCookiesGet;
-        this.failNextCookiesGet = null;
-        throw error;
-      }
       if (filter.domain === undefined) return [...this.jar];
       const domain = filter.domain;
       return this.jar.filter((cookie) =>
@@ -183,7 +177,6 @@ interface ElectronFlushState {
   confirmResponse: number;
   readonly directoryEntries: Map<string, HostDirectoryEntry>;
   readonly streamClients: Map<string, FakeStreamClient>;
-  readonly tunnelPorts: Map<string, FakeTunnelSessionPort>;
   snapshotHostId: string | null;
   readonly webContentsCreatedListeners: Set<
     (event: unknown, contents: unknown) => void
@@ -204,7 +197,6 @@ const electronState: ElectronFlushState = await vi.hoisted(async () => {
     confirmResponse: 1,
     directoryEntries: new Map<string, HostDirectoryEntry>(),
     streamClients: new Map<string, FakeStreamClient>(),
-    tunnelPorts: new Map<string, FakeTunnelSessionPort>(),
     snapshotHostId: "host-1",
     webContentsCreatedListeners: new Set<
       (event: unknown, contents: unknown) => void
@@ -483,7 +475,6 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
     const port = new FakeTunnelSessionPort(true, "supported");
     // Without it the app draws no tab of a sandbox.
     if (target.sandbox !== null) port.egress = "supported";
-    electronState.tunnelPorts.set(target.hostId, port);
     return port;
   },
 }));
@@ -649,7 +640,6 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     electronState.confirmResponse = 1;
     electronState.directoryEntries.clear();
     electronState.streamClients.clear();
-    electronState.tunnelPorts.clear();
     electronState.snapshotHostId = "host-1";
 
     clearAllAttachmentGrants();
@@ -1016,7 +1006,6 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       [],
     );
 
-    // Both remote-a and sandbox-1 received forgetRemotePartitionCookies.
     expect(
       remoteSession.framesOfKind("forgetRemotePartitionCookies"),
     ).toHaveLength(1);

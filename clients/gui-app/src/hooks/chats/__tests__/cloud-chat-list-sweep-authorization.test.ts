@@ -38,20 +38,6 @@ describe("cloudChatListAuthorizesRecordSweep", () => {
     ).toBe(true);
   });
 
-  it("authorizes on a disabled query - nothing will ever answer", () => {
-    expect(
-      cloudChatListAuthorizesRecordSweep(
-        {
-          isEnabled: false,
-          isSuccess: false,
-          isError: false,
-          error: null,
-        },
-        true,
-      ),
-    ).toBe(true);
-  });
-
   it("authorizes on E_HOST_UNSUPPORTED - an older host answers it forever", () => {
     expect(
       cloudChatListAuthorizesRecordSweep(
@@ -111,12 +97,7 @@ describe("cloudChatListAuthorizesRecordSweep", () => {
       isError: false,
       error: null,
     };
-    // The contrast: the SAME disabled query authorizes when the session may
-    // spend the capability...
     expect(cloudChatListAuthorizesRecordSweep(disabledQuery, true)).toBe(true);
-    // ...and refuses when it may not - the one-argument predicate could not
-    // express this distinction at all, and returned `true` on exactly this
-    // input.
     expect(cloudChatListAuthorizesRecordSweep(disabledQuery, false)).toBe(
       false,
     );

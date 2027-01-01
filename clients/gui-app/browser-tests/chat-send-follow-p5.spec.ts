@@ -17,9 +17,8 @@ test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
 
 type Variant = "P5a wheel" | "P5b drag" | "P5c paused-wheel";
 
-// coverage: the old code's failure here was occasional, not deterministic;
-// the fix's deterministic proof lives in the vitest files. One run per
-// variant is enough to keep this reachability path exercised.
+// One run per variant checks reachability. Timing varies here, so
+// deterministic coverage lives in Vitest.
 const RUNS: ReadonlyArray<{
   readonly variant: Variant;
   readonly runs: number;

@@ -45,15 +45,7 @@ const directoryEntries = vi.hoisted(() => ({
   current: [] as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 
-// ONE hoisted spy, not `() => vi.fn()`.
-//
-// The old form minted a NEW spy on every render, which is worse than merely
-// unstable: it is unassertable by construction, because any expectation would
-// be reading a spy the component had already replaced. Nothing here asserts on
-// it today, which is the only reason that read as harmless. Stability also
-// matters for its own sake — the real hook returns one opener for a
-// component's life, and effects depend on it; see
-// `lib/registries/__tests__/chat-session-registry.test.ts`.
+// Effects depend on the opener, so use one stable spy across renders.
 const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
@@ -116,11 +108,6 @@ describe("the graph's feed and cloud authority", () => {
   });
 
   it("never opens a local subscription while the cloud relay is pending or available", async () => {
-    // No `__setCommGraphSubscriptionOpenerForTests` exists any more - the
-    // seam was deleted along with the fallback it fed. The only thing left to
-    // assert is structural: the epic's LOCAL registry manager (still exported
-    // for a possible future explicit local-only mode, see
-    // `use-comm-graph-snapshot.ts`) must never be attached by this hook.
     const localManager = getCommGraphSubscriptionManager("epic-1");
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     setPagedGraphOpenerForTests((request) => {
@@ -570,9 +557,6 @@ describe("the graph's feed and cloud authority", () => {
   });
 
   it("skips unavailable directory entries when choosing a cloud relay", async () => {
-    // Both halves of this fixture are load-bearing, and it used to have
-    // neither.
-    //
     // `transportDialability: "not-dialable"` ALONE does not make an entry
     // undialable: the memo's predicate is `dialableHostEndpointFor`, which
     // refuses only a missing `websocketUrl` or a CONFIRMED refusal, and
@@ -583,13 +567,7 @@ describe("the graph's feed and cloud authority", () => {
     // wearing a `not-dialable` label.
     //
     // And the unavailable host has to sort FIRST, or the assertion is
-    // satisfied by ID order rather than by the filter. That is exactly how
-    // this test passed while pinning nothing: "available-relay" sorts before
-    // "unavailable-relay", so removing the filter entirely left it green.
-    //
-    // Falsification: delete the `.filter(...)` on `hostDirectory.data` in the
-    // `relayHostIds` memo and this reddens - "aaa-unavailable-relay" sorts
-    // first among the non-local entries and would be dialed.
+    // satisfied by id order alone.
     directoryEntries.current = [
       directoryEntry("aaa-unavailable-relay", {
         transportDialability: "not-dialable",
@@ -750,9 +728,7 @@ describe("the graph's feed and cloud authority", () => {
       renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], "zzz-tab"));
 
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
-      // Falsification: delete the tab-host hoist at the end of the
-      // `relayHostIds` memo (return `orderedHostIds` unconditionally) and this
-      // reddens - "aaa-other" sorts first and would be dialed instead.
+      // The tab host must win even though aaa-other sorts first.
       expect(cloudRequests[0].hostId).toBe("zzz-tab");
     });
 
@@ -774,10 +750,6 @@ describe("the graph's feed and cloud authority", () => {
       );
 
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
-      // Falsification, two ways: drop the `orderedHostIds.includes(tabHostId)`
-      // guard and the memo prepends a host the directory cannot dial, so
-      // "absent-from-directory" is dialed; or delete the `.sort()` and
-      // insertion order dials "zzz-remote". Either reddens this.
       expect(cloudRequests[0].hostId).toBe("aaa-remote");
     });
 
@@ -812,10 +784,6 @@ describe("the graph's feed and cloud authority", () => {
       ];
       rerender();
 
-      // Falsification: make `reconcileRelays` close the incumbent
-      // unconditionally (delete its incumbent-close condition) and this
-      // reddens - the healthy remote relay is torn down and redialed by a
-      // re-emit that changed nothing.
       expect(cloudClose).not.toHaveBeenCalled();
       expect(cloudRequests).toHaveLength(1);
     });
@@ -847,9 +815,6 @@ describe("the graph's feed and cloud authority", () => {
       ];
       rerender();
 
-      // Falsification: delete the incumbent-close condition in
-      // `reconcileRelays` (always close) and this reddens - a candidate
-      // joining the list would tear down a healthy relay.
       expect(cloudClose).not.toHaveBeenCalled();
       expect(cloudRequests).toHaveLength(1);
     });
@@ -878,14 +843,8 @@ describe("the graph's feed and cloud authority", () => {
       rerender();
 
       await waitFor(() => expect(cloudRequests).toHaveLength(2));
-      // Falsification: split the hook's one `reconcileRelays` effect back
-      // into the two setter effects it supersedes, in the order the hook used
-      // to run them (readiness keys, then host ids), and this reddens with
-      // `["aaa-origin", "aaa-origin", "zzz-tab"]`. The readiness effect runs
-      // while the host list is still the fallback `["aaa-origin"]`, sees the
-      // incumbent's own key go, and closes and REDIALS aaa-origin before the
-      // list effect has replaced it. That intermediate open against
-      // half-installed state is what the exact-array assertion below refuses.
+      // Replace readiness keys and hosts together. Applying readiness first
+      // could briefly reopen aaa-origin against the old list.
       expect(cloudRequests.map((request) => request.hostId)).toEqual([
         "aaa-origin",
         "zzz-tab",

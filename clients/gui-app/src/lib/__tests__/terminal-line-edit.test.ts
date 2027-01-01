@@ -1,15 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { translateLineEditChord } from "@/lib/terminal-line-edit";
 
-function event(overrides: Partial<KeyboardEvent>): KeyboardEvent {
-  return {
-    key: "",
-    metaKey: false,
-    altKey: false,
-    ctrlKey: false,
-    shiftKey: false,
-    ...overrides,
-  } as KeyboardEvent;
+function event(overrides: KeyboardEventInit): KeyboardEvent {
+  return new KeyboardEvent("keydown", overrides);
 }
 
 describe("translateLineEditChord", () => {

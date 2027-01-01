@@ -294,7 +294,11 @@ async function desktopAuthority(
   // Retain just the bridge's subscription so a lost delivery can be tested
   // after the kernel advances, without writing to the store.
   const listen = vi.spyOn(kernel, "onChange");
-  const store = mountSelectionAuthorityBridge({ client, kernel });
+  const store = mountSelectionAuthorityBridge({
+    client,
+    kernel,
+    hostVersionOf: () => null,
+  });
   const subscription = listen.mock.results.at(-1);
   if (subscription?.type !== "return") throw new Error("No store bridge");
   const storeUpdates = subscription.value;

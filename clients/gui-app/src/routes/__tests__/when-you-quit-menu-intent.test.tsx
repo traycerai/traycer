@@ -1,9 +1,7 @@
-// Pins how `SettingsLayout` treats the desktop menu's "Settings…" marker: when
-// NOT admitted AND the marker is present on the current location AND the tab
-// controller has never hydrated in this window, it renders
-// `<Navigate to="/when-you-quit" replace/>` instead of falling through to the
-// sign-in page. Every other combination keeps the sign-in page (or nothing,
-// when admitted).
+// Only a fresh desktop Settings marker before the window's
+// first tab hydration sends an unadmitted shell to
+// /when-you-quit. Other unadmitted visits show sign-in. Once admitted,
+// the tab host owns Settings and the layout renders nothing.
 //
 // Harness mirrors `routes/__tests__/when-you-quit-route.test.tsx` (same
 // boundary: keep the router and its root route real, stub everything that
@@ -308,23 +306,16 @@ describe("SettingsLayout - the desktop menu's Settings… marker", () => {
       state: bothMarkers(),
       runnerHost: makeRunnerHost(),
     });
-    // Admitted: `SettingsLayout` renders nothing (settings lives in the tab
-    // host, not the router, while signed in). `TabNavigationRouteBridge` is
-    // real here (not mocked) and mounts because admission is true; nothing in
-    // this harness wraps a `WindowsBridgeProvider`, so `useWindowsBridgeHydrated()`
-    // resolves via `WindowsBridgeContext`'s own default (`hasHydrated: true`)
-    // and the bridge's hydration-gated effect fires from its own mount - no
-    // manual `setHydrationReady` needed. Wait on that effect's observable
-    // result: it resolves `/settings/host` into the settings tab, which is
-    // what spends the hydration latch this case depends on.
+    // Without WindowsBridgeProvider, hydration defaults to true.
+    // Wait for the real tab bridge effect to open Settings and
+    // spend the hydration latch.
     await screen.findByTestId("app-shell");
     await waitFor(() => {
       expect(useTabsStore.getState().systemTabs.settings).not.toBeNull();
     });
 
-    // The marker rides in history state and outlives this - the same entry,
-    // now signed out. The latch (spent at THIS admission, above) is what must
-    // keep it from being read again as fresh intent.
+    // The history marker survives sign-out. The spent latch
+    // prevents replay.
     useAuthStore.getState().setSignedOut();
 
     await screen.findByTestId("auth-landing-page-stub");

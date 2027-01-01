@@ -138,7 +138,6 @@ describe("providers.ensurePack@1.1", () => {
     const line = hostRpcRegistry["providers.ensurePack"][1];
     expect(line.latestMinor).toBe(1);
 
-    // @1.0 identity preserved verbatim.
     expect(providersEnsurePackV10.schemaVersion).toEqual({
       major: 1,
       minor: 0,
@@ -159,7 +158,6 @@ describe("providers.ensurePack@1.1", () => {
       ),
     ).toBe(false);
 
-    // @1.1 keeps optional `pack` and rejects empty `pack`.
     expect(providersEnsurePackV11.schemaVersion).toEqual({
       major: 1,
       minor: 1,
@@ -187,7 +185,6 @@ describe("providers.ensurePack@1.1", () => {
       }).success,
     ).toBe(false);
 
-    // @1.0 -> @1.1 upgrade preserves request and response.
     const v10Request = providersEnsurePackV10.requestSchema.parse({
       providerId: "antigravity",
     });

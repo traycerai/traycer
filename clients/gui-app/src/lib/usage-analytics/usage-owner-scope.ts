@@ -3,7 +3,7 @@ import type { UsageOwnerScope } from "@traycer/protocol/host/usage-analytics/sch
 
 /** One entry of the dashboard's "Usage for" picker. */
 export interface UsageOwnerOption {
-  /** The Select value: the environment's id, or {@link USAGE_NO_ENVIRONMENT_VALUE}. */
+  /** Select value from {@link usageOwnerValue}. */
   readonly value: string;
   readonly owner: UsageOwnerScope;
   readonly name: string;

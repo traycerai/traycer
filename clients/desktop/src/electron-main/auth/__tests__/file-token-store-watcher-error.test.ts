@@ -23,7 +23,7 @@ import {
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { basename, dirname, join } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
@@ -38,7 +38,7 @@ import {
 
 vi.mock("electron", () => ({
   app: {
-    getPath: (): string => join(homedir(), "desktop-userdata"),
+    getPath: (): string => join(homedir(), "desktop-userdata"), // home-use homedir read Electron data directory fixture
   },
 }));
 
@@ -184,9 +184,8 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       // Watch a DECOY directory nothing ever touches. The store believes it
       // has a healthy watch, but no filesystem event for the credentials file
       // can ever be delivered - so the catch-up retry is the ONLY thing that
-      // can surface the snapshot. (Watching the real dir made this vacuous:
-      // the chmod that heals the read is itself an event in that dir, and it
-      // delivered the change even with the retry deleted.)
+      // can surface the snapshot. On the real directory the healing chmod
+      // would itself trigger a watch event.
       const decoyDir = realpathSync.native(
         mkdtempSync(join(tmpdir(), "traycer-watch-decoy-")),
       );

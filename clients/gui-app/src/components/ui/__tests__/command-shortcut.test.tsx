@@ -9,8 +9,6 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 
-// A second representative call site, mounted without any host/query
-// scaffolding: every command-palette-style row's trailing chord chip.
 describe("<CommandShortcut />", () => {
   afterEach(() => {
     cleanup();

@@ -24,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { c as tarCreate } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import type { HostHeldVersionRecord } from "@traycer/protocol/config/installation";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { AttemptRecoveryEvidenceObservation } from "../../host/update-recovery-evidence";
@@ -69,16 +70,16 @@ const dataRootMock = vi.hoisted(() => ({ movedRoot: null as string | null }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => {
-      const bootstrapDir = actual.dataBootstrapDir(homedir());
+      const bootstrapDir = actual.dataBootstrapDir(homedir()); // home-use homedir fixture mocked bootstrap directory
       const movedRoot = dataRootMock.movedRoot;
       if (movedRoot === null) {
         return {
           kind: "default",
-          root: actual.defaultDataRoot(homedir()),
+          root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
           bootstrapDir,
         };
       }
@@ -546,6 +547,9 @@ function downloadAutomatic(
     readonly downloadGate?: Promise<void> | null;
     readonly onDownloadStart?: (() => void) | null;
     readonly beforeExtract?: () => Promise<void>;
+    readonly authorizeParkReplacement?: (
+      generation: string,
+    ) => Promise<boolean>;
   },
 ): Promise<HostDownloadOutcome> {
   return downloadAndStageHost({
@@ -562,6 +566,7 @@ function downloadAutomatic(
     onWillDownload: null,
     beforeExtract: options.beforeExtract ?? (async () => {}),
     ownAttempt: null,
+    authorizeParkReplacement: options.authorizeParkReplacement,
   });
 }
 
@@ -1300,10 +1305,8 @@ describe("downloadAndStageHost", () => {
   });
 
   it("EXPLICIT request for another build of the installed release (2.0.0+foo over 2.0.0+bar): refused as E_HOST_UPDATE_NOT_NEWER before any transfer, not 'up to date'", async () => {
-    // Codex r3945280604: the comparator calls the pair equal, so this read
-    // as installed-up-to-date and `host update --version 2.0.0+foo` exited 0
-    // with the requested artifact never delivered. Falsification: drop the
-    // string check in phase 1 and this resolves as a short-circuit.
+    // SemVer gives these builds equal precedence, but only an exact string
+    // match identifies the requested artifact.
     await writeInstall("2.0.0+bar", {});
     let downloadStarted = false;
     let announced = false;
@@ -1337,9 +1340,6 @@ describe("downloadAndStageHost", () => {
   });
 
   it("EXPLICIT request BELOW the installed record (1.2.0 over 2.0.0): refused as E_HOST_UPDATE_NOT_NEWER before any transfer - a request that delivered nothing does not report 'up to date'", async () => {
-    // Falsification: narrow the phase-1 check back to the comparator's
-    // "equal" and this resolves as installed-up-to-date, exit 0, with
-    // nothing delivered for 1.2.0.
     await writeInstall("2.0.0", {});
     let downloadStarted = false;
     await expect(
@@ -1678,6 +1678,39 @@ describe("downloadAndStageHost", () => {
       expect(onDownloadStart).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
       expect(snapshotTree(stagedDirFor(ENV))).toEqual(stage);
       expect(readFileSync(join(aside, "install.json"), "utf8")).toBe("{}");
+    },
+  );
+
+  it.each(["known install with newer aside", "unreadable newest aside"])(
+    "automatic download refuses conflicting recovery evidence (%s) without changing install artifacts",
+    async (conflict) => {
+      const installDir = installDirFor(ENV);
+      const home = hostHomeFor(ENV);
+      await writeInstall("2.0.0", {});
+      renameSync(installDir, `${installDir}.old-2000`);
+      const known = await writeInstall("1.0.0", {});
+      if (conflict === "known install with newer aside") {
+        rmSync(known.executablePath);
+      } else {
+        renameSync(installDir, `${installDir}.old-0001`);
+        writeFileSync(join(`${installDir}.old-2000`, "install.json"), "{}");
+      }
+      const snapshot = (): Record<string, Record<string, string>> =>
+        Object.fromEntries(
+          readdirSync(home)
+            .filter(
+              (entry) => entry === "install" || entry.startsWith("install."),
+            )
+            .map((name) => [name, snapshotTree(join(home, name))]),
+        );
+      const before = snapshot();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(
+          downloadAutomatic("3.0.0", [{ version: "3.0.0", yanked: false }], {}),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+        expect(snapshot()).toEqual(before);
+      }
     },
   );
 
@@ -2107,9 +2140,6 @@ describe("downloadAndStageHost", () => {
   it("--automatic refuses to stage over an incomparable (local-*) installed version, without announcing a download", async () => {
     await writeInstall("local-custom-build-2026", {});
     let downloadStarted = false;
-    // The third short-circuit named in `onWillDownload`'s doc: nothing is
-    // transferred, so nothing is announced. Falsification: move the hook
-    // above the promotion decision and it fires here.
     const onWillDownload = vi.fn(async () => undefined);
     const outcome = await downloadAndStageHost({
       environment: ENV,
@@ -2546,6 +2576,70 @@ describe("downloadAndStageHost", () => {
       return { installed, stage, park };
     }
 
+    it("does not transfer a pinned Desktop replacement when the local permission is denied", async () => {
+      const { stage, park } = await setupParkedStage("6.5.7", {});
+      updateOriginMock.byDesktop = true;
+      const waitingPath = join(stagedDirFor(ENV), executableBasename());
+      const waitingBytes = readFileSync(waitingPath);
+      let transfers = 0;
+      const client = fakeRegistryClient({
+        latest: "6.7.0",
+        versions,
+        downloadGate: null,
+        onDownloadStart: () => {
+          transfers++;
+        },
+      });
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "6.6.9",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: client,
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+          authorizeParkReplacement: async () => false,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(transfers).toBe(0);
+      expect(readFileSync(waitingPath)).toEqual(waitingBytes);
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: stage.version },
+      });
+    });
+
+    it("keeps parked A when automatic permission turns off during B's transfer", async () => {
+      const { stage, park } = await setupParkedStage("6.5.7", {});
+      let permission = true;
+      let transfers = 0;
+      const waitingPath = join(stagedDirFor(ENV), executableBasename());
+      const waitingBytes = readFileSync(waitingPath);
+      await expect(
+        downloadAutomatic("6.6.9", versions, {
+          authorizeParkReplacement: async () => permission,
+          onDownloadStart: () => {
+            transfers++;
+            permission = false;
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(transfers).toBe(1);
+      expect(readFileSync(waitingPath)).toEqual(waitingBytes);
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: stage.version },
+      });
+    });
+
     it("promotes a newer automatic stage over a waiting-for-work target without touching the installed host", async () => {
       const {
         installed,
@@ -2756,10 +2850,6 @@ describe("downloadAndStageHost", () => {
         downloadGate: firstGate.promise,
         onDownloadStart: () => firstStarted.release(),
       });
-      const second = downloadAutomatic("6.6.9", versions, {
-        downloadGate: secondGate.promise,
-        onDownloadStart: () => secondStarted.release(),
-      });
       const waitForStart = (
         started: Gate,
         download: Promise<unknown>,
@@ -2770,11 +2860,16 @@ describe("downloadAndStageHost", () => {
             throw new Error("replacement completed before its transfer gate");
           }),
         ]);
+      // The snapshot lock is non-reentrant in one process. Overlap the
+      // transfers only after the first download has released that lock.
+      const second = waitForStart(firstStarted, first).then(() =>
+        downloadAutomatic("6.6.9", versions, {
+          downloadGate: secondGate.promise,
+          onDownloadStart: () => secondStarted.release(),
+        }),
+      );
       try {
-        await Promise.all([
-          waitForStart(firstStarted, first),
-          waitForStart(secondStarted, second),
-        ]);
+        await waitForStart(secondStarted, second);
         firstGate.release();
         const winner = await first;
         expect(winner).toMatchObject({
@@ -3340,7 +3435,7 @@ describe("downloadAndStageHost", () => {
         stagedVersion: "1.5.0",
       });
       expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
-    }); // The absent-attempt direction of the same ablation (no `update-attempt.json`
+    });
 
     it("an explicit `host download <version>` yields at promote when a parked attempt appears during transfer, preserving the parked attempt's staged bytes", async () => {
       await writeInstall("1.0.0", {});
@@ -3482,12 +3577,6 @@ describe("downloadAndStageHost", () => {
       });
       expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
     });
-    // at all at promote time) is already load-bearing coverage from the
-    // pre-existing "downloads and promotes a fresh, strictly-newer version by
-    // default (latest)" and "an explicit version request replaces any
-    // existing stage, even a newer one" tests above - every test in this
-    // file before this `describe` block runs with no attempt record ever
-    // written, so those promotions already prove the absent direction.
 
     it("promotes over its own nonterminal attempt when ownAttempt names the same attemptId AND the candidate target", async () => {
       await writeInstall("1.0.0", {});
@@ -3540,9 +3629,6 @@ describe("downloadAndStageHost", () => {
         stagedVersion: "1.5.0",
       });
       expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
-      // Falsification: drop the target-match half of the exemption (compare
-      // only `attemptId`) and this still passes, but the next test - same
-      // id, DIFFERENT target - would wrongly promote too.
     });
 
     it("yields HOST_UPDATE_ATTEMPT_ACTIVE when ownAttempt's attemptId matches but the record's target does not", async () => {
@@ -3605,8 +3691,6 @@ describe("downloadAndStageHost", () => {
           }),
         },
       });
-      // Falsification: drop the target comparison from the guard (own-id
-      // match alone exempts) and this reddens with a "promoted" outcome.
     });
 
     it("yields HOST_UPDATE_ATTEMPT_ACTIVE for a foreign nonterminal attempt even when ownAttempt is set to a different id", async () => {
@@ -3667,8 +3751,6 @@ describe("downloadAndStageHost", () => {
           }),
         },
       });
-      // Falsification: exempt on target match alone (ignore attemptId) and
-      // this reddens with a "promoted" outcome.
     });
 
     it("ablation: a TERMINAL attempt never yields even when ownAttempt is set and does not match it", async () => {
@@ -3797,10 +3879,6 @@ describe("downloadAndStageHost", () => {
         "before-extract",
         "progress-extract",
       ]);
-      // Falsification: change `await opts.beforeExtract()` in
-      // `stageVerifiedSource` to `void opts.beforeExtract()` and extraction
-      // runs while this hook is still pending - `expectStillGated` above
-      // sees "fired" and the interim `order` assertion also reddens.
     });
 
     it("propagates a rejecting hook, extracts nothing, and leaves no owned temp behind", async () => {
@@ -3834,17 +3912,12 @@ describe("downloadAndStageHost", () => {
         }),
       ).rejects.toThrow("the writer refused the preparing phase");
 
-      // Nothing was extracted and nothing was promoted: the barrier is
-      // upstream of both.
       expect(extractProgressSeen).toBe(false);
       expect(await readHostStagedRecord(ENV)).toBeNull();
       // The `finally` cleanup owns the owner-tokened temp on every throw
       // path, this new one included - a hook that refuses must not leak a
       // staging tree.
       expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
-      // Falsification: swallow the hook's rejection in `stageVerifiedSource`
-      // (call it inside a `try {} catch {}`) and this resolves `promoted`
-      // with `extractProgressSeen` true.
     });
   });
 
@@ -3890,9 +3963,6 @@ describe("downloadAndStageHost", () => {
         },
       });
       expect(snapshotTree(hostHomeFor(ENV))).toEqual(before);
-      // Falsification: have `resolveUpdatePlan` call `planRegistryClient`
-      // unconditionally (even on `activate`) and this throws instead of
-      // resolving.
     });
 
     it("continue with needsTransfer: false: never touches the registry", async () => {
@@ -3949,13 +4019,8 @@ describe("downloadAndStageHost", () => {
     });
 
     it("install: an EXPLICIT request BELOW the installed record is REFUSED, not a no-op - the request delivered nothing (#1752 round 14)", async () => {
-      // The rule this replaces read "installed is at or above the target ->
-      // no-op", which answered `host update --version 1.0.0` with exit 0 over
-      // a host at 1.5.0, having delivered nothing the caller asked for. It is
-      // the same "a request for X is never answered `already at Y`" the apply
-      // binding and the under-lock activation check enforce, applied at the
-      // first place the executor can see it. Falsification: drop the
-      // `explicitOtherArtifact` guard and this resolves `no-op` again.
+      // As at apply and activation, a different installed version cannot
+      // satisfy an explicit request.
       await writeInstall("1.5.0", {});
       const versions = [
         { version: "1.0.0", yanked: false },
@@ -4076,8 +4141,6 @@ describe("downloadAndStageHost", () => {
       // artifact was never delivered. Identity is the STRING. With consent
       // the owned installer takes it, because the shared monotonic stage
       // would refuse to promote a candidate that is not strictly newer.
-      // Falsification: compare with `compareHostVersions` instead of `===`
-      // and both halves collapse into `no-op`.
       await writeInstall("2.0.0+bar", {});
       const registry = {
         latest: "2.0.0+foo",
@@ -4137,6 +4200,61 @@ describe("downloadAndStageHost", () => {
       });
 
       expect(plan).toMatchObject({ kind: "no-op", targetVersion: "2.0.0+bar" });
+    });
+
+    it("install: refuses a staged target that would refuse this computer's app", async () => {
+      await writeInstall("1.0.0", {});
+      const registry = fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [{ version: "1.5.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      });
+      await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: registry,
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+      const before = snapshotTree(hostHomeFor(ENV));
+      const planWithMinimumEpoch = (minimumEpoch: number) =>
+        resolveUpdatePlan({
+          environment: ENV,
+          request: {
+            intent: "install",
+            versionRequest: null,
+            allowDowngrade: false,
+          },
+          onProgress: noopProgress,
+          registryClient: {
+            ...registry,
+            fetchManifest: async () => {
+              const manifest = await registry.fetchManifest();
+              return {
+                ...manifest,
+                versions: manifest.versions.map((entry) => ({
+                  ...entry,
+                  minimumEpoch,
+                })),
+              };
+            },
+          },
+        });
+
+      updateOriginMock.byDesktop = true;
+      await expect(
+        planWithMinimumEpoch(CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
+      });
+      await expect(
+        planWithMinimumEpoch(CURRENT_CLIENT_COMPATIBILITY_EPOCH),
+      ).resolves.toMatchObject({ kind: "already-staged" });
+      expect(snapshotTree(hostHomeFor(ENV))).toEqual(before);
     });
 
     it("install: already-staged when the target is already staged and promotable", async () => {
@@ -4276,9 +4394,6 @@ describe("downloadAndStageHost", () => {
         }),
       });
       expect(noOpPlan).toMatchObject({ kind: "no-op", targetVersion: "1.0.0" });
-      // Falsification: drop the `request.versionRequest !== null` clause
-      // from the downgrade branch and `noOpPlan` reddens to `kind:
-      // "downgrade"`.
     });
   });
 
@@ -4650,8 +4765,6 @@ describe("downloadAndStageHost", () => {
         outcome: "short-circuit",
         reason: "installed-up-to-date",
       });
-      // Falsification: move the hook call above the phase-1 short-circuit
-      // return and this goes red.
       expect(called).toBe(false);
     });
 
@@ -4698,8 +4811,6 @@ describe("downloadAndStageHost", () => {
         outcome: "short-circuit",
         reason: "already-staged",
       });
-      // Falsification: move the hook call above the phase-1 short-circuit
-      // return and this goes red.
       expect(called).toBe(false);
     });
 
@@ -4725,8 +4836,6 @@ describe("downloadAndStageHost", () => {
           ownAttempt: null,
         }),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE });
-      // Falsification: move the manifest-validity check below the hook call
-      // and this goes red.
       expect(called).toBe(false);
     });
 
@@ -4757,8 +4866,6 @@ describe("downloadAndStageHost", () => {
           ownAttempt: null,
         }),
       ).rejects.toThrow("hook failed");
-      // Falsification: swallow the hook's rejection (e.g. wrap the `await
-      // opts.onWillDownload(...)` call in a try/catch) and this goes red.
       expect(downloadStarted).toBe(false);
       expect(await readHostStagedRecord(ENV)).toBeNull();
     });

@@ -106,8 +106,6 @@ export type AwaitLoginVariables = {
   readonly readsProfileOutcome: boolean;
 };
 
-// The provider state a login echo carries. Named rather than inlined so the
-// capability-stripping helper below states its own contract.
 type AwaitLoginProviderState = NonNullable<AwaitLoginResponse["state"]>;
 
 /**
@@ -495,9 +493,8 @@ function awaitAnswerNamesProfile(data: AwaitLoginResponse): boolean {
 /**
  * Awaits the honest login-completion edge for a provider on the CURRENT tab's
  * host: the host blocks the response until the `<cli> auth login` child
- * closes, then re-probes and returns that provider's fresh state. This replaces
- * the old 2s `forceAuthRefresh` poll - one request, resolving exactly when the
- * browser flow finishes, so there is no flaky-probe flicker mid-sign-in.
+ * closes, then re-probes and returns that provider's fresh state. Waiting
+ * for completion avoids flaky probe results during browser sign-in.
  *
  * On success the returned state is merged into the tab host's `providers.list`
  * cache, so the re-auth gate flips (and unmounts the banner) without a second
@@ -692,16 +689,9 @@ function useProvidersAwaitLoginCore(
             };
           },
         });
-        // The overlay above is optimistic-only, and deliberately cannot be
-        // the last word. The echo is pinned to
-        // `providerMutationCliStateSchemaV21`, whose field set is the
-        // hand-frozen `providerCliStateBaseShapeV40` - strictly narrower than
-        // the live `providers.list` row, and a login is exactly the moment the
-        // rest of that row moves too (the profile list gains the new account,
-        // its ambient identity resolves). Left at the overlay, the screens the
-        // user is looking at would keep rendering pre-login values for every
-        // field the echo does not model.
-        //
+        // The optimistic providerMutationCliStateSchemaV21 echo uses the frozen
+        // providerCliStateBaseShapeV40. It includes profiles, but the overlay
+        // keeps cached profiles when profileRecordsEnvironmentId is defined.
         // The full list read settles fields the echo omits and can recover
         // an errored list when the echo could not update it.
         //

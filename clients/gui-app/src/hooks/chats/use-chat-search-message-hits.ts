@@ -168,9 +168,6 @@ export function useChatSearchMessageHitsIn(
       case "error":
         return status;
       case "ready": {
-        // A `ready` status is the answer to a request, so there is one to
-        // report. Narrowing rather than asserting keeps the unreachable arm
-        // honest: with no request there are no rows to expand either.
         if (base === null) return { kind: "absent" };
         return {
           ...status,

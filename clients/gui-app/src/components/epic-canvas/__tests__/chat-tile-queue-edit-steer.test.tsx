@@ -19,6 +19,8 @@ import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   submitCapture,
   createChatCapture,
@@ -82,6 +84,17 @@ afterEach(cleanUpQueueEditTileTest);
  */
 describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
   it("routes after_safe_point edit submit to queueEdit + queueSteerNow via real ChatTile submitMessage", async () => {
+    const address = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
+    const earlierDraft = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text" as const, text: "draft before steer" }],
+        },
+      ],
+    };
+    useComposerDraftStore.getState().replaceDraft(address, earlierDraft, null);
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -161,6 +174,9 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
       harnessId: "claude",
       model: "claude-sonnet",
     });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual(earlierDraft);
   });
 
   it("leaves a queue-edit steer unconfirmed when the composer did not ask, settings changed or not", async () => {
