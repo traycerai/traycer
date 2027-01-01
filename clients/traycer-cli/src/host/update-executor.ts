@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
 import {
   attemptIdentityOf,
   decideAttemptClaim,
@@ -423,22 +426,77 @@ export async function parkStagedApply(
   });
 }
 
+// A remote Update now uses the automatic CLI trigger. The host retains
+// its choice even after the service has cleared the answered request.
+async function preserveHostRequest(
+  home: string,
+  park: HostUpdateAttemptRecord,
+): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await readFile(join(home, "update-latest-answer.json"), "utf8"),
+    );
+    const requestId = z
+      .string()
+      .regex(/^latest:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+    const { request, choice } = z
+      .object({
+        version: z.literal(1),
+        request: requestId.nullable(),
+        choice: z
+          .object({
+            request: requestId,
+            targetVersion: z.string().min(1),
+            owner: z.string().min(1),
+          })
+          .optional(),
+      })
+      .parse(raw);
+    if (choice === undefined) return request === null;
+    if (request !== null && request !== choice.request) return true;
+    return choice.targetVersion === park.targetVersion;
+  } catch (error) {
+    // Only a missing file proves absence. Losing the read must never
+    // cancel a remote request, even if the setting was saved locally.
+    return !(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOENT"
+    );
+  }
+}
+
 export function retireLocalActivationPark(
   environment: WithCliAttemptExecutorOptions["environment"],
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): Promise<AttemptCommitOutcome | null> {
   const options = {
     environment,
     reason: "host-update-defer",
-    waitMs: 0,
+    // A reader can briefly hold either lock without claiming the update.
+    // Wait for it, then compare the original position under both locks.
+    waitMs: mode === "automatic-apply" ? 30_000 : 0,
     pollIntervalMs: 100,
   };
-  return withCliAttemptExecutor(options, (capability) =>
+  return withCliAttemptExecutor(options, (capability, context) =>
     withCliAttemptMutation(
       capability,
       { ...options, admission: "attempt-executor" },
       async () => {
+        // The identity and install are checked again by retire-park. A policy
+        // change cannot cancel a manual request or a restart already owed.
+        if (
+          mode === "automatic-apply" &&
+          (context.activeAttempt?.trigger !== "automatic" ||
+            context.activeAttempt.phase !== "waiting-for-work" ||
+            (await preserveHostRequest(
+              hostHomeDir(environment),
+              context.activeAttempt,
+            )))
+        )
+          return null;
         const installed = await readHostInstallRecord(environment);
         if (
           installed === null ||
@@ -449,7 +507,7 @@ export function retireLocalActivationPark(
         return commitCliExecutorAttemptMutation(capability, options, {
           kind: "retire-park",
           expected,
-          continuation: "activate",
+          continuation: mode === "activate" ? "activate" : "resume-apply",
           installGeneration,
           nowIso: new Date().toISOString(),
         });

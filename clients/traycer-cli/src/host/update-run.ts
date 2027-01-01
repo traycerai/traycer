@@ -155,11 +155,13 @@ export async function deferDesktopActivation(
   environment: Environment,
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): Promise<"cancelled" | "moved"> {
   const outcome = await retireLocalActivationPark(
     environment,
     expected,
     installGeneration,
+    mode,
   );
   return outcome?.kind === "committed" ? "cancelled" : "moved";
 }
