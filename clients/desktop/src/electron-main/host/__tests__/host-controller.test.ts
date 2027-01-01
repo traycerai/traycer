@@ -12492,22 +12492,33 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       retained: null,
     },
   ])(
-    "removeTraycer reports $name as retained=$retained",
+    "a full removal reports $name as retained=$retained",
     async ({ packagedMac, cli, loginItemRemoved, retained }) => {
       vi.mocked(hostManagesHostLoginItem).mockResolvedValue(packagedMac);
       vi.mocked(hostLoginItemRemoved).mockReturnValue(loginItemRemoved);
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
+        vi.mocked(readHostLoginItemStatus).mockReturnValue("not-found");
+        return true;
+      });
       answerMacRemoval(async () => ({ data: { ...REMOVED.data, ...cli } }));
 
-      await expect(
-        newController("production").removeTraycer(),
-      ).resolves.toMatchObject({
-        kind: "ok",
-        value: { removedHost: true, serviceRegistrationRetained: retained },
-      });
-      // The status is read before the teardown, where the mock says enabled.
-      expect(vi.mocked(hostLoginItemRemoved).mock.calls).toEqual(
-        packagedMac ? [["enabled"]] : [],
-      );
+      for (const remove of [
+        (controller: HostController) => controller.removeTraycer(),
+        (controller: HostController) => controller.uninstallHost(true),
+      ]) {
+        vi.mocked(readHostLoginItemStatus).mockReturnValue("enabled");
+        vi.mocked(hostLoginItemRemoved).mockClear();
+        await expect(
+          remove(newController("production")),
+        ).resolves.toMatchObject({
+          kind: "ok",
+          value: { serviceRegistrationRetained: retained },
+        });
+        // The status from before the teardown, which changes it.
+        expect(vi.mocked(hostLoginItemRemoved).mock.calls).toEqual(
+          packagedMac ? [["enabled"]] : [],
+        );
+      }
     },
   );
 
