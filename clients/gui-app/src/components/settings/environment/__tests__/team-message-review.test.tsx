@@ -77,6 +77,23 @@ const statusHost = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
+// These cases exercise a known personal computer's RPC responses. A failed
+// lookup followed by a team refusal uses the separate sign-in fallback.
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: {
+      hosts: [
+        {
+          hostId: STATUS_HOST_ID,
+          owner: { kind: "user", id: TEAM_TEST_VIEWER },
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => statusHost.client,
 }));

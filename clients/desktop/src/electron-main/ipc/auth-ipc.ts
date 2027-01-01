@@ -46,6 +46,10 @@ import {
   isSkillsRoute,
   skillsRequestViaHttp,
 } from "@traycer-clients/shared/host-client/skills-request";
+import {
+  isA2aReviewRoute,
+  a2aReviewRequestViaHttp,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sandboxCancelWakeRequestSchema,
@@ -809,6 +813,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       if (typeof body !== "object" || body === null)
         throw new Error("skillsRequest.body requires an object argument");
       return skillsRequestViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        route,
+        body,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.a2aReviewRequest,
+    async (_event, bearerToken: unknown, route: unknown, body: unknown) => {
+      assertString(bearerToken, "a2aReviewRequest.bearerToken");
+      // The window names a route, never an address: anything else is refused here.
+      if (!isA2aReviewRoute(route))
+        throw new Error("a2aReviewRequest.route is not a review route");
+      if (typeof body !== "object" || body === null)
+        throw new Error("a2aReviewRequest.body requires an object argument");
+      return a2aReviewRequestViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
