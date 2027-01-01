@@ -1,4 +1,4 @@
-import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import {
   afterEach,
   beforeEach,

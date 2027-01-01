@@ -1,4 +1,4 @@
-import { RunFolderProvider } from "@/components/home/composer/run-folder-context";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
@@ -4575,7 +4575,7 @@ function ComputerLandingComposer(
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
-          <RunFolderProvider folder={runWorkingDirectory} folderless>
+          <RunFolderContext value={runWorkingDirectory}>
             <ComposerBody
               draftId={draftId}
               pickerStore={pickerStore}
@@ -4644,7 +4644,7 @@ function ComputerLandingComposer(
               onAuthoredDocumentChange={handleAuthoredDocumentChange}
               onSelectionChange={handleSelectionChange}
             />
-          </RunFolderProvider>
+          </RunFolderContext>
         </SurfaceActivityProvider>
         {sandboxChoice}
       </LandingComposerPlace>

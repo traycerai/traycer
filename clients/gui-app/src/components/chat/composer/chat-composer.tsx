@@ -199,7 +199,10 @@ import {
 import { ChatComposerListReads } from "./chat-composer-list-reads";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
-import { RunFolderProvider } from "@/components/home/composer/run-folder-context";
+import {
+  RunFolderContext,
+  type RunFolder,
+} from "@/components/home/composer/run-folder-context";
 import {
   createComposerPickerStore,
   type ComposerPickerStore,
@@ -1027,6 +1030,10 @@ function ChatComposerImpl(
   // published copy and whose sandbox answers nothing until it wakes. Its
   // providers, packs, profiles and limits say nothing about that send.
   const resting = restingSandbox !== null;
+  const runFolder = chatRunFolder(
+    runWorkingDirectory,
+    fallbackToGlobalMentionRoots,
+  );
   const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
   const { uploadAdmission, admitFiles } = useFileAdmission(
@@ -1848,10 +1855,7 @@ function ChatComposerImpl(
             className="relative flex flex-col gap-3"
             onKeyDownCapture={guardComposerEnter}
           >
-            <RunFolderProvider
-              folder={runWorkingDirectory}
-              folderless={!fallbackToGlobalMentionRoots}
-            >
+            <RunFolderContext value={runFolder}>
               <ComposerTileIdProvider tileId={taskId}>
                 <ComposerAttachmentDropZone
                   viewTabId={viewTabId}
@@ -1965,7 +1969,7 @@ function ChatComposerImpl(
                   </div>
                 ) : null}
               </ComposerTileIdProvider>
-            </RunFolderProvider>
+            </RunFolderContext>
           </div>
           {imagesUnsupported ? <ImageAttachmentWarning /> : null}
         </div>
@@ -1989,11 +1993,20 @@ function ChatComposerImpl(
         resting={resting}
         awaitsAccess={awaitsAccess}
         runWorkingDirectory={runWorkingDirectory}
+        runFolder={runFolder}
         mentionRoots={resolvedMentionRoots}
         agentSkills={agentSkills}
       />
     </>
   );
+}
+
+/** A chat whose folders are not known yet still takes mentions from any. */
+function chatRunFolder(
+  runWorkingDirectory: string | null,
+  foldersUnknown: boolean,
+): RunFolder {
+  return runWorkingDirectory ?? (foldersUnknown ? undefined : null);
 }
 
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {

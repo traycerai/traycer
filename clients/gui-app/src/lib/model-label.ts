@@ -17,7 +17,7 @@ export function modelLabelForDisplay(
 const CLAUDE_MODEL_ID = /claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?!\d)/;
 
 /**
- * Claude's `default` with the model it runs on this account, such as
+ * Claude's `default` with the model its list says it runs, such as
  * "Default (Opus 5.6)". The name comes from the id Claude resolves it to,
  * because the row's label can name another model. A retained list, or an id
  * with no name in it, names none.

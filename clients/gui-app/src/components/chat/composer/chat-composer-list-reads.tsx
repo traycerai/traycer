@@ -13,6 +13,7 @@ import {
   useAgentSkillsQuery,
   type AgentSkillsScope,
 } from "@/hooks/harnesses/use-agent-skills-query";
+import type { RunFolder } from "@/components/home/composer/run-folder-context";
 import {
   useGuiHarnessCommandsQuery,
   useGuiHarnessesQueryForClient,
@@ -45,6 +46,7 @@ interface ChatComposerListReadsProps {
   /** The chat's host still asks whether the reader may open it. */
   readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
+  readonly runFolder: RunFolder;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly agentSkills: AgentSkillsScope | null;
 }
@@ -98,7 +100,7 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   useAskForRunFolderModels({
     client: runClient,
     selection,
-    folder: props.runWorkingDirectory,
+    folder: props.runFolder,
     harnesses: harnesses.data?.harnesses,
     asks: asksHostModels,
   });
@@ -135,25 +137,30 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   return null;
 }
 
-/** The list the model picker names Claude's `default` from in a project. */
+/** The list the model picker names Claude's `default` from. */
 function useAskForRunFolderModels(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selection: HarnessModelSelection;
-  readonly folder: string | null;
+  readonly folder: RunFolder;
   readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
   readonly asks: boolean;
 }): void {
   const { selection, folder } = input;
   const asks =
     input.asks &&
-    folder !== null &&
+    folder !== undefined &&
     isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
     input.harnesses?.find((harness) => harness.id === selection.harnessId)
       ?.available !== false;
   useGuiHarnessModelsQueryForClient(
     input.client,
     selection.harnessId,
-    asks ? folder : null,
-    { profileId: selection.profileId, enabled: asks, subscribed: asks },
+    folder ?? null,
+    {
+      profileId: selection.profileId,
+      rereadsWhenDue: true,
+      enabled: asks,
+      subscribed: asks,
+    },
   );
 }

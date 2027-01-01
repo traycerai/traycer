@@ -1,5 +1,5 @@
 import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
-import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
@@ -1035,7 +1035,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     client: runTargetClient,
     selection,
     onSandbox: sandboxPick.target !== null,
-    account: selectedModelsQuery,
     enabled: selectedHarnessRefetchGate,
     subscribed: lists.subscribed,
   });
@@ -1045,7 +1044,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // `listCommands` (or chat) does. The intent edges below therefore also
   // refetch this harness's commands purely to prewarm that server; the
   // returned catalog itself is unused here (the composer owns rendering
-  // commands). The picker isn't scoped to any working directory, and an empty
+  // commands). The prewarm needs no working directory, and an empty
   // `workingDirectories` still reaches the adapter/server - every adapter's
   // `listCommands` falls back to a single `{ workingDirectory: null }`
   // request when given none - so it's the simplest correct shape for a
@@ -1113,8 +1112,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     // still move the selection.
     if (!presenceRef.current.isOnScreen()) return;
     refetchModelsWhenDue(selectedModelsQueryRef.current);
-    const { folder, folderQuery } = claudeDefaultRef.current;
-    if (folder !== null) refetchModelsWhenDue(folderQuery);
+    if (claudeDefaultRef.current.query !== null)
+      refetchModelsWhenDue(claudeDefaultRef.current.query);
     const commands = selectedCommandsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({
@@ -1152,7 +1151,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runSelectedHarnessIntentRefetch();
   }, [
     asksAccess,
-    claudeDefault.folder,
     runSelectedHarnessIntentRefetch,
     selection.harnessId,
     selection.profileId,
@@ -2659,46 +2657,42 @@ function hostAnswersSelectedHarness(
  * The row that names what Claude's `default` runs: `null` for any other pick,
  * and while no list answers for the next run. A project can set its own
  * default (`ANTHROPIC_DEFAULT_MODEL` in its settings), so the list is the one
- * read in the run's folder, or the account's for a run in no project. A
- * surface that cannot tell the folder, a staged or resting sandbox, whose own
- * lists nobody can read yet, and a failed read have no name to give.
+ * read in the run's folder. A surface that cannot tell the folder, a staged or
+ * resting sandbox, whose own lists nobody can read yet, and a failed read have
+ * no name to give.
  */
 function useClaudeDefaultRow(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selection: HarnessModelSelection;
   /** The run is on a staged or resting sandbox, not on `client`'s computer. */
   readonly onSandbox: boolean;
-  readonly account: SingleHostQueryResult<ListGuiAgentModelsResponse>;
   readonly enabled: boolean;
   readonly subscribed: boolean;
 }): {
-  readonly folder: string | null;
-  readonly folderQuery: SingleHostQueryResult<ListGuiAgentModelsResponse>;
+  readonly query: SingleHostQueryResult<ListGuiAgentModelsResponse> | null;
   readonly row: ModelOption | null;
 } {
   const { selection } = input;
-  const runFolder =
+  const folder =
     isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
     !input.onSandbox
       ? use(RunFolderContext)
       : undefined;
-  const folder = runFolder ?? null;
-  const folderQuery = useGuiHarnessModelsQueryForClient(
+  const named = folder !== undefined;
+  const query = useGuiHarnessModelsQueryForClient(
     input.client,
     selection.harnessId,
-    folder,
+    folder ?? null,
     {
       profileId: selection.profileId,
-      enabled: useListActivity(input.enabled && folder !== null).enabled,
-      subscribed: input.subscribed && folder !== null,
+      rereadsWhenDue: true,
+      enabled: useListActivity(input.enabled && named).enabled,
+      subscribed: input.subscribed && named,
     },
   );
-  const list = folder === null ? input.account : folderQuery;
-  const row =
-    runFolder === undefined || list.isError
-      ? null
-      : findSelectedModel(list.data?.models ?? EMPTY_MODELS, selection);
-  return { folder, folderQuery, row };
+  if (!named) return { query: null, row: null };
+  const models = query.isError ? undefined : query.data?.models;
+  return { query, row: findSelectedModel(models ?? EMPTY_MODELS, selection) };
 }
 
 function refetchModelsWhenDue(
@@ -2712,7 +2706,9 @@ function refetchModelsWhenDue(
       modelCount: models.data?.models.length ?? null,
     })
   ) {
-    void models.refetch();
+    // The account's list and the one that names Claude's `default` are the
+    // same query for a run in no project: the second asker joins the first.
+    void models.refetch({ cancelRefetch: false });
   }
 }
 

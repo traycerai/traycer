@@ -299,7 +299,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import type { HarnessModelSelection } from "@/components/home/data/landing-options";
 import { createStore, useStore } from "zustand";
-import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 function harnessEntry(
@@ -1331,27 +1331,31 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
   function renderClaudeDefaultIn(
     folder: string | null | undefined,
     claudeDefaultIn: (folder: string | null) => Promise<string>,
-  ): PickerRpcFixture & { readonly runIn: (next: string) => void } {
+  ): PickerRpcFixture & {
+    readonly runIn: (next: string | null) => void;
+    readonly setSurfaceActive: (surfaceActive: boolean) => void;
+  } {
     const fixture = createPickerRpcFixture([harnessEntry("claude", true)], {
       claudeDefaultIn,
     });
     const run = createStore(() => ({ folder }));
-    renderPickerWithFixture(
-      {
-        ...fixture,
-        Wrapper: ({ children }) => (
-          <fixture.Wrapper>
-            <RunFolderContext value={useStore(run, (state) => state.folder)}>
-              {children}
-            </RunFolderContext>
-          </fixture.Wrapper>
-        ),
-      },
+    // One component for every render, or a rerender would mount a new picker.
+    const Wrapper: PickerRpcFixture["Wrapper"] = ({ children }) => (
+      <fixture.Wrapper>
+        <RunFolderContext value={useStore(run, (state) => state.folder)}>
+          {children}
+        </RunFolderContext>
+      </fixture.Wrapper>
+    );
+    const { setSurfaceActive } = renderPickerWithActivity(
+      { ...fixture, Wrapper },
       { harnessId: "claude", modelSlug: "default", profileId: null },
+      true,
       null,
     );
     return {
       ...fixture,
+      setSurfaceActive: (next) => act(() => setSurfaceActive(next)),
       runIn: (next) => act(() => run.setState({ folder: next })),
     };
   }
@@ -1405,18 +1409,46 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     expect(button.textContent).not.toMatch(/Haiku|Opus/);
   });
 
-  it("reads a project again when the run moves back to it after the refresh window", async () => {
+  it.each(["/repo", null])(
+    "reads the list of %s again when the run moves back to it after the refresh window, and prewarms no commands",
+    async (home) => {
+      let atHome = "claude-haiku-5-5";
+      const { calls, queryClient, runIn } = renderClaudeDefaultIn(
+        home,
+        (folder) =>
+          Promise.resolve(folder === home ? atHome : "claude-opus-5-6"),
+      );
+      await screen.findByRole("button", { name: /^Default \(Haiku 5\.5\)/ });
+      runIn("/other");
+      await screen.findByRole("button", { name: /^Default \(Opus 5\.6\)/ });
+
+      atHome = "claude-fable-5-2";
+      ageCachePastRefreshWindow();
+      runIn(home);
+      await screen.findByRole("button", { name: /^Default \(Fable 5\.2\)/ });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(calls.listCommands).toEqual([]);
+    },
+  );
+
+  it("reads the project again when the person comes back to the chat after the refresh window, and not before", async () => {
     let repo = "claude-haiku-5-5";
-    const { runIn } = renderClaudeDefaultIn("/repo", (folder) =>
-      Promise.resolve(folder === "/repo" ? repo : "claude-opus-5-6"),
+    const { calls, setSurfaceActive } = renderClaudeDefaultIn(
+      "/repo",
+      (folder) =>
+        Promise.resolve(folder === "/repo" ? repo : "claude-opus-5-6"),
     );
     await screen.findByRole("button", { name: /^Default \(Haiku 5\.5\)/ });
-    runIn("/other");
-    await screen.findByRole("button", { name: /^Default \(Opus 5\.6\)/ });
+    const asked = calls.listModels.length;
+    setSurfaceActive(false);
+    setSurfaceActive(true);
+    await flushPendingWork();
+    expect(calls.listModels).toHaveLength(asked);
 
+    setSurfaceActive(false);
     repo = "claude-fable-5-2";
     ageCachePastRefreshWindow();
-    runIn("/repo");
+    setSurfaceActive(true);
     await screen.findByRole("button", { name: /^Default \(Fable 5\.2\)/ });
   });
 
