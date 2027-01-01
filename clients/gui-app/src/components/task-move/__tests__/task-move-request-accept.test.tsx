@@ -584,6 +584,14 @@ describe("task move request acceptance", () => {
           taskId: "task-1",
           moveId: MOVE_ID,
         });
+      if (action === "start")
+        expect(state.reviews.get("task-1")).toMatchObject({
+          viewerId: "user-me",
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          taskTitle: "Checkout latency",
+          facts: { direction: "team-to-person" },
+        });
     },
   );
 });

@@ -22,7 +22,10 @@ import {
   teamComputerServesPlace,
 } from "@/lib/task-move/task-move-place";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  useTaskMoveDialogStore,
+  taskMoveInstanceKey,
+} from "@/stores/task-move/task-move-dialog-store";
 import { tellMoveOnce } from "@/stores/task-move/task-move-told-store";
 
 /** A shorter break is an ordinary reconnect, and asks nothing. */
@@ -105,6 +108,13 @@ export function useFollowMovedTask(epicId: string, toName: string): void {
 
   const tell = useEffectEvent((done: TaskMove): void => {
     if (done.state !== "done") return;
+    // Following the task can finish after this window closed the result.
+    if (
+      useTaskMoveDialogStore
+        .getState()
+        .moveEnds.get(taskMoveInstanceKey(epicId, done.moveId)) === "presented"
+    )
+      return;
     tellMoveOnce(viewerId, epicId, done.moveId, () => {
       toast(`Moved to ${toName}`);
     });

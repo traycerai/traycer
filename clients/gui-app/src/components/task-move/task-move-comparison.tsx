@@ -77,11 +77,15 @@ function principalNames(
   return <Names names={names} count={`${String(names.length)} ${noun}`} />;
 }
 
-function principals(
-  side: Side,
-  field: "owners" | "readers" | "canMove",
-  now: boolean,
-): ReactNode {
+export function Principals({
+  side,
+  field,
+  now,
+}: {
+  readonly side: Side;
+  readonly field: "owners" | "readers" | "canMove";
+  readonly now: boolean;
+}): ReactNode {
   const rows = field === "readers" ? side.readers : side.owners;
   if (!rows?.length) return "—";
   if (field === "canMove" && side.canMove === "team-admins") {
@@ -334,13 +338,17 @@ export function MoveComparison(
           if (computers && facts && !computer && !facts.after.computers.length)
             return null;
           const now =
-            facts && !computers
-              ? principals(facts.now, field, true)
-              : currentHosts;
+            facts && !computers ? (
+              <Principals side={facts.now} field={field} now />
+            ) : (
+              currentHosts
+            );
           const afterValue =
-            facts && !computers
-              ? principals(facts.after, field, false)
-              : destination;
+            facts && !computers ? (
+              <Principals side={facts.after} field={field} now={false} />
+            ) : (
+              destination
+            );
           return (
             <tr key={field} className="contents">
               <th

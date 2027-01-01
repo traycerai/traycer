@@ -298,7 +298,7 @@ export function TaskMoveFrame(props: {
                 data-slot="task-move-middle"
                 className="h-full overflow-y-auto overscroll-contain"
               >
-                <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere @min-[31rem]:px-6">
+                <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere has-[[data-slot=move-result]]:min-h-full @min-[31rem]:px-6">
                   {props.children}
                 </div>
               </div>

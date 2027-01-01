@@ -588,6 +588,13 @@ function TaskMoveOverviewDialog(props: {
     const plan = shownOverview.plan;
     if (plan === null || send.isPending) return;
     if (viewerId.length > 0 && shownOverview.facts.target !== null) {
+      useTaskMoveDialogStore.getState().captureStart({
+        viewerId,
+        taskId: target.taskId,
+        moveId,
+        taskTitle: taskTitle === target.taskId ? "Untitled task" : taskTitle,
+        facts: shownOverview.facts,
+      });
       saveSetupRecord({
         userId: viewerId,
         taskId: target.taskId,

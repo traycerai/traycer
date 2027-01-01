@@ -1,10 +1,16 @@
+import type { ReviewedMove, MoveResult } from "@/lib/task-move/task-move-end";
+import {
+  clearWindowMoves,
+  rememberMove,
+  rememberedMove,
+} from "./task-move-window";
 import { create } from "zustand";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { MoveChoices } from "@/lib/task-move/task-move-overview";
 import { samePausedThreads } from "@/stores/task-move/task-move-setup-store";
 
-type MoveEnd = "watched" | "told";
+type MoveEnd = "watched" | "told" | "presented";
 
 /** The task and the team the overview dialog moves it to. */
 export interface TaskMoveDialogTarget {
@@ -115,6 +121,8 @@ interface RequestDraft {
 }
 
 interface TaskMoveDialogData {
+  readonly reviews: ReadonlyMap<string, ReviewedMove>;
+  readonly results: ReadonlyMap<string, MoveResult>;
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
@@ -158,6 +166,13 @@ interface TaskMoveDialogState extends TaskMoveDialogData {
   readonly setTaskRequest: (
     taskId: string,
     request: WaitingTaskMoveRequest | null,
+  ) => void;
+  readonly captureStart: (review: ReviewedMove) => void;
+  readonly finishMove: (taskId: string, result: MoveResult) => void;
+  readonly forgetMove: (
+    viewerId: string,
+    taskId: string,
+    moveId: string,
   ) => void;
   readonly showStarted: (started: StartedTaskMove) => void;
   readonly setMoveHidden: (
@@ -207,6 +222,8 @@ function emptyDialogFields(): TaskMoveDialogData {
     requests: new Map(),
     started: null,
     hiddenMoveIds: new Set(),
+    reviews: new Map(),
+    results: new Map(),
     moveEnds: new Map(),
     chatMoveSwaps: new Map(),
     frozenTasks: new Map(),
@@ -435,6 +452,38 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, request);
       return { requests: next };
     }),
+  captureStart: (review) =>
+    set((state) => {
+      const { taskId, moveId, viewerId } = review;
+      if (state.moveEnds.has(taskMoveInstanceKey(taskId, moveId))) return state;
+      rememberMove(viewerId, taskId, moveId);
+      const results = new Map(state.results);
+      results.delete(taskId);
+      return { reviews: new Map(state.reviews).set(taskId, review), results };
+    }),
+  finishMove: (taskId, result) =>
+    set((state) => {
+      const key = taskMoveInstanceKey(taskId, result.moveId);
+      const previous = state.moveEnds.get(key);
+      if (previous === "told" || previous === "presented") return state;
+      const reviews = new Map(state.reviews);
+      reviews.delete(taskId);
+      return {
+        reviews,
+        results: new Map(state.results).set(taskId, result),
+        moveEnds: new Map(state.moveEnds).set(key, "presented"),
+      };
+    }),
+  forgetMove: (viewerId, taskId, moveId) =>
+    set((state) => {
+      if (rememberedMove(viewerId, taskId) === moveId)
+        rememberMove(viewerId, taskId, null);
+      const reviews = new Map(state.reviews);
+      const results = new Map(state.results);
+      if (reviews.get(taskId)?.moveId === moveId) reviews.delete(taskId);
+      if (results.get(taskId)?.moveId === moveId) results.delete(taskId);
+      return { reviews, results };
+    }),
   showStarted: (started) =>
     set((state) => {
       // A new review may have opened while this start was in flight.
@@ -535,5 +584,8 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, completed);
       return { completedMoves: next };
     }),
-  reset: () => set(emptyDialogFields()),
+  reset: () => {
+    clearWindowMoves();
+    set(emptyDialogFields());
+  },
 }));

@@ -1009,6 +1009,7 @@ describe("task move review", () => {
           .length,
       ).toBeGreaterThan(previewsBefore),
     );
+    expect(useTaskMoveDialogStore.getState().reviews.has("task-1")).toBe(false);
   });
 
   it("locks Close while starting and keeps setup pending after a transport failure", async () => {
@@ -1035,6 +1036,14 @@ describe("task move review", () => {
       ),
     );
     await user.click(screen.getByTestId("task-move-start"));
+    expect(
+      useTaskMoveDialogStore.getState().reviews.get("task-1"),
+    ).toMatchObject({
+      viewerId: "user-me",
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      facts: { direction: "personal-to-team" },
+    });
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
         "disabled",
@@ -1085,6 +1094,13 @@ describe("task move review", () => {
         harness.taskMove.mock.calls.some(([call]) => call.op === "start"),
       ).toBe(true),
     );
+    expect(
+      useTaskMoveDialogStore.getState().reviews.get("task-1"),
+    ).toMatchObject({
+      viewerId: "user-me",
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+    });
 
     const start = harness.taskMove.mock.calls.find(
       ([call]) => call.op === "start",

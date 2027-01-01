@@ -57,7 +57,7 @@ import {
 } from "@/stores/task-move/task-move-setup-store";
 import { SetupMarkBox } from "./task-move-views";
 
-interface TaskMoveSetupStripActions {
+export interface TaskMoveSetupStripActions {
   readonly onOpenSecrets: () => void;
   readonly onOpenConnectors: () => void;
   readonly onOpenBot: (chatId: string) => void;
@@ -412,6 +412,21 @@ function resolveSetupCandidate(input: {
   return { moveId, record, completed: landedCompleted };
 }
 
+function matchesDestination(
+  record: TaskMoveSetupRecord,
+  completed: CompletedTaskMove,
+) {
+  if (completed.targetHostId !== record.targetHostId) return false;
+  const { to } = completed;
+  if (to.kind === "personal")
+    return record.destinationKind === "personal" && to.userId === record.userId;
+  return (
+    to.kind === "team" &&
+    record.destinationKind === "team" &&
+    to.environmentId === record.destinationEnvironmentId
+  );
+}
+
 function buildActiveSetupSource(
   candidate: SetupCandidate,
   personalEnvId: string | null,
@@ -450,6 +465,7 @@ function buildActiveSetupSource(
 function useSetupCandidate(
   epicId: string,
   viewerId: string,
+  forMove: string | undefined,
 ): SetupCandidate | null {
   const frozen = useTaskMoveFreeze(epicId);
   const request = useTaskMoveDialogStore(
@@ -461,6 +477,17 @@ function useSetupCandidate(
   const records = useTaskMoveSetupStore((state) => state.records);
   const dismissedKeys = useTaskMoveSetupStore((state) => state.dismissedKeys);
 
+  if (forMove !== undefined) {
+    if (completed?.moveId !== forMove) return null;
+    const record = records.get(
+      taskMoveSetupRecordKey(viewerId, epicId, forMove),
+    );
+    return {
+      moveId: forMove,
+      completed,
+      record: record && matchesDestination(record, completed) ? record : null,
+    };
+  }
   return resolveSetupCandidate({
     epicId,
     viewerId,
@@ -658,15 +685,41 @@ function useLivePausedThreads(
 export function TaskMoveSetupStrip(props: {
   readonly epicId: string;
 }): ReactNode {
+  return (
+    <TaskMoveSetup
+      epicId={props.epicId}
+      render={(model, actions, destinationLabel) => (
+        <TaskMoveSetupStripView
+          destinationLabel={destinationLabel}
+          model={model}
+          actions={actions}
+        />
+      )}
+    />
+  );
+}
+
+type SetupRender = (
+  model: TaskMovePostMoveSetupModel,
+  actions: TaskMoveSetupStripActions,
+  destinationLabel: string,
+) => ReactNode;
+
+export function TaskMoveSetup(props: {
+  readonly epicId: string;
+  readonly render: SetupRender;
+  readonly forMove?: string;
+}): ReactNode {
   const { epicId } = props;
   const viewerId = useCloudChatViewerId();
-  const candidate = useSetupCandidate(epicId, viewerId);
+  const candidate = useSetupCandidate(epicId, viewerId, props.forMove);
   if (candidate === null) return null;
   return (
     <TaskMoveSetupStripActive
       epicId={epicId}
       viewerId={viewerId}
       candidate={candidate}
+      render={props.render}
     />
   );
 }
@@ -675,6 +728,7 @@ function TaskMoveSetupStripActive(props: {
   readonly epicId: string;
   readonly viewerId: string;
   readonly candidate: SetupCandidate;
+  readonly render: SetupRender;
 }): ReactNode {
   const { epicId, viewerId, candidate } = props;
   const dismissRecord = useTaskMoveSetupStore((state) => state.dismiss);
@@ -759,23 +813,19 @@ function TaskMoveSetupStripActive(props: {
     destinationConnectors: destinationSetup.connectors,
   });
 
-  if (model.items.length === 0 && model.unavailableNote === null) return null;
-
-  return (
-    <TaskMoveSetupStripView
-      destinationLabel={source.destinationLabel}
-      model={model}
-      actions={{
-        onOpenSecrets: () => openDestinationSettings("secrets"),
-        onOpenConnectors: () => openDestinationSettings("mcp-servers"),
-        onOpenBot: openBot,
-        onOpenBotSettings: openBotSettingsAction,
-        onDismiss: () => {
-          if (viewerId.length > 0) {
-            dismissRecord(viewerId, epicId, source.moveId);
-          }
-        },
-      }}
-    />
+  return props.render(
+    model,
+    {
+      onOpenSecrets: () => openDestinationSettings("secrets"),
+      onOpenConnectors: () => openDestinationSettings("mcp-servers"),
+      onOpenBot: openBot,
+      onOpenBotSettings: openBotSettingsAction,
+      onDismiss: () => {
+        if (viewerId.length > 0) {
+          dismissRecord(viewerId, epicId, source.moveId);
+        }
+      },
+    },
+    source.destinationLabel,
   );
 }

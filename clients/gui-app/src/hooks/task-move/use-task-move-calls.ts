@@ -322,6 +322,8 @@ function isReadForMove(read: TaskMoveRead, moveId: string): boolean {
   return read.kind === "move" && read.move?.moveId === moveId;
 }
 
+type WriteDisposition = "apply" | "follow" | "ignore" | "verify";
+
 // A poll can already show a later step. Keep that snapshot, but still
 // finish the action that belongs to this move (navigation or a decline).
 function writeDisposition(
@@ -329,7 +331,7 @@ function writeDisposition(
   answer: TaskMoveRead,
   held: TaskMove | null,
   previousId: unknown,
-): "apply" | "follow" | "ignore" | "verify" {
+): WriteDisposition {
   if (!held || call.op === "request") return "apply";
   if (held.moveId !== call.body.moveId) {
     if (
@@ -349,6 +351,16 @@ function writeDisposition(
   )
     return "follow";
   return "ignore";
+}
+
+function startRejected(answer: TaskMoveRead, disposition: WriteDisposition) {
+  if (disposition === "follow") return false;
+  return (
+    disposition === "ignore" ||
+    answer.kind === "refused" ||
+    !answer.move ||
+    answer.move.state === "requested"
+  );
 }
 
 function useTaskMoveWrite(
@@ -399,6 +411,11 @@ function useTaskMoveWrite(
         cachedMove(taskId),
         previousId,
       );
+      if (call.op === "start" && startRejected(answer, disposition)) {
+        useTaskMoveDialogStore
+          .getState()
+          .forgetMove(session.viewerId, taskId, call.body.moveId);
+      }
       if (disposition === "ignore") return refresh(taskId);
       const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
       if (disposition === "verify") {
@@ -415,6 +432,10 @@ function useTaskMoveWrite(
           queryClient.setQueryData(queryKey, checked);
         if (cachedMove(taskId)?.moveId === call.body.moveId)
           overMenu(() => onAnswer?.(answer, call));
+        else
+          useTaskMoveDialogStore
+            .getState()
+            .forgetMove(session.viewerId, taskId, call.body.moveId);
         return;
       }
       if (answer.kind === "move" && disposition === "apply")
@@ -425,7 +446,25 @@ function useTaskMoveWrite(
     onError: (_error, call) => {
       if (!current()) return;
       overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
-      return refresh(call.body.taskId);
+      const { taskId, moveId } = call.body;
+      if (call.op !== "start") return refresh(taskId);
+      // A lost reply may already have started the move. Let a fresh read
+      // settle that question before discarding what the person reviewed.
+      return refresh(taskId)?.then(() => {
+        if (!current()) return;
+        const read = queryClient.getQueryState(
+          taskMoveQueryKeys.move(session.viewerId, taskId),
+        );
+        const held = cachedMove(taskId);
+        if (
+          read?.status === "success" &&
+          !read.isInvalidated &&
+          (held?.moveId !== moveId || held.state === "requested")
+        )
+          useTaskMoveDialogStore
+            .getState()
+            .forgetMove(session.viewerId, taskId, moveId);
+      });
     },
   });
 }
