@@ -21,6 +21,10 @@ import {
   BootstrapLogDisclosure,
   LocalHostBodyShell,
 } from "@/components/local-host-loading";
+import {
+  useRegisteringComputer,
+  useHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import { useWindowNarration } from "@/hooks/host/use-window-narration";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
@@ -103,8 +107,30 @@ export function WindowHostModalHost(props: {
   const { narration, doorCoverHostId } = useWindowNarration();
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
 
-  if (narration.kind === "silent") return null;
+  const pending = useRegisteringComputer();
+  const eligible = useOffersSignInAgain(pending, "not-admitted");
+  const door = useHostDoorState(pending);
   if (props.bypassed || inWhatsNew) return null;
+  // A mint can still see the old registration while the host has yet
+  // to read the sign-in. A different owner or a specific refusal wins.
+  if (
+    pending !== null &&
+    eligible &&
+    (door === null || (door.kind === "not-admitted" && door.detail === null))
+  ) {
+    return (
+      <NarratingWindowHostModal
+        narration={{
+          kind: "narrating",
+          cause: "door-state",
+          variant: { kind: "not-admitted" },
+        }}
+        doorCoverHostId={pending}
+        registeringComputer
+      />
+    );
+  }
+  if (narration.kind === "silent") return null;
   return (
     <NarratingWindowHostModal
       narration={narration}
@@ -231,6 +257,7 @@ function useSwitchAccount(): WindowHostModalProps["onSwitchAccount"] {
  * root without requiring `RunnerHostProvider`.
  */
 function NarratingWindowHostModal(props: {
+  readonly registeringComputer?: boolean;
   readonly narration: Extract<
     WindowNarrationState,
     { readonly kind: "narrating" }
@@ -338,6 +365,7 @@ function NarratingWindowHostModal(props: {
   const narrationProps: WindowHostModalProps = {
     onSwitchAccount,
     offersSignInAgain,
+    registeringComputer: props.registeringComputer === true,
     cause: narration.cause,
     variant: narration.variant,
     failureBody: buildFailureBody({

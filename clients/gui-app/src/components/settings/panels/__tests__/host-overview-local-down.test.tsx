@@ -201,7 +201,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       readyComputers: ["other-computer"],
       pool: "disabled",
     });
-    noteHostTokenRefusal("host-local-down", "not-a-member");
+    noteHostTokenRefusal("host-local-down", "not-a-member", "mint");
     renderLocalDown({
       settingUp: false,
       management: buildOverviewManagement({}),
@@ -229,7 +229,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
   });
 
   it("keeps Try again and identifies a local token failure without offering to switch accounts", async () => {
-    noteHostTokenRefusal("host-local-down", "token-unavailable");
+    noteHostTokenRefusal("host-local-down", "token-unavailable", "mint");
     renderLocalDown({
       settingUp: false,
       management: buildOverviewManagement({}),

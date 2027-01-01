@@ -2,6 +2,55 @@ import { create } from "zustand";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+// The removed host polls for a new sign-in every 30 seconds. Allow one
+// complete poll and another 15 seconds to register and open the connection.
+const REGISTRATION_WAIT_MS = 45_000;
+
+export const useRegisteringComputer = create<string | null>(() => null);
+
+let cancelWait: (() => void) | undefined;
+
+export function finishRegistrationWait(hostId: string): void {
+  if (useRegisteringComputer.getState() === hostId) cancelWait?.();
+}
+
+/** Only the local refusal's retry owns this wait. It outlives the sign-in screen. */
+export function retryComputerSignIn(hostId: string): void {
+  cancelWait?.();
+  const before = useAuthStore.getState().contextMetadata;
+  let timer: number | undefined;
+  const stop = () => {
+    unsubscribe();
+    window.clearTimeout(timer);
+    cancelWait = undefined;
+    useRegisteringComputer.setState(null);
+  };
+  const restore = () => {
+    if (hostDoorStateFor(hostId) === null)
+      noteHostDoorState({ hostId, kind: "not-admitted", detail: null });
+    stop();
+  };
+  const unsubscribe = useAuthStore.subscribe((next, previous) => {
+    if (next.status === "signed-out") return stop();
+    if (timer !== undefined) {
+      if (
+        next.status === "signing-in" ||
+        previous.contextMetadata?.userId !== next.contextMetadata?.userId
+      )
+        stop();
+      return;
+    }
+    if (previous.status !== "signing-in" || next.status === "signing-in")
+      return;
+    // AuthService restores the committed metadata on denial. A validated
+    // sign-in creates new metadata even when the person stays the same.
+    if (next.contextMetadata === before) return restore();
+    timer = window.setTimeout(restore, REGISTRATION_WAIT_MS);
+    useRegisteringComputer.setState(hostId);
+  });
+  cancelWait = stop;
+}
+
 interface HostDoorStateStore {
   readonly byHost: ReadonlyMap<string, HostDoorState>;
 }

@@ -73,6 +73,7 @@ export interface WindowHostModalProps {
   readonly onSwitchAccount?: () => void;
   /** The computer the app runs on refused this account (`useOffersSignInAgain`). */
   readonly offersSignInAgain: boolean;
+  readonly registeringComputer?: boolean;
   readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
   /**
@@ -134,6 +135,13 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
         data-testid="window-host-modal-title"
         className={windowTitleClass(props.variant, copy)}
       >
+        {props.registeringComputer ? (
+          <AgentSpinningDots
+            className="mr-2"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
         {copy.title}
       </DialogPrimitive.Title>
       {copy.description === null ? null : (
@@ -246,6 +254,10 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
   );
 }
 
+function canRetrySignIn(props: WindowHostModalProps): boolean {
+  return props.offersSignInAgain && !props.registeringComputer;
+}
+
 function previousAccountCover(
   props: WindowHostModalProps,
   align: "center" | "end",
@@ -278,6 +290,7 @@ function NarrationActions(
     readonly align: "center" | "end";
   },
 ): ReactNode {
+  const localId = useReactiveLocalHostId();
   const settingsActivation = usePressStartActivation(props.onOpenSettings);
   return (
     <div
@@ -307,7 +320,9 @@ function NarrationActions(
           stopped={props.copy.stopped}
         />
       ) : null}
-      {props.offersSignInAgain ? <HostSignInAgainButton /> : null}
+      {canRetrySignIn(props) ? (
+        <HostSignInAgainButton computerId={localId} />
+      ) : null}
       {(props.variant.kind === "team-membership-required" ||
         props.offersSignInAgain) &&
       props.onSwitchAccount !== undefined ? (
@@ -558,6 +573,7 @@ function useWindowHostCopy({
   variant,
   cause,
   offersSignInAgain,
+  registeringComputer,
 }: WindowHostModalProps): WindowHostModalCopy {
   const localHostId = useReactiveLocalHostId();
   const olderHost = useHostDirectoryEntry(
@@ -594,6 +610,12 @@ function useWindowHostCopy({
       },
     };
   }
+  if (registeringComputer)
+    return {
+      title: "Reconnecting to your computer.",
+      description: null,
+      report: null,
+    };
   if (isDoorStateCoverVariant(variant)) {
     return { ...doorCoverCopy(variant, offersSignInAgain), report: null };
   }

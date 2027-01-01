@@ -418,8 +418,8 @@ export function createRemoteHostTransport<
           AttachGrant,
           { readonly own: Held; readonly current: () => boolean }
         >();
-        const onState: HostTokenStateSink = (stateHostId, kind) => {
-          if (!sessionClosed) options.onState(stateHostId, kind);
+        const onState: HostTokenStateSink = (stateHostId, kind, source) => {
+          if (!sessionClosed) options.onState(stateHostId, kind, source);
         };
         // `null` when the person's era moves before authn answers or before the
         // save settles.
@@ -709,7 +709,7 @@ export function createRemoteHostTransport<
             };
           if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
           if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
-            onState(options.hostId, minted.kind);
+            onState(options.hostId, minted.kind, "mint");
           else if (
             minted.kind === "unreachable" &&
             !heldSinceAsked(
@@ -720,7 +720,7 @@ export function createRemoteHostTransport<
               Date.now(),
             )
           )
-            onState(options.hostId, "token-unavailable");
+            onState(options.hostId, "token-unavailable", "mint");
           return minted.provision;
         };
         const created = new RemoteSession<RpcRegistry, StreamRegistry>({

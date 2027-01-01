@@ -294,6 +294,7 @@ export function heldSinceAsked(
 export type HostTokenStateSink = (
   hostId: string,
   kind: HostDoorStateKind,
+  source: "mint" | "fresh-token-refused",
 ) => void;
 
 /**
@@ -316,8 +317,8 @@ function mintReport(
   owner: HostInstance,
   caller: MintCaller,
 ): HostTokenStateSink {
-  return (hostId, kind) => {
-    if (hosts.isCurrent(owner) && caller()) onState(hostId, kind);
+  return (...args) => {
+    if (hosts.isCurrent(owner) && caller()) onState(...args);
   };
 }
 
@@ -387,7 +388,7 @@ function mintInBackground(
         outcome,
         holdsExpiredToken(tokens, userId, hostId),
       );
-      if (state !== null) report(hostId, state);
+      if (state !== null) report(hostId, state, "mint");
     },
     () => undefined,
   );
@@ -896,7 +897,7 @@ function revalidatorWithBounds(
         heldWhenAsked,
         deps.now(),
       );
-    if (state !== null && !overtaken) report(deps.hostId, state);
+    if (state !== null && !overtaken) report(deps.hostId, state, "mint");
     return outcome.kind === "unavailable" ? "network-error" : "rejected";
   };
 
@@ -943,7 +944,7 @@ function revalidatorWithBounds(
         // The host refused a freshly minted token too. Its sink decides
         // whether that shows: the app's raises nothing while a connection to
         // that host is admitted.
-        report(deps.hostId, "not-admitted");
+        report(deps.hostId, "not-admitted", "fresh-token-refused");
         return "rejected";
       }
       const outcome = await mint();

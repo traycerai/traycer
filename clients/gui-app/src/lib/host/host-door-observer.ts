@@ -19,6 +19,7 @@ import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-so
 import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
 import {
   clearHostDoorState,
+  finishRegistrationWait,
   clearHostDoorStateOfKind,
   hostDoorStateFor,
   noteHostDoorState,
@@ -104,6 +105,7 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
       });
     }
   }
+  finishRegistrationWait(hostId);
   let released = false;
   return () => {
     if (released) return;
@@ -171,9 +173,11 @@ export const appStreamDoorObserver: StreamDoorObserver = {
 export function noteHostTokenRefusal(
   hostId: string,
   kind: HostDoorStateKind,
+  source: "mint" | "fresh-token-refused",
 ): void {
   if (hostAdmittedNow(hostId)) return;
   noteHostDoorState({ hostId, kind, detail: null });
+  if (source === "fresh-token-refused") finishRegistrationWait(hostId);
 }
 
 /**

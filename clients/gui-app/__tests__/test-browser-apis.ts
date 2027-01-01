@@ -528,6 +528,10 @@ if (typeof window !== "undefined") {
  * previous fetch.
  */
 export function installAuthValidationFetch(): () => void {
+  return installAuthValidationFetchFor("user-1");
+}
+
+export function installAuthValidationFetchFor(userId: string): () => void {
   const originalFetch: unknown = (globalThis as { fetch?: unknown }).fetch;
   const stub = (input: unknown): Promise<Response> => {
     const url = typeof input === "string" ? input : String(input);
@@ -536,7 +540,7 @@ export function installAuthValidationFetch(): () => void {
         new Response(
           JSON.stringify({
             user: {
-              id: "user-1",
+              id: userId,
               name: "Test User",
               providerId: "gh-1",
               providerHandle: "test-user",
@@ -552,7 +556,7 @@ export function installAuthValidationFetch(): () => void {
             },
             userSubscription: {
               id: "sub-1",
-              userID: "user-1",
+              userID: userId,
               orgID: null,
               teamID: null,
               customerId: "cus-1",

@@ -1,8 +1,13 @@
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useAuthSignInMutation } from "@/hooks/auth/use-auth-sign-in-mutation";
+import { retryComputerSignIn } from "@/stores/host/host-door-state-store";
 
-export function HostSignInAgainButton() {
+export function HostSignInAgainButton({
+  computerId,
+}: {
+  computerId?: string | null;
+}) {
   const signIn = useAuthSignInMutation();
   return (
     <Button
@@ -10,7 +15,10 @@ export function HostSignInAgainButton() {
       variant="secondary"
       size="sm"
       disabled={signIn.isPending}
-      onClick={() => signIn.mutate()}
+      onClick={() => {
+        if (computerId) retryComputerSignIn(computerId);
+        signIn.mutate();
+      }}
     >
       {signIn.isPending ? (
         <AgentSpinningDots

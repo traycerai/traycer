@@ -275,7 +275,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   it("leaves a computer that cannot be used under its blocking state through the renewal's failing retries", async () => {
     harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     harness.setService("unreachable");
-    noteHostTokenRefusal(COMPUTER, "token-unavailable");
+    noteHostTokenRefusal(COMPUTER, "token-unavailable", "mint");
 
     await advance(25 * MINUTE_MS);
 
@@ -378,7 +378,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
     // The sign-in is renewed; the computer's own renewal is left pending.
     await advance(21 * MINUTE_MS);
     expect(harness.refreshCalls()).toBe(1);
-    noteHostTokenRefusal(COMPUTER, "token-unavailable");
+    noteHostTokenRefusal(COMPUTER, "token-unavailable", "mint");
 
     // Up to the next sign-in renewal, then its first failed attempt.
     harness.setService("unreachable");

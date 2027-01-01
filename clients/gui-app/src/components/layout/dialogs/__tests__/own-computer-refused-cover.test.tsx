@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -21,13 +21,20 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { installAuthValidationFetch } from "../../../../../__tests__/test-browser-apis";
+import {
+  installAuthValidationFetch,
+  installAuthValidationFetchFor,
+} from "../../../../../__tests__/test-browser-apis";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import {
   HostReadinessControllerContext,
   type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
+import {
+  appHostDoorObserver,
+  noteHostTokenRefusal,
+} from "@/lib/host/host-door-observer";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -56,6 +63,7 @@ const disposers: Array<() => void> = [];
 const controller: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: {
+    recoveryInFlight: null,
     targetKind: "local",
     localBootIntent: false,
     localHostState: "unknown",
@@ -216,6 +224,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   for (const dispose of disposers.splice(0).reverse()) dispose();
   useSelectionAuthorityStore.getState().reset();
@@ -291,7 +300,95 @@ describe("this computer refused this account", () => {
     expect(buttonNames(cover)).toEqual([]);
   });
 
-  it("writes a new sign-in over the held one at Sign in again, and drops the cover", async () => {
+  async function retry(result: "authorized" | "denied", second: boolean) {
+    const app = await signedInApp([]);
+    refuseThisComputer();
+    app.draw(<WindowHostModalHost bypassed={false} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    await waitFor(() =>
+      expect(app.runnerHost.deviceFlow.lastSession).not.toBeNull(),
+    );
+    if (second) disposers.push(installAuthValidationFetchFor("user-2"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      app.runnerHost.deviceFlow.emitResult(
+        result === "denied"
+          ? { kind: "denied" }
+          : {
+              kind: "authorized",
+              token: "approved",
+              refreshToken: "new-refresh",
+            },
+      );
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+      second ? "user-2" : "user-1",
+    );
+    expect(useAuthStore.getState().status).toBe("signed-in");
+  }
+
+  it.each([false, true])(
+    "covers the workspace through registration (different user %s)",
+    async (second) => {
+      await retry("authorized", second);
+      const connecting = () =>
+        screen.getByText("Reconnecting to your computer.");
+      expect(connecting()).toBeTruthy();
+      expect(buttonNames(screen.getByTestId("window-host-modal"))).toEqual([
+        "Switch account",
+        "Open settings",
+      ]);
+      act(() => {
+        vi.advanceTimersByTime(2600);
+        noteHostTokenRefusal(THIS_COMPUTER, "not-admitted", "mint");
+        vi.advanceTimersByTime(7700);
+      });
+      expect(connecting()).toBeTruthy();
+      expect(screen.queryByText(TITLE)).toBeNull();
+      act(() => {
+        appHostDoorObserver(THIS_COMPUTER).admitted()();
+      });
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(45000);
+      });
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    },
+  );
+
+  it("returns to the refusal immediately on denial", async () => {
+    await retry("denied", false);
+    expect(screen.getByText(OWN)).toBeTruthy();
+  });
+
+  it("shows a refusal of the newly minted token without waiting", async () => {
+    await retry("authorized", false);
+    act(() => {
+      noteHostTokenRefusal(
+        THIS_COMPUTER,
+        "not-admitted",
+        "fresh-token-refused",
+      );
+    });
+    expect(screen.getByText(OWN)).toBeTruthy();
+  });
+
+  it("bounds a silent computer's registration wait", async () => {
+    await retry("authorized", false);
+    act(() => {
+      vi.advanceTimersByTime(44998);
+    });
+    expect(screen.getByText("Reconnecting to your computer.")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(2);
+    });
+    expect(screen.getByText(OWN)).toBeTruthy();
+  });
+
+  it("writes a new sign-in over the held one at Sign in again", async () => {
     const app = await signedInApp([]);
     refuseThisComputer();
     app.draw(<WindowHostModalHost bypassed={false} />);

@@ -48,11 +48,11 @@ describe("the app's door while the host has an admitted connection", () => {
     const hostId = freshHost("mint");
     const release = appHostDoorObserver(hostId).admitted();
 
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)).toBeNull();
 
     release();
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
   });
 
@@ -78,15 +78,15 @@ describe("the app's door while the host has an admitted connection", () => {
     const releaseCall = appHostDoorObserver(hostId).admitted();
 
     releaseStream();
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)).toBeNull();
 
     // Another host is not covered by this host's connections.
-    noteHostTokenRefusal(other, "token-unavailable");
+    noteHostTokenRefusal(other, "token-unavailable", "mint");
     expect(hostDoorStateFor(other)?.kind).toBe("token-unavailable");
 
     releaseCall();
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
   });
 
@@ -124,7 +124,7 @@ describe("the app's door while the host has an admitted connection", () => {
 
     first();
     first();
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)).toBeNull();
   });
 });
@@ -195,8 +195,8 @@ describe("clearing the access warning when another process confirms access", () 
     const hostId = freshHost("reloaded-usable");
     const other = freshHost("other-session");
     const { tokens, disk, announced } = await watchAccess();
-    noteHostTokenRefusal(hostId, "token-unavailable");
-    noteHostTokenRefusal(other, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
+    noteHostTokenRefusal(other, "token-unavailable", "mint");
     expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
     const entry = { token: "new", expiresAtMs: Date.now() + 60_000 };
     await disk.update(
@@ -224,7 +224,7 @@ describe("clearing the access warning when another process confirms access", () 
   it("keeps the warning when the newly read confirmation has expired", async () => {
     const hostId = freshHost("reloaded-expired");
     const { tokens, disk, announced } = await watchAccess();
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     const expired = { token: "old", expiresAtMs: Date.now() - 1_000 };
     await disk.update(() => new Map([[active, new Map([[hostId, expired]])]]));
 
@@ -249,7 +249,7 @@ describe("clearing the access warning when another process confirms access", () 
     const pending = tokens.obtain(userA, hostId, false, ask);
     await started.promise;
     account.current = userB;
-    noteHostTokenRefusal(hostId, "token-unavailable");
+    noteHostTokenRefusal(hostId, "token-unavailable", "mint");
     release.resolve();
 
     await expect(pending).resolves.toEqual({ kind: "superseded" });

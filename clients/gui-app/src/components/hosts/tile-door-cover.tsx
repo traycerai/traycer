@@ -44,6 +44,7 @@ export function TileDoorCoverLayer(props: {
         <p className="text-ui-sm font-medium text-foreground">{copy.title}</p>
         <p className="text-ui-xs text-muted-foreground">{copy.description}</p>
         <TileDoorCoverAction
+          hostId={props.hostId}
           cover={props.cover}
           offersSignInAgain={offersSignInAgain}
         />
@@ -53,6 +54,7 @@ export function TileDoorCoverLayer(props: {
 }
 
 function TileDoorCoverAction(props: {
+  readonly hostId: string;
   readonly cover: DoorStateCoverVariant;
   readonly offersSignInAgain: boolean;
 }): ReactNode {
@@ -88,7 +90,9 @@ function TileDoorCoverAction(props: {
   }
   return (
     <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-      {props.offersSignInAgain ? <HostSignInAgainButton /> : null}
+      {props.offersSignInAgain ? (
+        <HostSignInAgainButton computerId={props.hostId} />
+      ) : null}
       <Button
         type="button"
         size="sm"
