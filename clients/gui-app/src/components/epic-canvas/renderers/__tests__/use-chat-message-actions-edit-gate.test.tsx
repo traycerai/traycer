@@ -310,6 +310,25 @@ describe("an open edit while the chat's agent is being installed", () => {
     return { editUserMessage, result, rerender };
   }
 
+  it("dismisses the previous details when sending Revert even without a result frame", () => {
+    const { editUserMessage, result } = askRevertQuestion();
+    editUserMessage.mockReturnValue({
+      clientActionId: "command",
+      messageId: "edited",
+    });
+    const dismiss = vi.spyOn(toast, "dismiss");
+    try {
+      act(() => {
+        result.current.revertOnEdit.onRevert(true);
+      });
+      expect(dismiss).toHaveBeenCalledWith(
+        expect.stringMatching(/^restore-details/),
+      );
+    } finally {
+      dismiss.mockRestore();
+    }
+  });
+
   interface RevertAnswers {
     readonly onRevert: (revertArtifacts: boolean) => void;
     readonly onDontRevert: () => void;
