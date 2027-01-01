@@ -15,7 +15,9 @@ import {
 import { RouteErrorComponent } from "@/components/errors/route-error-component";
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import { warmRouteChunks } from "@/lib/warm-route-chunks";
+import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import {
+  routersOpenedOnSettings,
   routersWithRetiredIdentity,
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
@@ -77,6 +79,8 @@ export function createAppRouter(
     },
     ...(history === undefined ? {} : { history }),
   });
+  if (router.history.location.pathname.startsWith(GATE_BYPASS_PATH_PREFIX))
+    routersOpenedOnSettings.add(router);
   bindAuthInvalidation(router);
   // Installed on `router.history` rather than the local `history`, because the
   // browser web app passes none and lets TanStack build its own: this is the

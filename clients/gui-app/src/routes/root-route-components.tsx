@@ -3,7 +3,8 @@ import { MoveProgressDialog } from "@/components/settings/move/move-progress-dia
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
-import { Outlet, useRouterState } from "@tanstack/react-router";
+import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { routersOpenedOnSettings } from "@/lib/router-settled";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
 import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
@@ -121,7 +122,10 @@ export function RootComponent() {
   // the setup is account-backed, so an unverified session has no business
   // starting it (and a user with no stored credentials at all is `signed-out`,
   // never `unverified`, so nobody loses their setup to this).
-  const showOnboarding = authStatus === "signed-in" && onboardingDue;
+  // A window opened on Settings waits with it for the next start.
+  const openedOnSettings = routersOpenedOnSettings.has(useRouter());
+  const showOnboarding =
+    authStatus === "signed-in" && onboardingDue && !openedOnSettings;
   // Sign-in and the tour render bare, without the app shell. This is the
   // structural half of renderer admission - `RootLandingPage` decides what the
   // route BODY renders, this decides whether the shell exists around it at all
@@ -135,7 +139,7 @@ export function RootComponent() {
   // launches there came for that.
   const whatsNew = useWhatsNewLaunch({
     admitted: admission.admitted,
-    busy: isHostIndependentRoute,
+    busy: isHostIndependentRoute || openedOnSettings,
   });
   const isStandalone = !admission.admitted || inSetup || whatsNew !== "none";
   useWhatsNewEndsWithApp(!isStandalone);
