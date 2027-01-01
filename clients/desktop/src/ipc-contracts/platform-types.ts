@@ -6,6 +6,8 @@ export type { LogLevel };
 export type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
 
 export interface AccessibilityThemeSnapshot {
+  /** Absent when the main process predates GPU reporting. */
+  readonly softwareCompositing?: boolean;
   readonly prefersReducedTransparency: boolean;
   readonly shouldUseHighContrastColors: boolean;
   readonly shouldUseDarkColors: boolean;

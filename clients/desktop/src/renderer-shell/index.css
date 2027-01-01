@@ -12,3 +12,13 @@
 
 @source "../../../gui-app/src";
 @source ".";
+
+/* On the software compositor even a blinking caret redraws a window-sized
+   blur. Keep the dim and leave the system's reduced-transparency rules intact. */
+:root[data-software-compositing] [data-slot="dialog-overlay"],
+:root[data-software-compositing] [data-slot="sheet-overlay"],
+:root[data-software-compositing] [data-slot="drawer-overlay"],
+:root[data-software-compositing] [data-composer-sheet-backdrop],
+:root[data-software-compositing] dialog::backdrop {
+  backdrop-filter: none;
+}
