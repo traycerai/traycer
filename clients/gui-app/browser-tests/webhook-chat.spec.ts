@@ -314,79 +314,63 @@ for (const form of [
         context,
       }) => {
         await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+        await page.clock.install();
         await page.goto(`${fixture("webhook-chat")}?scene=c-allowed&slow=2800`);
-        const card = page.getByRole("region", {
-          name: "Webhook added: Alerts",
-        });
-        const buttons = (): Promise<
-          Array<{ x: number; y: number; width: number; height: number }>
-        > =>
-          page.locator("button").evaluateAll((items) =>
-            items.map((item) => {
-              const { x, y, width, height } = item.getBoundingClientRect();
-              return { x, y, width, height };
-            }),
+        const places = (): Promise<string> =>
+          page.locator("button").evaluateAll((buttons) =>
+            JSON.stringify(
+              buttons.map((button) => {
+                const { x, y, width, height } = button.getBoundingClientRect();
+                return [x, y, width, height];
+              }),
+            ),
           );
-        const waitForStableButtons = async (): Promise<void> => {
+        /** Holds the page's time once nothing in it moves any more. */
+        const pauseAtRest = async (): Promise<void> => {
           await expect
             .poll(async () => {
-              const before = await buttons();
+              const before = await places();
               await nextFrames(page, 2);
-              return JSON.stringify(await buttons()) === JSON.stringify(before);
+              return (await places()) === before;
             })
             .toBe(true);
+          const now = await page.evaluate(() => Date.now());
+          await page.clock.pauseAt(now + 1_000);
         };
-        const spinner = (button: Locator): Locator =>
-          button.locator('[aria-hidden="true"]');
+        const pressAndWait = async (
+          button: Locator,
+          status: Locator,
+        ): Promise<void> => {
+          const before = await places();
+          await button.click();
+          await expect(status).toHaveText("Copying key");
+          await expect(button.locator("[aria-hidden]")).toBeVisible();
+          expect(await places()).toBe(before);
+          await page.clock.runFor(2_800);
+          await expect(status).toHaveText("Key copied");
+        };
 
-        const rowCopy = page.getByRole("button", { name: "Copy key" });
-        const cardStatus = (text: string): Locator =>
-          card.getByRole("status").filter({ hasText: text });
-        await waitForStableButtons();
-        const rowBefore = await buttons();
-        await rowCopy.click();
-        await expect(cardStatus("Copying key")).toHaveCount(1);
-        await expect(spinner(rowCopy)).toBeVisible();
-        expect(await buttons()).toEqual(rowBefore);
-        await expect(cardStatus("Key copied")).toHaveCount(1);
+        const inCard = page.locator('[data-copy="key"]');
+        await expect(inCard).toBeVisible();
+        await pauseAtRest();
+        await pressAndWait(
+          inCard,
+          page.locator('[data-copy="key"] + [role="status"]'),
+        );
+        await page.clock.resume();
 
         await page.getByRole("button", { name: "More for Alerts" }).click();
         await page.getByRole("menuitem", { name: "Key", exact: true }).click();
         const dialog = page.getByTestId("webhook-key-dialog");
-        await expect(dialog).toBeVisible();
-        await waitForStableButtons();
-        const statuses = dialog.getByRole("status");
-        const copyStatus = statuses.nth(0);
-        const headerStatus = statuses.nth(1);
-        const copy = dialog.getByRole("button", { name: "Copy key" });
-        await page.clock.install();
-        const copyBefore = await buttons();
-        await copy.click();
-        await expect(copyStatus).toHaveText("Copying key");
-        await expect(spinner(copy)).toBeVisible();
-        expect(await buttons()).toEqual(copyBefore);
-        await page.clock.runFor(2_800);
-        await expect(copyStatus).toHaveText("Key copied");
-        await waitForStableButtons();
-
-        const copyHeader = dialog.getByRole("button", {
-          name: "Copy as header",
-        });
-        const copyHeaderAction = dialog.locator('[data-copy="key"]').nth(1);
-        const headerBefore = await buttons();
-        await copyHeaderAction.click();
-        await expect(headerStatus).toHaveText("Copying key");
-        await expect(spinner(copyHeader)).toBeVisible();
-        expect(await buttons()).toEqual(headerBefore);
-        await page.clock.runFor(2_800);
-        await expect(headerStatus).toHaveText("Key copied");
-
-        await waitForStableButtons();
-        const copiedBefore = await buttons();
-        await copyHeaderAction.click();
-        await expect(headerStatus).toHaveText("Copying key");
-        await expect(spinner(copyHeader)).toBeVisible();
-        expect(await buttons()).toEqual(copiedBefore);
+        const copies = dialog.locator('[data-copy="key"]');
+        const statuses = dialog.locator('[data-copy="key"] + [role="status"]');
+        await expect(copies).toHaveCount(2);
+        await pauseAtRest();
+        await pressAndWait(copies.nth(0), statuses.nth(0));
+        await pressAndWait(copies.nth(1), statuses.nth(1));
+        // Pressed again while it still reads "Copied", a shorter word.
+        await expect(statuses.nth(0)).toBeEmpty();
+        await pressAndWait(copies.nth(1), statuses.nth(1));
       });
     }
 
