@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { useStore } from "zustand";
+import { shallow } from "zustand/shallow";
 import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
-import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
+import {
+  selectRestorableSetupInterruption,
+  type RestorableSetupInterruption,
+} from "@/stores/chats/chat-session-selectors";
 import {
   setupFailedRestorationAwaitsCustody,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -70,32 +76,46 @@ interface ChatSetupFailureRestoreDriverOptions {
   readonly draftTarget: ChatRestoreDraftTarget;
 }
 
+type SetupInterruptionFacts = Pick<
+  ChatSessionState,
+  "events" | "transcriptDerived" | "transcriptWindow" | "setupFacts"
+>;
+
+/**
+ * Reads the interruption from a session, and answers with the same object while
+ * it stays the same one. Followed by itself, and not by the log it is read
+ * from: that would draw the chat's whole tile again for every piece of a reply.
+ */
+function setupInterruptionReader(): (
+  state: ChatSessionState,
+) => RestorableSetupInterruption | null {
+  let last: {
+    readonly facts: SetupInterruptionFacts;
+    readonly interruption: RestorableSetupInterruption | null;
+  } | null = null;
+  return (state) => {
+    const facts: SetupInterruptionFacts = {
+      events: state.events,
+      transcriptDerived: state.transcriptDerived,
+      transcriptWindow: state.transcriptWindow,
+      setupFacts: state.setupFacts,
+    };
+    if (last !== null && shallow(last.facts, facts)) return last.interruption;
+    const interruption = replaceEqualDeep(
+      last === null ? null : last.interruption,
+      selectRestorableSetupInterruption(facts),
+    );
+    last = { facts, interruption };
+    return interruption;
+  };
+}
+
 export function useChatSetupFailureRestoreDriver(
   options: ChatSetupFailureRestoreDriverOptions,
 ): void {
   const { handle, draftTarget } = options;
-  const events = useStore(handle.store, (state) => state.events);
-  // Memoize the fold: the legacy selector creates a new object on each
-  // read, and tagged sessions can advance setup without publishing a row.
-  const transcriptDerived = useStore(
-    handle.store,
-    (state) => state.transcriptDerived,
-  );
-  const setupFacts = useStore(handle.store, (state) => state.setupFacts);
-  const transcriptWindow = useStore(
-    handle.store,
-    (state) => state.transcriptWindow,
-  );
-  const interruption = useMemo(
-    () =>
-      selectRestorableSetupInterruption({
-        events,
-        transcriptDerived,
-        transcriptWindow,
-        setupFacts,
-      }),
-    [events, transcriptDerived, transcriptWindow, setupFacts],
-  );
+  const selectInterruption = useMemo(() => setupInterruptionReader(), []);
+  const interruption = useStore(handle.store, selectInterruption);
   // Subscribed only so the effect asks again once the take settles; the
   // effect reads the store itself before deciding.
   const awaitsCustody = useStore(

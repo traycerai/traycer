@@ -69,6 +69,7 @@ export function useEpicCreateSeedHoldDriver(
   options: EpicCreateSeedHoldDriverOptions,
 ): void {
   const { handle } = options;
+  const { epicId, chatId } = handle;
   const snapshotLoaded = useStore(
     handle.store,
     (state) => state.snapshotLoaded,
@@ -83,21 +84,27 @@ export function useEpicCreateSeedHoldDriver(
   // windows exist, and the card row's state is the rollup of ONE window.
   const setup = useStore(
     handle.store,
-    useShallow((state) => ({
-      events: state.events,
-      facts: state.setupFacts,
-      windows: state.transcriptDerived?.setupCardWindows,
-      spans: state.transcriptWindow.spans,
-      staleSpans: state.transcriptWindow.staleSpans,
-      snapshotProvisionalEventIds:
-        state.transcriptWindow.snapshotProvisionalEventIds,
-    })),
+    // Asked again on every store change, so a hold taken later is seen too.
+    // Without one, following the log would draw the chat's whole tile again
+    // for every piece of a reply.
+    useShallow((state) =>
+      readEpicCreateSeed(epicId, chatId) === null
+        ? null
+        : {
+            events: state.events,
+            facts: state.setupFacts,
+            windows: state.transcriptDerived?.setupCardWindows,
+            spans: state.transcriptWindow.spans,
+            staleSpans: state.transcriptWindow.staleSpans,
+            snapshotProvisionalEventIds:
+              state.transcriptWindow.snapshotProvisionalEventIds,
+          },
+    ),
   );
 
-  const { epicId, chatId } = handle;
   useEffect(() => {
     const entry = readEpicCreateSeed(epicId, chatId);
-    if (entry === null) return;
+    if (entry === null || setup === null) return;
     if (!snapshotLoaded) return;
     if (
       stillProvisioning({

@@ -1342,7 +1342,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importActual) => ({
 // left as prose. Serve one skill so the gated conversion has something to
 // resolve; unknown names still fall through to the ungated `/` fallback.
 vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
-  const served = () => ({
+  // One answer for good, as a loaded list is.
+  const answer = {
     data: [
       {
         harnessId: "claude",
@@ -1364,7 +1365,8 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(undefined),
-  });
+  };
+  const served = () => answer;
   return {
     // Spread the real module rather than listing exports: the tile also imports
     // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
@@ -1622,7 +1624,7 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
-    const { useSyncExternalStore } = await import("react");
+    const { useMemo, useSyncExternalStore } = await import("react");
     const removedProfiles: [] = [];
     return {
       ...actual,
@@ -1657,7 +1659,12 @@ vi.mock(
           composerProvidersTestState.subscribe,
           () => composerProvidersTestState.providers,
         );
-        return providers === null ? accounts : { providers, removedProfiles };
+        // The same answer until a new list comes, as the query's own.
+        const answer = useMemo(
+          () => (providers === null ? null : { providers, removedProfiles }),
+          [providers],
+        );
+        return answer ?? accounts;
       },
     };
   },
