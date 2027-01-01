@@ -5781,22 +5781,19 @@ describe("Windows startService post-/Run spawn verification", () => {
 
   it.each([
     ["last regular poll", 14_750, "ack", 0, 0, true],
-    ["last sleep", 14_900, "ack", 0, 0, true],
+    ["last sleep", 14_900, "ack", 1, 0, true],
     ["late acknowledgement", 15_100, "ack", 1, 0, true],
-    ["late read unavailable", Infinity, "timeout", 1, 0, false],
-    ["zero host PID", 15_000, "legacy", 1, 0, false],
     ["no acknowledgement", Infinity, "timeout", 1, 0, false],
-    ["during the diagnostic query", 15_100, "absent", 1, 200, true],
+    ["during the diagnostic query", 15_100, "absent", 1, 200, false],
     ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
     ["void join", Infinity, "join", 1, 0, false],
     ["invalid supervisor PID", Infinity, "invalid", 1, 0, false],
     ["stale nonce", Infinity, "mismatch", 1, 0, false],
     ["withdrawn publication", Infinity, "withdrawn", 1, 0, false],
     ["missing lease", Infinity, "absent", 1, 0, false],
-    ["short final sleep", 15_000, "ack", 0, 0, true],
   ] as const)(
     "checks restart evidence for %s",
-    async (name, at, grant, queries, queryMs, started) => {
+    async (_name, at, grant, queries, queryMs, started) => {
       let now = 0;
       let demands = 0;
       let diagnostics = 0;
@@ -5831,21 +5828,20 @@ describe("Windows startService post-/Run spawn verification", () => {
       setWindowsStartEvidenceDepsForTests({
         captureBaseline: async () => emptySpawnBaseline(),
         createEvidenceReader: () => ({
-          collect: async (_environment, mode) => {
-            if (mode === "late" && name === "late read unavailable")
-              throw new Error("log unavailable");
+          collect: async () => {
+            expect(now).toBeLessThan(15_000);
             return now < at
               ? null
               : {
                   kind: "pid-metadata",
                   reason: "fresh host PID",
                   marker: null,
-                  pid: name === "zero host PID" ? 0 : 456,
+                  pid: 456,
                 };
           },
         }),
         verifyTimeoutMs: 15_000,
-        verifyPollMs: name === "short final sleep" ? 251 : 250,
+        verifyPollMs: 250,
         sleep: async (ms) => {
           now += ms;
         },
@@ -5890,7 +5886,6 @@ describe("Windows startService post-/Run spawn verification", () => {
           grant === "absent" || grant === "withdrawn" ? 0 : 1,
         );
         expect(cancel).toHaveBeenCalledTimes(grant === "absent" ? 0 : 1);
-        if (name === "short final sleep") expect(now).toBe(15_000);
       } finally {
         clock.mockRestore();
       }

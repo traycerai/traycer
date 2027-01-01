@@ -1,7 +1,4 @@
-import {
-  WindowsStartEvidenceTimeout,
-  windowsLaunchVerdict,
-} from "./windows-start-evidence";
+import { WindowsStartEvidenceTimeout } from "./windows-start-evidence";
 import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 export { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -307,28 +304,23 @@ export async function runWithLeaseAtServiceSpawnEdge(
         if (timeout !== null) {
           // The real lease validates the nonce and publisher before returning
           // a supervisor PID. A join can resolve void without that proof.
-          const verdict = windowsLaunchVerdict({
-            kind: "acknowledgement",
-            supervisor,
-            hostSpawned: held.lease.hostSpawned === true,
-          });
-          timeout.grant =
-            verdict === "unknown" ? "unconfirmed" : "acknowledged";
-          if (verdict === "launched" && state.restartTimeout === timeout)
+          const acknowledged =
+            typeof supervisor === "number" &&
+            Number.isSafeInteger(supervisor) &&
+            supervisor > 0;
+          timeout.grant = acknowledged ? "acknowledged" : "unconfirmed";
+          if (
+            acknowledged &&
+            state.restartTimeout === timeout &&
+            held.lease.hostSpawned === true
+          )
             return;
         }
       } catch (waited) {
         const expired = waited instanceof SpawnAcknowledgementTimeoutError;
         if (timeout !== null) {
           timeout.grant = expired ? "timed-out" : "failed";
-          if (expired) {
-            const marker = waited.evidence?.marker;
-            if (
-              timeout.evidence === "none" ||
-              (marker && marker !== "none" && marker !== "unknown")
-            )
-              timeout.evidence = marker ?? "unknown";
-          }
+          if (expired) timeout.evidence = waited.evidence?.marker ?? "unknown";
         }
         if (expired && typeof error === "object" && error !== null) {
           unacknowledgedSpawns.add(error);

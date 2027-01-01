@@ -1026,10 +1026,14 @@ async function runWithHostStartAdoption(
     }
     if (onAcknowledged === undefined) return lease;
     return {
+      get hostSpawned() {
+        return lease.hostSpawned === true;
+      },
       cancel: lease.cancel,
       waitForSpawn: async () => {
         const supervisorPid = await lease.waitForSpawn();
         if (typeof supervisorPid === "number") onAcknowledged(supervisorPid);
+        return supervisorPid;
       },
     };
   }, start);

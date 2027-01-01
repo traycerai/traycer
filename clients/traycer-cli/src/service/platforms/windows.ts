@@ -1,7 +1,4 @@
-import {
-  WindowsStartEvidenceTimeout,
-  windowsLaunchVerdict,
-} from "../windows-start-evidence";
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -2826,10 +2823,7 @@ async function runTaskAndVerifyStart(
   if (definition !== null) {
     const successorObserved = async (): Promise<boolean> => {
       try {
-        const evidence = await evidenceReader.collect(
-          label.environment,
-          "ordinary",
-        );
+        const evidence = await evidenceReader.collect(label.environment);
         return evidence !== null && evidence.kind !== "terminal-marker";
       } catch (cause) {
         if (isServiceMutationAuthorityError(cause)) throw cause;
@@ -2922,52 +2916,21 @@ async function runTaskAndVerifyStart(
   );
   const verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
   const deadline = Date.now() + verifyTimeoutMs;
-  let lastRunResult: string | null;
-  let marker: "starting" | "failed-to-spawn" | "none" = "none";
-  const launchedLate = async (): Promise<boolean> => {
-    const verdict = windowsLaunchVerdict(
-      await evidenceReader
-        .collect(label.environment, "late")
-        .catch((cause: unknown) => {
-          // An unavailable extra read cannot replace the original timeout
-          // or prevent its grant wait and bounded retry.
-          if (isServiceMutationAuthorityError(cause)) throw cause;
-          return null;
-        }),
-    );
-    if (verdict === "starting" || verdict === "failed-to-spawn")
-      marker = verdict;
-    return verdict === "launched";
-  };
   try {
     while (Date.now() < deadline) {
-      // Preserve ordinary progress, including a failed attempt while the
-      // supervisor or launcher can still recover on this grant.
-      if (
-        (await evidenceReader.collect(label.environment, "ordinary")) !== null
-      )
-        return;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await startEvidenceDeps.sleep(
-        Math.min(startEvidenceDeps.verifyPollMs, remaining),
-      );
+      if ((await evidenceReader.collect(label.environment)) !== null) return;
+      await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
     }
-    if (await launchedLate()) return;
-    // The diagnostic query can itself take seconds. Keep the original
-    // baseline and check for progress once more before declaring a timeout.
-    lastRunResult = await readTaskLastRunResult(taskName, run);
-    if (await launchedLate()) return;
   } catch (cause) {
     throw markRegistrationCommitted(cause);
   }
+  const lastRunResult = await readTaskLastRunResult(taskName, run);
   const timeout = cliError(
     WindowsStartEvidenceTimeout,
     taskName,
     lastRunResult,
     verifyTimeoutMs,
   );
-  timeout.evidence = marker;
   // Only the restart facade has no registration or recovery work remaining
   // after this call. A positive acknowledgement can complete that spawn.
   if (

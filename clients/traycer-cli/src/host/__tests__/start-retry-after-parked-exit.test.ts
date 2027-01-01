@@ -1,6 +1,14 @@
 import { join } from "node:path";
 import { rmSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import {
   afterAll,
   afterEach,
@@ -93,7 +101,11 @@ import {
   atServiceSpawnEdge,
 } from "../../service/spawn-edge";
 import { HOST_START_ADOPTION_ACK_WAIT_MS } from "../../service/spawn-edge-bounds";
-import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
+import {
+  bootstrapLogPath,
+  hostHomeDir,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { readProcessStartIdentity } from "../../store/process-identity";
 import {
   writeSupervisorRecords,
@@ -811,16 +823,19 @@ describe("the restart/update relaunch leg", () => {
     ["query", "failed-to-spawn", false],
     ["deadline", "starting", false],
     ["query", "starting", false],
-    ["query", "pid", true],
-    ["query", "other attempt", false],
-    ["query", "other supervisor", false],
-    ["query", "failure then PID", true],
+    ["query", "older host PID", false],
+    ["query", "reused PID", false],
+    ["query", "another supervisor", false],
+    ["query", "old log becomes readable", false],
+    ["query", "starting after exit", false],
+    ["query", "old PID becomes readable", false],
+    ["query", "old PID changes mtime", false],
     ["query", "recovered", true],
-    ["query", "exited", true],
-    ["query", "crashed", true],
-    ["query", "killed", true],
+    ["query", "update", true],
+    ["query", "plain start", false],
+    ["query", "recovery", false],
   ] as const)(
-    "preserves ordinary recovery and checks late launches at %s with %s",
+    "checks Windows start results at %s with %s",
     async (when, phase, started) => {
       const windows = await import("../../service/platforms/windows");
       const { spawn } = await import("node:child_process");
@@ -849,6 +864,35 @@ describe("the restart/update relaunch leg", () => {
       let elapsed = 0;
       let demands = 0;
       let queries = 0;
+      const fields = {
+        attemptId: "old-supervisor",
+        supervisorPid: process.pid,
+        bundle: "unavailable",
+        shell: undefined,
+        args: undefined,
+        exitCode: undefined,
+        signal: undefined,
+        error: undefined,
+        exitMeaning: undefined,
+        report: undefined,
+        stderrTail: undefined,
+      };
+      const pidPath = hostPidMetadataPath(ENVIRONMENT);
+      const logPath = bootstrapLogPath(ENVIRONMENT);
+      // Hide pre-existing files until the diagnostic query, preserving their
+      // contents and timestamps across the period when they are unreadable.
+      if (phase === "old log becomes readable") {
+        await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+        await rename(logPath, logPath + ".hidden");
+      }
+      if (
+        phase === "old PID becomes readable" ||
+        phase === "old PID changes mtime"
+      ) {
+        await writeLivePidMetadata();
+        await rename(pidPath, pidPath + ".hidden");
+      }
       const publish = async () => {
         const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
         const consumed = await consumeHostStartAdoption(
@@ -858,26 +902,14 @@ describe("the restart/update relaunch leg", () => {
         );
         if (consumed.kind !== "grant") throw new Error("expected a grant");
         if (nonce !== null) grants.add(nonce);
-        const fields = {
-          attemptId: "old-supervisor",
-          supervisorPid: process.pid,
-          bundle: "unavailable",
-          shell: undefined,
-          args: undefined,
-          exitCode: undefined,
-          signal: undefined,
-          error: undefined,
-          exitMeaning: undefined,
-          report: undefined,
-          stderrTail: undefined,
-        };
-        if (phase === "recovered" || phase === "failure then PID") {
+        if (phase === "recovered") {
           await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
             ...fields,
             attemptId: "earlier",
           });
         }
-        await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        if (phase !== "old log becomes readable")
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
         if (retry) {
           if (demands === 1) {
             await consumed.grant.abandon();
@@ -892,6 +924,11 @@ describe("the restart/update relaunch leg", () => {
           }
           return;
         }
+        const confirmed =
+          phase === "recovered" ||
+          phase === "update" ||
+          phase === "recovery" ||
+          phase === "plain start";
         // The old supervisor wrote its own PID even when spawn returned no child PID.
         if (phase === "failed-to-spawn" || phase === "starting") {
           const child = spawn(join(osHome.current, "missing-executable"), [], {
@@ -909,24 +946,54 @@ describe("the restart/update relaunch leg", () => {
             version: 2,
             nonce,
             childPid: process.pid,
-            hostSpawned: phase === "recovered" ? true : undefined,
+            hostSpawned: confirmed ? true : undefined,
           }),
         );
         await consumed.grant.abandon();
-        if (phase === "pid" || phase === "failure then PID")
+        if (phase === "older host PID" || phase === "reused PID") {
           await writeLivePidMetadata();
-        else if (phase === "other attempt" || phase === "other supervisor")
-          await writeBootstrapMarker(ENVIRONMENT, "exited", {
-            ...fields,
-            ...(phase === "other attempt"
-              ? { attemptId: "previous" }
-              : { supervisorPid: process.pid + 1 }),
-          });
-        else if (phase !== "starting" && phase !== "recovered")
+          if (phase === "reused PID") {
+            const old = JSON.parse(await readFile(pidPath, "utf8"));
+            await writeFile(
+              pidPath,
+              JSON.stringify({ ...old, processStartIdentity: "linux:1" }),
+            );
+          }
+        } else if (phase === "another supervisor") {
+          const other = { ...fields, supervisorPid: process.pid + 1 };
+          await writeBootstrapMarker(ENVIRONMENT, "starting", other);
+          await writeBootstrapMarker(ENVIRONMENT, "exited", other);
+        } else if (phase === "starting after exit") {
+          await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        } else if (phase === "old log becomes readable") {
+          await rename(logPath + ".hidden", logPath);
+        } else if (
+          phase === "old PID becomes readable" ||
+          phase === "old PID changes mtime"
+        ) {
+          await rename(pidPath + ".hidden", pidPath);
+          if (phase === "old PID changes mtime") {
+            const bumped = new Date((await stat(pidPath)).mtimeMs + 1000);
+            await utimes(pidPath, bumped, bumped);
+          }
+        } else if (phase === "failed-to-spawn")
           await writeBootstrapMarker(ENVIRONMENT, phase, fields);
       };
       windows.setWindowsStartEvidenceDepsForTests({
-        captureBaseline: captureSpawnEvidenceBaseline,
+        captureBaseline: async (environment) => {
+          const baseline = await captureSpawnEvidenceBaseline(environment);
+          if (phase !== "old PID changes mtime") return baseline;
+          // stat succeeded but reading the PID failed at the baseline.
+          return {
+            ...baseline,
+            pidMetadata: {
+              ...baseline.pidMetadata,
+              exists: true,
+              mtimeMs: (await stat(pidPath + ".hidden")).mtimeMs,
+            },
+          };
+        },
         createEvidenceReader: createSpawnEvidenceReader,
         verifyTimeoutMs: 15_000,
         verifyPollMs: 250,
@@ -956,7 +1023,7 @@ describe("the restart/update relaunch leg", () => {
       );
       try {
         const stopped: RestartStop =
-          phase === "retry update"
+          phase === "retry update" || phase === "update"
             ? {
                 ...STOPPED,
                 shutdownMode: "require-cooperative",
@@ -965,17 +1032,32 @@ describe("the restart/update relaunch leg", () => {
                   await captureSpawnEvidenceBaseline(ENVIRONMENT),
               }
             : STOPPED;
-        const result = runRelauncher(controller, stopped);
+        const acknowledged = vi.fn();
+        const result =
+          phase === "plain start" || phase === "recovery"
+            ? withUpdateContender(
+                { ...CONTENDER_OPTIONS, hostHomeDir: hostHomeDir(ENVIRONMENT) },
+                (capability) =>
+                  startHostServiceWithAttempt(
+                    capability,
+                    CONTENDER_OPTIONS,
+                    "maintenance",
+                    controller,
+                    LABEL,
+                    phase === "recovery" ? acknowledged : undefined,
+                  ),
+              )
+            : runRelauncher(controller, stopped);
         if (started) await expect(result).resolves.toEqual({ kind: "started" });
         else {
           await expect(result).rejects.toMatchObject({
             code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
             grant: "acknowledged",
-            ...(phase === "failed-to-spawn" || phase === "starting"
-              ? { evidence: phase }
-              : {}),
+            message: expect.stringContaining("no host spawn evidence"),
           });
         }
+        if (phase === "recovery")
+          expect(acknowledged).toHaveBeenCalledWith(process.pid);
         expect(demands).toBe(retry ? 2 : 1);
         expect(grants.size).toBe(demands);
         expect(queries).toBe(when === "poll" ? 0 : 1);

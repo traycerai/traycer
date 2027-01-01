@@ -1,44 +1,5 @@
 import type { SpawnAckMarkerState } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
-import type { SpawnEvidence } from "../host/spawn-evidence";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
-
-/** Only an actual child counts as a launch. A supervisor can publish
- * starting and even acknowledge its grant before a failed spawn. */
-export function windowsLaunchVerdict(
-  evidence:
-    | SpawnEvidence
-    | null
-    | {
-        kind: "acknowledgement";
-        supervisor: number | void;
-        hostSpawned: boolean;
-      },
-): "launched" | "starting" | "failed-to-spawn" | "legacy-ack" | "unknown" {
-  if (evidence === null) return "unknown";
-  if (evidence.kind === "acknowledgement") {
-    const pid = evidence.supervisor;
-    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
-      return "unknown";
-    return evidence.hostSpawned ? "launched" : "legacy-ack";
-  }
-  if (evidence.kind === "pid-metadata") {
-    return evidence.pid !== null &&
-      Number.isSafeInteger(evidence.pid) &&
-      evidence.pid > 0
-      ? "launched"
-      : "unknown";
-  }
-  switch (evidence.marker?.phase) {
-    case "failed-to-spawn":
-      return "failed-to-spawn";
-    case "exited":
-    case "crashed":
-    case "killed":
-      return "launched";
-    default:
-      return evidence.kind === "starting-marker" ? "starting" : "unknown";
-  }
-}
 
 function resultClass(value: string | null): string {
   switch (value?.toLowerCase()) {

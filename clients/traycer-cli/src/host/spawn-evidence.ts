@@ -63,10 +63,7 @@ export interface SpawnEvidence {
 }
 
 export interface SpawnEvidenceReader {
-  collect(
-    environment: Environment | undefined,
-    mode: "ordinary" | "late",
-  ): Promise<SpawnEvidence | null>;
+  collect(environment: Environment | undefined): Promise<SpawnEvidence | null>;
 }
 
 export interface SpawnEvidenceFileDeps {
@@ -587,41 +584,10 @@ export function createSpawnEvidenceReader(
 ): SpawnEvidenceReader {
   const markerReader = createPostBaselineMarkerReader(baseline.log);
   return {
-    collect: async (environment, mode): Promise<SpawnEvidence | null> => {
+    collect: async (environment): Promise<SpawnEvidence | null> => {
       const markers = await markerReader.read();
       const terminal = findPostBaselineTerminalMarker(markers);
-      const starting = findPostBaselineStartingMarker(markers);
-      // Neither a failed attempt nor a starting line rules out a fresh PID.
-      if (mode === "late" || (starting === null && terminal === null)) {
-        const pid = await hasPostBaselinePidMetadata(
-          baseline.pidMetadata,
-          environment,
-        );
-        if (pid.evidence && pid.metadata !== null) {
-          return {
-            kind: "pid-metadata",
-            reason: `pid metadata published (pid=${pid.metadata.pid})`,
-            marker: null,
-            pid: pid.metadata.pid,
-          };
-        }
-      }
       if (terminal !== null) {
-        // An older child may exit after this start's baseline. Only the late
-        // reads need a matching start and exit in the new supervisor log.
-        if (
-          mode === "late" &&
-          terminal.phase !== "failed-to-spawn" &&
-          (starting === null ||
-            starting.writer !== "supervisor" ||
-            terminal.writer !== "supervisor" ||
-            !starting.fields.attempt ||
-            !starting.fields.supervisorPid ||
-            starting.fields.attempt !== terminal.fields.attempt ||
-            starting.fields.supervisorPid !== terminal.fields.supervisorPid ||
-            markers.indexOf(starting) >= markers.indexOf(terminal))
-        )
-          return null;
         return {
           kind: "terminal-marker",
           reason: terminalMarkerReason(terminal),
@@ -629,12 +595,25 @@ export function createSpawnEvidenceReader(
           pid: null,
         };
       }
+      const starting = findPostBaselineStartingMarker(markers);
       if (starting !== null) {
         return {
           kind: "starting-marker",
           reason: "post-baseline starting marker",
           marker: starting,
           pid: null,
+        };
+      }
+      const pid = await hasPostBaselinePidMetadata(
+        baseline.pidMetadata,
+        environment,
+      );
+      if (pid.evidence && pid.metadata !== null) {
+        return {
+          kind: "pid-metadata",
+          reason: `pid metadata published (pid=${pid.metadata.pid})`,
+          marker: null,
+          pid: pid.metadata.pid,
         };
       }
       return null;
