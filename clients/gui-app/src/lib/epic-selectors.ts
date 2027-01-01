@@ -3287,12 +3287,12 @@ export function useEpicNodeOwnerUserId(nodeId: string): string | null {
  * as not archived.
  */
 export function useEpicNodeArchived(nodeId: string): boolean {
-  return useMaybeEpicStore((s) => {
+  return useEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].archivedAt !== null;
     }
     return false;
-  }, false);
+  });
 }
 
 /**
