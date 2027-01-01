@@ -141,6 +141,7 @@ function LocalProviderBrowserLogin(
   const admitDispatch =
     beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
   const startAdmittedRef = useRef(false);
+  const signedInRef = useRef(false);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
@@ -180,7 +181,10 @@ function LocalProviderBrowserLogin(
     mode: "reauth",
     providerId: state.providerId,
     existingProfileId: null,
-    onAmbientAuthenticated: onClose,
+    onAmbientAuthenticated: () => {
+      signedInRef.current = true;
+      onClose();
+    },
     loginCapability: state.loginCapability,
     startLogin,
     awaitLogin,
@@ -205,6 +209,22 @@ function LocalProviderBrowserLogin(
     if (started.current) return;
     started.current = true;
     startOnMount();
+  }, []);
+  // Only the last holder to leave ends a shared sign-in.
+  // One that worked closes the dialog while its state still reads `waiting`.
+  const releaseWhenGone = useEffectEvent(() => {
+    if (!signedInRef.current) flow.releaseOnClose();
+  });
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // StrictMode's setup runs again before the microtask.
+      queueMicrotask(() => {
+        if (!mountedRef.current) releaseWhenGone();
+      });
+    };
   }, []);
 
   const body =

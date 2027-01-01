@@ -254,7 +254,7 @@ const RELEASE_WAIT_MS = 3_000;
 const PACK_POLL_MS = 2_000;
 /** How often the host may answer "still starting" before this side gives up. */
 const STILL_STARTING_CAP = 12;
-/** Under the host's 3-minute rolling deadline for a paste-code sign-in. */
+/** Under the host's 3-minute rolling sign-in deadline. */
 const KEEPALIVE_INTERVAL_MS = 60_000;
 
 const INTERRUPTED_EXIT_CODE = 130;
@@ -570,17 +570,18 @@ async function runLogin(
     // Ticks stop and a touch still in flight is aborted the moment the wait
     // settles, so no call outlives the outcome and holds the process open.
     const touches = new AbortController();
-    const keepalive = !acceptsPastedCode
-      ? null
-      : setInterval(() => {
-          void callHostRpcWithDispatch(
-            "providers.touchLogin",
-            { providerId, profileId: heldProfileId },
-            { ...PLAIN_DISPATCH, signal: touches.signal },
-          ).catch(() => undefined);
-        }, KEEPALIVE_INTERVAL_MS);
+    const touch = (): void => {
+      void callHostRpcWithDispatch(
+        "providers.touchLogin",
+        { providerId, profileId: heldProfileId },
+        { ...PLAIN_DISPATCH, signal: touches.signal },
+      ).catch(() => undefined);
+    };
+    // A joined sign-in may expire before the first interval.
+    touch();
+    const keepalive = setInterval(touch, KEEPALIVE_INTERVAL_MS);
     const stopKeepalive = (): void => {
-      if (keepalive !== null) clearInterval(keepalive);
+      clearInterval(keepalive);
       touches.abort();
     };
     // The profile this sign-in is for. A wait for running readers moves the
