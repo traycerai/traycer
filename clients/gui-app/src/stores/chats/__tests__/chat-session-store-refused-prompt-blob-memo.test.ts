@@ -265,6 +265,7 @@ function editHashOnlyMessage(harness: Harness): SentFrame {
     content: sendable(HASH_ONLY_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
+    keptAnnotationIds: null,
     revertFileChanges: false,
     revertArtifacts: false,
   });

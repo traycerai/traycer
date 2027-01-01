@@ -163,6 +163,7 @@ describe("AttachmentStrip", () => {
           comments={{
             records: [note(1)],
             remove: () => () => undefined,
+            listAction: "Edit",
             imageFetcher: FETCHER,
             sessionObjectUrl: () => null,
             opensIn: { epicId: "epic-1", covers: [] },
@@ -251,6 +252,7 @@ function Box(props: {
             setRecords(records.filter((item) => !ids.has(item.annotationId)));
             return () => setRecords(records);
           },
+          listAction: "Edit",
           imageFetcher: FETCHER,
           sessionObjectUrl: () => null,
           opensIn: { epicId: "epic-1", covers: [] },

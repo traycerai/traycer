@@ -61,8 +61,16 @@ import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
+import { endLookUpsOf } from "@/lib/comments/comment-editor-registry";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  beginMessageEdit,
+  editIsSubmittable,
+  keptAnnotationIds,
+  withKeptCommentPictures,
+  type EditedMessageComments,
+} from "@/lib/composer/edited-message-comments";
 import {
   messageFiles,
   NO_FILES,
@@ -301,6 +309,7 @@ export interface ChatMessageActionsInput {
    */
   readonly workingRowShown: boolean;
   readonly interviewDeliveryRetryProtocolSupported: boolean;
+  readonly editCommentsSupported: boolean | null;
   readonly currentComposerSettings: ChatRunSettings;
   readonly editSettings: ChatRunSettings;
   /**
@@ -443,6 +452,7 @@ interface LiveInlineEdit {
   readonly targetMessageId: string;
   readonly initialContent: JsonContent;
   readonly content: JsonContent;
+  readonly comments: EditedMessageComments | null;
   readonly revision: number;
   /**
    * The revision this hook last put on the wire for this session, or `null`
@@ -624,6 +634,7 @@ export function useChatMessageActions(
     messageDelivery,
     setupCardShown,
     workingRowShown,
+    editCommentsSupported,
     interviewDeliveryRetryProtocolSupported,
     currentComposerSettings,
     editSettings,
@@ -673,7 +684,7 @@ export function useChatMessageActions(
     transcriptWindow,
     transcripts,
     // The target id alone, NOT `activeInlineEdit`: that object gets a fresh
-    // identity on every `updateInlineEditContent`, i.e. per keystroke, while
+    // identity on every `updateInlineEdit`, i.e. per keystroke, while
     // the answers depend only on which message is being edited.
     editedMessageId: activeInlineEdit?.targetMessageId ?? null,
   });
@@ -771,6 +782,7 @@ export function useChatMessageActions(
       targetMessageId: committed.targetMessageId,
       initialContent: committed.initialContent,
       content: committed.currentContent,
+      comments: committed.comments,
       revision: committed.revision,
       // A remount around an open editor adopts whatever the projection says,
       // including a send that is still outstanding.
@@ -795,7 +807,10 @@ export function useChatMessageActions(
       ) {
         return;
       }
-      const content = structuredClone(message.structuredContent);
+      const { content, comments } = beginMessageEdit(
+        structuredClone(message.structuredContent),
+        editCommentsSupported === true ? message.browserAnnotations : undefined,
+      );
       // Minted here, not in the reducer: React may invoke a reducer twice and
       // `uuidv4()` would answer differently each time.
       const sessionId = uuidv4();
@@ -804,6 +819,7 @@ export function useChatMessageActions(
         targetMessageId: persistentMessageId,
         initialContent: content,
         content,
+        comments,
         revision: 0,
         sentRevision: null,
       };
@@ -813,25 +829,52 @@ export function useChatMessageActions(
         targetMessageId: persistentMessageId,
         originalMessage: message,
         initialContent: content,
+        comments,
       });
     },
-    [activeInlineEdit, canModifyMessages, dispatchUi, editableMessageIds],
+    [
+      activeInlineEdit,
+      canModifyMessages,
+      dispatchUi,
+      editCommentsSupported,
+      editableMessageIds,
+    ],
   );
+
+  /** The live edit while it takes changes: a send that is out freezes it. */
+  const changeableInlineEdit = useCallback((): LiveInlineEdit | null => {
+    const live = currentLiveInlineEdit();
+    if (live === null) return null;
+    return inlineEditSendOutstanding(live, committedInlineEditRef.current)
+      ? null
+      : live;
+  }, [currentLiveInlineEdit]);
 
   const updateInlineEdit = useCallback(
     (content: JsonContent, _selection: { from: number; to: number }) => {
-      const live = currentLiveInlineEdit();
+      const live = changeableInlineEdit();
       if (live === null) return;
-      // Mirrors the reducer's own guard: once a send is out, the editor is
-      // frozen until it settles.
-      if (inlineEditSendOutstanding(live, committedInlineEditRef.current)) {
-        return;
-      }
       const revision = live.revision + 1;
       liveInlineEditRef.current = { ...live, content, revision };
-      dispatchUi({ type: "updateInlineEditContent", content, revision });
+      dispatchUi({
+        type: "updateInlineEdit",
+        changed: { currentContent: content },
+        revision,
+      });
     },
-    [currentLiveInlineEdit, dispatchUi],
+    [changeableInlineEdit, dispatchUi],
+  );
+
+  const keepInlineEditComments = useCallback(
+    (kept: ReadonlyArray<BrowserAnnotationRecord>) => {
+      const live = changeableInlineEdit();
+      if (live === null || live.comments === null) return;
+      const comments = { ...live.comments, kept };
+      const revision = live.revision + 1;
+      liveInlineEditRef.current = { ...live, comments, revision };
+      dispatchUi({ type: "updateInlineEdit", changed: { comments }, revision });
+    },
+    [changeableInlineEdit, dispatchUi],
   );
 
   /**
@@ -860,20 +903,31 @@ export function useChatMessageActions(
       // person's own left, a reply's held quote included, nothing is sent and
       // the edit stays open.
       if (
-        !contentIsSubmittable(editOwnContent(edit.initialContent, edit.content))
+        !editIsSubmittable(
+          editOwnContent(edit.initialContent, edit.content),
+          edit.comments,
+        )
       ) {
         return;
       }
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
+      const original =
+        committed?.sessionId === edit.sessionId
+          ? committed.originalMessage
+          : null;
       const content = sendableOrTold(
         withCourierReplyTarget(
-          committed?.sessionId === edit.sessionId
-            ? committed.originalMessage.structuredContent
-            : null,
+          original?.structuredContent ?? null,
           buildSubmittedChatJSONContent(
-            inlineHashOnlyImageBytes(edit.content, supplied.imageBase64ByHash),
+            withKeptCommentPictures(
+              inlineHashOnlyImageBytes(
+                edit.content,
+                supplied.imageBase64ByHash,
+              ),
+              edit.comments,
+            ),
             slashCatalog,
           ),
         ),
@@ -885,6 +939,7 @@ export function useChatMessageActions(
         content,
         sender,
         settings: editSettings,
+        keptAnnotationIds: keptAnnotationIds(edit.comments, original),
         revertFileChanges,
         revertArtifacts,
       });
@@ -1414,10 +1469,15 @@ export function useChatMessageActions(
           currentEpicId,
           currentChatId: chatId,
           clearsLaterMessages: editClearsLater,
+          editCommentsSupported,
           onSnapshot: updateInlineEdit,
+          onKeepComments: keepInlineEditComments,
           onSubmit: submitInlineEdit,
           onCancel: () => {
             if (pending) return;
+            // A press on one of its comments goes with the edit.
+            const kept = currentLiveInlineEdit()?.comments?.kept ?? [];
+            endLookUpsOf(new Set(kept.map(({ annotationId }) => annotationId)));
             liveInlineEditRef.current = null;
             dispatchUi({ type: "clearInlineEdit" });
           },
@@ -1453,10 +1513,12 @@ export function useChatMessageActions(
       canSaveEdit,
       confirmingDeleteMessageId,
       currentEpicId,
+      currentLiveInlineEdit,
       chatId,
       deleteMessageSuffix,
       dispatchUi,
       editClearsLater,
+      editCommentsSupported,
       editSettings,
       editableMessageIds,
       fallbackToGlobalMentionRoots,
@@ -1464,6 +1526,7 @@ export function useChatMessageActions(
       forkParent.kind,
       isActive,
       interviewDeliveryRetryProtocolSupported,
+      keepInlineEditComments,
       mentionRoots,
       messageDelivery,
       setupCardShown,

@@ -6,7 +6,7 @@ import {
   type ShortTurnOrder,
   type WireTurnFrame,
 } from "../subscribe-records";
-import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
+import { CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR } from "../chat-subscribe-connector-minors";
 import { z } from "zod";
 import { assistantRow, rangeFrame } from "./chat-subscribe-frame-fixtures";
 import { liveSnapshot } from "./outside-conversations-fixtures";
@@ -49,7 +49,7 @@ const move = {
 };
 
 it("negotiates a grouped move and demand only on the records line", () => {
-  expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_RECORDS_MINOR);
+  expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR);
   const read = {
     ...base,
     kind: "readTurn",

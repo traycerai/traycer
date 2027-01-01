@@ -1,9 +1,11 @@
 import { use } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import type { ChatMessageEditing } from "@/components/chat/chat-message";
 import {
   AttachmentStrip,
   NO_SESSION_OBJECT_URL,
+  type ComposerComments,
 } from "@/components/chat/composer/attachments/attachment-strip";
 import { AppMessageDraftPill } from "@/components/chat/composer/app-message-draft-pill";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
@@ -11,6 +13,7 @@ import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import { QueueEditDraftPill } from "@/components/chat/composer/queue-edit-draft-pill";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
+import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
@@ -37,6 +40,11 @@ interface ChatComposerAttachmentsStripProps {
   readonly locked: boolean;
   /** See `AttachmentStrip`. */
   readonly onReplaceContent: (content: JsonContent) => void;
+  /** The edit of a sent message that holds the content; `null` for a draft. */
+  readonly edited: Pick<
+    ChatMessageEditing,
+    "comments" | "currentEpicId" | "onKeepComments"
+  > | null;
 }
 
 export function ChatComposerAttachmentsStrip(
@@ -85,11 +93,12 @@ export function ChatComposerAttachmentsStrip(
         onReplaceContent={props.onReplaceContent}
         comments={
           draftAddress === null
-            ? null
+            ? editedComments(props.edited, fetcher)
             : {
                 records: browserAnnotations,
                 remove: (ids) =>
                   removeDraftComments(draftAddress, browserAnnotations, ids),
+                listAction: "Edit",
                 imageFetcher: annotationImageFetcher,
                 sessionObjectUrl,
                 opensIn: { epicId: draftAddress.epicId, covers: [] },
@@ -101,6 +110,27 @@ export function ChatComposerAttachmentsStrip(
 }
 
 const EMPTY_ANNOTATIONS: readonly never[] = [];
+
+function editedComments(
+  edited: ChatComposerAttachmentsStripProps["edited"],
+  imageFetcher: ScopedImageBytesFetcher,
+): ComposerComments | null {
+  if (edited === null || edited.comments === null) return null;
+  const { comments, currentEpicId, onKeepComments } = edited;
+  const { kept } = comments;
+  return {
+    records: kept,
+    remove: (ids) => {
+      onKeepComments(kept.filter(({ annotationId }) => !ids.has(annotationId)));
+      return () => onKeepComments(kept);
+    },
+    listAction: "View",
+    imageFetcher,
+    sessionObjectUrl: NO_SESSION_OBJECT_URL,
+    opensIn:
+      currentEpicId === null ? null : { epicId: currentEpicId, covers: [] },
+  };
+}
 
 function removeDraftComments(
   address: ChatDraftAddress,

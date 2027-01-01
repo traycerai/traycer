@@ -723,6 +723,7 @@ export type ChatStreamClientHandle = Pick<
       | "managedCommandsOpenOnlyProtocolSupported"
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      | "editCommentsProtocolSupported"
       | "sendCheckProtocolSupported"
       | "accessPublicationProtocolSupported"
       | "focusedIndexProtocolSupported"
@@ -1115,6 +1116,7 @@ function openConnectionProtocolFlags(
   | "ultracodeProtocolSupported"
   | "deferredTriggerProtocolSupported"
   | "queuedWorktreeIntentProtocolSupported"
+  | "editCommentsProtocolSupported"
 > {
   if (status !== "open") {
     return {
@@ -1122,6 +1124,7 @@ function openConnectionProtocolFlags(
       ultracodeProtocolSupported: false,
       deferredTriggerProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
+      editCommentsProtocolSupported: null,
     };
   }
   return {
@@ -1131,6 +1134,8 @@ function openConnectionProtocolFlags(
       client?.deferredTriggerProtocolSupported?.() === true,
     queuedWorktreeIntentProtocolSupported:
       client?.queuedWorktreeIntentProtocolSupported?.() ?? null,
+    editCommentsProtocolSupported:
+      client?.editCommentsProtocolSupported?.() ?? null,
   };
 }
 
@@ -1755,6 +1760,8 @@ export interface EditUserMessageInput {
   readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
+  /** As the wire's own field reads it, `undefined` being its absence. */
+  readonly keptAnnotationIds: readonly string[] | null | undefined;
   readonly revertFileChanges: boolean;
   // When reverting, also revert the artifact changes in scope (the dialog's
   // checked-by-default "Also revert N artifacts" opt-out). Ignored when
@@ -2287,6 +2294,12 @@ export interface ChatSessionState extends ChatEventFacts {
    * update the host only when it is `false`: a reconnect is not an old host.
    */
   readonly queuedWorktreeIntentProtocolSupported: boolean | null;
+  /**
+   * Whether THIS tab's line lets an edit of a sent message name the comments
+   * that stay with it (`chat.subscribe@1.84`), or `null` while the session
+   * cannot say. Below it the host drops them, which the edit box says first.
+   */
+  readonly editCommentsProtocolSupported: boolean | null;
   /**
    * Whether THIS tab's negotiated `chat.subscribe` line publishes the queue's
    * `pausedReason` (`@1.18`), or `null` while the session cannot say.
@@ -20874,6 +20887,7 @@ function buildChatSessionStore(
         deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
+        editCommentsProtocolSupported: null,
         queuePauseReasonProtocolSupported: keepTranscript
           ? prior.queuePauseReasonProtocolSupported
           : null,
@@ -21076,6 +21090,7 @@ function buildChatSessionStore(
       deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
+      editCommentsProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
       historyFactProtocolSupported: null,
@@ -21681,6 +21696,14 @@ function buildChatSessionStore(
           worktreeIntent,
           revertFileChanges: input.revertFileChanges,
           revertArtifacts: input.revertArtifacts,
+          ...(input.keptAnnotationIds === undefined
+            ? {}
+            : {
+                keptAnnotationIds:
+                  input.keptAnnotationIds === null
+                    ? null
+                    : [...input.keptAnnotationIds],
+              }),
         };
         // Consume before dispatch, exactly like `sendMessage`: the pending
         // action captures the staging revision it may later restore, so a
@@ -23228,6 +23251,7 @@ function buildChatSessionStore(
           deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
+          editCommentsProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
           historyFactProtocolSupported: null,

@@ -18,6 +18,7 @@ import {
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
@@ -1960,6 +1961,16 @@ export function chatSubscribeSupportsSendCheck(
   );
 }
 
+/** Whether an edit can name the comments that stay with the message. */
+export function chatSubscribeSupportsEditComments(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR
+  );
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
@@ -2013,6 +2024,14 @@ export function projectChatClientFrameForVersion(
     )
   ) {
     const { spoken: _spoken, ...rest } = projected;
+    projected = rest;
+  }
+  if (
+    projected.kind === "editUserMessage" &&
+    "keptAnnotationIds" in projected &&
+    !chatSubscribeSupportsEditComments(negotiated)
+  ) {
+    const { keptAnnotationIds: _keptAnnotationIds, ...rest } = projected;
     projected = rest;
   }
   if (

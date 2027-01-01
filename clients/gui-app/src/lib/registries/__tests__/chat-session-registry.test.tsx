@@ -1415,6 +1415,7 @@ const PROBE_NAMES = [
   "queuedSteerRestartConfirmationSupported",
   "spokenSendProtocolSupported",
   "queuedWorktreeIntentProtocolSupported",
+  "editCommentsProtocolSupported",
   "sendCheckProtocolSupported",
   "accessPublicationProtocolSupported",
   "secretSavedProtocolSupported",
@@ -1460,6 +1461,8 @@ const STORE_READS: Record<
   sendCheckProtocolSupported: (h) => h.sendChecks?.supported(),
   queuedWorktreeIntentProtocolSupported: (h) =>
     h.store.getState().queuedWorktreeIntentProtocolSupported,
+  editCommentsProtocolSupported: (h) =>
+    h.store.getState().editCommentsProtocolSupported,
   accessPublicationProtocolSupported: (h) =>
     h.store.getState().publication?.kind === "unavailable",
   secretSavedProtocolSupported: (h) => h.savedSecrets?.view.getState().canTell,
@@ -3253,6 +3256,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
         content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
+        keptAnnotationIds: undefined,
         revertFileChanges: false,
         revertArtifacts: false,
       });

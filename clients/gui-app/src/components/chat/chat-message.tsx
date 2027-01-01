@@ -11,6 +11,8 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import type { EditedMessageComments } from "@/lib/composer/edited-message-comments";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { AssistantMessageBody } from "./chat-message-assistant-body";
@@ -70,9 +72,17 @@ export interface ChatMessageEditing {
    * every row below it is held.
    */
   readonly clearsLaterMessages: boolean;
+  /** The comments above its text, or `null` where the edit shows none. */
+  readonly comments: EditedMessageComments | null;
+  /** Whether its computer runs a Traycer that drops a message's comments. */
+  readonly losesComments: boolean;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
+  ) => void;
+  /** Takes the comments that stay, in their order. */
+  readonly onKeepComments: (
+    kept: ReadonlyArray<BrowserAnnotationRecord>,
   ) => void;
   readonly onSubmit: () => void;
   readonly onCancel: () => void;

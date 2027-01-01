@@ -3,6 +3,7 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { ChatMessageActionsInput } from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import type { PendingChatAction } from "@/stores/chats/chat-session-store";
 import type { InlineEditState } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
@@ -128,6 +129,7 @@ export function inputWith(
     setupCardShown: false,
     workingRowShown: false,
     interviewDeliveryRetryProtocolSupported: false,
+    editCommentsSupported: null,
     currentComposerSettings: SETTINGS,
     editSettings: SETTINGS,
     slashCatalog: null,
@@ -167,7 +169,36 @@ export function editOf(messageId: string): InlineEditState {
     currentContent: CONTENT,
     revision: 0,
     dirty: true,
+    comments: null,
     pendingClientActionId: null,
     pendingMessageId: null,
+  };
+}
+
+/** An edit the host has not answered yet. */
+export function pendingEdit(clientActionId: string): PendingChatAction {
+  return {
+    clientActionId,
+    action: "editUserMessage",
+    queueItemId: null,
+    checkpointId: null,
+    revertArtifacts: null,
+    interviewBlockId: null,
+    interviewDeliveryRetry: null,
+    messageId: "sent-1",
+    restore: null,
+    sentContentHashes: null,
+    sender: null,
+    settings: null,
+    accountContext: null,
+    sentFromHostId: null,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+    displayWorktreeIntent: null,
+    messageConfirmedByHost: false,
+    hashOnlyRetry: false,
+    wireContent: null,
+    createdAt: 1,
+    connectionEpoch: 0,
   };
 }

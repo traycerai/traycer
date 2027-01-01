@@ -41,6 +41,7 @@ import {
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -11054,9 +11055,42 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
   ...afterSendV170,
 ] as const;
 
+/**
+ * `1.84`: which of the edited message's comments stay with it, by annotation
+ * id. The host takes their records from that message alone and ignores an id it
+ * does not have; `content` carries their pictures, as on `send`.
+ *
+ * - A list keeps those it names. An empty one removes them all.
+ * - `null`: the client saw no comments on the message, so it decided nothing.
+ *   The host keeps any there are.
+ * - Absent: the client cannot show comments in an edit (every line below). The
+ *   host keeps each comment whose picture is still in `content`, and each that
+ *   never had one.
+ */
+const keptAnnotationIdsFrameField = {
+  keptAnnotationIds: z.array(z.string()).nullable().optional(),
+};
+const [
+  sendV171,
+  deleteMessageSuffixV171,
+  editUserMessageV171,
+  ...afterEditV171
+] = chatSubscribeClientFrameSchemaOptionsV171;
+const chatSubscribeClientFrameSchemaOptionsV184 = [
+  sendV171,
+  deleteMessageSuffixV171,
+  lazySchema(() =>
+    z.object({
+      ...editUserMessageV171.shape,
+      ...keptAnnotationIdsFrameField,
+    }),
+  ),
+  ...afterEditV171,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV171,
+    ...chatSubscribeClientFrameSchemaOptionsV184,
     chatCheckSendSchema,
   ]),
 );
@@ -11915,6 +11949,21 @@ export type ChatSubscribeWindowedServerFrameV183 = z.infer<
   typeof chatSubscribeWindowedServerFrameSchemaV183
 >;
 
+/** What `1.83` sends besides the chat's actions. */
+const recordLineClientFrameOptions = [
+  lazySchema(() =>
+    loadRangeClientFrameSchema.extend({
+      request: chatLoadRangeRequestSchemaV178.extend({
+        heldTurn: z.never().optional(),
+      }),
+    }),
+  ),
+  resnapshotClientFrameSchema,
+  chatCheckSendSchema,
+  readTurnSchema,
+  releaseTurnSchema,
+] as const;
+
 export const chatSubscribeV183 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR },
@@ -11923,15 +11972,21 @@ export const chatSubscribeV183 = defineStreamRpcContract({
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptionsV171,
-      loadRangeClientFrameSchema.extend({
-        request: chatLoadRangeRequestSchemaV178.extend({
-          heldTurn: z.never().optional(),
-        }),
-      }),
-      resnapshotClientFrameSchema,
-      chatCheckSendSchema,
-      readTurnSchema,
-      releaseTurnSchema,
+      ...recordLineClientFrameOptions,
+    ]),
+  ),
+});
+
+/** An edit may name the comments that stay ({@link keptAnnotationIdsFrameField}). */
+export const chatSubscribeV184 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR },
+  openRequestSchema: chatSubscribeV183.openRequestSchema,
+  serverFrameSchema: chatSubscribeV183.serverFrameSchema,
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeClientFrameSchemaOptionsV184,
+      ...recordLineClientFrameOptions,
     ]),
   ),
 });

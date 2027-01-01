@@ -3167,6 +3167,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -3248,6 +3249,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -3338,6 +3340,7 @@ describe("createChatSessionStore", () => {
         content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
+        keptAnnotationIds: undefined,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -3463,6 +3466,7 @@ describe("createChatSessionStore", () => {
         content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
+        keptAnnotationIds: undefined,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -5264,6 +5268,7 @@ describe("createChatSessionStore", () => {
         content: sendable(SECOND_CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
+        keptAnnotationIds: undefined,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -5682,6 +5687,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5746,6 +5752,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5814,6 +5821,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5970,6 +5978,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -8575,6 +8584,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8609,6 +8619,38 @@ describe("createChatSessionStore", () => {
       message: "Rejected edit.",
     });
   });
+
+  it.each([
+    { name: "a list", keptAnnotationIds: ["one", "two"] },
+    { name: "an empty list", keptAnnotationIds: [] },
+    { name: "null", keptAnnotationIds: null },
+    { name: "nothing", keptAnnotationIds: undefined },
+  ])(
+    "puts the kept annotation ids on an edit's frame as given: $name",
+    ({ keptAnnotationIds }) => {
+      const harness = createHarness();
+      emitSnapshot(harness.callbacks(), "owner");
+
+      harness.handle.store.getState().editUserMessage({
+        targetMessageId: "message-1",
+        content: sendable(CONTENT),
+        sender: { type: "user", userId: OWNER_ID },
+        settings: SETTINGS,
+        keptAnnotationIds,
+        revertFileChanges: false,
+        revertArtifacts: true,
+      });
+
+      const frame = harness.sent[0];
+      if (frame.kind !== "editUserMessage") {
+        throw new Error("Expected editUserMessage frame");
+      }
+      expect("keptAnnotationIds" in frame).toBe(
+        keptAnnotationIds !== undefined,
+      );
+      expect(frame.keptAnnotationIds).toStrictEqual(keptAnnotationIds);
+    },
+  );
 
   it("attaches a staged worktree intent when editing and resending a stopped message", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
@@ -8646,6 +8688,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8701,6 +8744,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8784,6 +8828,7 @@ describe("createChatSessionStore", () => {
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
+      keptAnnotationIds: undefined,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -13553,6 +13598,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
         content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
+        keptAnnotationIds: undefined,
         revertFileChanges: false,
         revertArtifacts: false,
       }),

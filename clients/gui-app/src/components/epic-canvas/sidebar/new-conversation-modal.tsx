@@ -890,6 +890,7 @@ function NewConversationModalAttachmentStrip(props: {
             return () =>
               setNewConversationAnnotations(props.epicId, viewer, annotations);
           },
+          listAction: "Edit",
           imageFetcher: annotationImageFetcher,
           sessionObjectUrl,
           opensIn: {

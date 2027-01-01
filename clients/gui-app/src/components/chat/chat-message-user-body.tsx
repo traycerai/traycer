@@ -88,6 +88,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { EditLosesCommentsNotice } from "@/components/chat/edit-loses-comments-notice";
 import { sentPrQuotes } from "@/lib/composer/attached-pr-quotes";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
@@ -2786,19 +2787,15 @@ function InlineUserMessageEditor(props: {
           onRemoveImage={removeImageAttachment}
           onReplaceContent={replaceContent}
           locked={editing.pending}
+          edited={editing}
         />
+        {editing.losesComments ? (
+          <EditLosesCommentsNotice hostId={tabHostId} />
+        ) : null}
         {editor}
       </>
     ),
-    [
-      editing.currentChatId,
-      editing.currentContent,
-      editing.pending,
-      editor,
-      quote,
-      removeImageAttachment,
-      replaceContent,
-    ],
+    [editing, editor, quote, removeImageAttachment, replaceContent, tabHostId],
   );
   const toolbar = useMemo(
     () => (

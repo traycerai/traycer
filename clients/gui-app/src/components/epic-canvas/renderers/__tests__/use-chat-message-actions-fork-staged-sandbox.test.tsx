@@ -82,6 +82,7 @@ function inputFor(
     setupCardShown: false,
     workingRowShown: false,
     interviewDeliveryRetryProtocolSupported: true,
+    editCommentsSupported: null,
     currentComposerSettings: SETTINGS,
     editSettings: SETTINGS,
     slashCatalog: null,

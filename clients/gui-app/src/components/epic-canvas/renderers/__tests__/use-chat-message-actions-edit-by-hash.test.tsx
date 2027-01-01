@@ -222,6 +222,7 @@ function inlineEdit(edit: {
     currentContent: edit.currentContent,
     revision: 0,
     dirty: true,
+    comments: null,
     pendingClientActionId: null,
     pendingMessageId: null,
   };
@@ -285,6 +286,7 @@ function inputFor(
     setupCardShown: false,
     workingRowShown: false,
     interviewDeliveryRetryProtocolSupported: true,
+    editCommentsSupported: null,
     currentComposerSettings: SETTINGS,
     editSettings: SETTINGS,
     slashCatalog: null,

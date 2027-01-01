@@ -65,9 +65,11 @@ export interface ComposerComments {
   readonly records: ReadonlyArray<BrowserAnnotationRecord>;
   /** Takes comments off, and returns what puts them back in their places. */
   readonly remove: (annotationIds: ReadonlySet<string>) => () => void;
+  /** What the card of several says; the words of sent ones can't be changed. */
+  readonly listAction: "Edit" | "View";
   readonly imageFetcher: ScopedImageBytesFetcher;
   readonly sessionObjectUrl: (hash: string) => string | null;
-  readonly opensIn: AttachedCommentTask;
+  readonly opensIn: AttachedCommentTask | null;
 }
 
 export interface AttachmentStripProps {
@@ -372,13 +374,12 @@ function listedPlaces(
   },
 ): ComponentProps<typeof AttachmentList>["places"] {
   if (comments === null) return [];
-  const { epicId, covers } = comments.opensIn;
-  const opensIn: AttachedCommentTask = {
-    epicId,
+  const opensIn: AttachedCommentTask | null = comments.opensIn && {
+    epicId: comments.opensIn.epicId,
     covers: [
       // It stands beside what opens, so it stays.
       { shown: press.listShown, close: (next) => next() },
-      ...covers,
+      ...comments.opensIn.covers,
     ],
   };
   return attachedCommentPlaces(comments.records).map((place) => ({
@@ -471,7 +472,7 @@ function ShelfComments(props: {
           records={records}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
-          action="Edit"
+          action={props.comments.listAction}
           onOpen={props.onOpenList}
         />
       )}

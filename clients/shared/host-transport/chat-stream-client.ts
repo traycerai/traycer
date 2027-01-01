@@ -57,6 +57,7 @@ import {
   CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
+  chatSubscribeSupportsEditComments,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
   projectChatClientFrameForVersion,
@@ -769,6 +770,16 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
+    );
+  }
+
+  /**
+   * Whether THIS session's line lets an edit of a sent message name the
+   * comments that stay with it. Below it the projection drops the names.
+   */
+  editCommentsProtocolSupported(): boolean {
+    return chatSubscribeSupportsEditComments(
+      this.session.getNegotiatedSchemaVersion(),
     );
   }
 

@@ -146,6 +146,7 @@ function openEdit(imageHash: string): InlineEditState {
     currentContent: doc("edited", imageHash),
     revision: 0,
     dirty: true,
+    comments: null,
     pendingClientActionId: null,
     pendingMessageId: null,
   };
@@ -242,6 +243,7 @@ describe("inline edit Save across an account change", () => {
           setupCardShown: false,
           workingRowShown: false,
           interviewDeliveryRetryProtocolSupported: true,
+          editCommentsSupported: null,
           currentComposerSettings: SETTINGS,
           editSettings: SETTINGS,
           slashCatalog: null,

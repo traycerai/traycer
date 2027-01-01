@@ -6864,6 +6864,7 @@ function useChatTileSessionViewModel(
       autoPermissionModeProtocolSupported:
         s.autoPermissionModeProtocolSupported,
       ultracodeProtocolSupported: s.ultracodeProtocolSupported,
+      editCommentsProtocolSupported: s.editCommentsProtocolSupported,
       queuedWorktreeIntentProtocolSupported:
         s.queuedWorktreeIntentProtocolSupported,
       draftBlobBridgeSupported: s.draftBlobBridgeSupported,
@@ -8266,6 +8267,7 @@ function useChatTileSessionViewModel(
       canAct,
       interviewDeliveryRetryProtocolSupported:
         state.interviewDeliveryRetryProtocolSupported,
+      editCommentsSupported: state.editCommentsProtocolSupported,
       currentComposerSettings,
       editSettings,
       slashCatalog,

@@ -300,6 +300,7 @@ function Box(): ReactNode {
                 onCancelQueueEdit={null}
                 queueEditNote={null}
                 locked={false}
+                edited={null}
                 onRemoveImage={(id) =>
                   editorRef.current?.removeImageAttachmentById(id)
                 }

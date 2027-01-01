@@ -37,7 +37,12 @@ import {
 } from "@/stores/chats/chat-run-activity";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  editIsSubmittable,
+  messageHasComments,
+  type EditedMessageComments,
+} from "@/lib/composer/edited-message-comments";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import type {
   PendingInterviewView,
@@ -79,8 +84,10 @@ export interface InlineEditState {
   readonly originalMessage: ChatMessageModel;
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
+  /** The message's comments, or `null` where the edit's text has them all. */
+  readonly comments: EditedMessageComments | null;
   /**
-   * Which version of `currentContent` this is, counted from 0 at
+   * Which version of the text and comments this is, counted from 0 at
    * `beginInlineEdit` and minted at the DISPATCH site like `sessionId`.
    *
    * It exists because a React update that has been queued but not yet committed
@@ -144,10 +151,13 @@ export type ChatTileUiAction =
       readonly targetMessageId: string;
       readonly originalMessage: ChatMessageModel;
       readonly initialContent: JsonContent;
+      readonly comments: EditedMessageComments | null;
     }
   | {
-      readonly type: "updateInlineEditContent";
-      readonly content: JsonContent;
+      readonly type: "updateInlineEdit";
+      readonly changed:
+        | Pick<InlineEditState, "currentContent">
+        | Pick<InlineEditState, "comments">;
       readonly revision: number;
     }
   | {
@@ -215,6 +225,7 @@ export function chatTileUiReducer(
           originalMessage: action.originalMessage,
           initialContent: action.initialContent,
           currentContent: action.initialContent,
+          comments: action.comments,
           revision: 0,
           dirty: false,
           pendingClientActionId: null,
@@ -222,7 +233,7 @@ export function chatTileUiReducer(
         },
         confirmingDeleteMessageId: null,
       };
-    case "updateInlineEditContent":
+    case "updateInlineEdit":
       if (state.inlineEdit === null) return state;
       // Deliberately NOT gated on `pendingClientActionId`. These ids are the
       // RAW record of a send, and a rejected dispatch is settled by the
@@ -238,7 +249,7 @@ export function chatTileUiReducer(
         ...state,
         inlineEdit: {
           ...state.inlineEdit,
-          currentContent: action.content,
+          ...action.changed,
           revision: action.revision,
           dirty: true,
           pendingClientActionId: null,
@@ -755,9 +766,14 @@ export function chatMessageEditingForInlineEdit(input: {
   readonly currentEpicId: string;
   readonly currentChatId: string;
   readonly clearsLaterMessages: boolean;
+  /** `null` while the chat's line can't say. */
+  readonly editCommentsSupported: boolean | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
+  ) => void;
+  readonly onKeepComments: (
+    kept: ReadonlyArray<BrowserAnnotationRecord>,
   ) => void;
   readonly onSubmit: () => void;
   readonly onCancel: () => void;
@@ -773,7 +789,7 @@ export function chatMessageEditingForInlineEdit(input: {
     canSubmit:
       input.canModifyMessages &&
       input.editSettings !== null &&
-      contentIsSubmittable(editing.currentContent),
+      editIsSubmittable(editing.currentContent, editing.comments),
     slashProviderId: input.editSettings?.harnessId ?? DEFAULT_SLASH_PROVIDER_ID,
     slashProfileId: input.editSettings?.profileId ?? null,
     mentionRoots: input.mentionRoots,
@@ -781,7 +797,12 @@ export function chatMessageEditingForInlineEdit(input: {
     currentEpicId: input.currentEpicId,
     currentChatId: input.currentChatId,
     clearsLaterMessages: input.clearsLaterMessages,
+    comments: editing.comments,
+    losesComments:
+      input.editCommentsSupported === false &&
+      messageHasComments(editing.originalMessage),
     onSnapshot: input.onSnapshot,
+    onKeepComments: input.onKeepComments,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,
   };

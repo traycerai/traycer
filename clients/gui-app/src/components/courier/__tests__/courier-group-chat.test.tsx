@@ -300,6 +300,7 @@ function realMessageActions() {
     setupCardShown: false,
     workingRowShown: false,
     interviewDeliveryRetryProtocolSupported: false,
+    editCommentsSupported: null,
     currentComposerSettings: SETTINGS,
     editSettings: SETTINGS,
     slashCatalog: null,

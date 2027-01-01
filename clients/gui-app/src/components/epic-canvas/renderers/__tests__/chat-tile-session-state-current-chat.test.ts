@@ -53,6 +53,7 @@ const EDITING: InlineEditState = {
   currentContent: CONTENT,
   revision: 0,
   dirty: false,
+  comments: null,
   pendingClientActionId: null,
   pendingMessageId: null,
 };
@@ -72,6 +73,8 @@ function editingFor(
     currentEpicId,
     currentChatId,
     clearsLaterMessages: false,
+    editCommentsSupported: null,
+    onKeepComments: vi.fn(),
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),

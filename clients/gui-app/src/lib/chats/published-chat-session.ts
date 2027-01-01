@@ -375,6 +375,7 @@ export function publishedChatSessionState(
     deferredTriggerProtocolSupported: false,
     requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,
+    editCommentsProtocolSupported: null,
     // Not a claim about a protocol line - a copy has none - but this read-only
     // view's rule: it has no queue surface, so it drops no queue text, and a
     // queue-pause notice stays in the transcript. Published and replica alike.

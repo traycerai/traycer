@@ -25,10 +25,7 @@ import {
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
-import type {
-  AcceptedChatAction,
-  PendingChatAction,
-} from "@/stores/chats/chat-session-store";
+import type { AcceptedChatAction } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
   editOf,
@@ -36,6 +33,7 @@ import {
   inputWith,
   rowFor,
   sentBy,
+  pendingEdit,
 } from "./use-chat-message-actions-fixtures";
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -395,34 +393,6 @@ describe("whether an open edit says it clears later messages", () => {
     ).toBe(false);
   });
 });
-
-/** An edit the host has not answered yet. */
-function pendingEdit(clientActionId: string): PendingChatAction {
-  return {
-    clientActionId,
-    action: "editUserMessage",
-    queueItemId: null,
-    checkpointId: null,
-    revertArtifacts: null,
-    interviewBlockId: null,
-    interviewDeliveryRetry: null,
-    messageId: "sent-1",
-    restore: null,
-    sentContentHashes: null,
-    sender: null,
-    settings: null,
-    accountContext: null,
-    sentFromHostId: null,
-    deliveryPolicy: null,
-    restoreWorktreeIntent: null,
-    displayWorktreeIntent: null,
-    messageConfirmedByHost: false,
-    hashOnlyRetry: false,
-    wireContent: null,
-    createdAt: 1,
-    connectionEpoch: 0,
-  };
-}
 
 /** An edit the host has taken. */
 function acceptedEdit(clientActionId: string): AcceptedChatAction {

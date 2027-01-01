@@ -2472,6 +2472,8 @@ function useChatSessionBinding(
           result.client.steerWithOtherSettingsEndsTurn(),
         spokenSendProtocolSupported: () =>
           result.client.spokenSendProtocolSupported(),
+        editCommentsProtocolSupported: () =>
+          result.client.editCommentsProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
         sendCheckProtocolSupported: () =>

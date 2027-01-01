@@ -3356,6 +3356,7 @@ function DraftAttachments({
       comments={{
         records: captures,
         remove: removeCaptures,
+        listAction: "Edit",
         imageFetcher: fetcher,
         sessionObjectUrl,
         opensIn: { epicId: draft.epicId, covers: [] },

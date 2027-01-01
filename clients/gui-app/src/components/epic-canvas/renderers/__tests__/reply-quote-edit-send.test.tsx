@@ -204,6 +204,9 @@ function ReplyEditNameHarness({
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
     clearsLaterMessages: false,
+    comments: null,
+    losesComments: false,
+    onKeepComments: () => undefined,
     onSnapshot: () => undefined,
     onSubmit: () => undefined,
     onCancel: () => undefined,
@@ -312,6 +315,7 @@ function inlineState(overrides: Partial<InlineEditState>): InlineEditState {
     currentContent: replyContent,
     revision: 0,
     dirty: true,
+    comments: null,
     pendingClientActionId: null,
     pendingMessageId: null,
     ...overrides,
@@ -332,6 +336,7 @@ function actionInput(
     setupCardShown: false,
     workingRowShown: false,
     interviewDeliveryRetryProtocolSupported: false,
+    editCommentsSupported: null,
     currentComposerSettings: settings,
     editSettings: settings,
     slashCatalog: null,
@@ -534,6 +539,7 @@ describe("reply quote edit lifecycle", () => {
       onRemoveImage: () => undefined,
       onReplaceContent: () => undefined,
       locked: false,
+      edited: null,
     };
     render(
       <QueueEditReplyQuoteContext value={held.quote}>

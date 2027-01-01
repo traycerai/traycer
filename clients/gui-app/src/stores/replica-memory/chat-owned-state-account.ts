@@ -171,6 +171,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   requestsProtocolSupported: "boolean included in the fixed store charge",
   queuedWorktreeIntentProtocolSupported:
     "small scalar included in the fixed store charge",
+  editCommentsProtocolSupported:
+    "small scalar included in the fixed store charge",
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
