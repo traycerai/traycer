@@ -74,17 +74,26 @@ function makeHostManagement(
 ): IHostManagement {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`${name} not implemented in this test`));
+  let removedByUser = false;
   return {
     getHostControllerStatus: () => Promise.resolve(IDLE_CONTROLLER_STATUS),
-    convergeReady,
+    // The desktop answers `running: false` only while the removal is saved.
+    convergeReady: async (force) => {
+      const outcome = await convergeReady(force);
+      if (outcome.kind === "ok") removedByUser = !outcome.value.running;
+      return outcome;
+    },
     applyStaged: notImplemented("applyStaged"),
     activateInstalled: notImplemented("activateInstalled"),
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
     uninstallTraycer: notImplemented("uninstallTraycer"),
-    getRemovalState: () => Promise.resolve({ removedByUser: false }),
-    clearRemoval: () => Promise.resolve(),
+    getRemovalState: () => Promise.resolve({ removedByUser }),
+    clearRemoval: () => {
+      removedByUser = false;
+      return Promise.resolve();
+    },
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
     availableVersions: notImplemented("availableVersions"),
@@ -617,13 +626,89 @@ describe("HostProvisioningController - retry/force gestures and the busy-keep la
     expect(convergeReady).toHaveBeenLastCalledWith(false);
     expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
 
+    const message = "The forced update failed.";
+    convergeReady.mockResolvedValueOnce({
+      kind: "failed",
+      message,
+      errorCode: null,
+    });
     act(() => {
       readLifecycle()?.provisioning.force();
     });
     await waitFor(() => {
-      expect(convergeReady).toHaveBeenCalledTimes(4);
+      expect(readLifecycle()?.provisioning.error?.message).toBe(message);
     });
     expect(convergeReady).toHaveBeenLastCalledWith(true);
+    act(() => host.setLocalHost({ ...validSnapshot, availability: "busy" }));
+    expect(readLifecycle()?.localHostState).toBe("ready");
+    expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
+    expect(readLifecycle()?.provisioning.error?.message).toBe(message);
+  });
+
+  it("keeps a failed Retry while the host comes back busy, until it answers or stops", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({ kind: "deferred", message: "Start was deferred." }),
+    );
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(convergeReady) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    const message = () => readLifecycle()?.provisioning.error?.message;
+    const failRetry = async () => {
+      act(() => readLifecycle()?.provisioning.retry());
+      await waitFor(() => expect(message()).toBe("Start was deferred."));
+    };
+    const busy = { ...validSnapshot, availability: "busy" as const };
+
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    expect(message()).toBe("Start was deferred.");
+    act(() => host.setLocalHost(validSnapshot));
+    expect(message()).toBeUndefined();
+
+    act(() => host.setLocalHost(null));
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    act(() => host.setLocalHost(null));
+    expect(message()).toBeUndefined();
+  });
+
+  it("keeps a new Retry attached when the local host returns before the pending render", async () => {
+    const retry = createDeferredConverge();
+    const converge = vi
+      .fn<IHostManagement["convergeReady"]>()
+      .mockResolvedValueOnce({
+        kind: "deferred",
+        message: "Wait for the update.",
+      })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValue({
+        kind: "ok",
+        value: { running: true, version: validSnapshot.version },
+      });
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(converge) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    act(() => readLifecycle()?.provisioning.retry());
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "Wait for the update.",
+      ),
+    );
+    act(() => {
+      readLifecycle()?.provisioning.retry();
+      host.setLocalHost(validSnapshot);
+    });
+    expect(readLifecycle()?.provisioning.isProvisioning).toBe(true);
+    retry.resolve({
+      kind: "failed",
+      message: "The update failed.",
+      errorCode: null,
+    });
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "The update failed.",
+      ),
+    );
   });
 
   // Restoring the button alone looks like a missed click. Surface the error.
@@ -790,6 +875,53 @@ describe("HostProvisioningController - removed-by-user latch", () => {
       expect(convergeReady).toHaveBeenCalledTimes(2);
     });
     expect(convergeReady).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reinstall() is not undone by a removal read that began before the press", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({
+        kind: "failed",
+        message: "The installer could not write to the folder.",
+        errorCode: null,
+      }),
+    );
+    const removedRead = Promise.withResolvers<{ removedByUser: boolean }>();
+    const getRemovalState = vi.fn(() => removedRead.promise);
+    const management: IHostManagement = {
+      ...makeHostManagement(convergeReady),
+      getRemovalState,
+      clearRemoval: () => Promise.resolve(),
+    };
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient, readLifecycle } = mountProvisioningLifecycle(host);
+    await waitFor(() => expect(getRemovalState).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      readLifecycle()?.provisioning.reinstall();
+    });
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBe("reinstall");
+    await waitFor(() => {
+      expect(readLifecycle()?.provisioning.error).not.toBeNull();
+    });
+    await act(async () => {
+      removedRead.resolve({ removedByUser: true });
+      await removedRead.promise;
+    });
+
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBeNull();
+    expect(readLifecycle()?.provisioning.removed).toBe(false);
+    expect(
+      queryClient.getQueryData(runnerQueryKeys.hostRemovalState(management)),
+    ).toEqual({ removedByUser: false });
   });
 
   // Kills: dropping the `clearRemoval()` rejection handler in `reinstall()`,
