@@ -36,7 +36,8 @@ export function locateQuote(
 export function frameCommentStatus(
   source: HtmlSource,
   thread: CommentThreadWire,
-): "present" | "missing" {
+): "present" | "missing" | "unavailable" {
+  if (source.tooLarge) return "unavailable";
   const data = thread.data;
   if (data.anchorKind === "artifact")
     return locateQuote(source, thread) === null ? "missing" : "present";
@@ -81,7 +82,8 @@ export function deriveFrameCommentPositions(
     const entry = artboard === undefined ? undefined : byPath.get(artboard);
     if (entry === undefined) continue;
     const { board, index } = entry;
-    if (board.reading) unread.add(thread.threadId);
+    if (board.reading || board.source?.tooLarge === true)
+      unread.add(thread.threadId);
     const start =
       board.source === null ? null : commentedPlace(board.source, thread);
     if (start !== null)

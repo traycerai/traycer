@@ -1,3 +1,4 @@
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -408,9 +409,16 @@ it.each(["whole", "paged"] as const)(
       includeNested: true,
       hostHasNested: true,
     });
-    rig.stream.serveBodies(() => undefined);
-    act(() => rig.start());
-    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT) body.emitDoc("Before disconnect");
+    });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.stream.bodies).toHaveLength(2);
+    expect(rig.stream.bodies[0].closed).toBe(true);
     act(() => rig.connection(false));
     expect(saves).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
@@ -418,13 +426,76 @@ it.each(["whole", "paged"] as const)(
     rig.stream.serveBodies((body) =>
       body.emitDoc(`Latest from another computer: ${body.artifactId}`),
     );
-    act(() => rig.connection(true));
+    await act(async () => {
+      rig.connection(true);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_TRANSPORT_RETRY_POLICY.initialDelayMs,
+      );
+    });
+    vi.useRealTimers();
     const output = await savedText(true);
     expect(output).toContain(`Latest from another computer: ${ROOT}`);
     expect(output).toContain(`Latest from another computer: ${CHILD}`);
-    expect(rig.stream.bodies[0].closed).toBe(true);
+    expect(output).not.toContain("Before disconnect");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledTimes(2);
     else expect(rig.stream.plans).toHaveLength(2);
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "ends a %s export when reconnects only reread the same document",
+  async (mode) => {
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
+    const warn = vi.spyOn(toast, "warning");
+    dispose.push(() => warn.mockRestore());
+    const reconnectInterval = 10_000;
+    const { initialDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    let rootReads = 0;
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT)
+        body.emitDoc(`Plan body version ${String(++rootReads)}`);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    for (let drop = 0; drop < 2; drop++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(reconnectInterval);
+        rig.connection(false);
+        await vi.advanceTimersByTimeAsync(0);
+        rig.connection(true);
+        await vi.advanceTimersByTimeAsync(initialDelayMs);
+      });
+    }
+    expect(rootReads).toBe(3);
+    expect(rig.stream.bodies).toHaveLength(6);
+    const remaining =
+      UNARY_RESPONSE_TIMEOUT_MS - 2 * (reconnectInterval + initialDelayMs);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+    });
+    expect(saves).toHaveLength(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    });
+    expect(rig.stream.bodies).toHaveLength(6);
+    vi.useRealTimers();
+
+    expect(await savedText(true)).toBe("Plan body version 3");
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
+    );
+    expect(notify).not.toHaveBeenCalled();
   },
 );
 
@@ -773,7 +844,7 @@ it("exports recovered overflow bodies while the first two waits stay parked", as
       .map((body) => body.artifactId),
   ).toEqual(stuck);
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1000);
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
   });
   vi.useRealTimers();
 

@@ -1,6 +1,6 @@
 import { windowsProcessStartIdentityMicros } from "@traycer/protocol/host/lifecycle";
 import { HOST_STOP_NOT_CONFIRMED_MESSAGE } from "../../host/teardown-process-evidence";
-import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
@@ -1126,6 +1126,7 @@ async function windowsRemovalIdle(
   label: ServiceLabel,
   run: ProcessRunner,
   owner: RemovalTask,
+  explain: ((message: string) => void) | null,
 ): Promise<boolean> {
   // Send paths over stdin. A scanner whose argv contains the install
   // paths would itself appear to be a live host. A partial table that
@@ -1135,12 +1136,14 @@ async function windowsRemovalIdle(
     run,
     "removal",
   );
-  if (
-    rows === null ||
-    !rows.some((row) => row.processId === process.pid) ||
-    rows.some((row) => row.slot && row.processId !== process.pid)
-  )
+  if (rows === null || !rows.some((row) => row.processId === process.pid))
     return false;
+  if (rows.some((row) => row.slot && row.processId !== process.pid)) {
+    explain?.(
+      "Close any programs viewing Traycer's host log or pid.json, then try again.",
+    );
+    return false;
+  }
   if (owner.kind === "not-owned" && owner.reason !== "other-owner")
     return false;
   if (owner.kind === "caller") {
@@ -1153,16 +1156,57 @@ async function windowsRemovalIdle(
     );
     if (state !== "ready" && state !== "disabled") return false;
   }
-  return recordedHostSlotIsEmpty(label.environment);
+  return removalRecordsClear(label.environment);
+}
+
+export async function windowsServiceRunsCurrentCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const owner = await readWindowsServiceTaskOwnership(label);
+  if (owner.kind !== "caller") return false;
+  const task = await recognizeWindowsTaskAction(label, owner.xml);
+  if (!task) return false;
+  if (task.kind === "direct")
+    return sameWindowsPath(task.action.command, process.execPath);
+  return launcherRunsInvocation(
+    await readPreviousLauncher(
+      hiddenHostLauncherPath(label),
+      windowsTaskName(label),
+    ),
+    { command: process.execPath, args: [] },
+  );
+}
+
+export async function windowsCrashAncestryKnown(
+  label: ServiceLabel,
+  supervisor: number,
+): Promise<boolean> {
+  const { rows } = await readSlotProcessTable(
+    [hostHomeDir(label.environment)],
+    runCommand,
+    "removal",
+  );
+  return (
+    rows !== null &&
+    rows.some((row) => row.processId === process.pid) &&
+    rows.some((row) => row.processId === supervisor) &&
+    !rows.some(
+      (row) =>
+        row.claimedParentProcessId === supervisor &&
+        row.parentProcessId !== supervisor,
+    )
+  );
 }
 
 export async function windowsRemovalSlotEmpty(
   label: ServiceLabel,
+  explain: ((message: string) => void) | null,
 ): Promise<boolean> {
   return windowsRemovalIdle(
     label,
     runCommand,
     await readWindowsServiceTaskOwnership(label),
+    explain,
   );
 }
 
@@ -1233,7 +1277,7 @@ async function uninstallService(
       remove.kind === "permitted"
         ? remove.task
         : { kind: remove.kind, reason: remove.reason };
-    if (!(await windowsRemovalIdle(options.label, run, owner))) {
+    if (!(await windowsRemovalIdle(options.label, run, owner, null))) {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
         message:

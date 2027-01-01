@@ -3675,7 +3675,7 @@ describe("lastAppended", () => {
   });
 });
 
-describe("a text with an emoji that carries a variation selector", () => {
+describe("a text with marks that add nothing to its words", () => {
   function replaceEngine(): void {
     scheduler.handoff();
     scheduler.setLevelDetection(true);
@@ -3707,6 +3707,65 @@ describe("a text with an emoji that carries a variation selector", () => {
 
     expect(500 + OUTPUT_HANGOVER_MS).toBeLessThan(READING_PAUSE_MS);
     expect(texts()).toEqual(["Done. ❤️", "reply b"]);
+  });
+
+  it.each([
+    {
+      marks: "a keycap",
+      text: "1\uFE0F\u20E3 Build it.",
+      pieces: ["One. Build it."],
+    },
+    {
+      marks: "a delta that ends in an opening quote",
+      text: "He said 'yes'.",
+      pieces: ["He said '", "yes'."],
+    },
+  ])(
+    "hands the next text over after the output hangover past $marks",
+    ({ text, pieces }) => {
+      scheduler.enqueue(item("a", { text }));
+      replyWaiting();
+      for (const piece of pieces) scheduler.noteOutputTranscript(piece);
+      scheduler.noteOutputLevel(true);
+      clock.advance(500);
+      scheduler.noteOutputLevel(false);
+      expect(texts()).toEqual([text]);
+
+      clock.advance(OUTPUT_HANGOVER_MS);
+
+      expect(500 + OUTPUT_HANGOVER_MS).toBeLessThan(READING_PAUSE_MS);
+      expect(texts()).toEqual([text, "reply b"]);
+    },
+  );
+
+  it("is not said again after a lost connection where no space follows the emoji", () => {
+    scheduler.enqueue(item("a", { text: "\u26A0\uFE0FDone here." }));
+    replyWaiting();
+    voiceReads("Done here.");
+
+    replaceEngine();
+
+    expect(texts()).toEqual(["\u26A0\uFE0FDone here.", "reply b"]);
+  });
+
+  it("keeps the rest of a long reply that a keycap leads, spoken over at the end of its first piece", () => {
+    const sentence = (word: string): string =>
+      `${`${word} `.repeat(100).trim()}.`;
+    const opening = `${sentence("alpha")} ${sentence("delta")} ${sentence("gamma")}`;
+    const rest = `${"bravo ".repeat(200).trim()}.`;
+    const first = `1\uFE0F\u20E3 ${opening}`;
+    expect(chunkText(`${first} ${rest}`, CHUNK_MAX_CHARS)).toEqual([
+      first,
+      rest,
+    ]);
+    scheduler.enqueue(item("a", { text: `${first} ${rest}` }));
+    voiceReads(`One. ${opening}`);
+
+    scheduler.noteInputTranscript();
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(texts()).toEqual([first, rest]);
   });
 
   it("keeps the rest of a long reply spoken over at the end of its first piece", () => {

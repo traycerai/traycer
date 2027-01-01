@@ -2744,7 +2744,8 @@ export interface HostMutationDeclined {
 
 /** Read-only local evidence. The actual removal checks again under the service lock. */
 export type TraycerRemovalCheck =
-  | { readonly kind: "unknown" | "older" | "stopped" }
+  | { readonly kind: "unknown" | "older" | "stopped" | "relaunching" }
+  | { readonly kind: "recovery"; readonly message: string }
   | {
       readonly kind: "running";
       readonly hostId: string;

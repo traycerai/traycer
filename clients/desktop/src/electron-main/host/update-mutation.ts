@@ -1,3 +1,4 @@
+import { removalHolderClear } from "@traycer-clients/shared/host-lock/removal-holder";
 import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -280,7 +281,7 @@ export async function unregisterHostLoginItemWithAttempt(
     )
       return false;
     const target = await readTarget();
-    if (target.kind === "absent") return true;
+    if (target.kind === "absent") return removalHolderClear(hostHomeDir);
     if (
       target.kind !== "published" ||
       target.startIdentity === null ||
@@ -289,10 +290,11 @@ export async function unregisterHostLoginItemWithAttempt(
       return false;
     const latest = await readTarget();
     return (
-      latest.kind === "absent" ||
-      (latest.kind === "published" &&
-        latest.pid === target.pid &&
-        latest.startIdentity === target.startIdentity)
+      removalHolderClear(hostHomeDir) &&
+      (latest.kind === "absent" ||
+        (latest.kind === "published" &&
+          latest.pid === target.pid &&
+          latest.startIdentity === target.startIdentity))
     );
   };
   const verify = (): Promise<void> =>

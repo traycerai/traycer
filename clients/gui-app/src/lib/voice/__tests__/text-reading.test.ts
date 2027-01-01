@@ -108,7 +108,7 @@ describe("createTextReading", () => {
     expect(reading.isOver()).toBe(over);
   });
 
-  it("carries a variation selector at the end of a delta into the next one", () => {
+  it("reads across a variation selector at the end of a delta", () => {
     const reading = createTextReading("Done. ❤️Next.");
 
     reading.hear("Done. ❤️");

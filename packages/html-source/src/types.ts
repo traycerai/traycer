@@ -85,6 +85,11 @@ export interface SourceChange {
   splices: SourceSplice[];
 }
 
+export interface StampedSource extends SourceChange {
+  /** False when `text` has no markers: an element without one can be literal. */
+  isMarked: boolean;
+}
+
 export type EditMissReason =
   | LocateMissReason
   | "not-literal"

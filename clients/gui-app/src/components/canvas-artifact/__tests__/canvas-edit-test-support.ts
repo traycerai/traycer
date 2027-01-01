@@ -313,6 +313,13 @@ export function recordingBridge(): {
   return { bridge, posted };
 }
 
+/** A real single-document bridge whose posts go to `post`. */
+export function bridgePosting(
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return createRealBridge(null, post);
+}
+
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
