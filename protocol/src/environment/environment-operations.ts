@@ -4,12 +4,11 @@ import type { DirectoryAuthorizedLookup } from "./directory-requests";
 import type {
   Capabilities,
   EnvironmentActor,
-  EnvironmentBinding,
   EnvironmentTarget,
-  EnvironmentStanding,
   EnvironmentVersion,
   TargetedOperation,
-} from "./multi-environment";
+} from "./directory";
+import type { EnvironmentBinding, EnvironmentStanding } from "./standing";
 
 export type LocalRole = string;
 export type Owner = EnvironmentTarget["owner"];

@@ -31,6 +31,12 @@
  * reading as a dead credential.
  */
 import {
+  servedRecordMajor,
+  USER_RECORD_MAJORS_REQUEST_HEADER,
+  USER_RECORD_VERSION_RESPONSE_HEADER,
+} from "@traycer/protocol/auth/user-record-negotiation";
+import {
+  authenticatedUserResponseRecordV300,
   authRecordRegistry,
   type AuthRecordRegistry,
 } from "@traycer/protocol/auth/registry";
@@ -61,25 +67,14 @@ export type {
 } from "./auth-validation-types";
 export type { AuthTokenRefreshResult } from "../platform/runner-host";
 
-/**
- * The negotiated identity route and the two headers it is negotiated with.
- *
- * COPIED, not imported: these are owned by authn-v3
- * (`src/utils/users/user-record-version.ts`) and an OSS client cannot reach
- * an internal package. They are a wire contract on both sides - a rename in
- * either repo breaks negotiation silently, degrading every validation onto
- * the frozen route.
- */
 const NEGOTIATED_USER_PATH = "api/v3/user/negotiated";
-const USER_RECORD_MAJORS_REQUEST_HEADER = "x-traycer-user-record-majors";
-const USER_RECORD_VERSION_RESPONSE_HEADER = "x-traycer-user-record-version";
 
 /**
  * Explicit-Accept hint for older authn instances during rollout. Current
  * identity routes leave invitations pending even without it. This client
  * accepts one only after its grant is shown, through the serving tier or
  * directly through authn when that tier predates the invitation methods.
- * Copied from authn-v3's `invite-acceptance.ts`, like the headers above.
+ * Copied from authn-v3's `invite-acceptance.ts`.
  * The frozen recovery route keeps its existing request shape.
  */
 const INVITE_ACCEPTANCE_REQUEST_HEADER = "x-traycer-invite-acceptance";
@@ -152,14 +147,9 @@ const FROZEN_RECORD_VERSION: SchemaVersion = getLatestRecordContract(
 function resolveServedRecordVersion(
   header: string | null,
 ): SchemaVersion | null {
-  if (header === null) {
-    return null;
-  }
-  const match = /^(\d{1,4})\.(\d{1,6})$/.exec(header.trim());
-  if (match === null) {
-    return null;
-  }
-  const major = SUPPORTED_MAJOR_BY_NUMBER.get(Number(match[1]));
+  const served = servedRecordMajor(header);
+  if (served === null) return null;
+  const major = SUPPORTED_MAJOR_BY_NUMBER.get(served);
   if (major === undefined) {
     return null;
   }
@@ -328,9 +318,34 @@ function toIdentityValidationResult(
       result.body,
       result.recordVersion,
     );
+    // Older projections carry the bearer scope outside the frozen record.
+    // Restore it only after the old schema and its upgrades have run.
+    if (
+      result.recordVersion.major < 3 &&
+      typeof result.body === "object" &&
+      result.body !== null &&
+      "actingAs" in result.body
+    ) {
+      const actingAs =
+        authenticatedUserResponseRecordV300.schema.shape.actingAs.parse(
+          result.body.actingAs,
+        );
+      user = { ...user, actingAs };
+    }
   } catch {
-    return { kind: "rejected", ...serverTime };
+    // A malformed optional directory cannot revoke a credential. Parse the
+    // same bytes against 3.0, which still validates the bearer scope and
+    // original owner pairs, leaving the directory unproved.
+    if (result.recordVersion.major !== 3)
+      return { kind: "rejected", ...serverTime };
+    const base = authenticatedUserResponseRecordV300.schema.safeParse(
+      result.body,
+    );
+    if (!base.success) return { kind: "rejected", ...serverTime };
+    user = base.data;
   }
+  if (user.actingAs?.environmentId === "")
+    return { kind: "rejected", ...serverTime };
   return { kind: "valid", user, ...serverTime };
 }
 

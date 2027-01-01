@@ -12,7 +12,11 @@
  * validators through `AuthService`/`FileTokenStore` rather than directly.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authRecordRegistry } from "@traycer/protocol/auth/registry";
+import {
+  authRecordRegistry,
+  authenticatedUserResponseRecordV310,
+} from "@traycer/protocol/auth/registry";
+import { user31Bytes } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
 import {
   removeNativeAbortHelpers,
   signalOfLastFetch,
@@ -494,10 +498,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
   const NEGOTIATED_URL = `${AUTHN_BASE_URL}/api/v3/user/negotiated`;
   const FROZEN_URL = `${AUTHN_BASE_URL}/api/v3/user`;
 
-  // COPIED from `auth-validation.ts`, same as that file copies them from
-  // authn-v3: a private constant cannot be imported, and restating the
-  // literal here is what makes test 7 below an independent change-detector
-  // rather than a tautology against the module's own constant.
+  // Independent wire literals catch accidental changes to the negotiated headers.
   const USER_RECORD_MAJORS_REQUEST_HEADER = "x-traycer-user-record-majors";
   const USER_RECORD_VERSION_RESPONSE_HEADER = "x-traycer-user-record-version";
   const INVITE_ACCEPTANCE_REQUEST_HEADER = "x-traycer-invite-acceptance";
@@ -698,6 +699,70 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     );
   });
 
+  it.each([
+    {
+      label: "keeps known rights and the cursor",
+      right: "futureRight",
+      readable: true,
+    },
+    {
+      label: "drops a malformed directory without rejecting the bearer",
+      right: 4,
+      readable: false,
+    },
+  ])("negotiated 3.1 $label", async ({ right, readable }) => {
+    const published = authenticatedUserResponseRecordV310.schema.parse(
+      JSON.parse(user31Bytes),
+    );
+    const directory = published.environments.directory;
+    if (!directory) throw new Error("fixture needs a directory");
+    const body = {
+      ...published,
+      environments: {
+        ...published.environments,
+        directory: {
+          ...directory,
+          authorized: [
+            { ...directory.authorized[0], capabilities: ["read", right] },
+          ],
+          nextCursor: "opaque",
+        },
+      },
+    };
+    installUrlKeyedMockFetch(
+      new Map([
+        [
+          NEGOTIATED_URL,
+          [
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                [USER_RECORD_VERSION_RESPONSE_HEADER]: "3.1",
+              },
+              body,
+            },
+          ],
+        ],
+      ]),
+    );
+    const result = await validateAuthTokenIdentityAccessOnly(
+      AUTHN_BASE_URL,
+      "token",
+      null,
+    );
+    if (result.kind !== "valid") throw new Error("expected valid");
+    expect(result.user.actingAs).toEqual(body.actingAs);
+    expect(result.user.environments.teams).toEqual(body.environments.teams);
+    const page = result.user.environments.directory;
+    if (readable) {
+      expect(page?.authorized[0].capabilities).toEqual(["read"]);
+      expect(page?.nextCursor).toBe("opaque");
+    } else {
+      expect(page).toBeUndefined();
+    }
+  });
+
   it("1b: a served major-2 body still validates and reads as no environments", async () => {
     installUrlKeyedMockFetch(
       new Map([
@@ -728,6 +793,65 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     expect(result.user.environments).toEqual({ personal: null, teams: [] });
     expect(result.user.actingAs).toBeNull();
   });
+
+  it.each(["2.0", "3.bad"])(
+    "keeps the bearer scope after rotation with header %s",
+    async (header) => {
+      const actingAs = { environmentId: "env-team-1" };
+      const body = { ...authenticatedUserRawBody("GITHUB"), actingAs };
+      const headers = { "content-type": "application/json" };
+      installUrlKeyedMockFetch(
+        new Map<string, RouteSpec[]>([
+          [
+            `${AUTHN_BASE_URL}/api/v3/auth/refresh`,
+            [
+              {
+                status: 200,
+                headers,
+                body: { token: "rotated", refreshToken: "next" },
+              },
+            ],
+          ],
+          [
+            NEGOTIATED_URL,
+            [
+              {
+                status: 200,
+                headers: {
+                  ...headers,
+                  [USER_RECORD_VERSION_RESPONSE_HEADER]: header,
+                },
+                body,
+              },
+            ],
+          ],
+          [FROZEN_URL, [{ status: 200, headers, body }]],
+        ]),
+      );
+      const rotated = await refreshOnceAbortable({
+        authnBaseUrl: AUTHN_BASE_URL,
+        token: "old",
+        refreshToken: "old-refresh",
+        rotationCode: null,
+        clientKind: null,
+        signal: null,
+      });
+      if (rotated.kind !== "refreshed")
+        throw new Error("expected refreshed credentials");
+      const result = await validateAuthTokenIdentityAccessOnly(
+        AUTHN_BASE_URL,
+        rotated.token,
+        null,
+      );
+      expect(result).toMatchObject({
+        kind: "valid",
+        user: { actingAs, environments: { personal: null, teams: [] } },
+      });
+      const request = urlCalls.at(-1);
+      expect(request?.url).toBe(header === "2.0" ? NEGOTIATED_URL : FROZEN_URL);
+      expect(request?.headers.get("Authorization")).toBe("Bearer rotated");
+    },
+  );
 
   it("2: negotiated success at major 1 is valid off a single request", async () => {
     installUrlKeyedMockFetch(
@@ -881,6 +1005,8 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     { name: "absent", value: undefined },
     { name: "malformed (two words)", value: "two" },
     { name: "malformed (no minor)", value: "2" },
+    { name: "malformed major minor", value: "3.bad" },
+    { name: "malformed extra component", value: "3.0.0" },
     { name: "empty string", value: "" },
     { name: "unsupported major", value: "9.0" },
   ];

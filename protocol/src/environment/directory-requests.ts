@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { directoryEntrySchema, referenceSchema } from "./multi-environment";
+import { directoryEntrySchema, referenceSchema } from "./directory";
 
 /** GET /api/v3/environments/directory continues the caller's page.
  * Pass nextCursor unchanged. A null cursor ends the list. */

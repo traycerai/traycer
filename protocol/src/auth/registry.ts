@@ -11,6 +11,7 @@ import {
   authenticatedUserSchema,
   authenticatedUserSchemaPreApple,
   authenticatedUserSchemaWithEnvironments,
+  authenticatedUserSchemaWithDirectory,
   bundleSummarySchema,
   connectMcpServerResponseSchema,
   creditSchema,
@@ -170,6 +171,12 @@ export const authenticatedUserResponseRecordV300 = defineRecordContract({
   name: "authenticated-user-response",
   schemaVersion: { major: 3, minor: 0 } as const,
   schema: authenticatedUserSchemaWithEnvironments,
+});
+
+export const authenticatedUserResponseRecordV310 = defineRecordContract({
+  name: "authenticated-user-response",
+  schemaVersion: { major: 3, minor: 1 } as const,
+  schema: authenticatedUserSchemaWithDirectory,
 });
 
 export const legacyAuthenticatedUserResponseRecordV100 = defineRecordContract({
@@ -398,13 +405,22 @@ const authenticatedUserResponseUpgradeV200ToV300 = defineRecordUpgradePath<
   }),
 });
 
+const authenticatedUserResponseUpgradeV300ToV310 = defineRecordUpgradePath<
+  typeof authenticatedUserResponseRecordV300,
+  typeof authenticatedUserResponseRecordV310
+>({
+  from: authenticatedUserResponseRecordV300.schemaVersion,
+  to: authenticatedUserResponseRecordV310.schemaVersion,
+  upgradeRecord: (record) => record,
+});
+
 /**
  * Drops the two major-3 fields by re-parsing through the major-2 schema,
  * which strips keys it does not declare. A reader of majors 1 and 2 that
  * wants `actingAs` gets it from authn outside the schema, as before.
  */
 function downgradeAuthenticatedUserResponseToV200(
-  record: ValueOf<typeof authenticatedUserResponseRecordV300>,
+  record: ValueOf<typeof authenticatedUserResponseRecordV310>,
 ): DowngradeResult<ValueOf<typeof authenticatedUserResponseRecordV200>> {
   const parsed = authenticatedUserResponseRecordV200.schema.safeParse(record);
   if (parsed.success) return { ok: true as const, value: parsed.data };
@@ -418,11 +434,11 @@ function downgradeAuthenticatedUserResponseToV200(
   };
 }
 
-const authenticatedUserResponseDowngradeV300ToV200 = defineRecordDowngradePath<
-  typeof authenticatedUserResponseRecordV300,
+const authenticatedUserResponseDowngradeV310ToV200 = defineRecordDowngradePath<
+  typeof authenticatedUserResponseRecordV310,
   typeof authenticatedUserResponseRecordV200
 >({
-  from: authenticatedUserResponseRecordV300.schemaVersion,
+  from: authenticatedUserResponseRecordV310.schemaVersion,
   to: authenticatedUserResponseRecordV200.schemaVersion,
   downgradeRecord: (record) => downgradeAuthenticatedUserResponseToV200(record),
 });
@@ -433,11 +449,11 @@ const authenticatedUserResponseDowngradeV300ToV200 = defineRecordDowngradePath<
  * downgrades from its latest. So 3 reaches 1 by composing the two bridges
  * that already decide each step, never by restating either.
  */
-const authenticatedUserResponseDowngradeV300ToV100 = defineRecordDowngradePath<
-  typeof authenticatedUserResponseRecordV300,
+const authenticatedUserResponseDowngradeV310ToV100 = defineRecordDowngradePath<
+  typeof authenticatedUserResponseRecordV310,
   typeof authenticatedUserResponseRecordV100
 >({
-  from: authenticatedUserResponseRecordV300.schemaVersion,
+  from: authenticatedUserResponseRecordV310.schemaVersion,
   to: authenticatedUserResponseRecordV100.schemaVersion,
   downgradeRecord: (record) => {
     const v200 = downgradeAuthenticatedUserResponseToV200(record);
@@ -614,17 +630,22 @@ export const authRecordRegistry = defineVersionedRecordRegistry({
       },
     },
     3: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: authenticatedUserResponseRecordV300,
           upgradeFromPreviousVersion:
             authenticatedUserResponseUpgradeV200ToV300,
         },
+        1: {
+          contract: authenticatedUserResponseRecordV310,
+          upgradeFromPreviousVersion:
+            authenticatedUserResponseUpgradeV300ToV310,
+        },
       },
       downgradePathsFromLatest: {
-        1: authenticatedUserResponseDowngradeV300ToV100,
-        2: authenticatedUserResponseDowngradeV300ToV200,
+        1: authenticatedUserResponseDowngradeV310ToV100,
+        2: authenticatedUserResponseDowngradeV310ToV200,
       },
     },
   },

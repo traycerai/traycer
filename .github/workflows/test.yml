@@ -1116,7 +1116,7 @@ jobs:
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
             /^protocol\/src\/common\/(list-check|list-check-reader|list-read|list-volume|opencode-line|registry|schemas|workspace-association)\.ts$/ ||
-            /^protocol\/src\/environment\/(canonical-sha256|connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
+            /^protocol\/src\/environment\/(canonical-sha256|connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks|directory)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(compact-index-suffix|event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||

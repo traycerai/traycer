@@ -1,0 +1,244 @@
+{
+  "v1": {
+    "user": {
+      "id": "meera",
+      "name": "Meera",
+      "providerId": "provider-meera",
+      "providerHandle": "handle-meera",
+      "providerType": "EMAIL",
+      "email": "meera@example.com",
+      "avatarUrl": null,
+      "activatedAt": null,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "lastSeenAt": null,
+      "privacyMode": false,
+      "isLearningEnabled": true
+    },
+    "userSubscription": {
+      "id": "sub-meera",
+      "userID": "meera",
+      "orgID": null,
+      "teamID": null,
+      "customerId": "cus-meera",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "subscriptionExpiry": null,
+      "trialEndsAt": null,
+      "subscriptionStatus": "FREE",
+      "hasPaymentMethod": null,
+      "isInTrial": false,
+      "rechargeRateSeconds": 0
+    },
+    "teamSubscriptions": [
+      {
+        "id": "sub-acme",
+        "userID": null,
+        "orgID": null,
+        "teamID": "acme",
+        "customerId": "cus-acme",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "subscriptionExpiry": null,
+        "trialEndsAt": null,
+        "subscriptionStatus": "FREE",
+        "hasPaymentMethod": null,
+        "isInTrial": false,
+        "rechargeRateSeconds": 0,
+        "team": {
+          "id": "acme",
+          "slug": "acme",
+          "avatarUrl": null,
+          "privacyMode": false,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        "bundleSummary": {
+          "bundleTotal": 0,
+          "bundleConsumed": 0,
+          "bundleRemaining": 0
+        },
+        "totalPlanCredits": 0,
+        "hasActiveBundle": false
+      }
+    ],
+    "payAsYouGoUsage": {
+      "allowPayAsYouGo": false
+    },
+    "actingAs": {
+      "environmentId": "production"
+    }
+  },
+  "v2": {
+    "user": {
+      "id": "meera",
+      "name": "Meera",
+      "providerId": "provider-meera",
+      "providerHandle": "handle-meera",
+      "providerType": "APPLE",
+      "email": "meera@example.com",
+      "avatarUrl": null,
+      "activatedAt": null,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "lastSeenAt": null,
+      "privacyMode": false,
+      "isLearningEnabled": true
+    },
+    "userSubscription": {
+      "id": "sub-meera",
+      "userID": "meera",
+      "orgID": null,
+      "teamID": null,
+      "customerId": "cus-meera",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "subscriptionExpiry": null,
+      "trialEndsAt": null,
+      "subscriptionStatus": "FREE",
+      "hasPaymentMethod": null,
+      "isInTrial": false,
+      "rechargeRateSeconds": 0
+    },
+    "teamSubscriptions": [
+      {
+        "id": "sub-acme",
+        "userID": null,
+        "orgID": null,
+        "teamID": "acme",
+        "customerId": "cus-acme",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "subscriptionExpiry": null,
+        "trialEndsAt": null,
+        "subscriptionStatus": "FREE",
+        "hasPaymentMethod": null,
+        "isInTrial": false,
+        "rechargeRateSeconds": 0,
+        "team": {
+          "id": "acme",
+          "slug": "acme",
+          "avatarUrl": null,
+          "privacyMode": false,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        "bundleSummary": {
+          "bundleTotal": 0,
+          "bundleConsumed": 0,
+          "bundleRemaining": 0
+        },
+        "totalPlanCredits": 0,
+        "hasActiveBundle": false
+      }
+    ],
+    "payAsYouGoUsage": {
+      "allowPayAsYouGo": false
+    },
+    "actingAs": {
+      "environmentId": "production"
+    }
+  },
+  "v3": {
+    "user": {
+      "id": "meera",
+      "name": "Meera",
+      "providerId": "provider-meera",
+      "providerHandle": "handle-meera",
+      "providerType": "APPLE",
+      "email": "meera@example.com",
+      "avatarUrl": null,
+      "activatedAt": null,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "lastSeenAt": null,
+      "privacyMode": false,
+      "isLearningEnabled": true
+    },
+    "userSubscription": {
+      "id": "sub-meera",
+      "userID": "meera",
+      "orgID": null,
+      "teamID": null,
+      "customerId": "cus-meera",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "subscriptionExpiry": null,
+      "trialEndsAt": null,
+      "subscriptionStatus": "FREE",
+      "hasPaymentMethod": null,
+      "isInTrial": false,
+      "rechargeRateSeconds": 0
+    },
+    "teamSubscriptions": [
+      {
+        "id": "sub-acme",
+        "userID": null,
+        "orgID": null,
+        "teamID": "acme",
+        "customerId": "cus-acme",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "subscriptionExpiry": null,
+        "trialEndsAt": null,
+        "subscriptionStatus": "FREE",
+        "hasPaymentMethod": null,
+        "isInTrial": false,
+        "rechargeRateSeconds": 0,
+        "team": {
+          "id": "acme",
+          "slug": "acme",
+          "avatarUrl": null,
+          "privacyMode": false,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        "bundleSummary": {
+          "bundleTotal": 0,
+          "bundleConsumed": 0,
+          "bundleRemaining": 0
+        },
+        "totalPlanCredits": 0,
+        "hasActiveBundle": false
+      }
+    ],
+    "payAsYouGoUsage": {
+      "allowPayAsYouGo": false
+    },
+    "environments": {
+      "personal": "personal-default",
+      "teams": [
+        {
+          "teamId": "acme",
+          "environmentId": "acme-default"
+        }
+      ]
+    },
+    "actingAs": {
+      "environmentId": "production"
+    }
+  },
+  "create": {
+    "epic": {
+      "id": "task-1",
+      "title": "Task",
+      "initialUserPrompt": "Prepare the release",
+      "ticketCount": 0,
+      "specCount": 0,
+      "storyCount": 0,
+      "reviewCount": 0,
+      "status": "todo",
+      "createdAt": 1000,
+      "updatedAt": 1000,
+      "createdBy": "meera",
+      "version": "2.0.0"
+    },
+    "repoIdentifiers": [],
+    "workspaces": [],
+    "owner": {
+      "kind": "team",
+      "teamId": "acme"
+    },
+    "homeEnvironmentId": "production"
+  }
+}

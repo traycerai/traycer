@@ -1,3 +1,4 @@
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -442,6 +443,15 @@ export const authenticatedUserSchemaWithEnvironments = lazySchema(() =>
   authenticatedUserSchema.extend({
     environments: callerEnvironmentsSchema,
     actingAs: actingAsSchema,
+  }),
+);
+
+// Absence requires a lookup. Only a final empty directory proves absence.
+export const authenticatedUserSchemaWithDirectory = lazySchema(() =>
+  authenticatedUserSchemaWithEnvironments.extend({
+    environments: callerEnvironmentsSchema.extend({
+      directory: directoryPageSchema.optional(),
+    }),
   }),
 );
 
