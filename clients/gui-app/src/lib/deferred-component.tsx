@@ -15,10 +15,10 @@ import {
 const LOAD_TIMEOUT_MS = 10_000;
 
 /**
- * The limit is counted in steps, because a phone that puts the app to sleep, or
- * a computer that sleeps, stops the load but not the clock: on waking, one timer
- * for the whole limit would fire before the load could go on. A step that ends
- * this much late was slept through and does not count.
+ * The limit is a chain of timers of this length. A device that sleeps stops the
+ * load but not the clock, so one timer for the whole limit could be due on
+ * waking, before the load could go on. In a chain, a sleep uses up one step,
+ * however long it was.
  */
 const LOAD_TIMEOUT_STEP_MS = 1_000;
 
@@ -34,8 +34,7 @@ const LOAD_TIMEOUT_STEP_MS = 1_000;
  *   static import would;
  * - before that, `Component` renders nothing, starts the load, and renders
  *   again when the code arrives;
- * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`
- *   while the app is awake,
+ * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
  *   is thrown from the render waiting for it to the nearest error boundary, as
  *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
  *   for the window's life, unless the slow load later succeeds.
@@ -89,12 +88,9 @@ export function deferredComponent<Props extends object>(
       };
       let timer: number | null = null;
       const waitStep = (leftMs: number): void => {
-        const startedAt = Date.now();
         timer = window.setTimeout(() => {
-          const slept = Date.now() - startedAt >= 2 * LOAD_TIMEOUT_STEP_MS;
-          const nextMs = slept ? leftMs : leftMs - LOAD_TIMEOUT_STEP_MS;
-          if (nextMs > 0) {
-            waitStep(nextMs);
+          if (leftMs > LOAD_TIMEOUT_STEP_MS) {
+            waitStep(leftMs - LOAD_TIMEOUT_STEP_MS);
             return;
           }
           fail(
