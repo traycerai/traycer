@@ -53,6 +53,9 @@ import { toast } from "sonner";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { hasPendingDictation } from "@/hooks/composer/use-send-once-ready";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -271,7 +274,13 @@ const SETTINGS_RESTART_REASONS = ["settings"] as const;
 // handlers imports them from one place.
 export type { ChatComposerSideChatInput };
 
+export interface QueueEditBox {
+  readonly changedOrPending: () => boolean;
+  readonly focus: () => void;
+}
+
 export interface ChatComposerProps {
+  readonly queueEditBoxRef?: RefObject<QueueEditBox | null> | undefined;
   readonly taskId: string;
   /**
    * When true, this composer is the tile currently active inside
@@ -1194,10 +1203,11 @@ function ChatComposerImpl(
     [callable, currentEpicId, tabHostId, taskId],
   );
 
-  const { dictationControl, dictationPreparing } = useComposerDictation({
-    editorRef,
-    isActive: textOnlyBox.controlsFocused,
-  });
+  const { dictationControl, dictationPreparing, dictationSessionOpen } =
+    useComposerDictation({
+      editorRef,
+      isActive: textOnlyBox.controlsFocused,
+    });
 
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
@@ -1477,6 +1487,7 @@ function ChatComposerImpl(
   const sendNotice = useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
+    hasPendingPress,
     submitDraft,
     steerConflict,
     annotationPreparationPending,
@@ -1521,6 +1532,31 @@ function ChatComposerImpl(
     // of the submit intent a preparation has to re-check before delivering.
     queueEditTargetId: editingQueueItemId,
   });
+  // The editor can accept a keystroke before its readiness effect. Compare
+  // against the document it mounted with, never a later readiness snapshot.
+  useImperativeHandle(props.queueEditBoxRef, () => ({
+    changedOrPending: () => {
+      const editor = editorRef.current;
+      return (
+        toolbarStore.getState().pendingSettingsEmit ||
+        pastePending ||
+        imageJobs?.pending === true ||
+        annotationPreparationPending ||
+        hasPendingDictation({ dictationControl, dictationSessionOpen }) ||
+        steerConflict.open ||
+        hasPendingPress() ||
+        (readBoxRevision() > 0 &&
+          !jsonValuesEqual(
+            normalizeComposerContentWithSelection(initialContent, null).content,
+            editor?.getJSON(),
+          ))
+      );
+    },
+    focus: () => {
+      const editor = editorRef.current;
+      if (editor && !editor.hasFocus()) editor.focus();
+    },
+  }));
   const { clear: clearHandover, onTabBlocked } = handover;
   useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
   const handleEditorInput = useCallback(
