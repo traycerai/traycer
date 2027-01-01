@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readStopIntent } from "../../host/stop-intent";
 import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
@@ -24,6 +25,17 @@ const world = vi.hoisted(() => ({
   onDeregister: null as (() => void) | null,
   failDuringDeregister: false,
   insideHostUnit: false,
+  removalSlotEmpty: true,
+  forcedTarget: null as {
+    readonly pid: number;
+    readonly startIdentity: string;
+  } | null,
+  removalIntentReasonAtForce: null as string | null,
+  uninstallOptions: [] as {
+    readonly onRemovalStarted?: () => void;
+    readonly removalStopped?: boolean;
+    readonly force?: boolean;
+  }[],
   claim: vi.fn(),
   commit: vi.fn(),
 }));
@@ -58,28 +70,58 @@ vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../../service", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../service")>()),
-  createServiceController: () => ({
-    uninstall: async (options: { readonly onRemovalStarted?: () => void }) => {
-      options.onRemovalStarted?.();
-      world.events.push("deregister");
-      world.onDeregister?.();
-      if (world.failDuringDeregister) {
-        throw new Error("service manager failed after disabling the unit");
-      }
-    },
-    stop: async () => {
-      world.events.push("service stop");
-    },
-    status: async () => ({
-      state: "not-installed" as const,
-      version: null,
-      listenUrl: null,
-      pid: null,
-    }),
-  }),
+vi.mock("../../host/update-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/update-mutation")>()),
+  forceStopRemovalTarget: async (
+    _label: unknown,
+    target: { readonly pid: number; readonly startIdentity: string },
+  ) => {
+    world.events.push("force stop");
+    world.forcedTarget = target;
+    world.removalIntentReasonAtForce =
+      (await readStopIntent("production"))?.reason ?? null;
+    hostExits();
+  },
 }));
+
+vi.mock("../../service/platforms/linux", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../service/platforms/linux")>()),
+  linuxRemovalState: async () => "absent" as const,
+}));
+
+vi.mock("../../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../service")>();
+  return {
+    ...actual,
+    removalSlotEmpty: async (environment: "dev" | "production") =>
+      world.removalSlotEmpty ? actual.removalSlotEmpty(environment) : false,
+    createServiceController: () => ({
+      uninstall: async (options: {
+        readonly onRemovalStarted?: () => void;
+        readonly removalStopped?: boolean;
+        readonly force?: boolean;
+      }) => {
+        world.uninstallOptions.push(options);
+        options.onRemovalStarted?.();
+        world.events.push("deregister");
+        world.onDeregister?.();
+        if (world.failDuringDeregister) {
+          throw new Error("service manager failed after disabling the unit");
+        }
+      },
+      stop: async () => {
+        world.events.push("service stop");
+        hostExits();
+      },
+      status: async () => ({
+        state: "not-installed" as const,
+        version: null,
+        listenUrl: null,
+        pid: null,
+      }),
+    }),
+  };
+});
 
 vi.mock("../../installer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../installer")>()),
@@ -166,6 +208,10 @@ beforeEach(() => {
   world.onDeregister = null;
   world.failDuringDeregister = false;
   world.insideHostUnit = false;
+  world.removalSlotEmpty = true;
+  world.forcedTarget = null;
+  world.removalIntentReasonAtForce = null;
+  world.uninstallOptions = [];
   world.claim.mockReset();
   world.claim.mockResolvedValue({ granted: { token: "removal-token" } });
   world.commit.mockReset();
@@ -428,6 +474,7 @@ describe("host uninstall --all --force when another host replaces the one it ide
   });
 
   it("never stops a replacement that appears after the deregistration", async () => {
+    hostExits();
     world.onDeregister = successorReplacesHost;
 
     await expect(uninstall({ all: true, force: true })).rejects.toMatchObject({
@@ -436,5 +483,37 @@ describe("host uninstall --all --force when another host replaces the one it ide
     });
 
     expect(world.events).toEqual(["deregister"]);
+  });
+});
+
+describe("Linux host uninstall --all --force", () => {
+  it("announces removal before force-stopping only the published process and deregisters with that stop recorded", async () => {
+    await expect(uninstall({ all: true, force: true })).resolves.toMatchObject({
+      exitCode: 0,
+    });
+
+    expect(world.forcedTarget).toEqual({
+      pid: HOST_PID,
+      startIdentity: HOST_IDENTITY,
+    });
+    expect(world.removalIntentReasonAtForce).toBe("uninstall");
+    expect(world.events).toEqual([
+      "force stop",
+      "deregister",
+      "remove install",
+    ]);
+    expect(world.uninstallOptions).toMatchObject([{ removalStopped: true }]);
+  });
+
+  it("refuses an active service with no published pid and names service uninstall for recovery", async () => {
+    hostExits();
+    world.removalSlotEmpty = false;
+
+    await expect(uninstall({ all: true, force: true })).rejects.toMatchObject({
+      message: expect.stringContaining("traycer host service uninstall"),
+    });
+
+    expect(world.events).toEqual([]);
+    expect(world.uninstallOptions).toEqual([]);
   });
 });

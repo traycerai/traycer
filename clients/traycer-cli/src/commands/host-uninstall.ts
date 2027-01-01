@@ -15,7 +15,6 @@ import {
   serviceLabelFor,
   type ServiceLabel,
   type ServiceStatus,
-  type StopServiceOptions,
   type UninstallServiceOptions,
 } from "../service";
 import {
@@ -24,10 +23,8 @@ import {
   type WithCliUpdateContenderOptions,
 } from "../host/update-contender";
 import {
-  forceStopRecordedTeardownProcesses,
   forceStopRemovalTarget,
   stopHostForRemoval,
-  stopHostServiceWithAttempt,
   uninstallHostServiceWithAttempt,
   serviceTeardownSettled,
 } from "../host/update-mutation";
@@ -121,11 +118,7 @@ export interface HostUninstallCommandArgs extends HostUninstallArgs {
   readonly lifecycleOrigin: HostStartOrigin;
 }
 
-export interface RuntimePurgeStopController {
-  stop(label: ServiceLabel, options: StopServiceOptions): Promise<void>;
-}
-
-export interface HostUninstallServiceController extends RuntimePurgeStopController {
+export interface HostUninstallServiceController {
   uninstall(options: UninstallServiceOptions): Promise<void>;
   status(label: ServiceLabel): Promise<ServiceStatus>;
 }
@@ -159,28 +152,10 @@ export interface RunHostUninstallContext {
   progress(info: ProgressInfo): void;
 }
 
-interface StopServiceBeforeRuntimePurgeArgs {
-  readonly environment: Environment;
-  readonly label: ServiceLabel;
-  readonly logger: ILogger;
-}
-
-interface UninstallTeardownReceiptAuthority {
-  readonly hostHome: string;
-  readonly forceRecordedProcesses: (
-    processes: readonly HostTeardownProcess[],
-  ) => Promise<void>;
-}
-
 export interface HostUninstallActuators {
   uninstall(
     controller: HostUninstallServiceController,
     options: UninstallServiceOptions,
-  ): Promise<void>;
-  stop(
-    controller: RuntimePurgeStopController,
-    label: ServiceLabel,
-    options: StopServiceOptions,
   ): Promise<void>;
   readonly verifyMutationCapability: () => Promise<void>;
   /**
@@ -189,25 +164,6 @@ export interface HostUninstallActuators {
    * therefore leaves the record alone.
    */
   readonly discardAttemptRecord: (() => Promise<void>) | null;
-}
-
-// Linux and Windows teardown can tolerate failures. A resolved stop says
-// nothing about process exit, registration or a successor.
-export async function stopServiceBeforeRuntimePurge(
-  args: StopServiceBeforeRuntimePurgeArgs,
-  stop: () => Promise<void>,
-): Promise<boolean> {
-  try {
-    await stop();
-    return true;
-  } catch (err) {
-    args.logger.warn("Host uninstall service stop failed; preserving runtime", {
-      environment: args.environment,
-      errorName: err instanceof Error ? err.name : "Error",
-      errorMessage: err instanceof Error ? err.message : String(err),
-    });
-    return false;
-  }
 }
 
 export function buildHostUninstallCommand(
@@ -312,15 +268,6 @@ export async function runHostUninstallWithAttempt(
             controller,
             options,
           ),
-        stop: (controller, label, options) =>
-          stopHostServiceWithAttempt(
-            capability,
-            contenderOptions,
-            controller,
-            label,
-            options,
-            "unconditional",
-          ),
         verifyMutationCapability,
         discardAttemptRecord: async () => {
           const outcome = await discardAttemptRecordWithCapability(
@@ -334,15 +281,7 @@ export async function runHostUninstallWithAttempt(
           }
         },
       },
-      {
-        hostHome: capability.hostHomeDir,
-        forceRecordedProcesses: (processes) =>
-          forceStopRecordedTeardownProcesses(
-            capability,
-            contenderOptions,
-            processes,
-          ),
-      },
+      capability.hostHomeDir,
     );
   } catch (cause) {
     if (cause instanceof TeardownSuccessorEvidenceError) {
@@ -383,7 +322,7 @@ async function runHostUninstallWithActuators(
   ctx: RunHostUninstallContext,
   deps: RunHostUninstallDeps,
   actuators: HostUninstallActuators,
-  receiptAuthority: UninstallTeardownReceiptAuthority | null,
+  receiptHome: string | null,
 ): Promise<CommandResult> {
   let started = false;
   try {
@@ -392,7 +331,7 @@ async function runHostUninstallWithActuators(
       ctx,
       deps,
       actuators,
-      receiptAuthority,
+      receiptHome,
       () => {
         if (started) return;
         started = true;
@@ -429,13 +368,10 @@ async function removeCheckedHost(
   ctx: RunHostUninstallContext,
   deps: RunHostUninstallDeps,
   actuators: HostUninstallActuators,
-  receiptAuthority: UninstallTeardownReceiptAuthority | null,
+  receiptHome: string | null,
   onRemovalStarted: () => void,
 ): Promise<CommandResult> {
   let serviceUninstalled = false;
-  const forceExact =
-    args.force &&
-    (process.platform === "win32" || process.platform === "darwin");
   let purgeChannelRuntime = false;
   let retainedAfterAll: ServiceStatus | null = null;
   let registrationClear = false;
@@ -444,12 +380,27 @@ async function removeCheckedHost(
   // empty slot cannot establish which process was running at entry.
   const entryRead = await readPublishedHostReadOutcome(deps, ctx);
   const published = entryRead.host;
-  const receiptHome = receiptAuthority?.hostHome ?? null;
   let overPark = false;
-  const unconfirmedStop = (observed: LivenessObservation): Error =>
-    args.force && observed === "unknown" && !serviceUninstalled
-      ? incompleteTeardownEvidence()
-      : hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
+  const unconfirmedStop = (observed: LivenessObservation): Error => {
+    if (args.force && observed === "unknown" && !serviceUninstalled) {
+      if (
+        process.platform === "linux" &&
+        entryRead.answered &&
+        published === null &&
+        !args.requireStopped &&
+        !args.prepareRemoval
+      )
+        return cliError({
+          code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+          message:
+            "Could not identify the host. Save work and warn everyone first. 'traycer host service uninstall' can end running work. Run it in an external terminal, then run 'traycer host uninstall --all'.",
+          details: null,
+          exitCode: 1,
+        });
+      return incompleteTeardownEvidence();
+    }
+    return hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
+  };
   const ensureStopped = async (): Promise<void> => {
     const current = await readPublishedHostReadOutcome(deps, ctx);
     if (
@@ -468,40 +419,12 @@ async function removeCheckedHost(
     const state = await observeLiveness(deps, ctx, published);
     if (
       state === "unknown" ||
-      (state === "live" && !isProcessStartIdentity(published.startIdentity))
+      (state === "live" &&
+        (args.requireStopped ||
+          !isProcessStartIdentity(published.startIdentity)))
     )
       throw unconfirmedStop("unknown");
-    if (
-      forceExact &&
-      state === "live" &&
-      isProcessStartIdentity(published.startIdentity)
-    ) {
-      await actuators.verifyMutationCapability();
-      const undo = await announceRemoval(ctx.environment);
-      try {
-        const target = {
-          pid: published.pid,
-          startIdentity: published.startIdentity,
-        };
-        await forceStopRemovalTarget(
-          serviceLabelFor(ctx.environment),
-          target,
-          actuators.verifyMutationCapability,
-        );
-        if ((await observeLivenessUntilExit(deps, ctx, published)) !== "gone")
-          throw unconfirmedStop("unknown");
-      } catch (cause) {
-        if ((await observeLiveness(deps, ctx, published)) === "live")
-          await undo?.();
-        throw cause;
-      }
-    }
-    if (
-      !args.requireStopped &&
-      !args.force &&
-      state === "live" &&
-      isProcessStartIdentity(published.startIdentity)
-    ) {
+    if (state === "live" && isProcessStartIdentity(published.startIdentity)) {
       const supervisor = await readSupervisorRecordProvingAbsence(
         receiptHome ?? hostHomeDir(ctx.environment),
       );
@@ -523,25 +446,50 @@ async function removeCheckedHost(
         startIdentity: published.startIdentity,
       };
       await assertNotInsideHostUnit();
-      const outcome = await stopHostForRemoval(
-        actuators.verifyMutationCapability,
-        ctx.environment,
-        target,
-        () => announceRemoval(ctx.environment),
-      );
-      if (outcome.kind === "busy") {
-        throw cliError({
-          code: CLI_ERROR_CODES.HOST_BUSY,
-          message: "Finish work and close terminals first.",
-          details: null,
-          exitCode: 1,
-        });
+      if (args.force) {
+        await actuators.verifyMutationCapability();
+        const undo = await announceRemoval(ctx.environment);
+        try {
+          const current = await readPublishedHostReadOutcome(deps, ctx);
+          if (
+            !current.answered ||
+            current.host === null ||
+            publishedProcessKey(current.host) !== publishedProcessKey(published)
+          )
+            throw unconfirmedStop("unknown");
+          await forceStopRemovalTarget(
+            serviceLabelFor(ctx.environment),
+            target,
+            actuators.verifyMutationCapability,
+          );
+          if ((await observeLivenessUntilExit(deps, ctx, published)) !== "gone")
+            throw unconfirmedStop("unknown");
+        } catch (cause) {
+          if ((await observeLiveness(deps, ctx, published)) === "live")
+            await undo?.();
+          throw cause;
+        }
+      } else {
+        const outcome = await stopHostForRemoval(
+          actuators.verifyMutationCapability,
+          ctx.environment,
+          target,
+          () => announceRemoval(ctx.environment),
+        );
+        if (outcome.kind === "busy") {
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_BUSY,
+            message: "Finish work and close terminals first.",
+            details: null,
+            exitCode: 1,
+          });
+        }
+        if (
+          outcome.kind !== "stopped" ||
+          (await observeLiveness(deps, ctx, published)) !== "gone"
+        )
+          throw unconfirmedStop("unknown");
       }
-      if (
-        outcome.kind !== "stopped" ||
-        (await observeLiveness(deps, ctx, published)) !== "gone"
-      )
-        throw unconfirmedStop("unknown");
       if (
         supervisor.kind === "valid" &&
         (await observeLivenessUntilExit(deps, ctx, supervisor.record)) !==
@@ -552,22 +500,8 @@ async function removeCheckedHost(
   }
   // Force is consent to stop the identified process only. If it disappeared,
   // no manager call may transfer this consent to a different publisher.
-  const verifyServiceTarget = async (): Promise<void> => {
-    if (args.force && !forceExact && published !== null) {
-      const current = await readPublishedHostReadOutcome(deps, ctx);
-      if (!current.answered) throw unconfirmedStop("unknown");
-      if (
-        current.host !== null &&
-        publishedProcessKey(current.host) === publishedProcessKey(published) &&
-        isProcessStartIdentity(published.startIdentity) &&
-        (await observeLiveness(deps, ctx, published)) === "live"
-      )
-        return;
-    }
-    await ensureStopped();
-  };
-  await verifyServiceTarget();
-  if ((!args.force || forceExact) && !(await removalSlotEmpty(ctx.environment)))
+  await ensureStopped();
+  if (!(await removalSlotEmpty(ctx.environment)))
     throw unconfirmedStop("unknown");
   if (args.prepareRemoval)
     return { data: { stopped: true }, human: null, exitCode: 0 };
@@ -662,32 +596,17 @@ async function removeCheckedHost(
           label,
           leaveForegroundRun: null,
           onRemovalStarted,
-          ...(args.force && !forceExact
-            ? { force: true as const }
-            : { removalStopped: true as const }),
+          removalStopped: true,
+          ...(args.force ? { force: true as const } : {}),
         });
-      await verifyServiceTarget();
-      await withStopTargetGuard(verifyServiceTarget, uninstall);
+      await ensureStopped();
+      await withStopTargetGuard(ensureStopped, uninstall);
       serviceUninstalled = true;
       ctx.logger.info("Host uninstall service deregistered", {
         environment: ctx.environment,
         label: label.id,
       });
     }
-    const stopResolved =
-      forceExact ||
-      !args.force ||
-      (await stopServiceBeforeRuntimePurge(
-        { environment: ctx.environment, label, logger: ctx.logger },
-        () =>
-          withStopTargetGuard(verifyServiceTarget, async () => {
-            await verifyServiceTarget();
-            await actuators.stop(controller, label, {
-              stagedUpdate: false,
-              force: true,
-            });
-          }),
-      ));
     // Every process this decision observes, by identity, with what is known
     // of its exit. The install may go only once EACH is proven gone: a
     // verdict about one process never stands in for another's, so a dead
@@ -699,10 +618,7 @@ async function removeCheckedHost(
     if (published !== null) {
       observed.set(
         publishedProcessKey(published),
-        // A refused stop (a busy host) left it alive on purpose: nothing to wait for.
-        stopResolved
-          ? await observeLivenessUntilExit(deps, ctx, published)
-          : await observeLiveness(deps, ctx, published),
+        await observeLivenessUntilExit(deps, ctx, published),
       );
     }
     // A manager call can finish without removing the registration, for
@@ -790,7 +706,6 @@ async function removeCheckedHost(
     purgeChannelRuntime = false;
     ctx.logger.info("Host uninstall preserved runtime state", {
       environment: ctx.environment,
-      stopResolved,
       liveness,
       registrationClear,
       successorPublished: successor !== null,
@@ -819,7 +734,6 @@ async function removeCheckedHost(
         "Host uninstall kept the install because the host did not stop",
         {
           environment: ctx.environment,
-          stopResolved,
           liveness,
           publishedRecordReadable: entryRead.answered && successorRead.answered,
         },
@@ -836,9 +750,6 @@ async function removeCheckedHost(
     workUnits: null,
   });
   if (retirement !== null) {
-    if (args.all && args.force && !forceExact && receiptAuthority !== null) {
-      await receiptAuthority.forceRecordedProcesses(retirement.processes);
-    }
     await requireRecordedTeardownExit(
       retirement.processes,
       deps.probeProcessExited,

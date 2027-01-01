@@ -20,6 +20,15 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => ({
   callHostRpcAtExplicitEndpoint: readStatus,
 }));
 
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxRemovalState: () => Promise.resolve("absent" as const),
+  };
+});
+
 import { ownProcessStartIdentity } from "../../store/process-identity";
 import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
 import { hostRemovalCheckCommand } from "../host-removal-check";

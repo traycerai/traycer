@@ -8848,6 +8848,8 @@ export class HostController {
     removing: boolean,
   ): MutationOutcome<T> {
     switch (result) {
+      case "removal-run-unconfirmed":
+        return { kind: "deferred", message: "Couldn't check running sessions" };
       case "exit-evidence-unavailable":
       case "exit-evidence-not-saved":
         return {

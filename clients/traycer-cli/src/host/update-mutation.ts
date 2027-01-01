@@ -598,21 +598,6 @@ export async function withParkPreservingServiceTeardown(
   }
 }
 
-export async function forceStopRecordedTeardownProcesses(
-  capability: UpdateMutationCapability,
-  options: WithCliUpdateContenderOptions,
-  retained: readonly HostTeardownProcess[],
-): Promise<void> {
-  const verify = (): Promise<void> =>
-    requireCliUpdateMutationCapability(capability, options);
-  for (const process of retained) {
-    await requireCliUpdateMutationCapability(capability, options);
-    if (!(await forceStopExactTeardownProcess(process, verify))) {
-      throw incompleteTeardownEvidence();
-    }
-  }
-}
-
 export async function serviceTeardownSettled(
   label: ServiceLabel,
   operation: "stop" | "disable",

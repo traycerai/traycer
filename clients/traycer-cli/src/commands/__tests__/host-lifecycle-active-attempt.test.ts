@@ -312,6 +312,7 @@ vi.mock("../../service/platforms/linux", async (importOriginal) => {
     await importOriginal<typeof import("../../service/platforms/linux")>();
   return {
     ...actual,
+    linuxRemovalState: () => Promise.resolve("absent" as const),
     linuxServiceTeardownSettled: (
       ...args: Parameters<typeof actual.linuxServiceTeardownSettled>
     ) => state.linuxTeardownSettled(...args),

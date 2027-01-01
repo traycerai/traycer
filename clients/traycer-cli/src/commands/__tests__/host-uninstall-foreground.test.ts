@@ -86,6 +86,15 @@ vi.mock("../../service", async (importOriginal) => {
   };
 });
 
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxRemovalState: () => Promise.resolve("absent" as const),
+  };
+});
+
 vi.mock("../../installer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../installer")>();
   return {

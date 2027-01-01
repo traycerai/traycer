@@ -93,6 +93,7 @@ import {
 } from "./desktop-agent-shutdown";
 import {
   classifyLaunchctlPrintResult,
+  launchdJobIsIdle,
   deriveWedgeVerdict,
   type ProbeCommandResult,
   isSmAppServiceLaunchAgentPath,
@@ -759,6 +760,7 @@ type TakeoverLabelProbe =
       // liveness check after the bootout has nothing to key on, and it fails
       // closed on the wait's timeout instead.
       readonly running: boolean;
+      readonly idle: boolean;
       // The kernel's creation stamp for `pid` at probe time (null without a
       // pid, or when it could not be read). Read synchronously (`ps`, 3 s
       // cap) at most once per loaded label per takeover. After a bootout it tells a
@@ -799,6 +801,7 @@ async function probeLabelForTakeover(
     kind: "loaded",
     ownership,
     pid: livePid,
+    idle: launchdJobIsIdle(probe.fields),
     running:
       livePid !== null ||
       (jobState.kind === "observed" &&
@@ -2124,8 +2127,8 @@ async function idleMacJobs(
   if (
     agent.kind === "indeterminate" ||
     service.kind === "indeterminate" ||
-    (agent.kind === "loaded" && agent.running) ||
-    (service.kind === "loaded" && service.running) ||
+    (agent.kind === "loaded" && !agent.idle) ||
+    (service.kind === "loaded" && !service.idle) ||
     !recordedHostSlotIsEmpty(label.environment)
   )
     return null;

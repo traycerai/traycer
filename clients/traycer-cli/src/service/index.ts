@@ -21,6 +21,7 @@ import { serviceLabelFor } from "./label";
 import type { Environment } from "../runner/environment";
 import {
   createLinuxController,
+  linuxRemovalState,
   linuxServiceMayRespawn,
   linuxSystemdManagerAbsent,
   linuxUserManagerUnreachable,
@@ -519,7 +520,10 @@ export async function removalSlotEmpty(
     return windowsRemovalSlotEmpty(serviceLabelFor(environment));
   if (process.platform === "darwin")
     return macRemovalSlotEmpty(serviceLabelFor(environment));
-  return true;
+  return (
+    process.platform === "linux" &&
+    (await linuxRemovalState(serviceLabelFor(environment), null)) !== null
+  );
 }
 
 export async function announceRemoval(

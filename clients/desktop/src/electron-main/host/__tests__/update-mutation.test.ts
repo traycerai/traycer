@@ -296,7 +296,51 @@ describe("Desktop guarded final actuators", () => {
 
     expect(outcome).toEqual({
       kind: "ran",
-      result: "exit-evidence-unavailable",
+      result: "removal-run-unconfirmed",
+    });
+    expect(guardedAnswer).toBe(false);
+    expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+    expect(onBootout).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an unreadable native removal target from missing exit evidence", async () => {
+    const layout = await freshLayout();
+    let guardedAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        guardedAnswer = await revalidate();
+        return guardedAnswer;
+      },
+    );
+    const onBootout = vi.fn();
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-unreadable-native-target-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => ({ kind: "unreadable" }),
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "removal-run-unconfirmed",
     });
     expect(guardedAnswer).toBe(false);
     expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
@@ -406,7 +450,7 @@ describe("Desktop guarded final actuators", () => {
 
       expect(outcome).toEqual({
         kind: "ran",
-        result: "exit-evidence-unavailable",
+        result: "removal-run-unconfirmed",
       });
       expect(guardedAnswer).toBe(false);
       expect(loginItemMocks.unregister).toHaveBeenCalledOnce();

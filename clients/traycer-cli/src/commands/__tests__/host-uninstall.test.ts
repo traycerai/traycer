@@ -9,17 +9,12 @@ import {
 } from "@traycer/protocol/host/lifecycle-constants";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES } from "../../runner/errors";
-import {
-  serviceLabelFor,
-  type ServiceStatus,
-  type StopServiceOptions,
-} from "../../service";
+import { serviceLabelFor, type ServiceStatus } from "../../service";
 import type { PublishedProcessIdentityVerdict } from "../../store/process-identity";
 import type { UninstallHostOptions } from "../../installer";
 import {
   runHostUninstall as runHostUninstallCommand,
   runHostUninstallWithAttempt,
-  stopServiceBeforeRuntimePurge,
   type HostUninstallActuators,
   type HostUninstallArgs,
   type RunHostUninstallContext,
@@ -82,6 +77,33 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const hostHomeRoots: string[] = [];
 
+const forcedRemoval = vi.hoisted(() => ({
+  onStop: null as (() => void) | null,
+  stop: vi.fn(
+    async (
+      _label: unknown,
+      _target: { readonly pid: number; readonly startIdentity: string },
+      _verify: () => Promise<void>,
+    ): Promise<void> => {
+      forcedRemoval.onStop?.();
+    },
+  ),
+}));
+
+vi.mock("../../host/update-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/update-mutation")>()),
+  forceStopRemovalTarget: (
+    ...args: Parameters<
+      typeof import("../../host/update-mutation").forceStopRemovalTarget
+    >
+  ) => forcedRemoval.stop(...args),
+}));
+
+vi.mock("../../service/platforms/linux", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../service/platforms/linux")>()),
+  linuxRemovalState: async () => "absent" as const,
+}));
+
 async function freshHostHome(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "cli-host-uninstall-gap-"));
   hostHomeRoots.push(root);
@@ -96,6 +118,8 @@ const PAST_THE_EXIT_WAIT_MS = 2 * HOST_EXIT_WAIT_MS;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  forcedRemoval.stop.mockClear();
+  forcedRemoval.onStop = null;
 });
 
 afterEach(async () => {
@@ -128,6 +152,26 @@ async function runHostUninstall(
   return settled.result;
 }
 
+async function runHostUninstallAfterForcedTarget(
+  args: HostUninstallArgs,
+  ctx: RunHostUninstallContext,
+  deps: RunHostUninstallDeps,
+  actuators: HostUninstallActuators,
+): Promise<CommandResult> {
+  const reachedForce = Promise.withResolvers<void>();
+  forcedRemoval.onStop = () => reachedForce.resolve();
+  const outcome = runHostUninstallCommand(args, ctx, deps, actuators).then(
+    (result) => ({ result }),
+    (error: unknown) => ({ error }),
+  );
+  await reachedForce.promise;
+  await vi.advanceTimersByTimeAsync(PAST_THE_EXIT_WAIT_MS);
+  const settled = await outcome;
+  forcedRemoval.onStop = null;
+  if ("error" in settled) throw settled.error;
+  return settled.result;
+}
+
 const NOT_INSTALLED_STATUS: ServiceStatus = {
   state: "not-installed",
   version: null,
@@ -136,7 +180,6 @@ const NOT_INSTALLED_STATUS: ServiceStatus = {
 };
 
 function commandDeps(args: {
-  readonly stop: () => Promise<void>;
   readonly receivedOptions: UninstallHostOptions[];
   readonly status: () => Promise<ServiceStatus>;
   // Defaults to a published host that is positively dead, so the existing
@@ -168,7 +211,6 @@ function commandDeps(args: {
     },
     createServiceController: () => ({
       uninstall: async () => undefined,
-      stop: args.stop,
       status: args.status,
     }),
     uninstallHost: async (options) => {
@@ -192,65 +234,15 @@ const COMMAND_CONTEXT = {
 function testActuators(): HostUninstallActuators {
   return {
     uninstall: (controller, options) => controller.uninstall(options),
-    stop: (controller, label, options) => controller.stop(label, options),
     verifyMutationCapability: async (): Promise<void> => undefined,
     discardAttemptRecord: null,
   };
 }
 
-/** The actuators of `testActuators`, plus a record of what `stop` was asked. */
-function stopRecordingActuators(
-  stopOptions: StopServiceOptions[],
-): HostUninstallActuators {
-  const actuators = testActuators();
-  return {
-    ...actuators,
-    stop: (controller, label, options) => {
-      stopOptions.push(options);
-      return actuators.stop(controller, label, options);
-    },
-  };
-}
-
-describe("stopServiceBeforeRuntimePurge", () => {
-  it("allows runtime purge after stop confirms the host exited", async () => {
-    const label = serviceLabelFor("dev");
-
-    await expect(
-      stopServiceBeforeRuntimePurge(
-        {
-          environment: "dev",
-          label,
-          logger: noopLogger,
-        },
-        async () => undefined,
-      ),
-    ).resolves.toBe(true);
-  });
-
-  it("preserves runtime when stop cannot confirm the host exited", async () => {
-    const label = serviceLabelFor("production");
-
-    await expect(
-      stopServiceBeforeRuntimePurge(
-        {
-          environment: "production",
-          label,
-          logger: noopLogger,
-        },
-        async () => {
-          throw new Error("host still running");
-        },
-      ),
-    ).resolves.toBe(false);
-  });
-});
-
 describe("runHostUninstall", () => {
   async function uninstallForLockCase(all: boolean): Promise<void> {
     const receivedOptions: UninstallHostOptions[] = [];
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "unpublished",
@@ -326,7 +318,6 @@ describe("runHostUninstall", () => {
       await writeParkedAttempt(hostHomeDir);
       const receivedOptions: UninstallHostOptions[] = [];
       const deps = commandDeps({
-        stop: async () => undefined,
         receivedOptions,
         status: async () => NOT_INSTALLED_STATUS,
         liveness: "unpublished",
@@ -372,7 +363,6 @@ describe("runHostUninstall", () => {
     const receivedOptions: UninstallHostOptions[] = [];
 
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "dead",
@@ -405,7 +395,6 @@ describe("runHostUninstall", () => {
   // and the human copy is keyed on THAT.
   it("publishes the deregistration request alongside the observed readback", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => NOT_INSTALLED_STATUS,
       liveness: null,
@@ -436,7 +425,6 @@ describe("runHostUninstall", () => {
   // looks identical - so liveness stays unknown.
   it("reports liveness as unknown when nothing was ever published", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "unpublished",
@@ -456,66 +444,47 @@ describe("runHostUninstall", () => {
     });
   });
 
-  it("with --force, forwards runtime preservation after a failed stop and still removes the install", async () => {
-    const receivedOptions: UninstallHostOptions[] = [];
-    const stopOptions: StopServiceOptions[] = [];
-
-    const deps = commandDeps({
-      stop: async () => {
-        throw new Error("host still running");
-      },
-      receivedOptions,
-      status: async () => NOT_INSTALLED_STATUS,
-      liveness: null,
-      successorAfterTeardown: null,
-      publishedPid: null,
-    });
-    const result = await runHostUninstall(
-      { all: true, force: true },
-      COMMAND_CONTEXT,
-      deps,
-      stopRecordingActuators(stopOptions),
-    );
-
-    expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
-    expect(receivedOptions).toEqual([
-      expect.objectContaining({
-        environment: "dev",
-        purgeChannelRuntime: false,
-        verifyMutationCapability: expect.any(Function),
-      }),
-    ]);
-    expect(result.data).toMatchObject({ purgedRuntime: false });
-  });
-
-  // `bootout --wait` returns once launchd has killed the supervisor, the host
-  // (already without a pid.json) is still shutting down, and the forced stop
-  // resolves at once for lack of a pid to wait on. The captured pid is the only
-  // evidence left.
-  describe("a host still exiting after a forced stop that resolved at once", () => {
+  // The forced actuator can return while its exact target is still exiting.
+  describe("a host still exiting after its exact forced stop", () => {
     function exitingHostDeps(args: {
       readonly receivedOptions: UninstallHostOptions[];
       // What each poll answers, in order; the host is gone after the last.
       readonly polls: readonly PublishedProcessIdentityVerdict[];
-    }): { readonly deps: RunHostUninstallDeps; readonly probes: () => number } {
+    }): {
+      readonly deps: RunHostUninstallDeps;
+      readonly probes: () => number;
+      readonly observations: () => readonly PublishedProcessIdentityVerdict[];
+    } {
       const base = commandDeps({
-        stop: async () => undefined,
         receivedOptions: args.receivedOptions,
         status: async () => NOT_INSTALLED_STATUS,
-        liveness: "dead",
+        liveness: "current",
         successorAfterTeardown: null,
         publishedPid: null,
       });
+      const target = {
+        pid: 4242,
+        startIdentity: "linux:fixture-boot 44",
+      };
+      let publicationReads = 0;
       let probes = 0;
+      const observations: PublishedProcessIdentityVerdict[] = [];
       return {
         deps: {
           ...base,
+          readPublishedHost: async () => {
+            publicationReads += 1;
+            return publicationReads <= 2 ? target : null;
+          },
           probeProcessExited: async () => {
             probes += 1;
-            return args.polls[probes - 1] ?? "dead";
+            const verdict = args.polls[probes - 1] ?? "dead";
+            observations.push(verdict);
+            return verdict;
           },
         },
         probes: () => probes,
+        observations: () => observations,
       };
     }
 
@@ -528,7 +497,7 @@ describe("runHostUninstall", () => {
       });
 
       await expect(
-        runHostUninstall(
+        runHostUninstallAfterForcedTarget(
           { all: true, force: true },
           COMMAND_CONTEXT,
           deps,
@@ -538,6 +507,11 @@ describe("runHostUninstall", () => {
 
       expect(probes()).toBeGreaterThan(30);
       expect(receivedOptions).toHaveLength(1);
+      expect(forcedRemoval.stop).toHaveBeenCalledWith(
+        serviceLabelFor("dev"),
+        { pid: 4242, startIdentity: "linux:fixture-boot 44" },
+        expect.any(Function),
+      );
     });
 
     // The identity probe reads liveness, then the start identity: an exit
@@ -552,6 +526,8 @@ describe("runHostUninstall", () => {
         ],
       });
       let outcome: unknown = null;
+      const reachedForce = Promise.withResolvers<void>();
+      forcedRemoval.onStop = () => reachedForce.resolve();
       void runHostUninstallCommand(
         { all: true, force: true },
         COMMAND_CONTEXT,
@@ -565,6 +541,7 @@ describe("runHostUninstall", () => {
           outcome = error;
         },
       );
+      await reachedForce.promise;
 
       // Still waiting just before the budget runs out: no early refusal.
       await vi.advanceTimersByTimeAsync(HOST_EXIT_WAIT_MS - 1);
@@ -574,20 +551,20 @@ describe("runHostUninstall", () => {
       // Refused within one poll of the deadline, the install kept.
       await vi.advanceTimersByTimeAsync(200);
       expect(outcome).toMatchObject({
-        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       });
       expect(receivedOptions).toEqual([]);
     });
 
     it("keeps waiting through an indeterminate poll and removes the install once the host is gone", async () => {
       const receivedOptions: UninstallHostOptions[] = [];
-      const { deps, probes } = exitingHostDeps({
+      const { deps, observations } = exitingHostDeps({
         receivedOptions,
         polls: ["current", "current", "indeterminate", "dead"],
       });
 
       await expect(
-        runHostUninstall(
+        runHostUninstallAfterForcedTarget(
           { all: true, force: true },
           COMMAND_CONTEXT,
           deps,
@@ -595,53 +572,39 @@ describe("runHostUninstall", () => {
         ),
       ).resolves.toMatchObject({ data: { removedInstallDir: true } });
 
-      expect(probes()).toBe(4);
+      expect(observations().slice(-2)).toEqual(["indeterminate", "dead"]);
       expect(receivedOptions).toHaveLength(1);
     });
   });
 
-  // A resolved `stop()` is NOT evidence the host exited: on Linux and Windows
-  // every teardown call passes `tolerateNonZeroExit: true`, and the runner
-  // resolves on any error under that flag, its own timeout included. A host
-  // that survives a forced stop keeps its install, whatever the call answered.
-  it.each([
-    { all: true, stopCall: "rejects" },
-    { all: true, stopCall: "resolves" },
-    { all: false, stopCall: "resolves" },
-  ] as const)(
-    "with --force, keeps the install when the host outlives a stop that $stopCall (--all: $all)",
-    async ({ all, stopCall }) => {
+  it.each([{ all: true }, { all: false }])(
+    "keeps the install when the exact forced target stays alive (--all: $all)",
+    async ({ all }) => {
       const receivedOptions: UninstallHostOptions[] = [];
-      const stopOptions: StopServiceOptions[] = [];
       const deps = commandDeps({
-        stop: async () => {
-          if (stopCall === "rejects") {
-            throw new Error("the host did not exit; stop did not take effect.");
-          }
-        },
         receivedOptions,
         status: async () => NOT_INSTALLED_STATUS,
         liveness: "current",
         successorAfterTeardown: true,
-        publishedPid: null,
+        publishedPid: 4242,
       });
 
       await expect(
-        runHostUninstall(
+        runHostUninstallAfterForcedTarget(
           { all, force: true },
           COMMAND_CONTEXT,
           deps,
-          stopRecordingActuators(stopOptions),
+          testActuators(),
         ),
       ).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-        details: {
-          hostStillRunning: true,
-          removedInstallDir: false,
-          serviceDeregistrationRequested: all,
-        },
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       });
-      expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
+
+      expect(forcedRemoval.stop).toHaveBeenCalledWith(
+        serviceLabelFor("dev"),
+        { pid: 4242, startIdentity: "linux:fixture-boot 44" },
+        expect.any(Function),
+      );
       expect(receivedOptions).toEqual([]);
     },
   );
@@ -660,7 +623,6 @@ describe("runHostUninstall", () => {
       const receivedOptions: UninstallHostOptions[] = [];
       const deregister = vi.fn(async () => undefined);
       const base = commandDeps({
-        stop: async () => undefined,
         receivedOptions,
         status: async () => NOT_INSTALLED_STATUS,
         liveness: "dead",
@@ -698,7 +660,6 @@ describe("runHostUninstall", () => {
   it("removes the install when the boundary read answers that nothing is published and the stop resolved", async () => {
     const receivedOptions: UninstallHostOptions[] = [];
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "unpublished",
@@ -724,7 +685,6 @@ describe("runHostUninstall", () => {
 
   it("reads --all's registration back from the platform rather than assuming the deregister landed", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       // `uninstall()` resolved, but the unit is still registered - the
       // Linux/Windows teardown calls tolerate their own failures.
@@ -766,7 +726,6 @@ describe("runHostUninstall", () => {
   // nothing had confirmed.
   it("says the deregistration could not be verified when the readback throws", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => {
         throw new Error("launchctl unavailable");
@@ -799,7 +758,6 @@ describe("runHostUninstall", () => {
     const receivedOptions: UninstallHostOptions[] = [];
 
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "dead", // the CAPTURED child is positively gone
@@ -825,7 +783,6 @@ describe("runHostUninstall", () => {
 
   it("reports the retained registration a default uninstall leaves behind", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => ({
         state: "running",
@@ -856,7 +813,6 @@ describe("runHostUninstall", () => {
 
   it("stays quiet about the service when nothing is registered", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => NOT_INSTALLED_STATUS,
       liveness: null,
@@ -885,7 +841,6 @@ describe("runHostUninstall", () => {
     const receivedOptions: UninstallHostOptions[] = [];
 
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => {
         throw new Error("launchctl unavailable");
@@ -919,38 +874,9 @@ describe("runHostUninstall", () => {
     });
   });
 
-  it("with --force, withholds the purge when the stop threw, even with nothing serving", async () => {
-    const deps = commandDeps({
-      stop: async () => {
-        throw new Error("host denied the shutdown claim");
-      },
-      receivedOptions: [],
-      status: async () => NOT_INSTALLED_STATUS,
-      liveness: null,
-      successorAfterTeardown: null,
-      publishedPid: null,
-    });
-    const result = await runHostUninstall(
-      { all: true, force: true },
-      COMMAND_CONTEXT,
-      deps,
-      testActuators(),
-    );
-
-    expect(result.data).toMatchObject({
-      deregisterRequested: true,
-      purgedRuntime: false,
-      // Missing metadata can mean a new host, Windows teardown, a read
-      // error or malformed JSON. None proves the process exited.
-      hostStillRunning: null,
-      serviceRegistrationRetained: null,
-    });
-  });
-
   // Removing the install does not establish whether a host is still alive.
   it("reports liveness as unknown after --all unless a probe positively finds one", async () => {
     const deps = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => NOT_INSTALLED_STATUS,
       liveness: null,
@@ -992,7 +918,6 @@ describe("runHostUninstall - a published process that is not proven gone (trayce
     receivedOptions: UninstallHostOptions[],
   ): RunHostUninstallDeps {
     const base = commandDeps({
-      stop: async () => undefined,
       receivedOptions,
       status: async () => NOT_INSTALLED_STATUS,
       liveness: "dead",
@@ -1152,7 +1077,6 @@ describe("runHostUninstall - default path with no host running", () => {
   ] as const)("touches no service when $published", async ({ liveness }) => {
     const events: string[] = [];
     const base = commandDeps({
-      stop: async () => undefined,
       receivedOptions: [],
       status: async () => NOT_INSTALLED_STATUS,
       liveness,
@@ -1174,9 +1098,6 @@ describe("runHostUninstall - default path with no host running", () => {
         ...testActuators(),
         uninstall: async () => {
           events.push("uninstall");
-        },
-        stop: async () => {
-          events.push("stop");
         },
       },
     );

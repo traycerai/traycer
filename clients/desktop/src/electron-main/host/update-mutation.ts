@@ -121,6 +121,7 @@ export async function registerHostLoginItemWithStartGrant(
 
 export type LoginItemTeardownOutcome =
   | "unregistered"
+  | "removal-run-unconfirmed"
   | "exit-evidence-unavailable"
   | "exit-evidence-not-saved"
   | "host-not-confirmed-stopped"
@@ -328,7 +329,7 @@ export async function unregisterHostLoginItemWithAttempt(
     }, false);
     await verify();
     if (relaunched)
-      return begun ? "host-not-confirmed-stopped" : "exit-evidence-unavailable";
+      return begun ? "host-not-confirmed-stopped" : "removal-run-unconfirmed";
     if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
     return "unregistered";
   }
@@ -411,8 +412,11 @@ export async function unregisterHostLoginItemWithAttempt(
     return finalVerdict.kind === "live" && allowBootout();
   }, true);
   await verify();
-  if (exitEvidenceUnavailable || (relaunched && !begun))
-    return "exit-evidence-unavailable";
+  if (relaunched && !begun) return "removal-run-unconfirmed";
+  if (exitEvidenceUnavailable)
+    return removal !== undefined && !begun
+      ? "removal-run-unconfirmed"
+      : "exit-evidence-unavailable";
   if (!ran && !intentPublished) {
     throw new DesktopAttemptCapabilityError("indeterminate");
   }

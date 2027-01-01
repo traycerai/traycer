@@ -188,7 +188,6 @@ function depsWith(runner: ProcessRunner): RunHostUninstallDeps {
 
 const actuators: HostUninstallActuators = {
   uninstall: (controller, options) => controller.uninstall(options),
-  stop: (controller, stopLabel, options) => controller.stop(stopLabel, options),
   verifyMutationCapability: async (): Promise<void> => undefined,
   discardAttemptRecord: null,
 };

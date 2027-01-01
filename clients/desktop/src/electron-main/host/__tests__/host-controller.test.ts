@@ -11786,9 +11786,10 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       },
     );
 
-    await expect(
-      newController("production").removeTraycer(),
-    ).resolves.toMatchObject({ kind: "deferred" });
+    await expect(newController("production").removeTraycer()).resolves.toEqual({
+      kind: "deferred",
+      message: "Couldn't check running sessions",
+    });
 
     expect(unregisterHostLoginItemGuarded).toHaveBeenCalledOnce();
     expect(uninstallCalls()).toEqual([PREPARE_REMOVAL]);
@@ -11817,7 +11818,10 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     try {
       await expect(
         newController("production").removeTraycer(),
-      ).resolves.toMatchObject({ kind: "deferred" });
+      ).resolves.toEqual({
+        kind: "deferred",
+        message: "Couldn't check running sessions",
+      });
     } finally {
       __setAsyncProcessLivenessReaderForTest(priorLivenessReader);
     }
