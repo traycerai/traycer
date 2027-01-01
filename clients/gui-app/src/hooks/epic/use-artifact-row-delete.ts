@@ -160,7 +160,9 @@ export function useArtifactRowDelete(args: {
   const deleteArtifact = useEpicDeleteArtifact(artifactId);
   const queries = useQueryClient();
 
-  const capture = (): (() => Promise<void>) | null => {
+  const capture = (
+    input: { readonly artifactDeleteView: string | null } | undefined,
+  ): (() => Promise<void>) | null => {
     const action = session === null ? null : indexDelete.begin();
     if (session !== null && action === null) {
       toastFromHostError(
@@ -209,7 +211,11 @@ export function useArtifactRowDelete(args: {
     if (session === null || action === null) {
       const done = Promise.withResolvers<void>();
       deleteArtifact.mutate(
-        { epicId, artifactId },
+        {
+          epicId,
+          artifactId,
+          artifactDeleteView: input?.artifactDeleteView ?? null,
+        },
         {
           onSuccess: () => {
             try {
@@ -247,10 +253,7 @@ export function useArtifactRowDelete(args: {
     mutationKey: filters.mutationKey,
     meta,
     retry: false,
-    mutationFn: async (
-      _input: { readonly artifactDeleteView: string | null } | undefined,
-      run,
-    ) => run?.(),
+    mutationFn: async (_input, run) => run?.(),
   });
 
   return {

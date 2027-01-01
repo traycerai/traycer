@@ -199,8 +199,6 @@ export interface EpicLaneArm {
   appliedCursor(): LaneCursor | null;
   /** The whole-list view being applied, or the latest one already applied. */
   artifactDeleteViewId(): string | null;
-  /** Any retired whole-list view whose rows can still be on screen. */
-  retiredArtifactDeleteViewId(): string | null;
   retireArtifactDeleteView(): void;
   requiresMatchedArtifactMode(): boolean;
   /** The records lane's populations, as last recomputed. */
@@ -1184,8 +1182,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     appliedCursor: () => stateReplica.appliedCursor(),
     artifactDeleteViewId: () =>
       artifactDeleteView?.retired === false ? artifactDeleteView.id : null,
-    retiredArtifactDeleteViewId: () =>
-      artifactDeleteView?.retired === true ? artifactDeleteView.id : null,
     retireArtifactDeleteView,
     stateSlices: () => stateReplica.slices(),
     artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),

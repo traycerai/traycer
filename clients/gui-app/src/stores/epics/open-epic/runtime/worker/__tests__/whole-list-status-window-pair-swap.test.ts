@@ -1,3 +1,4 @@
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * A whole-list task whose status stream drops alone, and answers under a new
  * authority epoch that serves the task's artifacts from the index instead.
@@ -187,6 +188,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
       scenario: "worker-detached",
     },
     {
+      name: "rejects a delayed row Delete pressed on a retained list",
+      scenario: "delayed-row",
+    },
+    {
       name: "sends after a long delay before the first handoff in an unchanged view",
       scenario: "before-first-handoff",
     },
@@ -232,7 +237,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
         "epic.deleteArtifact": async () => {
           if (keys().length === 1) {
             receivedFirstDelete.resolve();
-            if (scenario !== "before-first-handoff") {
+            if (
+              scenario !== "before-first-handoff" &&
+              scenario !== "delayed-row"
+            ) {
               await loseReply.promise;
               throw droppedSend(true);
             }
@@ -313,7 +321,28 @@ describe("a whole-list task that turns paged while its status is down", () => {
     recording.setMethodVersion(STATUS, { major: 1, minor: 4 });
     recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     const worker = createProxiedInProcessEpicRuntimeWorker();
-    __setEpicRuntimeWorkerFactoryForTests(() => worker.createWorker());
+    const heldEnqueue = Promise.withResolvers<() => void>();
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const target = worker.createWorker();
+      if (scenario !== "delayed-row") return target;
+      let holdNext = true;
+      return {
+        ...target,
+        postMessage: (message, transfers) => {
+          if (
+            holdNext &&
+            isMainToWorkerFrame(message) &&
+            message.frame === "call" &&
+            message.call.kind === "command/enqueue"
+          ) {
+            holdNext = false;
+            heldEnqueue.resolve(() => target.postMessage(message, transfers));
+            return;
+          }
+          target.postMessage(message, transfers);
+        },
+      };
+    });
     const handle = createEpicSessionHandle({
       epicId,
       hostId: computer.hostId,
@@ -340,7 +369,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
       markHealthy: () => undefined,
       onRuntimeFatal: () => undefined,
     });
-    const openWholeListAndQueueDelete = async () => {
+    const openWholeList = async () => {
       await worker.flush();
       const status = recording.opened().find((lane) => lane.method === STATUS);
       if (status === undefined) throw new Error("expected a status lane");
@@ -360,6 +389,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await worker.flush();
       const pressView = handle.store.getState().artifactDeleteView?.id;
       expect(pressView).toBeTruthy();
+      return { status, records, pressView };
+    };
+    const openWholeListAndQueueDelete = async () => {
+      const list = await openWholeList();
       if (!checksReplay) {
         worker.setDelivery("sync");
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -370,9 +403,83 @@ describe("a whole-list task that turns paged while its status is down", () => {
         artifactId: "artifact",
       });
       if (commandId === null) throw new Error("expected a queued Delete");
-      return { status, records, pressView, firstSend, commandId };
+      return { ...list, firstSend, commandId };
+    };
+    const checkDelayedRow = async (): Promise<void> => {
+      const { status, records } = await openWholeList();
+      const view = () => handle.store.getState().artifactDeleteView;
+      status.emitStatus("reconnecting", null);
+      await worker.flush();
+      records.emitFrame(
+        {
+          kind: "delta",
+          authorityEpoch: EPOCH,
+          seq: 5,
+          artifactUpserts: [],
+          artifactTombstones: [],
+          commentThreadUpserts: [],
+          commentThreadRemovals: [],
+          epicMeta: {
+            revision: 5,
+            meta: { title: "Missed title", updatedAt: 5 },
+          },
+          hasBinaryPayload: false,
+        },
+        null,
+      );
+      await worker.flush();
+      openOn(status, 1, 4);
+      status.emitFrame(
+        {
+          ...statusSnapshot(EPOCH, "state1"),
+          permissionRole: "owner",
+          securityEpoch: 2,
+        },
+        null,
+      );
+      await worker.flush();
+      expect(view()).toBeNull();
+      expect(handle.store.getState().artifacts.byId.artifact).toBeDefined();
+
+      const pressDelete = () =>
+        handle.store.getState().enqueueWriteCommand({
+          kind: "delete-artifact",
+          artifactId: "artifact",
+        });
+      const oldPress = pressDelete();
+      const release = await heldEnqueue.promise;
+      try {
+        const replacement = recording
+          .opened()
+          .findLast((lane) => lane.method === RECORDS);
+        if (replacement === undefined || replacement === records)
+          throw new Error("expected a replacement records lane");
+        openOn(replacement, 1, 7);
+        replacement.emitFrame(
+          { ...laterStateSnapshot(EPOCH, "Restored task"), ...LEGACY_ROWS },
+          null,
+        );
+        await worker.flush();
+        expect(view()?.id).toBeTruthy();
+        expect(handle.store.getState().artifacts.byId.artifact).toBeDefined();
+      } finally {
+        release();
+      }
+      const refused = await oldPress;
+      await worker.flush();
+      expect(keys()).toEqual([]);
+      expect(refused).toBeNull();
+
+      const accepted = await pressDelete();
+      await worker.flush();
+      expect(accepted).not.toBeNull();
+      expect(keys()).toEqual([accepted]);
     };
     try {
+      if (scenario === "delayed-row") {
+        await checkDelayedRow();
+        return;
+      }
       const { status, records, pressView, firstSend, commandId } =
         await openWholeListAndQueueDelete();
       if (scenario === "before-first-handoff") {

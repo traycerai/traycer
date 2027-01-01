@@ -881,6 +881,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       artifactId: "spec-root",
+      artifactDeleteView: null,
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,

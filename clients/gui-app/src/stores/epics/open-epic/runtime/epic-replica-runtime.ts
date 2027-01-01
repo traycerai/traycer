@@ -816,7 +816,7 @@ export function createEpicReplicaRuntime(
           command.intent.kind === "delete-artifact" &&
           !isGuardedArtifactDelete(command.intent)
         ) {
-          const view = artifactDeleteViewIdAtPress();
+          const view = recordsSink.read().artifactDeleteView?.id;
           if (view !== undefined)
             queuedDeleteViews.set(command.commandId, view);
         }
@@ -1128,16 +1128,6 @@ export function createEpicReplicaRuntime(
         via: "authoritative-projection",
       };
     }
-  }
-
-  function artifactDeleteViewIdAtPress(): string | undefined {
-    // A task can keep drawing its old rows through a reset. Attach presses to
-    // that view until the worker accepts new records, so they cannot send.
-    return (
-      recordsSink.read().artifactDeleteView?.id ??
-      laneArm.retiredArtifactDeleteViewId() ??
-      undefined
-    );
   }
 
   function queuedDeleteViewHolds(
@@ -2870,21 +2860,20 @@ export function createEpicReplicaRuntime(
         intent.kind === "delete-artifact" &&
         !isGuardedArtifactDelete(intent)
       ) {
-        const view = artifactDeleteViewIdAtPress();
+        const view = recordsSink.read().artifactDeleteView?.id ?? null;
         const { artifactDeleteView: pressedView, ...deleteIntent } = intent;
-        if (pressedView !== undefined && pressedView !== view) return null;
+        // The queue can draw retained rows while awaiting a replacement.
+        // No unconfirmed computer press may adopt the next view.
+        if (view === null || pressedView !== view) return null;
         // Share an outcome only within the snapshot that showed the row.
-        const pending =
-          view === undefined
-            ? undefined
-            : commandQueue
-                .pending()
-                .find(
-                  ({ commandId, intent: queued }) =>
-                    queued.kind === "delete-artifact" &&
-                    queued.artifactId === deleteIntent.artifactId &&
-                    queuedDeleteViews.get(commandId) === view,
-                );
+        const pending = commandQueue
+          .pending()
+          .find(
+            ({ commandId, intent: queued }) =>
+              queued.kind === "delete-artifact" &&
+              queued.artifactId === deleteIntent.artifactId &&
+              queuedDeleteViews.get(commandId) === view,
+          );
         if (pending !== undefined) return pending;
         return commandQueue.enqueue({
           intent: deleteIntent,
