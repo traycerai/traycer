@@ -24,6 +24,7 @@ import {
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedStreamVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
@@ -469,9 +470,19 @@ describe("a lane write sealing on a remote relay", () => {
         clientIdentity: TEST_CLIENT_IDENTITY,
         livenessProbe: null,
       });
-      disposals.push(() => session.close());
-      session.start();
-      await vi.waitFor(() => expect(session.isReady()).toBe(true));
+      disposals.push(() => {
+        session.close();
+        resetNegotiatedManifests();
+        resetNegotiatedStreamVersions();
+      });
+      const ready = Promise.withResolvers<void>();
+      const stop = session.subscribeHostAttached(ready.resolve);
+      try {
+        session.start();
+        await ready.promise;
+      } finally {
+        stop();
+      }
 
       const records = openRecords(entriesFor(intent));
       const write = openOverlay(records).admit(intent);
@@ -482,17 +493,25 @@ describe("a lane write sealing on a remote relay", () => {
         >(session),
       );
       const gate = Promise.withResolvers<void>();
-      const seal = vi
-        .spyOn(NoiseChannel.prototype, "encrypt")
-        .mockImplementationOnce(async function (this: NoiseChannel, frame) {
+      const sealing = Promise.withResolvers<void>();
+      const encrypt = Object.getOwnPropertyDescriptor(
+        NoiseChannel.prototype,
+        "encrypt",
+      )?.value as NoiseChannel["encrypt"] | undefined;
+      assertTestFixture(encrypt, "expected the original seal");
+      const seal = vi.spyOn(NoiseChannel.prototype, "encrypt");
+      let holdFirstRequest = true;
+      seal.mockImplementation(async function (this: NoiseChannel, frame) {
+        if (holdFirstRequest && frame[1] === MuxFrameType.REQUEST) {
+          holdFirstRequest = false;
+          sealing.resolve();
           await gate.promise;
-          return this.encrypt(frame);
-        });
+        }
+        return encrypt.call(this, frame);
+      });
       const first = dispatch(requester, write);
       try {
-        await vi.waitFor(() =>
-          expect(seal.mock.calls[0]?.[0][1]).toBe(MuxFrameType.REQUEST),
-        );
+        await sealing.promise;
         records.lane.setIndexConfirmed(false);
         records.settle();
         expect(write.standing()).toBe("hold");
