@@ -532,8 +532,8 @@ describe("settledFocusedRows", () => {
     ]);
   });
 
-  it("does not hide a running turn's first slice before its start event is available", () => {
-    const closed = assistantTurn(steered(toolCall({})), "t-1");
+  it.each(["tool", "exchange"])("keeps a running first %s slice pending without its start", (kind) => {
+    const closed = assistantTurn(steered(kind === "tool" ? toolCall({}) : sendToAgent({status:"completed"})), "t-1");
     const open = assistantTurnWith([reasoning({})], "t-1", {
       messageId: "m-t-1:cont:2",
     });

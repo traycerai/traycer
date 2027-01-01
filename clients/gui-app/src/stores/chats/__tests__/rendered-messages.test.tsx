@@ -6569,7 +6569,7 @@ describe("useRenderedMessages turn.stopped", () => {
     };
   }
 
-  it("shows one connector group above a split answer in Detailed and Focused", () => {
+  it.each([false,true])("deduplicates two starts above a split answer, catalogue service %s", (known) => {
     const { result } = renderRenderedMessages({
       messages: [
         userMessage("m1"),
@@ -6583,20 +6583,18 @@ describe("useRenderedMessages turn.stopped", () => {
           ],
         },
       ],
-      events: [
-        terminalEvent({
+      events: [11000,11001].map(timestamp => terminalEvent({
           type: "turn.started",
-          timestamp: 11_000,
+          timestamp,
           turnId: "turn-1",
           message: null,
           severity: "info",
           metadata: {
             connectorOmissions: [
-              { reason: "settings", provider: "claude-code", keys: ["linear"] },
+              { reason: "settings", provider: "claude-code", keys: ["linear"], ...(known ? {services:{linear:"linear"}} : {}) },
             ],
           },
-        }),
-      ],
+        })),
     });
     const detailed = result.current;
     const focused = projectCourierTranscript({
@@ -6612,7 +6610,8 @@ describe("useRenderedMessages turn.stopped", () => {
         segments.filter((part) => part.kind === "provider_notice"),
       ).toEqual([
         expect.objectContaining({
-          title: "Linear isn't available for this message.",
+          title: (known ? "Linear" : "linear") + " isn't available for this message.",
+          connectorMark: {name:"linear",catalogueId:known ? "linear" : null},
           message: "Claude Code's settings could not be read.",
         }),
       ]);

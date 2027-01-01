@@ -1,3 +1,5 @@
+import { chatEventSchemaPreProviderSelection } from "@traycer/protocol/persistence/epic/chat-events";
+import { openChatEventSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 /**
  * Field spec — what each bots-view card reads, and what each copy keeps:
  *
@@ -488,6 +490,14 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     expect(specUnrenderable.beforeHash).toBeNull();
     expect(specUnrenderable.afterHash).toBeNull();
     expect(JSON.stringify(specUnrenderable)).not.toContain(hashF);
+  });
+
+  it("reopens connector groups after an older event reader saves the start", () => {
+    const metadata = {connectorOmissions:[{reason:"settings",provider:"codex",keys:["marker-47"],services:{ "marker-47":"linear"}}]};
+    const start = eventOf("turn.started",{metadata, turnId:"turn-1"});
+    const older = chatEventSchemaPreProviderSelection.parse(start);
+    const restored = openChatEventSchema.parse(JSON.parse(JSON.stringify(older)));
+    expect(focusedEventCopy(restored)?.metadata).toEqual(metadata);
   });
 
   it("keeps only safe connector groups on the start", () => {
