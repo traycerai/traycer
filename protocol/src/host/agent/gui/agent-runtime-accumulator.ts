@@ -1225,6 +1225,8 @@ function reduceEvent(
         const updated = {
           ...previous,
           status: "completed" as const,
+          error: null,
+          stopped: false,
           parentBlockId: resolveParentBlockId(event, existing),
           timestamp: event.timestamp,
           agentMessageSend: event.agentMessageSend ?? existing.agentMessageSend,
@@ -1713,6 +1715,7 @@ function reduceEvent(
         const updated = {
           ...existing,
           status: "streaming" as const,
+          error: null,
           notApplied: false,
           trigger: event.trigger ?? existing.trigger,
           preTokens: event.preTokens ?? existing.preTokens,
@@ -1745,6 +1748,7 @@ function reduceEvent(
         const updated = {
           ...existing,
           status: "completed" as const,
+          error: null,
           notApplied: false,
           trigger: event.trigger ?? existing.trigger,
           preTokens: event.preTokens ?? existing.preTokens,
