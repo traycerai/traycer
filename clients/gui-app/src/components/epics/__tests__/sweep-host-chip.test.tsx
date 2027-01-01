@@ -13,6 +13,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
 import {
   hostOptionsFixture,
+  teamComputerOptionFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import {
@@ -47,6 +48,7 @@ const state = vi.hoisted(() => ({
   connectableHostIds: ["host-a", "host-b"] as readonly string[],
   unresolvableHostIds: [] as readonly string[],
   hosts: [] as readonly HostScopeOption[],
+  environment: "personal",
   hostReadCount: 0,
   requesterHostIds: {} as Record<string, string | null>,
   namedRequesterCalls: [] as string[],
@@ -85,6 +87,30 @@ const captured = vi.hoisted<{
 }>(() => ({ censusHostIds: [], openChanges: [] }));
 
 let intersect: IntersectSweepRow;
+
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
+  useEpicGetTaskContexts: () => ({
+    tasksById: new Map([["epic-1", { ownerEnvironmentId: state.environment }]]),
+    localHomedTaskIds: new Set(),
+  }),
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({ data: { environments: [] } }),
+}));
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
+  useEnvironmentHostLists: (ids: readonly string[]) => ({
+    hostsByEnvironmentId: new Map(
+      ids.map((id) => [
+        id,
+        (id === "personal"
+          ? ["host-a", "host-b", "host-c", "air"]
+          : ["team-box"]
+        ).map((hostId) => ({ hostId })),
+      ]),
+    ),
+    failedEnvironmentIds: new Set(),
+  }),
+}));
 
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({
@@ -391,6 +417,7 @@ describe("Sweep host chip", () => {
     vi.mocked(wakeSandboxOnPick).mockClear();
     state.connectableHostIds = ["host-a", "host-b"];
     state.unresolvableHostIds = [];
+    state.environment = "personal";
     state.hosts = BASE_HOSTS;
     state.hostReadCount = 0;
     state.requesterHostIds = {};
@@ -410,6 +437,47 @@ describe("Sweep host chip", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("excludes team computers from a personal task, including Browse all hosts", () => {
+    state.hosts = [...BASE_HOSTS, teamComputerOptionFixture("team-box", false)];
+    renderSweep();
+    const menu = browseHostPopover();
+    expect(within(menu).getByText("Studio")).toBeTruthy();
+    expect(
+      within(menu).queryByTestId("settings-host-switcher-option-team-box"),
+    ).toBeNull();
+    expect(state.namedRequesterCalls).not.toContain("team-box");
+  });
+
+  it("asks for a team computer without checking the personal surface", () => {
+    state.environment = "team";
+    state.hosts = [...BASE_HOSTS, teamComputerOptionFixture("team-box", false)];
+    renderSweep();
+    expect(lastCensusHostId()).toBeNull();
+    const menu = openHostPopover();
+    expect(menu.textContent).not.toContain("Laptop");
+    fireEvent.click(
+      within(menu).getByTestId("settings-host-switcher-option-team-box"),
+    );
+    expect(lastCensusHostId()).toBe("team-box");
+  });
+
+  it("drops the current computer when the task moves to another environment", () => {
+    state.hosts = [...BASE_HOSTS, teamComputerOptionFixture("team-box", false)];
+    const view = renderSweep();
+    expect(lastCensusHostId()).toBe("host-a");
+    state.environment = "team";
+    view.rerender(sweep(SURFACE_ON_A));
+    expect(lastCensusHostId()).toBeNull();
+    expect(screen.getByTestId("sweep-host-chip").textContent).not.toContain(
+      "Laptop",
+    );
+    expect(
+      within(openHostPopover()).queryByTestId(
+        "settings-host-switcher-option-host-a",
+      ),
+    ).toBeNull();
   });
 
   it("renders no host control at all on a single-host fleet", () => {
