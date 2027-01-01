@@ -528,6 +528,54 @@ describe("runner Sentry capture", () => {
     );
   });
 
+  it.each([
+    { override: {}, valid: true },
+    { override: { command: "host ensure --user Alice" }, valid: false },
+    { override: { ancestryCause: "C:\\Users\\Alice" }, valid: false },
+    { override: { job: "shell.exe" }, valid: false },
+  ])(
+    "reports only closed Windows handoff tags ($override)",
+    async ({ override, valid }) => {
+      const { CLI_ERROR_CODES, CliError } = await import("../errors");
+      const err = new CliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: "Run the command from a terminal outside Traycer.",
+        details: {
+          reason: "windows-host-ancestry",
+          command: "host ensure",
+          ancestryCause: "missing-parent",
+          job: "in-job",
+          ...override,
+        },
+        exitCode: 1,
+      });
+      repeatGateMocks.recordCliFailureForSentry.mockResolvedValue({
+        kind: "report",
+        repeatsSinceLastReport: 114,
+      });
+      await runThrowing(err);
+      expect(repeatGateMocks.recordCliFailureForSentry).toHaveBeenCalledWith(
+        config.environment,
+        cliSentryRepeatKey(err.code, err, err.message),
+        defaultRepeatGateIo,
+      );
+      const extra = { repeatsSinceLastReport: 114 };
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(
+        err,
+        valid
+          ? {
+              extra,
+              tags: {
+                windows_handoff_command: "host ensure",
+                windows_handoff_cause: "missing-parent",
+                windows_handoff_job: "in-job",
+              },
+            }
+          : { extra },
+      );
+    },
+  );
+
   it("tags a host-start acknowledgement timeout with its closed-set evidence", async () => {
     const { SpawnAcknowledgementTimeoutError } =
       await import("@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error");

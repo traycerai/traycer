@@ -110,6 +110,7 @@ vi.mock("../../cli/traycer-cli", () => ({
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   TraycerCliError: class extends Error {
     readonly code: string;
+    readonly details: unknown = null;
     constructor(code: string, message: string) {
       super(message);
       this.code = code;
@@ -13308,6 +13309,72 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
       "E_HOST_FALLBACK_DISABLED",
     );
+  });
+
+  it.each([
+    windowsHandoffRefusal(),
+    new TraycerCliError(
+      "E_SERVICE_CONTROL_FAILED",
+      "Traycer could not continue this command outside the terminal. Run the command from a terminal outside Traycer.",
+    ),
+  ])(
+    "keeps a Windows refusal visible and admits a click during the wait (%#)",
+    async (error) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(error);
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const failed = {
+        kind: "failed",
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      };
+      expect(await ensure()).toMatchObject(failed);
+      expect(await ensure()).toMatchObject(failed);
+      expect(cli).toHaveBeenCalledTimes(1);
+      expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+        failed.errorCode,
+      );
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background", retry: true },
+          "keep-installed",
+        ),
+      ).toMatchObject(failed);
+      expect(cli).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not delay a different service control failure", async () => {
+    const controller = newController("production");
+    const cli = vi
+      .mocked(streamBundledTraycerCliJson)
+      .mockRejectedValue(
+        new TraycerCliError(
+          "E_SERVICE_CONTROL_FAILED",
+          "Run maintenance from a terminal outside Traycer.",
+        ),
+      );
+    for (let poll = 0; poll < 2; poll++) {
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        ),
+      ).toMatchObject({
+        kind: "failed",
+        errorCode: "E_SERVICE_CONTROL_FAILED",
+      });
+    }
+    expect(cli).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the Windows reopen action while the reachable host is too old", async () => {

@@ -1,0 +1,148 @@
+import { setImmediate } from "node:timers/promises";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import * as identity from "../process-identity";
+import { WindowsHandoffRetry } from "../windows-handoff-retry";
+
+const host = {
+  pid: process.pid,
+  startedAt: "2026-12-01T00:00:00Z",
+  version: "2.0.0",
+  processStartIdentity: null,
+};
+const refusal = {
+  kind: "failed",
+  errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+  message: "Reopen Traycer",
+} as const;
+const other = { ...refusal, errorCode: "E_SERVICE_CONTROL_FAILED" };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// Keep the local computer down. The real engine starts its cooldown on
+// completion. Model 1.54 seconds spent in each CLI, zero on a held poll.
+async function simulateDay(
+  retry: WindowsHandoffRetry | null,
+  failure: typeof other,
+) {
+  const clock = createFakeAuthorityClock(0);
+  vi.spyOn(performance, "now").mockImplementation(clock.now);
+  const starts: number[] = [];
+  const attempt = async () => {
+    starts.push(clock.now());
+    clock.advance(1540);
+    return failure;
+  };
+  const authority = createTestAuthority({
+    initialFleet: {
+      identityGeneration: 0,
+      localHostId: "L",
+      hosts: [fleetHost("L", "local")],
+    },
+    initialIdentityKey: "account",
+    clock,
+    localHostEnsure: {
+      async ensureReady() {
+        const result =
+          retry === null
+            ? await attempt()
+            : await retry.run(host, true, attempt);
+        if (result.kind === "ok") return { ok: true };
+        return { ok: false, reason: result.kind, deferred: false };
+      },
+    },
+  });
+  try {
+    const end = 25 * 60 * 60 * 1000;
+    while (clock.now() < end) {
+      await setImmediate();
+      if (clock.now() < end) clock.advance(Math.min(30_000, end - clock.now()));
+    }
+    return starts;
+  } finally {
+    authority.dispose();
+  }
+}
+
+it("paces only the Windows refusal across 25 hours of local host selection", async () => {
+  const baseline = await simulateDay(null, refusal);
+  expect(baseline).toHaveLength(2854);
+  expect(baseline.slice(0, 3)).toEqual([0, 31540, 63080]);
+  const paced = await simulateDay(new WindowsHandoffRetry(), refusal);
+  expect(paced.slice(0, 6)).toEqual([
+    0, 31540, 93080, 394620, 1296160, 2197700,
+  ]);
+  expect(paced).toHaveLength(103);
+  expect(await simulateDay(new WindowsHandoffRetry(), other)).toEqual(baseline);
+});
+
+it.each([
+  { change: "new pid", next: { ...host, pid: process.ppid }, automatic: true },
+  {
+    change: "same pid, new start",
+    next: { ...host, startedAt: "2026-12-02T00:00:00Z" },
+    automatic: true,
+  },
+  {
+    change: "new kernel start identity",
+    next: { ...host, processStartIdentity: "windows:123456789" },
+    automatic: true,
+  },
+  { change: "no host", next: null, automatic: true },
+  { change: "explicit retry", next: host, automatic: false },
+])(
+  "restarts at 30 seconds after $change during a longer wait",
+  async ({ next, automatic }) => {
+    const retry = new WindowsHandoffRetry();
+    const clock = createFakeAuthorityClock(0);
+    vi.spyOn(performance, "now").mockImplementation(clock.now);
+    const attempt = vi.fn(async () => refusal);
+    await retry.run(host, true, attempt);
+    clock.advance(30_000);
+    await retry.run(host, true, attempt);
+    await retry.run(next, automatic, attempt);
+    expect(attempt).toHaveBeenCalledTimes(3);
+    clock.advance(29_999);
+    expect(await retry.run(next, true, attempt)).toBe(refusal);
+    expect(attempt).toHaveBeenCalledTimes(3);
+    clock.advance(1);
+    await retry.run(next, true, attempt);
+    expect(attempt).toHaveBeenCalledTimes(4);
+  },
+);
+
+it.each([
+  { kind: "ok", value: { running: true, version: "2.0.1" } } as const,
+  other,
+])("clears the wait on an intervening $kind outcome", async (outcome) => {
+  const retry = new WindowsHandoffRetry();
+  const clock = createFakeAuthorityClock(0);
+  vi.spyOn(performance, "now").mockImplementation(clock.now);
+  const attempt = vi.fn(async () => refusal);
+  await retry.run(host, true, attempt);
+  clock.advance(30_000);
+  expect(await retry.run(host, true, async () => outcome)).toBe(outcome);
+  await retry.run(host, true, attempt);
+  clock.advance(30_000);
+  await retry.run(host, true, attempt);
+  expect(attempt).toHaveBeenCalledTimes(3);
+});
+
+it("admits another attempt if the host exits leaving pid.json behind", async () => {
+  const existence = vi
+    .spyOn(identity, "probeProcessExistenceWithoutSpawn")
+    .mockReturnValue("exists");
+  const retry = new WindowsHandoffRetry();
+  const attempt = vi.fn(async () => refusal);
+  await retry.run(host, true, attempt);
+  existence.mockReturnValue("gone");
+  await retry.run(host, true, attempt);
+  await retry.run(host, true, attempt);
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
