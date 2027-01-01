@@ -267,6 +267,12 @@ describe("coming back from GitHub", () => {
   });
 });
 
+/** The website names the service; the apps say where to finish. */
+const waitingRow = (app: (typeof CONNECTOR_APPS)[number]): string =>
+  app === "website"
+    ? "Waiting for GitHub"
+    : "Finish connecting in your browser";
+
 describe("connecting in the row", () => {
   it("shows Finish connecting in your browser with Having trouble? and Cancel, enters a return code, and adds the bot", async () => {
     world.state.accounts = [];
@@ -356,7 +362,7 @@ describe("connecting in the row", () => {
       );
 
       await user.click(await addPress());
-      const row = within(await rowSaying("Finish connecting in your browser"));
+      const row = within(await rowSaying("Waiting for GitHub"));
       const field = () => row.getByRole("textbox", { name: "Return code" });
       const connect = () => row.getByRole("button", { name: "Connect" });
       await user.type(field(), "ABCD1234");
@@ -370,7 +376,7 @@ describe("connecting in the row", () => {
       await row.findByText(
         outcome === "refused"
           ? "Return to the approval page. If it shows a code, enter it here."
-          : "Finish connecting in your browser · Link copied",
+          : "Waiting for GitHub · Link copied",
       );
       expect(field()).toHaveProperty("value", "");
       expect(field().getAttribute("aria-invalid")).toBeNull();
@@ -411,7 +417,7 @@ describe("connecting in the row", () => {
         },
       );
       await user.click(await addPress());
-      const row = within(await rowSaying("Finish connecting in your browser"));
+      const row = within(await rowSaying(waitingRow(app)));
       const trouble = () =>
         row.getByRole("button", { name: "Having trouble?" });
       await user.click(trouble());
@@ -468,7 +474,7 @@ describe("connecting in the row", () => {
       },
     );
     await user.click(await addPress());
-    const row = within(await rowSaying("Finish connecting in your browser"));
+    const row = within(await rowSaying("Waiting for GitHub"));
     const field = row.getByRole("textbox", { name: "Return code" });
     await user.type(field, "ABCD1234");
     const error = await row.findByText(/temporarily unavailable/);
@@ -490,7 +496,7 @@ describe("connecting in the row", () => {
       const { wire } = await world.mountConnect(server, {}, {});
 
       await user.click(await addPress());
-      const row = await rowSaying("Finish connecting in your browser");
+      const row = await rowSaying(waitingRow(app));
       within(row).getByRole("button", { name: "Having trouble?" });
       expect(
         within(row).queryAllByRole("textbox", { name: "Return code" }),
