@@ -361,9 +361,9 @@ describe("host RPC routing table", () => {
       "environment.configuration.guide.reset",
       "environment.configuration.guide.set",
       "environment.plainTerminals.subscribe",
+      "epic.getArtifactTitles",
       "userSettings.get",
       "userSettings.merge",
-      "epic.getArtifactTitles",
     ]);
     expect(
       [

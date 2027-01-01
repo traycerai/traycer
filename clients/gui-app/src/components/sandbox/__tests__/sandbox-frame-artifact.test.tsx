@@ -955,7 +955,7 @@ describe("<SandboxFrame /> artifact source, served by a worker on the pages site
           request({
             requestId: "read-1",
             mountId: base.registered[0],
-            path: "index.html",
+            path: "data.bin",
             offset: 0,
             length: 4,
           });
@@ -1128,15 +1128,20 @@ describe("<SandboxFrame /> artifact source, served by a worker on the pages site
         ...source,
         manifest: {
           files: {
-            "index.html": {
-              sha256: "sha-stub",
+            ...source.manifest.files,
+            "data.bin": {
+              sha256: "sha-slow",
               byteLength: 4,
-              mediaType: "text/html",
+              mediaType: "application/octet-stream",
               status: "published",
             },
           },
         },
-        readSpan: () => new Promise(() => undefined),
+        // The page itself arrives; one of its files is still on the way.
+        readSpan: (sha256, offset, length, signal) =>
+          sha256 === "sha-slow"
+            ? new Promise(() => undefined)
+            : source.readSpan(sha256, offset, length, signal),
       },
       noStatus,
     );

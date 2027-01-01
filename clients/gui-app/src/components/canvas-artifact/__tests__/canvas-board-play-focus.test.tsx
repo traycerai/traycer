@@ -375,7 +375,7 @@ it("replaces an unanswered registration when a board returns after 16 s hidden",
   expect(bridge?.status).toBe("ready");
   retired.resolve();
   await flush();
-  expect(unregister.mock.calls).toEqual([register.mock.calls[1]]);
+  expect(unregister.mock.calls).toEqual([[register.mock.calls[1][0]]]);
   expect(reader).toHaveBeenCalledTimes(1);
   expect(onScreen("Detail")).toBe(frame);
   expect(bridges.get(OTHER)).toBe(bridge);

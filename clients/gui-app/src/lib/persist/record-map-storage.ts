@@ -156,8 +156,10 @@ export function createRecordMapStorage(
       });
       const saveHeader = (): void => {
         const current = localStorage.getItem(name);
-        // An empty map needs none: clearing one must not ask for room.
-        if (current === header || (current === null && next.size === 0)) return;
+        // The apps write the header at every full save. A website asks for no
+        // room it can do without: none when unchanged, none for an empty map.
+        if (current === header && (reusable || isWebApp())) return;
+        if (current === null && next.size === 0 && isWebApp()) return;
         // Reading does without it: each record is found by its own key.
         writeSetting(name, header);
       };
