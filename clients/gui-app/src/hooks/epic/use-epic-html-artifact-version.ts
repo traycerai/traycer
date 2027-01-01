@@ -6,6 +6,8 @@ import {
   type HtmlArtifactVersion,
   type HtmlArtifactVersionSelection,
 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -56,6 +58,8 @@ export function useEpicHtmlArtifactVersion(props: {
   readonly live: LiveHtmlBundle | null;
   readonly readers: ComparisonReaders;
 }): HtmlArtifactVersionState {
+  const client = useTabHostClient();
+  const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
   const pinToTab = useCallback(
     (selection: HtmlArtifactVersionSelection | null): void => {
@@ -74,6 +78,8 @@ export function useEpicHtmlArtifactVersion(props: {
   const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.node.id,
+    client,
+    hostId,
     html: props.html,
     live: props.live,
     pinned,
@@ -123,21 +129,22 @@ export function useEpicHtmlArtifactVersion(props: {
 }
 
 /**
- * The version history of an html artifact on the tab's host, around a pin the
- * caller holds: `pinned` is the version on show (`null` for Latest), and a
- * pick hands the caller the new one to hold.
+ * The version history of an html artifact on `hostId`, the peer that serves
+ * the caller its pages, around a pin the caller holds: `pinned` is the version
+ * on show (`null` for Latest), and a pick hands the caller the new one to hold.
  */
 export function useHtmlArtifactVersion(props: {
   readonly epicId: string;
   readonly artifactId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
   readonly html: boolean;
   readonly live: LiveHtmlBundle | null;
   readonly pinned: HtmlArtifactVersionSelection | null;
   readonly readers: ComparisonReaders;
   readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
 }): HtmlArtifactVersionState {
-  const client = useTabHostClient();
-  const hostId = useTabHostId();
+  const { client, hostId } = props;
   const viewTabId = useEpicViewTabId();
   const availability = artifactVersionsAvailability({
     supported: useHostSupportsMethod(hostId, "epic.listHtmlArtifactVersions"),

@@ -194,7 +194,7 @@ export function rowLabels(): string[] {
     .getAllByRole("menuitemradio")
     .map(
       (row) =>
-        /Version \d+( · Latest)?|Saved version|Latest/.exec(
+        /Version \d+( · Latest)?|Saved version|Older version|Latest/.exec(
           String(row.textContent),
         )?.[0] ?? "",
     );

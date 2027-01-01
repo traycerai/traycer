@@ -215,6 +215,9 @@ const NO_COMMENT_THREADS = vi.hoisted(() => []);
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-supports-method")
@@ -1376,7 +1379,7 @@ describe("<ArtifactRow />", () => {
         screen.getByRole("menuitemradio", { checked: true }).textContent,
       ).toContain("Version 2");
       expect(
-        screen.queryByRole("menuitemradio", { name: /Saved version/ }),
+        screen.queryByRole("menuitemradio", { name: /Older version/ }),
       ).toBeNull();
     });
 
@@ -1394,12 +1397,12 @@ describe("<ArtifactRow />", () => {
       expect(versionButtonLabel()).toBe("HTML version history: v2 of 4");
     });
 
-    it("calls a capture whose files no listed version has a saved version", () => {
+    it("calls a capture whose files no listed version has an older version", () => {
       serveArtifact(PROJECTION_WITH_HEAD);
       historyMocks.page = historyOf([V3, V2]);
       renderTaskRow(makeArtifactReadClient(neverRespond));
 
-      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
+      expect(versionButtonLabel()).toBe("HTML version history: Older version");
     });
 
     async function showOlderCardVersions(user: UserEvent): Promise<void> {
@@ -1448,7 +1451,7 @@ describe("<ArtifactRow />", () => {
       await showOlderCardVersions(user);
       await user.keyboard("{Escape}");
 
-      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
+      expect(versionButtonLabel()).toBe("HTML version history: Older version");
     });
 
     it("inserts only the artifact mention chip into the same chat after the existing draft", () => {

@@ -138,6 +138,11 @@ function versionChoice(
   return version.availability === "hidden" ? "none" : "disabled";
 }
 
+/** A capture not compared with the current version yet may be that version. */
+function unnumberedLabel({ undecided }: { readonly undecided: boolean }) {
+  return undecided ? "Saved version" : "Older version";
+}
+
 /**
  * Kept short: the list names every version with its number and time. An older
  * version is tinted in the bar, since reading a stale version without
@@ -147,7 +152,7 @@ function shownVersionLabel(version: AnyVersionState): string {
   const { selectedVersionNumber, currentVersionNumber } = version;
   if (version.selectedVersion === null) return "Latest";
   if (version.undecided || selectedVersionNumber === null)
-    return "Saved version";
+    return unnumberedLabel(version);
   return currentVersionNumber === null
     ? `v${selectedVersionNumber}`
     : `v${selectedVersionNumber} of ${currentVersionNumber}`;
@@ -212,6 +217,7 @@ function ArtifactVersionChoices<
       <DropdownMenuRadioItem value="latest">
         <ArtifactVersionLabel
           versionNumber={currentVersionNumber}
+          unnumbered="Latest"
           capturedAt={
             currentCapture === undefined
               ? null
@@ -226,6 +232,7 @@ function ArtifactVersionChoices<
         <DropdownMenuRadioItem value="selected">
           <ArtifactVersionLabel
             versionNumber={selectedVersionNumber}
+            unnumbered={unnumberedLabel(version)}
             capturedAt={kind.capturedAt(selectedVersion)}
             shownInChat={false}
             latest={false}
@@ -238,6 +245,7 @@ function ArtifactVersionChoices<
           <DropdownMenuRadioItem key={item.id} value={item.id}>
             <ArtifactVersionLabel
               versionNumber={item.versionNumber}
+              unnumbered={unnumberedLabel(version)}
               capturedAt={kind.capturedAt(item)}
               shownInChat={item.shownInChat === true}
               latest={false}
@@ -250,14 +258,16 @@ function ArtifactVersionChoices<
 
 function ArtifactVersionLabel(props: {
   readonly versionNumber: number | null;
+  /** What it is called without a number. */
+  readonly unnumbered: string;
   readonly capturedAt: number | null;
   readonly shownInChat: boolean;
   readonly latest: boolean;
 }) {
-  let label = props.latest ? "Latest" : "Saved version";
-  if (props.versionNumber !== null) {
-    label = `Version ${props.versionNumber}${props.latest ? " · Latest" : ""}`;
-  }
+  const label =
+    props.versionNumber === null
+      ? props.unnumbered
+      : `Version ${props.versionNumber}${props.latest ? " · Latest" : ""}`;
   return (
     <span className="flex flex-col items-start">
       <span>{label}</span>
