@@ -1,3 +1,4 @@
+import { observeRelayDial } from "@/stores/host/relay-link";
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import { clearDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -22,6 +23,27 @@ import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/t
  */
 export const transportEvidenceRelay = new TransportEvidenceRelay();
 
+// Desktop combines evidence from multiple renderers into one lease. Share
+// only the link outcome, never a host id or a second report to the kernel.
+export function shareRelayLink(channel: BroadcastChannel): () => void {
+  channel.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (data === "before-open" || data === "opened") observeRelayDial(data);
+  };
+  const unsubscribe = transportEvidenceRelay.subscribeRemoteDialAttempt(
+    (_, outcome) => {
+      if (outcome !== "indeterminate") {
+        channel.postMessage(
+          outcome === "before-open" ? "before-open" : "opened",
+        );
+      }
+    },
+  );
+  return () => {
+    unsubscribe();
+    channel.close();
+  };
+}
+
 // `explicit-open` has no component lifetime: the selection call returns
 // before the session dials. The note names that open until a dial reaches
 // the computer, and only if this owner still holds the note. A failed
@@ -29,6 +51,7 @@ export const transportEvidenceRelay = new TransportEvidenceRelay();
 // either side of its report, and the retries that follow are the same open.
 // An open that never succeeds stops being named by the note's own age.
 transportEvidenceRelay.subscribeRemoteDialAttempt((hostId, outcome) => {
+  observeRelayDial(outcome);
   if (outcome === "succeeded") clearDialInitiator(hostId, "explicit-open");
 });
 

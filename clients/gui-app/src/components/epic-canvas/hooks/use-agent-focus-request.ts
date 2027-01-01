@@ -1,3 +1,4 @@
+import { relayBlockedNow } from "@/stores/host/relay-link";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   readAddressServingHost,
@@ -526,6 +527,26 @@ type Verdict =
       readonly connectComputer?: true;
     }
   | { readonly kind: "fault"; readonly error: HostRpcError };
+
+function showFocusRefusal(
+  key: string,
+  standing: Extract<Verdict, { kind: "refused" }>,
+  openConnectComputer: () => void,
+): void {
+  const id = `agent-focus-refused:${key}`;
+  if (standing.connectComputer && relayBlockedNow()) {
+    toast.error(AGENT_LOOKUP_UNAVAILABLE_NOTICE, { id });
+    return;
+  }
+  toast.error(standing.notice, {
+    id,
+    ...(standing.connectComputer
+      ? {
+          action: { label: "Connect a computer", onClick: openConnectComputer },
+        }
+      : {}),
+  });
+}
 
 function isRefusal(
   verdict: Verdict,
@@ -1354,17 +1375,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       // commit that rendered an open answer decides it before the next render.
       if (saidRefusals.get(key) !== standing.notice) {
         saidRefusals.set(key, standing.notice);
-        toast.error(standing.notice, {
-          id: `agent-focus-refused:${key}`,
-          ...(standing.connectComputer === true
-            ? {
-                action: {
-                  label: "Connect a computer",
-                  onClick: openConnectComputer,
-                },
-              }
-            : {}),
-        });
+        showFocusRefusal(key, standing, openConnectComputer);
       }
       publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
     } else {

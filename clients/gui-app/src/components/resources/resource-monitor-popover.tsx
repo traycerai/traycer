@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -1068,6 +1069,9 @@ function ResourceMonitorHostUnavailableNotice(props: {
   readonly scope: HostScope;
 }) {
   const scope = props.scope;
+  const detail = useRelayBlockedFor(scope.hostId)
+    ? "Process trees need a connection."
+    : "Process trees are streamed from the host itself, so they're unavailable while it's offline.";
   if (scope.status === "connecting") {
     return (
       <div
@@ -1093,7 +1097,7 @@ function ResourceMonitorHostUnavailableNotice(props: {
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
           ? "It was removed or signed out, so its processes can't be read."
-          : "Process trees are streamed from the host itself, so they're unavailable while it's offline."}
+          : detail}
       </p>
       <ShowActiveHost scope={scope} />
     </div>

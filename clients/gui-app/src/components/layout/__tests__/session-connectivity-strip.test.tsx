@@ -1,4 +1,8 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  shareRelayLink,
+  transportEvidenceRelay,
+} from "@/lib/host/transport-evidence";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -56,8 +60,62 @@ describe("<SessionConnectivityStrip />", () => {
   afterEach(() => {
     setMobileApp(false);
     cleanup();
+    transportEvidenceRelay.relayOpened("restored");
     mocks.wake.mockReset();
     useSurfaceSyncStore.setState({ entries: {} });
+  });
+
+  it("names a blocked network even outside mobile, ignoring a blip and clearing on the first relay answer", () => {
+    setMobileApp(false);
+    renderStrip("unknown");
+    const relay = transportEvidenceRelay;
+    act(() => {
+      relay.reportDialRefusal("one", "a", "remote-relay", true);
+    });
+    expect(bar()).toBeNull();
+    act(() => {
+      relay.reportDialHostAbsent("two", "b", "p", "remote-relay");
+      relay.reportDialRefusal("one", "c", "remote-relay", true);
+      relay.reportDialRefusal("two", "d", "remote-relay", true);
+    });
+    expect(bar()).toBeNull();
+    act(() => {
+      relay.reportDialRefusal("two", "e", "remote-relay", true);
+      relay.reportDialSuccess("local", "f", "local-ws", undefined);
+      relay.reportDialIndeterminate("one", "g", "remote-relay");
+    });
+    const words =
+      "Can't connect to your computers from this network. Still trying.";
+    expect(
+      screen.getByTestId("session-connectivity-strip-text").textContent,
+    ).toBe(words);
+    expect(strip().getAttribute("aria-label")).toBe(words);
+    act(() => relay.relayOpened("one"));
+    expect(bar()).toBeNull();
+  });
+
+  it("shares failures and the first open across windows using the same relay", async () => {
+    renderStrip("ready");
+    const peer = new BroadcastChannel(crypto.randomUUID());
+    const leave = shareRelayLink(new BroadcastChannel(peer.name));
+    try {
+      peer.postMessage("before-open");
+      peer.postMessage("before-open");
+      act(() =>
+        transportEvidenceRelay.reportDialRefusal(
+          "one",
+          "a",
+          "remote-relay",
+          true,
+        ),
+      );
+      await screen.findByTestId("session-connectivity-strip-text");
+      peer.postMessage("opened");
+      await waitFor(() => expect(bar()).toBeNull());
+    } finally {
+      leave();
+      peer.close();
+    }
   });
 
   function publishSurface(input: {

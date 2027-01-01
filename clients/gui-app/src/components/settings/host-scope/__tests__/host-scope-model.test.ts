@@ -50,10 +50,14 @@ function buildOne(input: {
   readonly entry: HostDirectoryEntry | null;
   readonly item: HostListItem | null;
   readonly localHostId: string | null;
+  readonly blockedWithDeadLease?: boolean;
 }): HostScopeOption {
   const [option] = buildHostScopeOptions({
-    leases: [],
-    authorityAttached: false,
+    leases: input.blockedWithDeadLease
+      ? [hostLeaseFixture("host-a", { reason: "offline" })]
+      : [],
+    authorityAttached: input.blockedWithDeadLease === true,
+    relayBlocked: input.blockedWithDeadLease === true,
     directory: input.entry === null ? [] : [input.entry],
     registry: input.item === null ? [] : [input.item],
     localHostId: input.localHostId,
@@ -236,6 +240,23 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
       },
     };
   }
+
+  it("uses the account report for a dead remote lease while the relay is blocked", () => {
+    const label = (connectivity: HostConnectivity) => {
+      const item = mappedItem("Studio", connectivity);
+      return buildOne({
+        item,
+        entry: hostListItemToDirectoryEntry(
+          item,
+          "wss://relay.example.test/attach",
+        ),
+        localHostId: null,
+        blockedWithDeadLease: true,
+      }).health.label;
+    };
+    expect(label("connectable")).toBe("Reported reachable");
+    expect(label("offline")).toBe("Offline");
+  });
 
   function buildMapped(
     item: HostListItem,

@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { useState, type ReactNode } from "react";
 import { LogIn } from "lucide-react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
@@ -170,6 +171,8 @@ function HostSignInAccount(
   },
 ): ReactNode {
   const { computer, state, providerId, hostId } = props;
+  const blocked = useRelayBlockedFor(hostId);
+  const showOffline = computer.offline && !blocked;
   const [signingIn, setSigningIn] = useState(false);
   const canEdit = useCanEditSignIns(props);
   // A request that lost its permission must not start again when it returns.
@@ -197,7 +200,7 @@ function HostSignInAccount(
         providerId={providerId}
         title={accountTitle(state, profile)}
         account={signedIn ? profile : null}
-        offline={computer.offline}
+        offline={showOffline}
         coveredBy={coveredBy}
         configurationName={props.meta.environmentName}
         agentsSwitch={agentsSwitch}

@@ -76,6 +76,8 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { blockRelay } from "@/lib/host/test-support/relay-block";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   COMPLETE_TEST_LANE_MANIFEST,
@@ -641,6 +643,37 @@ describe("<ChatTile />", () => {
       expect(chatDraftPlainText()).toBe("composedword");
     },
   );
+
+  it("keeps a draft on the cloud copy without offline advice until the relay answers", async () => {
+    directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      blockRelay(HOST_ID);
+      authority.loseSession(HOST_ID);
+      authority.advance(90_000);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(chatDraftPlainText()).toBe("kept words");
+    expect(screen.queryByText(/is offline/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+    expectPoolActionsAbsent();
+    act(() => {
+      transportEvidenceRelay.reportDialHostAbsent(
+        HOST_ID,
+        "answered",
+        "park",
+        "remote-relay",
+      );
+    });
+    expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+  });
 
   it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
     const { authority, content } = await openChatBeforeComputerLoss(true);

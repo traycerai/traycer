@@ -1,3 +1,4 @@
+import { relayIsRoute, useRelayBlocked } from "@/stores/host/relay-link";
 import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
@@ -294,6 +295,7 @@ export function HostOverviewPanel(props: {
   const configName = useConfigurationName();
   const pageCtx = useHostOverviewPageContext();
   const host = scope.host;
+  const relayBlocked = useRelayBlocked() && relayIsRoute(host?.entry ?? null);
   const sandbox = host?.sandbox ?? null;
   const mayChangeConfiguration = useCanEditConfiguration();
   // Whoever may use a sandbox may stop and destroy it, so restarting and
@@ -2177,7 +2179,9 @@ export function HostOverviewPanel(props: {
   // Show the connecting shape whenever the scope or host is connecting or
   // restarting, now that Updates is a dedicated tab without Installation.
   const connecting =
-    scope.status === "connecting" || host.health.state === "restarting";
+    scope.status === "connecting" ||
+    host.health.state === "restarting" ||
+    (relayBlocked && !usable);
   const running = hostRunningState({
     usable,
     connecting,

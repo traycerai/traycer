@@ -138,6 +138,15 @@ describe("resolveLandingPlacement", () => {
     );
   });
 
+  it("still refuses a dead pinned target without calling it offline when the relay is blocked", () => {
+    const placement = resolveLandingPlacement(
+      targetWith({ isPinned: true, namedHostDead: true, relayBlocked: true }),
+    );
+    expect(placement.kind === "refused" ? placement.message : "").toContain(
+      "Studio Mac isn't connected yet",
+    );
+  });
+
   it("refuses when the resolved host has no client to send on", () => {
     const placement = resolveLandingPlacement(targetWith({ client: null }));
     expect(placement.kind).toBe("refused");

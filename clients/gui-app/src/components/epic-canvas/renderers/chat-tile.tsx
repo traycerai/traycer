@@ -1,3 +1,4 @@
+import { useDisplayLease } from "@/stores/host/relay-link";
 import {
   localAttachmentEligible,
   primaryHistory,
@@ -2628,6 +2629,7 @@ function LiveChatTile(props: ChatTileProps) {
     readOnlyNotice,
   });
   const lease = useHostLease(servingHostId);
+  const bannerLease = useDisplayLease(lease, reachability);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
   useSettleLiveChatMove({
     epicId,
@@ -2767,7 +2769,7 @@ function LiveChatTile(props: ChatTileProps) {
     keepOwner,
     hasSandboxLine: sandbox.line !== null,
     reachabilityStatus: reachability.status,
-    lease,
+    lease: bannerLease,
     hasReadySession,
     epicId,
     viewTabId,
@@ -3026,7 +3028,10 @@ function useChatTileSandboxPresentation(input: {
 }) {
   const { epicId, node, handle, tabHostId, projectedOwnerUserId } = input;
   const ownerReachability = useHostReachability(tabHostId);
-  const ownerLease = useHostLease(tabHostId);
+  const ownerLease = useDisplayLease(
+    useHostLease(tabHostId),
+    ownerReachability,
+  );
   const ownerSessionReady = useRemoteSessionPollReadiness(tabHostId);
   const { state: sandboxState, reachable: ownerReachable } =
     useLiveChatSandboxState({

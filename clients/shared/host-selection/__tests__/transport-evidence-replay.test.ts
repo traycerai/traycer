@@ -167,6 +167,37 @@ function leaseFor(engine: SelectionAuthorityEngineImpl): HostLeaseSnapshot {
 }
 
 describe("TransportEvidenceRelay - inventory replay across a kernel replacement", () => {
+  it("distinguishes failed upgrades for the display while the authority still counts first contact refusals", async () => {
+    const fixture = buildFixture(false);
+    try {
+      const { kernel } = fixture.newKernel();
+      fixture.relay.bind(kernel);
+      await kernel.start();
+      const outcomes: string[] = [];
+      fixture.relay.subscribeRemoteDialAttempt((_, result) =>
+        outcomes.push(result),
+      );
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i++) {
+        fixture.relay.reportDialRefusal(
+          HOST_ID,
+          `dial-${i}`,
+          "remote-relay",
+          true,
+        );
+      }
+      expect(leaseFor(fixture.engine).dead).toEqual({ reason: "offline" });
+      fixture.relay.reportDialRefusal(HOST_ID, "after", "remote-relay", false);
+      expect(outcomes).toEqual([
+        "before-open",
+        "before-open",
+        "before-open",
+        "failed",
+      ]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   it("carries a live session into the REPLACEMENT kernel's attach inventory, so refusals cannot kill a host that is answering", async () => {
     const fixture = buildFixture(false);
     const first = fixture.newKernel();

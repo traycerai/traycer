@@ -1,3 +1,5 @@
+import { blockRelay } from "@/lib/host/test-support/relay-block";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
@@ -851,6 +853,31 @@ describe("the composer of an evicted chat the pool serves", () => {
     );
 
     expectSaidBeforeComputer(chatPowersNotice("updating", "chat"));
+  });
+
+  it("does not offer a different computer on a cloud copy while the relay is blocked", () => {
+    moveHarness.mayMove = true;
+    mountColdChatOwner("remote");
+    chatSandboxStateHarness.entry = listedComputerEntry(
+      "owner-computer",
+      "Studio",
+      "connectable",
+    );
+    blockRelay("owner-computer");
+    render(
+      <ChatLowerInteractionSurfaces
+        {...props({
+          ...evictedAccess(false),
+          isViewer: false,
+          ownerHostId: "owner-computer",
+        })}
+      />,
+    );
+    expect(
+      screen.queryAllByRole("button", {
+        name: /Change host|Start a sandbox|Connect a computer/,
+      }),
+    ).toHaveLength(0);
   });
 
   it("offers Change host beside the pool's actions and opens its dialog for this chat", () => {

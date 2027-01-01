@@ -1,3 +1,4 @@
+import { relayBlockedNow } from "@/stores/host/relay-link";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   PENDING_COMMENT_REFUSALS,
@@ -29,7 +30,9 @@ function failureText(reason: PendingCommentFailure): string {
     case "page-changed":
       return SELECT_AGAIN;
     case "E_COMMENT_BOARD_UNAVAILABLE":
-      return "Connect a computer to save this comment.";
+      return relayBlockedNow()
+        ? SAVE_COMMENT_FAILED
+        : "Connect a computer to save this comment.";
     case "page-unreadable":
       return "The page could not be read. Try again.";
     case "unsent":

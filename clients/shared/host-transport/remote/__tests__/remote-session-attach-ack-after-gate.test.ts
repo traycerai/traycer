@@ -633,6 +633,7 @@ class RecordingEvidence<
     this.indeterminates += 1;
   }
 
+  relayOpened = vi.fn();
   beforeOpen = 0;
   reportDialRefusal(
     _hostId: string,
@@ -1034,7 +1035,9 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     await advanceUntil(() => relay.legs.length === 1, 5_000);
 
     await step(5_000);
+    expect(evidence.relayOpened).not.toHaveBeenCalled();
     relay.openLeg(relay.legs[0], "plain");
+    expect(evidence.relayOpened).toHaveBeenCalledWith("host-late-open");
     const openedAt = Date.now();
 
     await step(ATTACH_ACK_TIMEOUT_MS - 1);

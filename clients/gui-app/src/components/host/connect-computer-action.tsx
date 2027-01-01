@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
@@ -17,6 +18,7 @@ export function ConnectComputerAction(props: {
   readonly size: "default" | "sm";
 }): ReactNode {
   const openConnectComputer = useOpenConnectComputer();
+  if (useRelayBlocked()) return null;
   return (
     <Button
       type="button"

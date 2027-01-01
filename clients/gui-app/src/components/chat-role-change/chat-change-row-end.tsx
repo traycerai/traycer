@@ -147,11 +147,14 @@ function OnItsWay(props: {
   readonly hostId: string;
 }): ReactNode {
   const isOff = useComputerIsOff(props.hostId);
-  const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
+  const computer = useComputerName(props.hostId);
   if (props.takesLong)
     return (
       <Note>
-        This chat is being changed{isOff ? `. ${computer} is offline` : null}
+        This chat is being changed
+        {isOff && computer !== null
+          ? `. ${hostLabelAtSentenceStart(computer)} is offline`
+          : null}
       </Note>
     );
   return (

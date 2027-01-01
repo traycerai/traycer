@@ -1,3 +1,5 @@
+import { blockRelay } from "@/lib/host/test-support/relay-block";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import {
   ChatComputerMoving,
   useChatComputerMove,
@@ -1285,6 +1287,29 @@ describe("<ChatTilePreContent />: verdicts", () => {
     expect(requestHostUpdate).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reinstate a dead lease over a remote chat waiting for the relay", () => {
+    publishLease({
+      hostId: HOST_ID,
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+    blockRelay(HOST_ID);
+    renderPreContent(
+      frameForHostKind(firstRenderWait(), "reachable", vi.fn(), "remote"),
+      null,
+    );
+    expect(arm()).not.toBe("host-gone");
+    act(() => {
+      transportEvidenceRelay.reportDialRefusal(
+        HOST_ID,
+        "refusal",
+        "remote-relay",
+        false,
+      );
+    });
+    expect(arm()).toBe("host-gone");
   });
 
   it("says the lease's sentence for a dead host, with Try again only once a handle exists", () => {

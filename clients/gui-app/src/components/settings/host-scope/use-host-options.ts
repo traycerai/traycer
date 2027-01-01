@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import { useMoveActivities } from "@/stores/settings/move-activity";
 import { signedInTeams } from "@/lib/sandboxes/sandbox-payer";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -248,6 +249,7 @@ export function useHostOptions(): HostOptions {
   // derivation that could not tell that apart from a real verdict would blank
   // the fleet on every cold start.
   const leases = useHostLeases();
+  const relayBlocked = useRelayBlocked();
   const authorityAttached = useSelectionAuthorityAttached();
   // `null` until the control plane answers, and kept at the last good answer
   // through a failed refetch: a picker must never learn "not burst" from a
@@ -270,6 +272,7 @@ export function useHostOptions(): HostOptions {
           localPlatform,
           liveHostIds,
           leases,
+          relayBlocked,
           authorityAttached,
           localHostSettingUp,
           localHostTerminalRunNote,
@@ -288,6 +291,7 @@ export function useHostOptions(): HostOptions {
       localPlatform,
       liveHostIds,
       leases,
+      relayBlocked,
       authorityAttached,
       localHostSettingUp,
       localHostTerminalRunNote,

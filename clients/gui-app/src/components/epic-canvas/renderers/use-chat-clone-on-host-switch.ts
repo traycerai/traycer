@@ -1,3 +1,4 @@
+import { relayBlockedNow } from "@/stores/host/relay-link";
 import { withChatLock } from "./chat-operation-lock";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
@@ -242,7 +243,7 @@ export function useChatCloneOnHostSwitch(
   }, []);
 
   const startClone = useCallback(() => {
-    if (binding === null) {
+    if (binding === null || (cloneTargetHostId === null && relayBlockedNow())) {
       toast(`Can't clone this ${noun} - no host connection.`);
       return;
     }

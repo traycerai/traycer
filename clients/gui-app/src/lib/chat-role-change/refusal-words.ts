@@ -12,7 +12,7 @@ const BOT_CANNOT = "that bot cannot take it";
 /** What the words need beside the refusal. */
 export interface RefusalSubject {
   /** The name of the computer that was asked. */
-  readonly computer: string;
+  readonly computer: string | null;
   readonly chat: Pick<ChatProjection, "external">;
 }
 
@@ -46,7 +46,7 @@ export function causeWords(
 ): string | null {
   switch (reason) {
     case COMPUTER_IS_OFF:
-      return `${computer} is offline`;
+      return computer === null ? null : `${computer} is offline`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
       if (provider === undefined) return null;

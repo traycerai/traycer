@@ -1,7 +1,10 @@
 import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { selectionAuthorityLog } from "@/lib/host/authority-log";
-import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import {
+  shareRelayLink,
+  transportEvidenceRelay,
+} from "@/lib/host/transport-evidence";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { appLogger } from "@/lib/logger";
 
@@ -36,6 +39,7 @@ import { appLogger } from "@/lib/logger";
 let owned: {
   readonly client: SelectionAuthorityClient;
   readonly kernel: SelectionEvidenceKernel;
+  readonly leaveRelayLink: (() => void) | null;
 } | null = null;
 
 /**
@@ -58,6 +62,7 @@ export function acquireRendererSelectionKernel(
     // authority is unreachable from here for good, so its kernel is retired
     // rather than left subscribed. Only reachable in the browser/dev and test
     // topologies; production builds exactly one client per load.
+    existing.leaveRelayLink?.();
     existing.kernel.dispose();
     owned = null;
   }
@@ -70,7 +75,11 @@ export function acquireRendererSelectionKernel(
   // first dial: evidence produced before the attach begins is dropped by the
   // buffering client.
   transportEvidenceRelay.bind(kernel);
-  owned = { client, kernel };
+  const leaveRelayLink =
+    typeof BroadcastChannel === "undefined"
+      ? null
+      : shareRelayLink(new BroadcastChannel("traycer-relay-link"));
+  owned = { client, kernel, leaveRelayLink };
   void kernel.start().then((result) => {
     if (result.ok) return;
     // Terminal for this generation by contract: the kernel has published its

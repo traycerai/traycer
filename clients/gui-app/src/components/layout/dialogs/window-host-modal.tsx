@@ -1,3 +1,7 @@
+import {
+  RELAY_NETWORK_MESSAGE,
+  useRelayBlocked,
+} from "@/stores/host/relay-link";
 import { type ReactNode } from "react";
 import { isValidHostVersion } from "@traycer/protocol/host/version-order";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -554,6 +558,14 @@ function useWindowHostCopy({
       : null,
   );
   const failure = useHostStartFailure();
+  const relayBlocked = useRelayBlocked();
+  if (
+    relayBlocked &&
+    cause === "no-usable-host" &&
+    variant.kind === "offline"
+  ) {
+    return { title: RELAY_NETWORK_MESSAGE, description: null, report: null };
+  }
   if (
     variant.kind === "update-host" &&
     variant.hostId === localHostId &&

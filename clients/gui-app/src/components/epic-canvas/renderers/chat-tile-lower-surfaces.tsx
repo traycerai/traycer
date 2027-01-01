@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { confirmLiveDraftStop } from "@/stores/epics/initial-chat-handoff-store";
 import type { OpeningTarget } from "@/stores/chats/opening-stop";
 import { OpeningStopContext } from "@/components/chat/opening-stop-context";
@@ -2623,7 +2624,8 @@ function ChatChangeHost(props: {
   const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
   const moves = useMayMoveChat(chat, sourceOwnerUserId);
   const open = useOpenChangeHost();
-  if (!moves) return null;
+  const blocked = useRelayBlockedFor(props.model.ownerHostId);
+  if (!moves || blocked) return null;
   return (
     <Button
       type="button"
@@ -2643,6 +2645,7 @@ function PoolChatActions(props: {
   readonly changeHost: ReactNode;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
+  if (useRelayBlockedFor(ownerHostId)) return null;
   const { currentEpicId, nodeId } = composer;
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -3184,7 +3187,11 @@ function LiveChatComposer(props: {
       held: props.heldForComposition,
       computerMoving,
     });
-  const workspaceControls = useComposerWorkspaceControls(model, showActions);
+  const blocked = useRelayBlockedFor(model.ownerHostId);
+  const workspaceControls = useComposerWorkspaceControls(
+    model,
+    showActions && !blocked,
+  );
   const accessWait = model.runtime.awaitsAccess;
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
@@ -3266,7 +3273,7 @@ function LiveChatComposer(props: {
         />
         <ChatComposerDeliveryStatus
           computerMoving={computerMoving}
-          offlineComputer={away}
+          offlineComputer={blocked ? null : away}
           returning={returning}
         />
         <ChatComposerOpencodeLineHeld />
@@ -3278,6 +3285,7 @@ function LiveChatComposer(props: {
       chatId,
       focusLayout,
       away,
+      blocked,
       returning,
       keptAutoLate,
       liveMoveBanner,

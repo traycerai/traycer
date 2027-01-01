@@ -1,3 +1,4 @@
+import { relayIsRoute, useRelayBlocked } from "@/stores/host/relay-link";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
@@ -169,6 +170,11 @@ function useComposerPlacementForPin(
     [entries],
   );
   const isPinned = overrideHostId !== null || pin.isPinned;
+  const relayBlocked =
+    useRelayBlocked() &&
+    relayIsRoute(
+      entries?.find((entry) => entry.hostId === namedHostId) ?? null,
+    );
   const target = useMemo<LandingPlacementTarget>(
     () => ({
       resolvedHostId,
@@ -176,8 +182,16 @@ function useComposerPlacementForPin(
       hostLabel: composerHostLabel(entries, resolvedHostId),
       isPinned,
       namedHostDead,
+      relayBlocked,
     }),
-    [entries, isPinned, namedHostDead, readClient, resolvedHostId],
+    [
+      entries,
+      isPinned,
+      namedHostDead,
+      readClient,
+      relayBlocked,
+      resolvedHostId,
+    ],
   );
   const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(

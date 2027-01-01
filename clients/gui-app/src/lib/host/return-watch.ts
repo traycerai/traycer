@@ -163,11 +163,8 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       ...(snapshot.returnWatchHostIds ?? []),
       ...options.awakeChatSandboxes.read(),
     ]);
-    // A computer whose lease is dead `offline` while its row still reads
-    // reachable reads unreachable to every surface bound to it
-    // (`useHostReachability`), and those surfaces dial nothing meanwhile.
-    // Only a live session takes a lease out of dead, so without this one a
-    // computer that comes back would stay unreachable until a reload.
+    // Watch even when a blocked relay hides the offline wording. The
+    // authority still needs a live session to take the lease out of dead.
     for (const lease of snapshot.leases) {
       if (lease.status !== "dead" || lease.dead.reason !== "offline") continue;
       offline.add(lease.hostId);

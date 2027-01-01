@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 
 /**
@@ -6,6 +7,7 @@ import { ConnectComputerAction } from "@/components/host/connect-computer-action
  * where the surface would otherwise wait for a host.
  */
 export function ComputerNeededState(props: { readonly testId: string }) {
+  if (useRelayBlocked()) return null;
   return (
     <div className="flex items-center px-2 py-1.5" data-testid={props.testId}>
       <ConnectComputerAction beforeOpen={null} size="sm" />

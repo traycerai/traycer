@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
@@ -111,7 +112,7 @@ export interface HostReachability {
  * registry's first answer reports "checking" instead: nobody has said yet. A resolved-but-EMPTY directory reports "host-starting"
  * instead - the local host simply hasn't published yet. A listed computer
  * whose lease is dead `offline` reads "unreachable" `offline` while its row
- * still reads reachable, unless a session to it is ready.
+ * still reads reachable, unless a session to it is ready or our link to the relay is down.
  *
  * "host-starting" is BOUNDED (invariant 6): after `HOST_STARTING_BUDGET_MS`
  * the verdict falls to "unreachable" so the tile reaches a terminal
@@ -182,8 +183,12 @@ export function useHostReachability(hostId: string): HostReachability {
   // session takes a lease out of dead, and the return watch holds one for
   // each of these the dial gate allows (`mountReturnWatch`). A ready session
   // outranks the lease here, as it outranks the directory's own `offline`.
+  // Failed upgrades can exhaust the same lease without reaching the relay.
+  // Only the remote lease loses its vote. A directory offline still stands.
+  const relayBlocked = useRelayBlocked();
   const leaseOffline =
-    lease?.status === "dead" && lease.dead.reason === "offline";
+    lease?.dead?.reason === "offline" &&
+    !(relayBlocked && directoryVerdict.hostKind === "remote");
   const listedVerdict = useMemo<HostReachability>(() => {
     if (
       !leaseOffline ||

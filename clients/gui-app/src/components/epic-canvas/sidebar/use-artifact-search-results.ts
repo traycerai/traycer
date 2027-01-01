@@ -240,6 +240,7 @@ function useArtifactSearchScope(epicId: string, filtered: boolean) {
 export function deriveArtifactSearchStatusMessage(args: {
   readonly searchActive: boolean;
   readonly computerNeeded: boolean;
+  readonly relayBlocked?: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
   readonly response: SearchArtifactsResponse | null;
@@ -247,7 +248,8 @@ export function deriveArtifactSearchStatusMessage(args: {
   readonly staleActive: boolean;
 }): string {
   if (!args.searchActive) return "";
-  if (args.computerNeeded) return "Connect a computer.";
+  if (args.computerNeeded)
+    return args.relayBlocked ? "" : "Connect a computer.";
   if (args.isUnsupported)
     return "Artifact search isn't available on this host.";
   if (args.isError) return "Artifact search failed.";

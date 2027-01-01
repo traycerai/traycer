@@ -1,3 +1,5 @@
+import { blockRelay } from "@/lib/host/test-support/relay-block";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { moveComputer } from "../../__tests__/computer-move-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -462,6 +464,32 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
         readyComputers: [HOST_ID],
       });
     }
+
+    it("keeps a listed terminal through blocked upgrades, but honors directory and relay evidence immediately", () => {
+      const authority = mountLeaseOnHost();
+      blockRelay(HOST_ID);
+      authority.loseSession(HOST_ID);
+      authority.advance(120_000);
+      expect(authority.snapshot().leases[0]?.dead).toEqual({
+        reason: "offline",
+      });
+      const { update } = renderTile([ONLINE_ROW]);
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      update([listedComputerEntry(HOST_ID, "Work Mac", "offline")]);
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      update([ONLINE_ROW]);
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      act(() => {
+        transportEvidenceRelay.reportDialHostAbsent(
+          HOST_ID,
+          "absent",
+          "park",
+          "remote-relay",
+        );
+      });
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
 
     it("says the computer is unreachable, shows no live terminal, and files no notification", () => {
       const authority = mountLeaseOnHost();

@@ -2317,6 +2317,10 @@ box) -> **live session** (an open E2E connection is firsthand proof) ->
 `status.connectivity` (the cloud's relay-attachment answer, and the only one
 available when neither of those has a verdict).
 
+After three failed relay upgrades, a dead `offline` lease alone cannot tell us
+whether a remote computer is off. Settings falls back to its account report
+until a relay socket opens. A listed offline computer still reads Offline.
+
 `connectivity` is the ONE cloud liveness signal. It replaced a heartbeat lease
 plus a separate relay-attach bit, and with them the states that existed only to
 narrate those two disagreeing ("Reconnecting", "Not reporting"). Its remaining

@@ -1,3 +1,8 @@
+import {
+  displayLease,
+  relayIsRoute,
+  useRelayBlocked,
+} from "@/stores/host/relay-link";
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -387,7 +392,10 @@ function useAccountHostReading(): AccountHostReading {
   const servesFromPool = useServingPeerHostId() === POOL_HOST_ID;
   const hostId = useEffectiveHostId();
   const entry = useHostDirectoryEntry(hostId);
-  const lease = useHostLease(hostId);
+  const lease = displayLease(
+    useHostLease(hostId),
+    useRelayBlocked() && relayIsRoute(entry),
+  );
   // `null` follows the effective host: the same machine `hostId` names, read
   // through the requester the selection layer pins for it.
   const messagesPausedForLong = useMessagesPausedForLong(

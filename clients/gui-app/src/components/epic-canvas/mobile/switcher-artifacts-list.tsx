@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import {
   useCallback,
   useLayoutEffect,
@@ -983,6 +984,7 @@ function SwitcherArtifactSearchResults(props: {
 }) {
   const { search, resultCount } = props;
   const status = deriveArtifactSearchStatusMessage({
+    relayBlocked: useRelayBlocked(),
     searchActive: search.searchActive,
     computerNeeded: search.computerNeeded,
     isUnsupported: search.isUnsupported,

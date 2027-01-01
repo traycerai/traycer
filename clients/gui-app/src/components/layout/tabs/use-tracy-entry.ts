@@ -1,3 +1,7 @@
+import {
+  relayBlockedNow,
+  RELAY_NETWORK_MESSAGE,
+} from "@/stores/host/relay-link";
 import { useCallback, useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -114,6 +118,11 @@ export function useOpenTracy(): {
         onSettled();
       };
       const offerComputer = (): void => {
+        if (relayBlockedNow()) {
+          toast.error(RELAY_NETWORK_MESSAGE);
+          onSettled();
+          return;
+        }
         toast.error("Connect a computer to open Tracy.", {
           action: { label: "Connect a computer", onClick: openConnectComputer },
         });

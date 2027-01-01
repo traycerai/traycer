@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 /**
  * STEP 2 of the opener's two-step content search: the query + options + results
  * surface. The pane opener renders this (instead of the generic fuzzy list) for
@@ -124,6 +125,7 @@ function Searching() {
  */
 function ConnectComputerRow() {
   const openConnectComputer = useOpenConnectComputer();
+  if (useRelayBlocked()) return null;
   return (
     <CommandGroup>
       <PaletteItemRow

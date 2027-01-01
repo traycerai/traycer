@@ -444,6 +444,8 @@ export interface RemoteSessionEvidence<
   ): void;
   sessionLost(hostId: string, sessionId: string, transportKind: Kind): void;
   relayRetired?(hostId: string, sessionId: string): void;
+  /** The relay answered, even if no computer ever answers this dial. */
+  relayOpened?(hostId: string): void;
   reportDialSuccess(
     hostId: string,
     attemptId: string,
@@ -785,6 +787,7 @@ export interface LocalSessionOptions<
 
 /** A session's evidence sink with its transport kind already applied. */
 interface BoundSessionEvidence {
+  relayOpened(hostId: string): void;
   established(
     hostId: string,
     sessionId: string,
@@ -820,6 +823,9 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     return null;
   }
   return {
+    relayOpened: (hostId) => {
+      if (kind === "remote-relay") evidence.relayOpened?.(hostId);
+    },
     established: (hostId, sessionId, hostInstanceId) =>
       evidence.sessionEstablished(hostId, sessionId, kind, hostInstanceId),
     lost: (hostId, sessionId, idle) => {
@@ -4256,6 +4262,7 @@ export class RemoteSession<
         ATTACH_ACK_TIMEOUT_MS,
         "attach-ack-timeout",
       );
+      this.evidence?.relayOpened(this.options.hostId);
     }
   }
 

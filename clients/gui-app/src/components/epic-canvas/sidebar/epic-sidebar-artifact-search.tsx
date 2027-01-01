@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 /**
  * Active-query artifact search for the Epic sidebar's artifact panel.
  *
@@ -537,6 +538,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const listboxRendered = resultCount > 0;
 
   const statusMessage = deriveArtifactSearchStatusMessage({
+    relayBlocked: useRelayBlocked(),
     searchActive,
     computerNeeded,
     isUnsupported,

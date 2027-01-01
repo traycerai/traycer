@@ -1,3 +1,7 @@
+import {
+  relayBlockedNow,
+  RELAY_NETWORK_MESSAGE,
+} from "@/stores/host/relay-link";
 import { use, useCallback } from "react";
 import {
   CONNECTOR_GUEST_REFUSAL,
@@ -361,6 +365,7 @@ function hasTileInTarget(tileId: string, target: TileOpenTarget): boolean {
  */
 function browserLinkRefusal(sessions: BrowserSessionsState | null): string {
   if (sessions?.hostId === POOL_HOST_ID) {
+    if (relayBlockedNow()) return RELAY_NETWORK_MESSAGE;
     return "Connect a computer to open links in Traycer's browser.";
   }
   return sessions?.lifecycle === "unsupported"

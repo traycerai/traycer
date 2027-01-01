@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 /**
  * Opener "Files" sub-page (two-step): step 1 picks a source - the always-present
  * `Artifacts` source plus every browsable attached workspace/worktree -
@@ -512,6 +513,7 @@ function useArtifactsStepItems(
   );
   const isError = search.isError;
   const openConnectComputer = useOpenConnectComputer();
+  const blocked = useRelayBlocked();
   const connectComputer = search.computerNeeded ? openConnectComputer : null;
   const indexedResults =
     awaitsIndex &&
@@ -548,21 +550,24 @@ function useArtifactsStepItems(
   }, [indexLookup, projection]);
   return useMemo<ReadonlyArray<CommandItem>>(
     () =>
-      artifactLeaves({
-        ctx,
-        defaultHostId,
-        view,
-        connectComputer,
-        isError,
-        pathIndex,
-        indexLookup,
-        isSearching,
-      }),
+      blocked && connectComputer !== null
+        ? []
+        : artifactLeaves({
+            ctx,
+            defaultHostId,
+            view,
+            connectComputer,
+            isError,
+            pathIndex,
+            indexLookup,
+            isSearching,
+          }),
     [
       ctx,
       defaultHostId,
       view,
       connectComputer,
+      blocked,
       isError,
       pathIndex,
       indexLookup,

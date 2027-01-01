@@ -1,3 +1,4 @@
+import { blockRelay } from "@/lib/host/test-support/relay-block";
 const appVersion = vi.hoisted((): { current: string | null } => ({
   current: null,
 }));
@@ -123,6 +124,15 @@ function renderModalWithProviders(props: WindowHostModalProps) {
 }
 
 describe("<WindowHostModal />", () => {
+  it("explains the network on the no-host card without blaming the fleet", () => {
+    blockRelay("remote");
+    renderModal(baseProps({}));
+    expect(screen.getByRole("heading").textContent).toBe(
+      "Can't connect to your computers from this network. Still trying.",
+    );
+    expect(screen.queryByText(/as soon as one comes back/)).toBeNull();
+  });
+
   it("draws different titles for offline + cold-start vs offline + no-usable-host", () => {
     renderModal(
       baseProps({ cause: "cold-start", variant: { kind: "offline" } }),

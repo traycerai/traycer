@@ -1,3 +1,4 @@
+import { useRelayBlocked } from "@/stores/host/relay-link";
 import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -227,6 +228,7 @@ export function ComputerNeededActions(props: {
 }): ReactNode {
   const binding = useHostBinding();
   const { placement } = props;
+  if (useRelayBlocked()) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       {binding !== null ? (

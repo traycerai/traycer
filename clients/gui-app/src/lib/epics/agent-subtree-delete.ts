@@ -1,3 +1,4 @@
+import { relayBlockedNow } from "@/stores/host/relay-link";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { selectNestedAgentsKnown } from "@/lib/epic-tree-cascade";
 import { readChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
@@ -136,7 +137,10 @@ function unroutableReason(
       ? null
       : `No other computer is connected to delete “${target.name}”. Connect one, then try again.`;
   }
-  if (route === "computer-needed") {
+  if (
+    route === "computer-needed" ||
+    (relayBlockedNow() && ownerCannotServe(target.hostId, fleet))
+  ) {
     return `“${target.name}” is on a computer that isn't available. Wait for it to connect.`;
   }
   return ownerCannotServe(target.hostId, fleet)

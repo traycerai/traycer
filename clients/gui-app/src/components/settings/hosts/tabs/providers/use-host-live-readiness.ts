@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -105,6 +106,7 @@ export function useHostLiveReadiness(args: {
     getDirectReachable,
   );
 
+  const blocked = useRelayBlockedFor(args.hostId);
   const record = hostList.data?.hosts.find((row) => row.hostId === args.hostId);
   const inv = inventory.data?.find((row) => row.hostId === args.hostId);
   const sandboxState = inv?.sandboxState ?? null;
@@ -125,25 +127,19 @@ export function useHostLiveReadiness(args: {
     };
   }
 
-  if (!directReachable) {
-    return {
-      liveReadable: false,
-      client: null,
-      isSandbox,
-      sandboxState,
-      offlineNote: "Host is offline. Live host settings load when online.",
-    };
-  }
-
   const client =
-    binding === null ? null : resolveNamedHostClient(binding, args.hostId);
+    !directReachable || binding === null
+      ? null
+      : resolveNamedHostClient(binding, args.hostId);
   if (client === null) {
     return {
       liveReadable: false,
       client: null,
       isSandbox,
       sandboxState,
-      offlineNote: "Host is offline. Live host settings load when online.",
+      offlineNote: blocked
+        ? "Live host settings load when connected."
+        : "Host is offline. Live host settings load when online.",
     };
   }
 

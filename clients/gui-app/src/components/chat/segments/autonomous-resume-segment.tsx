@@ -1,3 +1,4 @@
+import { useDisplayLease } from "@/stores/host/relay-link";
 import { isDocumentAssetPath } from "@/lib/assets/image-extension-allowlist";
 import {
   Activity,
@@ -781,7 +782,8 @@ function useResumeOutputHost(): {
 } {
   const hostId = useTabHostId();
   const reachability = useHostReachability(hostId);
-  const lease = useHostLease(hostId);
+  const rawLease = useHostLease(hostId);
+  const lease = useDisplayLease(rawLease, reachability);
   const offline =
     isListedHostOffline(reachability) ||
     (lease?.status === "dead" && lease.dead.reason === "offline");
@@ -789,7 +791,7 @@ function useResumeOutputHost(): {
     reachability.status === "checking" ||
     reachability.status === "host-starting";
   return {
-    readable: !offline && !waiting,
+    readable: !offline && !waiting && rawLease?.dead?.reason !== "offline",
     unreachableLabel: offline ? reachability.hostLabel : null,
   };
 }

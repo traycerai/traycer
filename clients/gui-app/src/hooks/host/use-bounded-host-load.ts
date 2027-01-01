@@ -1,3 +1,5 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
+import { displayLease } from "@/stores/host/relay-link";
 import { useMemo } from "react";
 import type { HostLeaseDeadState } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -60,7 +62,11 @@ export function useBoundedHostLoad(
   args: UseBoundedHostLoadArgs,
 ): BoundedHostLoad {
   const { hostId, hostLabel, pending } = args;
-  const lease = useHostLease(pending ? hostId : null);
+  const rawLease = useHostLease(pending ? hostId : null);
+  const blocked = useRelayBlockedFor(
+    rawLease?.dead?.reason === "offline" ? hostId : null,
+  );
+  const lease = displayLease(rawLease, blocked);
   const deadlineElapsed = useLoadDeadline(
     pending ? hostId : null,
     TILE_CONTENT_BUDGET_MS,

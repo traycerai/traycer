@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
@@ -1251,6 +1252,9 @@ function RateLimitHostUnavailableNotice({
 }: {
   readonly scope: HostScope;
 }): ReactNode {
+  const detail = useRelayBlockedFor(scope.hostId)
+    ? "Provider usage limits need a connection."
+    : "Provider usage limits are read from the host itself, so they're unavailable while it's offline.";
   if (scope.status === "connecting") {
     return (
       <span
@@ -1276,7 +1280,7 @@ function RateLimitHostUnavailableNotice({
       <p className="text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
           ? "It was removed or signed out, so its usage limits can't be read."
-          : "Provider usage limits are read from the host itself, so they're unavailable while it's offline."}
+          : detail}
       </p>
       {/* With no active host there is nothing to show. */}
       {scope.activeHost === null ? null : (

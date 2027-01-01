@@ -536,6 +536,33 @@ function resolveSandboxDisplayStatus(
   return { dotTone: "offline", isOnline: false, statusWord };
 }
 
+function unconfirmedComputerStatus(
+  scopeHost: HostScopeOption | undefined,
+): Pick<HostListRowItem, "dotTone" | "isOnline" | "statusWord"> | null {
+  if (scopeHost?.health.state === "update-required") {
+    // Version is independent of liveness. Only a positive report can put
+    // this remote computer in the batch update.
+    const status = scopeHost.item?.status;
+    return {
+      dotTone: "idle",
+      isOnline:
+        !scopeHost.isLocalMachine &&
+        status?.connectivity === "connectable" &&
+        status.clientCloud !== "down",
+      statusWord: scopeHost.health.label,
+    };
+  }
+  // An account report is not permission to include a dead host in a batch update.
+  if (scopeHost?.relayBlocked && scopeHost.health.state !== "offline") {
+    return {
+      dotTone: "idle",
+      isOnline: false,
+      statusWord: scopeHost.health.label,
+    };
+  }
+  return null;
+}
+
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostSummary | undefined,
@@ -551,19 +578,8 @@ function resolveComputerDisplayStatus(
   if (scopeHost?.settingUp) {
     return { dotTone: "idle", isOnline, statusWord: "Setting up" };
   }
-  if (scopeHost?.health.state === "update-required") {
-    // Version is independent of liveness. Only a positive report can put
-    // this remote computer in the batch update.
-    const status = scopeHost.item?.status;
-    return {
-      dotTone: "idle",
-      isOnline:
-        !scopeHost.isLocalMachine &&
-        status?.connectivity === "connectable" &&
-        status.clientCloud !== "down",
-      statusWord: scopeHost.health.label,
-    };
-  }
+  const unconfirmed = unconfirmedComputerStatus(scopeHost);
+  if (unconfirmed !== null) return unconfirmed;
   let statusWord: string | null = null;
   if (localLabel !== null) {
     statusWord = localLabel;

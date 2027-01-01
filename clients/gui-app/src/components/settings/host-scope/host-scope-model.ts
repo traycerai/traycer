@@ -1,3 +1,4 @@
+import { displayLease, relayIsRoute } from "@/stores/host/relay-link";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -85,6 +86,8 @@ export interface HostScopeOption {
   /** Version as last reported. `null` when nothing has reported one. */
   readonly version: string | null;
   readonly health: HostHealth;
+  /** Account status replaces a dead lease for display only. */
+  readonly relayBlocked?: boolean;
   readonly updateState: HostUpdateState | null;
   /** The directory entry, when there is one — needed to build a client. */
   readonly entry: HostDirectoryEntry | null;
@@ -161,6 +164,7 @@ export interface BuildHostScopeOptionsInput {
    * verdicts and check both to catch a lookup that takes the first lease.
    */
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly relayBlocked?: boolean;
   /**
    * Whether the authority has attached at all. Threaded rather than inferred
    * from `leases.length === 0`, which cannot tell "not attached yet" from
@@ -197,6 +201,19 @@ export interface BuildHostScopeOptionsInput {
   readonly nowMs: number;
 }
 
+// Registry-only rows have no directory entry to supply a route yet.
+function blockedRemote(
+  input: BuildHostScopeOptionsInput,
+  hostId: string,
+  entry: HostDirectoryEntry | null,
+): boolean {
+  return (
+    input.relayBlocked === true &&
+    hostId !== input.localHostId &&
+    (entry === null || relayIsRoute(entry))
+  );
+}
+
 export function buildHostScopeOptions(
   input: BuildHostScopeOptionsInput,
 ): readonly HostScopeOption[] {
@@ -215,8 +232,10 @@ export function buildHostScopeOptions(
     const lease = leases.get(hostId) ?? null;
     const isLocalMachine = hostId === input.localHostId;
     const route = hostEndpointDecision(entry, input.hasLiveSession(hostId));
+    const shownLease = displayLease(lease, blockedRemote(input, hostId, entry));
     const host: HostScopeOption = {
       hostId,
+      relayBlocked: shownLease !== lease,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
       isActive: hostId === input.activeHostId,
@@ -230,7 +249,7 @@ export function buildHostScopeOptions(
         isLocalMachine,
         hasLiveSession: input.hasLiveSession(hostId),
         service: isLocalMachine ? input.localService : undefined,
-        lease,
+        lease: shownLease,
         authorityAttached: input.authorityAttached,
         nowMs: input.nowMs,
       }),

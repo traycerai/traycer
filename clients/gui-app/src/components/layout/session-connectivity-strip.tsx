@@ -1,3 +1,7 @@
+import {
+  RELAY_NETWORK_MESSAGE,
+  useRelayBlocked,
+} from "@/stores/host/relay-link";
 import { useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { SyncingSweepBar } from "@/components/sync/syncing-sweep-bar";
@@ -19,7 +23,8 @@ import { cn } from "@/lib/utils";
  * The ONE strip that states what this client's OWN transport is doing, mounted
  * directly under the app header.
  *
- * It speaks for the SESSION plane only: the latched verdict from
+ * A blocked relay speaks for all remote computers on every client.
+ * Otherwise the session reading is the latched verdict from
  * `useHostSessionConnectivity`, which reads the exact stream client's
  * readiness. Leave selection changes and missing hosts to the window
  * narrator so the strip does not repeat them.
@@ -85,12 +90,14 @@ import { cn } from "@/lib/utils";
 export function SessionConnectivityStrip(props: {
   readonly connectivity: HostSessionConnectivity;
 }): ReactNode {
+  const relayBlocked = useRelayBlocked();
   const wakeSession = useHostSessionWake();
   const surfaceEntries = useSurfaceSyncStore((state) => state.entries);
   const sessionAnnounced = isAnnouncedInterruption(props.connectivity);
   const resolved = useMemo(
     () =>
       resolveIndicator({
+        relayBlocked,
         connectivity: props.connectivity,
         sessionAnnounced,
         wakeSession,
@@ -103,7 +110,13 @@ export function SessionConnectivityStrip(props: {
         // this is the same product question, so it takes the same answer.
         surfacesEligible: isMobileApp(),
       }),
-    [props.connectivity, sessionAnnounced, wakeSession, surfaceEntries],
+    [
+      props.connectivity,
+      relayBlocked,
+      sessionAnnounced,
+      wakeSession,
+      surfaceEntries,
+    ],
   );
   if (resolved === null) return null;
   return (
@@ -182,6 +195,7 @@ interface ResolvedIndicator {
  * naming one of them would be a narrower claim than the truth.
  */
 function resolveIndicator(input: {
+  readonly relayBlocked: boolean;
   readonly connectivity: HostSessionConnectivity;
   readonly sessionAnnounced: boolean;
   readonly wakeSession: () => void;
@@ -189,6 +203,16 @@ function resolveIndicator(input: {
   /** Whether the surfaces' reports may be shown at all - see the call site. */
   readonly surfacesEligible: boolean;
 }): ResolvedIndicator | null {
+  if (input.relayBlocked) {
+    return {
+      source: "relay",
+      state: "blocked",
+      ariaLabel: RELAY_NETWORK_MESSAGE,
+      escalated: true,
+      escalatedText: RELAY_NETWORK_MESSAGE,
+      wake: input.sessionAnnounced ? input.wakeSession : null,
+    };
+  }
   if (input.sessionAnnounced) {
     const prolonged = input.connectivity === "interrupted-prolonged";
     return {

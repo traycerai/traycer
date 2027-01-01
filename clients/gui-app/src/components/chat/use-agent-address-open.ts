@@ -1,3 +1,4 @@
+import { relayBlockedNow } from "@/stores/host/relay-link";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateTaskChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useNavigate } from "@tanstack/react-router";
@@ -367,6 +368,10 @@ export function useAgentAddressOpen(args: {
       const raiseNotice = (notice: string): void => {
         if (notice !== AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE) {
           toast.error(notice);
+          return;
+        }
+        if (relayBlockedNow()) {
+          toast.error(AGENT_LOOKUP_UNAVAILABLE_NOTICE);
           return;
         }
         toast.error(notice, {

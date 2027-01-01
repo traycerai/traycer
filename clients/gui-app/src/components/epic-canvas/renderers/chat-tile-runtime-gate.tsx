@@ -1,3 +1,4 @@
+import { useDisplayLease } from "@/stores/host/relay-link";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
@@ -340,7 +341,10 @@ function useChatPreContentInput(
     frame.servingHostId ??
     (frame.reachability.hostKind === "pool" ? POOL_HOST_ID : tabHostId);
   const fromPool = servingHostId === POOL_HOST_ID;
-  const lease = useHostLease(servingHostId);
+  const lease = useDisplayLease(
+    useHostLease(servingHostId),
+    frame.reachability,
+  );
   const hostEntry = useHostDirectoryEntry(servingHostId);
   const confirmed = useConfirmedSandboxEnd(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);

@@ -169,6 +169,14 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
   reportFinalStop: () => undefined,
 };
 
+/** The relay can answer long before the dial to the host settles. */
+export type RemoteDialAttemptOutcome =
+  | "before-open"
+  | "opened"
+  | "failed"
+  | "indeterminate"
+  | "succeeded";
+
 /**
  * A stable reporter whose target can be swapped underneath live transports.
  *
@@ -193,9 +201,6 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
  * singleton. The relay is an ordinary constructor argument; it is the CLIENT
  * that holds one at the scope its own session pool lives at.
  */
-/** How a remote-relay dial attempt ended, for listeners of the relay. */
-export type RemoteDialAttemptOutcome = "failed" | "succeeded";
-
 export class TransportEvidenceRelay implements TransportEvidenceReporter {
   private target: SelectionEvidenceTarget | null = null;
   /**
@@ -207,7 +212,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    */
   private readonly liveSessions = new Map<string, LiveSessionAnnouncement>();
   /**
-   * Hears a remote-relay dial attempt settle. A failure here is the same
+   * Hears a remote-relay socket open and its dial settle. A failure here is the same
    * report the session makes beside its dial-failure line (refusal,
    * timeout, host-absent, or indeterminate). Success is the attempt that
    * reached the host. Local and pool reports are not this dial.
@@ -493,7 +498,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   }
 
   /**
-   * A remote-relay dial attempt settled. Fired after the report is forwarded,
+   * Settled attempts are published after the report is forwarded,
    * so a listener cannot swallow the kernel's copy.
    */
   subscribeRemoteDialAttempt(
@@ -503,6 +508,11 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     return () => {
       this.remoteDialAttemptListeners.delete(listener);
     };
+  }
+
+  /** Presentation only. An open socket says nothing about host liveness. */
+  relayOpened(hostId: string): void {
+    this.publishRemoteDialAttempt(hostId, "remote-relay", "opened");
   }
 
   reportDialSuccess(
@@ -532,7 +542,11 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       transportKind,
       beforeRelayOpen,
     );
-    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
+    this.publishRemoteDialAttempt(
+      hostId,
+      transportKind,
+      beforeRelayOpen ? "before-open" : "failed",
+    );
   }
 
   reportDialHostAbsent(
@@ -568,7 +582,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialIndeterminate(hostId, attemptId, transportKind);
-    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
+    this.publishRemoteDialAttempt(hostId, transportKind, "indeterminate");
   }
 
   private publishRemoteDialAttempt(

@@ -75,6 +75,7 @@ function Asking(
   const supported = useSupportedChanges(epicId, hostId);
   const isOff = useComputerIsOff(hostId);
   const computer = useComputerName(hostId);
+  const label = computer ?? "This computer";
   const wayTo = useRoleChangeWay();
   const change = useChatChange(epicId, chat);
   // A refusal of an earlier press, made elsewhere, is not this dialog's.
@@ -125,7 +126,7 @@ function Asking(
       <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
       {cannot ? (
         <p role="alert">
-          {hostLabelAtSentenceStart(computer)} can’t make this change.
+          {hostLabelAtSentenceStart(label)} can’t make this change.
         </p>
       ) : null}
       {refused === null ? null : (

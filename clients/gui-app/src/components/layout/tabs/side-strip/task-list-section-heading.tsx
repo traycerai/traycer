@@ -1,3 +1,8 @@
+import {
+  displayLease,
+  relayIsRoute,
+  useRelayBlocked,
+} from "@/stores/host/relay-link";
 import type { ReactNode } from "react";
 import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
@@ -77,8 +82,12 @@ export function TaskListSectionHeading(props: {
  * Share the account row's words while a computer cannot answer.
  */
 function useSectionHostWord(hostId: string | null): string | null {
-  const lease = useHostLease(hostId);
+  const rawLease = useHostLease(hostId);
   const entry = useHostDirectoryEntry(hostId);
+  const lease = displayLease(
+    rawLease,
+    useRelayBlocked() && relayIsRoute(entry),
+  );
   const health = hostHealthOf(lease, entry, false);
   if (health === "ready" || health === "degraded" || health === "unknown")
     return null;

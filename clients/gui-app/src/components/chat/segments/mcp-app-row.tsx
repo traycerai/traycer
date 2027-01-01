@@ -1,3 +1,4 @@
+import { useRelayBlockedFor } from "@/hooks/host/use-relay-blocked-for";
 import { REQUEST_TARGET } from "./request-look";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
@@ -931,6 +932,11 @@ function UnreachableNotice(props: {
   const chatKind = useTileChatTitleKind();
   const copy = UNREACHABLE_COPY[props.reason](props.server, chatNoun(chatKind));
   const scope = useChatAttachmentScope();
+  const blocked = useRelayBlockedFor(scope?.hostId ?? null);
+  const detail =
+    blocked && props.reason === "offline"
+      ? "The app still shows its last result."
+      : copy.detail;
   const onComputer =
     useChatComputerOutOfReach() &&
     scope?.hostId !== POOL_HOST_ID &&
@@ -948,7 +954,7 @@ function UnreachableNotice(props: {
       <div className="min-w-0 flex-1">
         <div className="font-medium text-warning-foreground">{copy.title}</div>
         <div className="text-foreground/90">
-          {onComputer ? <AppSessionOnComputerDetail /> : copy.detail}
+          {onComputer ? <AppSessionOnComputerDetail /> : detail}
         </div>
       </div>
     </div>

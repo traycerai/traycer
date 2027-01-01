@@ -57,6 +57,7 @@ function sameSources(a: HostScopeSources, b: HostScopeSources): boolean {
     a.localPlatform === b.localPlatform &&
     a.liveHostIds === b.liveHostIds &&
     a.leases === b.leases &&
+    a.relayBlocked === b.relayBlocked &&
     a.authorityAttached === b.authorityAttached &&
     a.localHostSettingUp === b.localHostSettingUp &&
     a.localHostTerminalRunNote === b.localHostTerminalRunNote &&

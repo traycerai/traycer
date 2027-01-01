@@ -137,7 +137,16 @@ function detailOf(
 
 describe("sharedHostScopeOptions", () => {
   it("answers as a direct build does after any one source changes", () => {
-    const base = fleetSources();
+    const fleet = fleetSources();
+    const base = {
+      ...fleet,
+      liveHostIds: "host-sbx",
+      leases: fleet.leases.map((lease) =>
+        lease.hostId === REMOTE.hostId
+          ? hostLeaseFixture(REMOTE.hostId, { reason: "offline" })
+          : lease,
+      ),
+    };
     const changes: {
       readonly [Source in keyof HostScopeSources]-?: Pick<
         HostScopeSources,
@@ -169,6 +178,7 @@ describe("sharedHostScopeOptions", () => {
           hostLeaseFixture(mockRemoteHostEntry.hostId, null),
         ],
       },
+      relayBlocked: { relayBlocked: true },
       authorityAttached: { authorityAttached: false },
       localHostSettingUp: { localHostSettingUp: true },
       localHostTerminalRunNote: {
