@@ -5,6 +5,7 @@
  * real HostClient with its own coordinator.
  */
 import "@vitest/web-worker";
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -68,7 +69,6 @@ import {
 import { createLaneWriteOverlay } from "../lane-write-overlay";
 import type { OpenEpicStoreHandle } from "../store";
 import {
-  ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
   classifyEpicWriteCommandFailure,
   isLaneWriteIntent,
   LaneWriteHeldError,
@@ -1925,7 +1925,7 @@ function droppedSend(replaySafetyFromKey: boolean): HostRpcError {
 describe("computer artifact Delete transport replay", () => {
   it.each([
     { change: "the original view is current", outcome: "replayed" },
-    { change: "the wall clock reaches expiry", outcome: "unknown" },
+    { change: "the wall clock jumps past expiry", outcome: "unknown" },
     { change: "the selection view is replaced", outcome: "unknown" },
     { change: "the first dial fails before handoff", outcome: "sent once" },
   ] as const)("$outcome when $change", async ({ change, outcome }) => {
@@ -1980,8 +1980,8 @@ describe("computer artifact Delete transport replay", () => {
       viewId = "replacement-view";
     } else {
       time.now +=
-        ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS -
-        (outcome === "replayed" ? 1 : 0);
+        ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS +
+        (outcome === "replayed" ? -1 : 1);
     }
     dial.open();
 

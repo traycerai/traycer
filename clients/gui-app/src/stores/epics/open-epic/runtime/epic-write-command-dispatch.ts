@@ -25,7 +25,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { limitHostWriteReplay } from "@/lib/host/host-write-replay";
+import { limitArtifactDeleteReplay } from "@/lib/artifacts/artifact-delete-replay";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   EpicWriteCommandIntent,
@@ -33,7 +33,6 @@ import type {
   LaneWriteStanding,
 } from "./epic-write-command";
 import {
-  ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
   EpicWriteCommandTransportUnavailableError,
   LaneWriteHeldError,
   RelayedWriteCommandFailureError,
@@ -159,9 +158,8 @@ export function dispatchEpicWriteCommand(
     hostId !== POOL_HOST_ID &&
     intent.kind === "delete-artifact" &&
     canReplayDelete !== undefined
-      ? limitHostWriteReplay(
+      ? limitArtifactDeleteReplay(
           fence?.signal ?? new AbortController().signal,
-          ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
           canReplayDelete,
         )
       : fence?.signal;

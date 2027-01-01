@@ -1,3 +1,4 @@
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
@@ -128,7 +129,6 @@ import type {
   EpicMethodSupportReader,
 } from "./epic-adapter-selection";
 import {
-  ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
   carriedLaneAdmission,
   classifyEpicWriteCommandFailure,
   epicWriteCommandOwesWork,

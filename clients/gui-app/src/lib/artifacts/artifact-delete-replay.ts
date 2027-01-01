@@ -5,10 +5,12 @@ import {
   onHostHandoff,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 
-/** Limit new dispatches after a write first reached the transport handoff. */
-export function limitHostWriteReplay(
+/** Shared by the queued Delete outcome and the computer Delete replay check. */
+export const ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
+
+/** Limit new Delete dispatches once the transport first takes the request. */
+export function limitArtifactDeleteReplay(
   dispatchSignal: AbortSignal,
-  timeoutMs: number,
   canReplay: (() => boolean) | undefined,
 ): AbortSignal {
   const signal = AbortSignal.any([dispatchSignal]);
@@ -22,7 +24,7 @@ export function limitHostWriteReplay(
   );
   return onHostHandoff(signal, () => {
     // Use wall time so a suspended app cannot pause the replay window.
-    expiresAt ??= Date.now() + timeoutMs;
+    expiresAt ??= Date.now() + ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
     noteHostHandoff(dispatchSignal);
   });
 }

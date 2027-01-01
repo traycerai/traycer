@@ -30,9 +30,6 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
 
-/** Time allowed to resolve an unanswered artifact Delete. */
-export const ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
-
 /**
  * First re-drive delay for a lane write main held back unsent
  * ({@link LaneWriteHeldError}), doubled per attempt by the queue on the same
