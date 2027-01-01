@@ -785,19 +785,26 @@ describe("desktop app updater", () => {
     });
   });
 
-  it("shows a generic message for an unrecognized update error", async () => {
-    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
-    autoUpdater.checkForUpdates.mockRejectedValue(
-      new Error("Unexpected updater failure"),
-    );
-    await updater.installAutoUpdater(true, makeDeps(true));
+  it.each([
+    ["darwin", "Unexpected updater failure"],
+    ["darwin", "OSStatus -600060"],
+    ["darwin", "OSStatus -60008"],
+    ["win32", "OSStatus -60006"],
+  ] as const)(
+    "keeps unrelated errors generic on %s: %s",
+    async (platform, message) => {
+      setPlatform(platform);
+      const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+      autoUpdater.checkForUpdates.mockRejectedValue(new Error(message));
+      await updater.installAutoUpdater(true, makeDeps(true));
 
-    await updater.checkForUpdatesNow(false, "manual");
+      await updater.checkForUpdatesNow(false, "manual");
 
-    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
-      "Traycer ran into a problem while updating. Please try again in a little while.",
-    );
-  });
+      expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+        "Traycer ran into a problem while updating. Please try again in a little while.",
+      );
+    },
+  );
 
   // On Windows a completed, sha512-verified download is thrown away whenever
   // electron-updater's Authenticode check REJECTS - which its PowerShell call
@@ -4437,6 +4444,40 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
+  it("explains administrator permission when macOS denies authorization", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      new Error(
+        "Impossible de terminer l’opération. (Erreur OSStatus -60005.)",
+      ),
+    );
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "error",
+      errorMessage:
+        "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.",
+    });
+  });
+
+  it("directs the user to an administrator when macOS cannot prompt", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      new Error("Interacción no permitida (OSStatus -60007.)"),
+    );
+
+    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+      "macOS couldn’t ask for permission to update Traycer. Ask an administrator to install the update.",
+    );
+  });
+
   it("treats a native preparation failure as a download failure and clears the stage so install can't hang", async () => {
     const { autoUpdater, nativeAutoUpdater, updater } =
       await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -4490,21 +4531,27 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
   });
 
-  it("lets a retried download reach ready after an earlier native preparation failure", async () => {
+  it("allows a manual retry after cancelling the macOS password prompt", async () => {
     const { autoUpdater, nativeAutoUpdater, updater } =
       await loadUpdater(NOT_LINUX_GUIDANCE);
     await stageMacDownload(updater, autoUpdater);
     nativeAutoUpdater.emit(
       "error",
-      new Error("sha512 checksum mismatch, expected abc got def"),
+      new Error(
+        "Impossible de terminer l’opération. (Erreur OSStatus -60006.)",
+      ),
     );
-    expect(updater.getAppUpdateSnapshot().status).toBe("error");
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "error",
+      errorMessage:
+        "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.",
+    });
 
-    // Retry: a fresh check resurfaces the same candidate, and this time
-    // native preparation succeeds.
-    await updater.checkForUpdatesNow(false, "automatic");
+    await updater.checkForUpdatesNow(false, "manual");
     expect(updater.getAppUpdateSnapshot().status).toBe("available");
+    autoUpdater.downloadUpdate.mockClear();
     updater.startUpdateDownload();
+    await untilDownloadStarts(autoUpdater);
     autoUpdater.emit("update-downloaded", { version: "2.0.0" });
     expect(updater.getAppUpdateSnapshot().status).toBe("downloading");
 

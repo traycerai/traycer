@@ -217,6 +217,10 @@ const UPDATE_ERROR_DOWNLOAD_MESSAGE =
 // artifact to distrust is the UPDATE, not the copy already installed.
 const UPDATE_ERROR_SIGNATURE_MESSAGE =
   "Traycer couldn't verify this update and did not install it. Please download Traycer again from traycer.ai.";
+const UPDATE_ERROR_MAC_PASSWORD_MESSAGE =
+  "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.";
+const UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE =
+  "macOS couldn’t ask for permission to update Traycer. Ask an administrator to install the update.";
 const UPDATE_ERROR_GENERIC_MESSAGE =
   "Traycer ran into a problem while updating. Please try again in a little while.";
 // Linux deb/rpm only: a live install attempt hit an escalation failure
@@ -2990,6 +2994,16 @@ function readErrorMessage(error: unknown): string {
 // below only pick which reassuring message to show, not whether to sanitize.
 function formatUserVisibleUpdateError(rawMessage: string): string {
   const message = rawMessage.toLowerCase();
+  // Squirrel reports Authorization Services failures in the system language.
+  // Match the signed OSStatus alone, including when followed by punctuation.
+  if (process.platform === "darwin") {
+    if (/(?<!\w)-6000[56]\b/.test(message)) {
+      return UPDATE_ERROR_MAC_PASSWORD_MESSAGE;
+    }
+    if (/(?<!\w)-60007\b/.test(message)) {
+      return UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE;
+    }
+  }
   // macOS-only: App Translocation / read-only volume - the user is running from
   // a read-only path so the installer can't replace the app. The remedy ("move
   // to Applications") is macOS-specific, so only map it on darwin; on
