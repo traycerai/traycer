@@ -2499,10 +2499,10 @@ describe("artifact write echo holds through the real records lane and queue", ()
     },
   );
 
-  it("presents a no-echo pool artifact delete as unconfirmed after the real queue TTL", async () => {
-    const secondArtifactId = "artifact-write-hold-second-target";
-    const wire = poolWireWriteHarness((method, artifactId) =>
-      method === "epic.deleteArtifact" && artifactId === ARTIFACT_ID
+  it("expires an unknown row delete while a selection delete of the same artifact is queued", async () => {
+    let sentDeletes = 0;
+    const wire = poolWireWriteHarness(() =>
+      sentDeletes++ === 0
         ? "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
         : "E_WRITE_NOT_STARTED",
     );
@@ -2510,30 +2510,26 @@ describe("artifact write echo holds through the real records lane and queue", ()
     const wrapper = createMutationWrapper(rig.handle);
     try {
       await seedArtifactScenario(rig, DELETE_HOLD);
-      await rig.emitArtifactChanges(
-        [
-          ...DELETE_HOLD.seed,
-          specRecord(secondArtifactId, "Second artifact", null, 1),
-        ],
-        [],
-        3,
+      const { result } = renderHook(
+        () => ({
+          row: useEpicDeleteArtifact(ARTIFACT_ID),
+          selection: useEpicDeleteArtifactInBatch(),
+        }),
+        { wrapper },
       );
-      const { result } = renderHook(() => useEpicDeleteArtifactInBatch(), {
-        wrapper,
-      });
       let settledPromise!: Promise<
         PromiseSettledResult<{ readonly deleted: boolean }>[]
       >;
       act(() => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         settledPromise = Promise.allSettled([
-          result.current.mutateAsync({
+          result.current.row.mutateAsync({
             epicId: EPIC_ID,
             artifactId: ARTIFACT_ID,
           }),
-          result.current.mutateAsync({
+          result.current.selection.mutateAsync({
             epicId: EPIC_ID,
-            artifactId: secondArtifactId,
+            artifactId: ARTIFACT_ID,
           }),
         ]);
       });
@@ -2559,14 +2555,22 @@ describe("artifact write echo holds through the real records lane and queue", ()
         attempts: 1,
       });
 
-      const refusedDispatchPromise = rig.nextDispatch();
-      await vi.advanceTimersByTimeAsync(30_000);
-      const refusedDispatch = await refusedDispatchPromise;
+      expect(rig.handle.store.getState().writeCommands).toMatchObject([
+        { commandId: unknownDispatch.commandId, delivery: "unknown-outcome" },
+        {
+          delivery: "queued",
+          intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(wire.messenger.calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(wire.messenger.calls).toHaveLength(2);
+      const refusedDispatch = await rig.nextDispatch();
       expectPoolArtifactDeleteCall(
         wire.messenger,
         1,
-        secondArtifactId,
+        ARTIFACT_ID,
         refusedDispatch.commandId,
       );
       await refusedDispatch.completion;

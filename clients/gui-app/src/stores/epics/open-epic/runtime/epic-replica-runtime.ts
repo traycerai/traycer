@@ -42,6 +42,7 @@ import type {
   ReplicaResetCause,
   ReplicaTransitionToken,
   RuntimeEnvironment,
+  RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -478,6 +479,8 @@ function terminalFatalCode(
     : null;
 }
 
+const QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
+
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -770,6 +773,7 @@ export function createEpicReplicaRuntime(
   let poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null = null;
+  const queuedDeleteExpiries = new Map<string, RuntimeTimer>();
   const commandQueue: CommandQueue<EpicWriteCommandIntent> =
     createCommandQueue<EpicWriteCommandIntent>({
       environment,
@@ -815,10 +819,15 @@ export function createEpicReplicaRuntime(
         return true;
       },
       onUnknownOutcome: (command) => {
-        abandonDependentsOf(command.commandId);
-        records.overlay.markUnknownOutcome(command.commandId);
+        const { commandId, intent } = command;
+        abandonDependentsOf(commandId);
+        if (intent.kind === "delete-artifact") {
+          armQueuedDeleteExpiry(command);
+        }
+        records.overlay.markUnknownOutcome(commandId);
       },
       onResolved: (command) => {
+        cancelQueuedDeleteExpiry(command.commandId);
         const wentOut = !unsentPoolCommands.has(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
@@ -870,6 +879,41 @@ export function createEpicReplicaRuntime(
         }
       },
     });
+
+  function cancelQueuedDeleteExpiry(commandId: string): void {
+    queuedDeleteExpiries.get(commandId)?.cancel();
+    queuedDeleteExpiries.delete(commandId);
+  }
+
+  function armQueuedDeleteExpiry({
+    commandId,
+    attempts,
+  }: CommandRecord<EpicWriteCommandIntent>): void {
+    if (queuedDeleteExpiries.has(commandId)) return;
+    // The overlay can retain a landed stamp for later entries on the same
+    // artifact. Those entries cannot send until this unknown attempt ends.
+    const timer = environment.scheduler.schedule(
+      QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+      () => {
+        if (queuedDeleteExpiries.get(commandId) !== timer) return;
+        queuedDeleteExpiries.delete(commandId);
+        const current = commandQueue
+          .pending()
+          .find((command) => command.commandId === commandId);
+        if (
+          current?.delivery !== "unknown-outcome" ||
+          current.attempts !== attempts
+        )
+          return;
+        commandQueue.resolve(commandId, {
+          kind: "superseded",
+          observedAtMs: environment.clock.now(),
+          via: UNCONFIRMED_WRITE_EXPIRY,
+        });
+      },
+    );
+    queuedDeleteExpiries.set(commandId, timer);
+  }
 
   function writableCommandHostId(): string | null {
     if (
@@ -2731,6 +2775,7 @@ export function createEpicReplicaRuntime(
       ) {
         return;
       }
+      cancelQueuedDeleteExpiry(commandId);
       records.overlay.markUnknownOutcomeRetrying(commandId);
       commandQueue.retry(commandId);
     },
@@ -3096,6 +3141,8 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
       laneOutcomes.dispose();
+      for (const timer of queuedDeleteExpiries.values()) timer.cancel();
+      queuedDeleteExpiries.clear();
       commandQueue.dispose();
       attemptedHostByCommandId.clear();
       unsentPoolCommands.clear();
