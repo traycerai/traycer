@@ -449,6 +449,32 @@ const RETRY_REFUSAL_CASES: readonly RetryRefusalCase[] = [
 ];
 
 describe("SandboxFailedRowActions Retry", () => {
+  it.each([{}, { keepProgramsMinutes: 4320 }])(
+    "preserves the Linux period %j when retrying a failed create",
+    async (programs) => {
+      const binding = createFakeSandboxBinding();
+      signInAs("viewer");
+      binding.auth.createSandbox.mockResolvedValue(refusedCreate());
+      renderFailedRows({
+        binding,
+        configuration: PERSONAL_CONFIGURATION,
+        environmentRole: "editor",
+        queryClient: createQueryClient(),
+        rows: [
+          { key: "failed", summary: { ...failedRowSummary(), ...programs } },
+        ],
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Retry" }),
+      );
+      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledTimes(1));
+      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1);
+      const request = binding.auth.createSandbox.mock.calls[0][0];
+      if ("keepProgramsMinutes" in programs)
+        expect(request.keepProgramsMinutes).toBe(4320);
+      else expect(request).not.toHaveProperty("keepProgramsMinutes");
+    },
+  );
   it("names a failed Stop on the failed sandbox and offers no Retry for it", async () => {
     const queryClient = createQueryClient();
     signInAs("viewer");

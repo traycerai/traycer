@@ -413,6 +413,10 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 // The person's own pick, as their last run left it.
 const PICK: ChatRunSettings = {
   ultracode: false,

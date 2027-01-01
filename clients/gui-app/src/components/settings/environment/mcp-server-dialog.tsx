@@ -27,6 +27,7 @@ import {
   submitOpensBrowser,
   waitingForBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
+import { CONNECTOR_LIST_COPY as LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import type { CustomConnectorSignInAnswer } from "@traycer/protocol/environment/custom-connector-requests";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
@@ -54,6 +55,7 @@ import {
   returnNotice,
   type ReturnView,
 } from "./connector-return-broker";
+import { useCodeEntry } from "./use-code-entry";
 import { ConnectorFormFields } from "./custom-connector-fields";
 import { TeamReadFailed } from "./team-read-failed";
 import {
@@ -418,17 +420,20 @@ function WaitingForBrowser(props: {
 }): ReactNode {
   const { form, signIn } = props.work;
   const { attempt } = signIn;
-  /** The approval whose code is being typed. The next one starts without. */
-  const [typing, setTyping] = useState<number | null>(null);
+  const code = useCodeEntry(attempt);
   const phase = attempt === null ? null : attemptPhase(attempt);
-  const entering =
-    attempt !== null && phase === "waiting" && typing === attempt.phase;
+  const { asked } = code;
+  const entering = attempt !== null && code.entering;
   const notice = attempt === null || entering ? null : returnNotice(attempt);
   return (
     <>
       <FormTitle notice={null}>{formTitle(form)}</FormTitle>
       <FormBody>
-        <WaitingLine name={form.name} attempt={attempt} />
+        <WaitingLine
+          name={form.name}
+          attempt={attempt}
+          byCodeOnly={code.byCodeOnly}
+        />
         {notice === null ? null : (
           <span role="alert">
             <ConnectorLine tone="failed">{notice}</ConnectorLine>
@@ -440,11 +445,11 @@ function WaitingForBrowser(props: {
             view={attempt}
             look="row"
             name={form.name}
-            onBack={() => setTyping(null)}
+            onBack={code.back}
           />
         ) : null}
       </FormBody>
-      {entering ? null : (
+      {asked ? null : (
         <FormButtons>
           {attempt === null || phase === "opening" || phase === "waiting" ? (
             <Button
@@ -460,7 +465,7 @@ function WaitingForBrowser(props: {
             <AttemptActions
               view={attempt}
               look="row"
-              onEnterCode={() => setTyping(attempt.phase)}
+              onEnterCode={code.enterCode}
               onCopyRequest={null}
             />
           )}
@@ -469,7 +474,7 @@ function WaitingForBrowser(props: {
               locked={false}
               view={attempt}
               look="row"
-              onEnterCode={() => setTyping(attempt.phase)}
+              onEnterCode={code.enterCode}
               onCopyRequest={null}
             />
           ) : null}
@@ -482,9 +487,12 @@ function WaitingForBrowser(props: {
 function WaitingLine(props: {
   readonly name: string;
   readonly attempt: ReturnView | null;
+  readonly byCodeOnly: boolean;
 }): ReactNode {
   const { name, attempt } = props;
-  const waiting = waitingForBrowser(name);
+  const waiting = props.byCodeOnly
+    ? LIST_COPY.typeReturnCode(name)
+    : waitingForBrowser(name);
   const phase = attempt === null ? "opening" : attemptPhase(attempt);
   // An attempt that failed is on its way back to the form.
   const status =

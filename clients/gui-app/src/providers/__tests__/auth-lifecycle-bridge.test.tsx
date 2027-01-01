@@ -11,6 +11,9 @@ import {
   noteNewTaskBot,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { webConnectorAttemptsKey } from "@traycer-clients/shared/auth/web-session/connector-attempts";
+import { shownAlertsKey } from "@traycer-clients/shared/notifications/shown-alerts";
+import { setWebApp } from "@/lib/mobile-app";
 import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
@@ -967,4 +970,42 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(h1.disposeCount).toBe(0);
     expect(c1.closeCount()).toBe(0);
   });
+});
+
+describe("<EpicSessionLifecycleBridge /> on a sign-out in a web page", () => {
+  const attempts = webConnectorAttemptsKey("user-alice", "family-1");
+  const alerts = shownAlertsKey("user-alice");
+
+  afterEach(() => {
+    cleanup();
+    setWebApp(false);
+    resetAuth("signed-out", null, null);
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  // The website with a sign-in page cleans up on the way there as well. A copy
+  // without one has only this.
+  it.each([
+    { webApp: true, kept: null },
+    { webApp: false, kept: "1" },
+  ])(
+    "keeps the connect attempts and shown alerts only off the website ($webApp)",
+    ({ webApp, kept }) => {
+      setWebApp(webApp);
+      resetAuth("signed-in", "alice@example.com", "user-alice");
+      sessionStorage.setItem(attempts, "1");
+      localStorage.setItem(alerts, "1");
+      render(
+        <EpicSessionLifecycleBridge>
+          <div />
+        </EpicSessionLifecycleBridge>,
+      );
+
+      act(signOut);
+
+      expect(sessionStorage.getItem(attempts)).toBe(kept);
+      expect(localStorage.getItem(alerts)).toBe(kept);
+    },
+  );
 });

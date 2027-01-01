@@ -102,6 +102,7 @@ import {
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
+  RECONNECT_FIRST_SPREAD_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -1919,7 +1920,9 @@ describe("RemoteSession relink on an own-leg loss", () => {
         refusedClaims: 6,
         fixture,
       });
-      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(thirdOutageAt);
+      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(
+        thirdOutageAt + RECONNECT_FIRST_SPREAD_MS / 2,
+      );
       await advanceUntil(
         () => relay.openPayloads.length === 4 && session.isReady(),
         10_000,
@@ -2053,6 +2056,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
 
     it("keeps streams held when a claim grant with a retry cause fails after the resume mask", async () => {
+      // The first redial's spread drawn at zero: it is due at once.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const fixture = await readyFixture(LIVE);
       const { relay, grants } = fixture;
       const held = relay.host();
@@ -2529,22 +2534,23 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
     });
 
-    it("walks the ladder on failed dials: the first redial at once, the next on the first rung, claiming each time", async () => {
+    it("walks the ladder on failed dials: the first redial within the spread, the next on the first rung, claiming each time", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
       const held = relay.host();
       relay.plan = ["refuse", "refuse"];
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
 
       const lostAt = Date.now();
       relay.dropLeg(1006, "net");
-      await step(0);
+      await step(RECONNECT_FIRST_SPREAD_MS / 2);
       expect(relay.legs).toHaveLength(2);
-      expect(relay.dialTimes[1]).toBe(lostAt);
+      expect(relay.dialTimes[1]).toBe(lostAt + RECONNECT_FIRST_SPREAD_MS / 2);
 
       await step(300);
       expect(relay.legs).toHaveLength(2);
       await advanceUntil(() => relay.legs.length === 3, 3_000);
-      const firstRung = (relay.dialTimes[2] ?? 0) - lostAt;
+      const firstRung = (relay.dialTimes[2] ?? 0) - (relay.dialTimes[1] ?? 0);
       expect(firstRung).toBeGreaterThanOrEqual(400);
       expect(firstRung).toBeLessThanOrEqual(1_100);
       await advanceUntil(() => relay.legs.length === 4, 5_000);
@@ -2559,6 +2565,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
 
     it("pulls a failed claim dial's armed wait forward without closing another leg", async () => {
+      // The first redial's spread drawn at zero: it is due at once.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const fixture = await readyFixture(LIVE);
       const { relay, session } = fixture;
       const held = relay.host();

@@ -1,9 +1,11 @@
+import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { use, useCallback } from "react";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { showBlockedLinkToast } from "@/lib/links/blocked-link-toast";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { platformOriginFromSignInUrl } from "@/lib/auth/platform-base-url";
@@ -30,6 +32,9 @@ function handoff(url: string) {
  * `runnerMutationKeys`, the failure toast is `onError`, and `isPending` is
  * what a link surface disables on while an OS handoff is outstanding - the job
  * the hand-rolled `useLinkOpenInFlight` guard used to do.
+ *
+ * A link the browser blocks (`LinkNeedsClickError`) still rejects, and its
+ * toast offers the same address on a button instead of reporting a failure.
  */
 export function useOpenExternalLink() {
   const runnerHost = use(RunnerHostContext);
@@ -47,6 +52,7 @@ export function useOpenExternalLink() {
         await runnerHost.openExternalLink(url);
       },
       onError: (error) => {
+        if (error instanceof LinkNeedsClickError) return;
         toastFromRunnerError(error, "Couldn't open link");
       },
     },
@@ -54,8 +60,19 @@ export function useOpenExternalLink() {
   const { mutateAsync: send } = mutation;
   const mutateAsync = useCallback(
     (url: string) => {
-      set(handoff(url));
-      return send();
+      const attempt = (address: string): Promise<void> => {
+        set(handoff(address));
+        return send().catch((error: unknown) => {
+          if (error instanceof LinkNeedsClickError) {
+            showBlockedLinkToast(address, reopen);
+          }
+          throw error;
+        });
+      };
+      const reopen = (address: string): void => {
+        void attempt(address).catch(() => undefined);
+      };
+      return attempt(url);
     },
     [send, set],
   );
@@ -133,7 +150,8 @@ function createConnectorLauncher(
             try {
               dispatched = true;
               await runner.openExternalLink(url);
-            } catch {
+            } catch (error) {
+              if (error instanceof LinkNeedsClickError) throw error;
               throw new Error("Couldn't open your browser. Try again.");
             }
           },

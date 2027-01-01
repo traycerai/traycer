@@ -1,4 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent, useReducer, useState } from "react";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostStreamClient,
@@ -22,7 +25,17 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
  * bring to now. It is the session every other builder of this computer shares,
  * so the hold opens no second socket. Every surface that draws the state calls
  * it for exactly the computer it draws: the window, a tile, a Settings page.
- *
+ */
+export function useHoldNobodySignedInSession(hostId: string | null): void {
+  const entry = useHostDirectoryEntry(hostId);
+  const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
+  useHoldStartedRemoteSession(
+    nobodySignedIn ? entry : null,
+    "nobody-signed-in",
+  );
+}
+
+/**
  * Built like `useHostStreamClientBindingFor`'s client, except that it starts
  * the session: a surface can show this state after the session it was raised
  * on has closed, and nothing else may be dialing that computer. It dials only
@@ -31,18 +44,24 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
  * again once the row is dialable. With no host runtime or runner host above
  * it, as in the window narrator's tree, it holds nothing.
  */
-export function useHoldNobodySignedInSession(hostId: string | null): void {
+export function useHoldStartedRemoteSession(
+  target: HostDirectoryEntry | null,
+  holder: "nobody-signed-in" | "chat-copy-owner",
+): void {
   const globalClient = useHostBinding()?.hostClient ?? null;
   const auth = useStreamAuthRevalidatorOrNull();
   const runnerHost = useRunnerHostOrNull();
   const userId = useRequestContextUserId(globalClient);
-  const entry = useHostDirectoryEntry(hostId);
-  const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
-  const transportKey = hostStreamTransportKeyFor(entry, userId);
+  const transportKey = hostStreamTransportKeyFor(target, userId);
+
+  const ownerKey = remoteAwareOwnerIdentityKey(target, userId);
+  const latestEntry = useEffectEvent(() => target);
+  const [attempt, rebuild] = useReducer((n: number) => n + 1, 0);
+  const [pacer] = useState(() => processReconnectEngine().createRebuildPacer());
 
   useEffect(() => {
+    const entry = latestEntry();
     if (
-      !nobodySignedIn ||
       transportKey === null ||
       globalClient === null ||
       auth === null ||
@@ -50,7 +69,8 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
       userId === null ||
       entry === null ||
       !isRemoteHostDirectoryEntry(entry) ||
-      entry.websocketUrl === null
+      entry.websocketUrl === null ||
+      (holder === "chat-copy-owner" && entry.owner?.id !== userId)
     )
       return;
     const endpoint = { hostId: entry.hostId, websocketUrl: entry.websocketUrl };
@@ -68,14 +88,29 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
       autoStart: true,
       watchHostTokens: true,
     });
+    if (client === null) return;
+    const release = () => client.close(`${holder}-hold-released`);
+    // Door refusals already have their own retry ladder.
+    if (holder === "nobody-signed-in") return release;
+    pacer.markBuilt(Date.now(), ownerKey);
+    let timer: number | undefined;
+    const retry = () => {
+      timer = window.setTimeout(rebuild, pacer.nextRebuildDelayMs(Date.now()));
+    };
+    const unsubscribe = client.onClosed(retry);
+    if (client.isClosed()) retry();
     return () => {
-      client?.close("nobody-signed-in-hold-released");
+      unsubscribe();
+      window.clearTimeout(timer);
+      release();
     };
   }, [
+    attempt,
     auth,
-    entry,
+    ownerKey,
     globalClient,
-    nobodySignedIn,
+    holder,
+    pacer,
     runnerHost,
     transportKey,
     userId,

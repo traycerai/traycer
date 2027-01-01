@@ -104,8 +104,8 @@ function refusalOf(facts: MoveFacts): string | null {
     if (item.kind === "target")
       return "There’s no computer to move the bots to.";
     if (item.kind === "owner-clash")
-      return "Two bots have the same ID. Only one can move.";
-    if (item.kind === "chat")
+      return "Another bot has the same ID. Leave one behind to continue.";
+    if (item.kind === "chat" && !item.tree.canStay)
       return `${item.problem.chat.title} can’t move right now.`;
   }
   return null;

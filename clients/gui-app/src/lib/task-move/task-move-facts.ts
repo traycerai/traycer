@@ -32,6 +32,7 @@ export function namesOf(
   collaborators: EpicCollaboratorsView | undefined,
   environments: ReadonlyArray<{
     readonly environmentId: string;
+    readonly ownerId: string;
     readonly label: string;
   }>,
 ): ReadonlyMap<string, string> {
@@ -45,9 +46,9 @@ export function namesOf(
     if (safe === null || safe === person.email.trim()) continue;
     names.set(person.userId, safe);
   }
-  for (const environment of environments) {
-    const name = personName(environment.environmentId, environment.label);
-    if (name) names.set(environment.environmentId, name);
+  for (const { environmentId, ownerId, label } of environments) {
+    const name = personName(environmentId, label);
+    if (name && name !== ownerId) names.set(environmentId, name);
   }
   return names;
 }
@@ -56,6 +57,8 @@ export function namesOf(
 export interface MoveChat {
   readonly chatId: string;
   readonly title: string;
+  /** A display fallback cannot establish that two bots have the same name. */
+  readonly titleIsFallback?: boolean;
   /** The computer that runs it. */
   readonly hostId: string;
   /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
@@ -141,6 +144,8 @@ export interface MoveDestinationAccess {
 }
 
 export interface MoveInputs {
+  /** Folded root IDs whose Leave answer was ambiguous in this attempt. */
+  readonly refusedLeaves?: ReadonlySet<string>;
   readonly direction: MoveDirection;
   /** Destination team name, or `"Personal"` for `team-to-person`. */
   readonly teamName: string;
@@ -209,6 +214,11 @@ function pickTarget(
   return targets[0] ?? null;
 }
 
+/** Only for identity comparisons. Keep the spelling supplied by each chat on the wire. */
+export function moveChatKey(id: string): string {
+  return foldUnicodeCi(id, "collapse");
+}
+
 interface ChatTree {
   readonly root: MoveChat;
   readonly members: ReadonlyArray<MoveChat>;
@@ -219,7 +229,7 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
   const byOwner = new Map<string, Map<string, MoveChat>>();
   for (const chat of candidates) {
     const owned = byOwner.get(chat.ownerUserId) ?? new Map<string, MoveChat>();
-    owned.set(foldUnicodeCi(chat.chatId, "collapse"), chat);
+    owned.set(moveChatKey(chat.chatId), chat);
     byOwner.set(chat.ownerUserId, owned);
   }
   const rootOf = (chat: MoveChat): MoveChat => {
@@ -228,9 +238,7 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
     const seen = new Set<string>();
     while (current.parentChatId !== null && !seen.has(current.chatId)) {
       seen.add(current.chatId);
-      const parent = owned?.get(
-        foldUnicodeCi(current.parentChatId, "collapse"),
-      );
+      const parent = owned?.get(moveChatKey(current.parentChatId));
       if (parent === undefined) break;
       current = parent;
     }
@@ -239,7 +247,7 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
   const trees = new Map<string, { root: MoveChat; members: MoveChat[] }>();
   for (const chat of candidates) {
     const root = rootOf(chat);
-    const key = `${root.ownerUserId}\n${root.chatId}`;
+    const key = `${root.ownerUserId}\n${moveChatKey(root.chatId)}`;
     const tree = trees.get(key) ?? { root, members: [] };
     tree.members.push(chat);
     trees.set(key, tree);
@@ -290,7 +298,10 @@ function sourceFactsByChatIdOf(
 }
 
 type BlockingChat = TaskMovePreviewResponse["blockingChats"][number];
-type ChatProblem = BlockingChat & { readonly chat: MoveChat };
+type TreeBlocker = BlockingChat & {
+  readonly reason: Exclude<BlockingChat["reason"], "owner-clash">;
+};
+type ChatProblem = TreeBlocker & { readonly chat: MoveChat };
 
 type Transfer = "current" | "saved";
 
@@ -307,9 +318,18 @@ type Fate =
     }
   | { readonly kind: "already-at-target" };
 
+type IdentityClash = {
+  readonly chatId: string;
+  readonly reason: "owner-clash";
+  /** Several owners may have a worker with the reported ID. */
+  readonly chat: MoveChat | null;
+};
+
 export interface MoveTree extends ChatTree {
   readonly copyKey: string;
   readonly owner: "viewer" | "source-team" | "other";
+  readonly canStay: boolean;
+  readonly clash: IdentityClash | null;
   readonly ownerName: string | null;
   readonly fate: Fate;
   readonly privateChildren: number;
@@ -317,7 +337,7 @@ export interface MoveTree extends ChatTree {
   readonly offline: {
     readonly hostId: string;
     readonly answer: "sync" | "leave" | null;
-    readonly disabledBy: ChatProblem | null;
+    readonly disabledBy: ChatProblem | IdentityClash | null;
     readonly publishedAt: number | null;
   } | null;
 }
@@ -368,7 +388,13 @@ type Missing =
   | { readonly kind: "target"; readonly notInPersonal: readonly string[] }
   | { readonly kind: "choice"; readonly root: MoveChat }
   | { readonly kind: "refusal"; readonly code: TaskMoveRefusalCode }
-  | { readonly kind: "chat"; readonly problem: ChatProblem };
+  | { readonly kind: "unmatched" }
+  | { readonly kind: "ambiguous" }
+  | {
+      readonly kind: "chat";
+      readonly tree: MoveTree;
+      readonly problem: ChatProblem;
+    };
 
 interface ComputerWork {
   readonly state: SourceComputer["state"] | "unasked";
@@ -382,12 +408,11 @@ interface ComputerWork {
 export interface MoveFacts {
   readonly direction: MoveDirection;
   readonly teamName: string;
+  readonly sourceEnvironmentId: string | null;
   readonly now: Side;
   readonly after: Side;
   readonly access: Access;
   readonly trees: readonly MoveTree[];
-  /** Includes private chats the viewer cannot select. */
-  readonly clashingIds: ReadonlySet<string>;
   /** The preview also counts private chats the viewer cannot list. */
   readonly otherPrivateChats: number | null;
   readonly work: readonly ComputerWork[];
@@ -522,7 +547,7 @@ function sidesOf(
   trees: readonly MoveTree[],
   target: TargetComputer | null,
 ): Pick<MoveFacts, "now" | "after" | "access"> {
-  const { collaborators, viewerUserId, direction } = inputs;
+  const { collaborators, viewerUserId, direction, names } = inputs;
   const owning = collaborators?.ownerTeam;
   const source =
     direction === "personal-to-team"
@@ -560,10 +585,18 @@ function sidesOf(
           ),
           ...shared.map((team) => teamOf(team, team.teamName, viewerUserId)),
         ];
+  const memberLabels = new Set(
+    inputs.chats.flatMap((chat) => {
+      const name = names.get(chat.ownerUserId);
+      return name ? [name] : [];
+    }),
+  );
   const labels = new Map(
     [...inputs.sources, ...inputs.targets].map((host) => [
       host.hostId,
-      personName(host.hostId, host.label),
+      host.label === "A member" || memberLabels.has(host.label)
+        ? null
+        : personName(host.hostId, host.label),
     ]),
   );
   const computers = (hostIds: readonly string[]) =>
@@ -667,70 +700,135 @@ function fateOf(
 
 function savedCopyBlocker(
   problems: readonly ChatProblem[],
-): ChatProblem | null {
+  clash: IdentityClash | null,
+): ChatProblem | IdentityClash | null {
   return (
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
     problems.find((p) => p.reason !== "on-target-computer") ??
-    null
+    clash
   );
 }
 
 function answerForCopy(
   choice: OfflineAnswer | undefined,
   copyKey: string,
-  disabledBy: ChatProblem | null,
+  disabledBy: ChatProblem | IdentityClash | null,
 ): "sync" | "leave" | null {
   if (choice === "leave") return choice;
   return disabledBy === null && choice?.copyKey === copyKey ? "sync" : null;
 }
 
-function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
+function isTreeBlocker(problem: BlockingChat): problem is TreeBlocker {
+  return problem.reason !== "owner-clash";
+}
+
+// The preview reports IDs without owners, including problems of private
+// trees the viewer left unticked. Never attach those to a shared twin.
+function resolveBlockers(
+  trees: readonly ChatTree[],
+  destinationId: string,
+  blockers: readonly BlockingChat[],
+) {
+  const candidates = new Map<string, MoveChat | null>();
+  for (const { root, members } of trees) {
+    if (root.ownerUserId === destinationId) continue;
+    for (const chat of members) {
+      const id = moveChatKey(chat.chatId);
+      candidates.set(id, candidates.has(id) ? null : chat);
+    }
+  }
+  const problems = new Map<MoveChat, ChatProblem[]>();
+  const clashes = new Map<string, IdentityClash>();
+  const unresolved: Missing[] = [];
+  for (const blocker of blockers) {
+    const id = moveChatKey(blocker.chatId);
+    const chat = candidates.get(id);
+    if (chat === undefined) {
+      unresolved.push({ kind: "unmatched" });
+    } else if (!isTreeBlocker(blocker)) {
+      clashes.set(id, { chatId: blocker.chatId, reason: "owner-clash", chat });
+    } else if (chat === null) {
+      unresolved.push({ kind: "ambiguous" });
+    } else {
+      const rows = problems.get(chat) ?? [];
+      rows.push({ ...blocker, chat });
+      problems.set(chat, rows);
+    }
+  }
+  return { problems, candidates, clashes, unresolved };
+}
+
+function firstClash(
+  members: readonly MoveChat[],
+  clashes: ReadonlyMap<string, IdentityClash>,
+): IdentityClash | null {
+  for (const chat of members) {
+    const clash = clashes.get(moveChatKey(chat.chatId));
+    if (clash) return clash;
+  }
+  return null;
+}
+
+function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
   const hosts = new Map(
     inputs.sources.map((source) => [source.hostId, source]),
   );
-  const byChat = new Map<string, BlockingChat[]>();
-  for (const problem of inputs.preview?.blockingChats ?? []) {
-    if (problem.reason === "owner-clash") continue;
-    const problems = byChat.get(problem.chatId) ?? [];
-    problems.push(problem);
-    byChat.set(problem.chatId, problems);
-  }
   const destinationId =
     inputs.direction === "team-to-person"
       ? inputs.viewerUserId
       : inputs.environmentId;
   const trees = treesOf(
     inputs.chats.map((chat) => {
-      const title =
-        personName(chat.chatId, chat.title) ??
-        (chat.parentChatId ? "Untitled chat" : "This bot");
+      const title = personName(chat.chatId, chat.title);
+      if (title === null)
+        return {
+          ...chat,
+          title: chat.parentChatId ? "Untitled chat" : "This bot",
+          titleIsFallback: true,
+        };
       return title === chat.title ? chat : { ...chat, title };
     }),
   );
+  const resolved = resolveBlockers(
+    trees,
+    destinationId,
+    inputs.preview?.blockingChats ?? [],
+  );
+  const ticked = new Set([...choices.privateTicked].map(moveChatKey));
+  const answers = new Map<string, OfflineAnswer>();
+  for (const [chatId, answer] of Object.entries(choices.offline)) {
+    const id = moveChatKey(chatId);
+    if (answer) {
+      answers.set(id, answer);
+      if (answer === "leave") ticked.delete(id);
+    }
+  }
   const selected = (root: MoveChat) =>
     root.ownerUserId !== destinationId &&
-    (!root.isPrivate || choices.privateTicked.has(root.chatId));
+    (!root.isPrivate || ticked.has(moveChatKey(root.chatId)));
   // Choices name IDs, while the trees and the offline questions belong to owners.
   const isOff = (chat: MoveChat) => hosts.get(chat.hostId)?.state === "off";
   const offIds = new Set<string>();
   if (inputs.direction === "personal-to-team") {
     for (const { root, members } of trees)
-      if (selected(root) && members.some(isOff)) offIds.add(root.chatId);
+      if (selected(root) && members.some(isOff))
+        offIds.add(moveChatKey(root.chatId));
   }
-  return trees.map(({ root, members }): MoveTree => {
+  const refused = inputs.refusedLeaves ?? new Set<string>();
+  const reviewed = trees.map(({ root, members }): MoveTree => {
     const atTarget = root.ownerUserId === destinationId;
-    const problems = atTarget
-      ? []
-      : members.flatMap((chat) =>
-          (byChat.get(chat.chatId) ?? []).map((problem) => ({
-            ...problem,
-            chat,
-          })),
-        );
+    const problems = members.flatMap(
+      (chat) => resolved.problems.get(chat) ?? [],
+    );
+    const clash = firstClash(members, resolved.clashes);
+    // A Leave answer names only a root ID. It cannot distinguish owners.
+    const id = moveChatKey(root.chatId);
+    const uniqueRoot = resolved.candidates.get(id) === root;
+    const canLeave = uniqueRoot && !refused.has(id);
     const off = members.find(isOff);
     const wanted = selected(root);
-    const asks = wanted && offIds.has(root.chatId);
+    const asks = wanted && offIds.has(id);
     // The destination is deliberately absent. Consent follows this source copy.
     const copyKey = JSON.stringify([
       root.ownerUserId,
@@ -748,8 +846,10 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
         ];
       }),
     ]);
-    const choice = choices.offline[root.chatId];
-    const disabledBy = asks ? savedCopyBlocker(problems) : null;
+    const choice = answers.get(id);
+    const disabledBy = asks
+      ? savedCopyBlocker(problems, uniqueRoot ? clash : null)
+      : null;
     const answer = asks
       ? answerForCopy(choice, copyKey, disabledBy)
       : undefined;
@@ -773,6 +873,8 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
       members,
       copyKey,
       problems,
+      clash,
+      canStay: root.isPrivate || (offline !== null && canLeave),
       fate: atTarget
         ? { kind: "already-at-target" }
         : fateOf(members, requested, answer, problems),
@@ -784,6 +886,12 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
         : members.filter((chat) => chat.isPrivate).length,
     };
   });
+  return {
+    trees: reviewed,
+    ticked,
+    unresolved: resolved.unresolved,
+    clashes: resolved.clashes,
+  };
 }
 
 function workOf(inputs: MoveInputs): ComputerWork[] {
@@ -796,7 +904,8 @@ function workOf(inputs: MoveInputs): ComputerWork[] {
   const work = inputs.sources
     .filter((source) => hosts.has(source.hostId))
     .map((source): ComputerWork => {
-      const { hostId, label, state } = source;
+      const { hostId, state } = source;
+      const label = personName(hostId, source.label) ?? "a computer";
       if (state !== "ok")
         return {
           hostId,
@@ -857,9 +966,15 @@ function readiness(
   inputs: MoveInputs,
   proposed: readonly MoveTree[],
   draftPlan: TaskMovePlan | null,
-  selectedClashes: readonly string[],
+  {
+    selectedClashes,
+    unresolved,
+  }: {
+    readonly selectedClashes: readonly string[];
+    readonly unresolved: readonly Missing[];
+  },
 ): MoveFacts["ready"] {
-  const missing: Missing[] = [];
+  const missing = [...unresolved];
   if (inputs.preview === null) missing.push({ kind: "preview" });
   else {
     for (const code of inputs.preview.refusals)
@@ -875,8 +990,8 @@ function readiness(
       missing.push({ kind: "choice", root: tree.root });
     for (const problem of tree.problems) {
       // The unanswered radio already explains why the copy cannot be selected.
-      if (offline?.disabledBy === problem) continue;
-      missing.push({ kind: "chat", problem });
+      if (offline?.disabledBy === problem && tree.canStay) continue;
+      missing.push({ kind: "chat", tree, problem });
     }
   }
   return draftPlan !== null && missing.length === 0
@@ -940,11 +1055,13 @@ export function buildMoveOverview(
   }));
   const target = pickTarget(targets, choices.targetHostId);
   const personal = inputs.direction === "team-to-person";
-  const trees = reviewTrees(inputs, choices);
+  const { trees, ticked, unresolved, clashes } = reviewTrees(inputs, choices);
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
-  const left = trees.filter((tree) => tree.offline?.answer === "leave");
+  const left = trees.filter(
+    (tree) => !tree.root.isPrivate && tree.offline?.answer === "leave",
+  );
   const draftPlan: TaskMovePlan | null =
     target === null
       ? null
@@ -954,7 +1071,7 @@ export function buildMoveOverview(
             : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
           privateChatIds: moving
-            .filter((chat) => choices.privateTicked.has(chat.chatId))
+            .filter((chat) => ticked.has(moveChatKey(chat.chatId)))
             .map((chat) => chat.chatId),
           leaveChatIds: left.map((tree) => tree.root.chatId),
           cloudCopyChatIds: proposed
@@ -970,16 +1087,13 @@ export function buildMoveOverview(
     confirmed.flatMap((tree) => tree.members),
   );
   const evaluated = evaluatedPreview(inputs.preview);
-  const clashingIds = new Set(
-    inputs.preview?.blockingChats
-      .filter((problem) => problem.reason === "owner-clash")
-      .map((problem) => problem.chatId),
-  );
   // Private and saved IDs are in moving. Leave still names an ID even when
   // its only visible tree stays behind.
-  const selected = new Set(moving.map((chat) => chat.chatId));
-  for (const id of draftPlan?.leaveChatIds ?? []) selected.add(id);
-  const selectedClashes = [...clashingIds].filter((id) => selected.has(id));
+  const selected = new Set(moving.map((chat) => moveChatKey(chat.chatId)));
+  for (const id of draftPlan?.leaveChatIds ?? []) selected.add(moveChatKey(id));
+  const selectedClashes = [...clashes]
+    .filter(([id]) => selected.has(id))
+    .map(([, clash]) => clash.chatId);
   const payer = personal ? "personal" : "team";
   const ownStaying = trees
     .filter(
@@ -991,9 +1105,9 @@ export function buildMoveOverview(
   return {
     direction: inputs.direction,
     teamName: inputs.teamName,
+    sourceEnvironmentId: inputs.sourceEnvironmentId,
     ...sides,
     trees,
-    clashingIds,
     otherPrivateChats:
       evaluated === null || selectedClashes.length > 0
         ? null
@@ -1023,6 +1137,9 @@ export function buildMoveOverview(
       sourceFactsByChatId,
     }),
     draftPlan,
-    ready: readiness(inputs, proposed, draftPlan, selectedClashes),
+    ready: readiness(inputs, proposed, draftPlan, {
+      selectedClashes,
+      unresolved,
+    }),
   };
 }

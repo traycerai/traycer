@@ -139,7 +139,7 @@ async function mountApp() {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const router = createRouter({
@@ -307,7 +307,7 @@ describe("Tracy's Beta switch", () => {
       turnOff();
 
       await waitFor(() =>
-        expect(router.state.location.pathname).toMatch(/^\/epics\/task-one\//),
+        expect(router.state.location.pathname).toMatch(/^\/task\/task-one\//),
       );
       expect(openEpicIds()).toEqual(["task-one", "task-two"]);
     },

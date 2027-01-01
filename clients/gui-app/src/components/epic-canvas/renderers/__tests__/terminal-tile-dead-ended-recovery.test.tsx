@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { TerminalSessionExitReason } from "@traycer/protocol/host/terminal/unary-schemas";
@@ -42,7 +48,8 @@ const recoveryHandle = {
     // Not `as const`: the tests below mutate `status` post-mount, which a
     // single-literal-narrowed type would reject at the `setState` call site.
     status: "running",
-    connectionStatus: "open" as const,
+    connectionStatus: "open",
+    lastInputLostAt: null as number | null,
     exitCode: null as number | null,
     exitReason: null as TerminalSessionExitReason | null,
     effectiveCols: 80,
@@ -289,6 +296,7 @@ describe("<TerminalTile /> automatic recovery on a dead-ended handle", () => {
       connectionStatus: "open",
       exitCode: null,
       exitReason: null,
+      lastInputLostAt: null,
     });
     testState.canMutate = true;
     testState.closeMutateAsync.mockReset();
@@ -341,6 +349,45 @@ describe("<TerminalTile /> automatic recovery on a dead-ended handle", () => {
       expect(testState.onSessionLost).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("says keys were lost once the terminal is back, until dismissed", () => {
+    const fixture = openHostTerminalFixture();
+    render(
+      withTabHost(
+        <TerminalTile
+          viewTabId={fixture.viewTabId}
+          node={fixture.node}
+          tileId={fixture.paneId}
+          isActive
+        />,
+      ),
+    );
+    act(() => {
+      vi.advanceTimersByTime(MEASURE_GRID_TIMEOUT_MS);
+    });
+    const notice = "Some keys you typed while disconnected weren't sent.";
+
+    act(() => {
+      recoveryHandle.store.setState({
+        connectionStatus: "reconnecting",
+        lastInputLostAt: 1,
+      });
+    });
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => {
+      recoveryHandle.store.setState({ connectionStatus: "open" });
+    });
+    expect(screen.getByText(notice)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => {
+      recoveryHandle.store.setState({ lastInputLostAt: 2 });
+    });
+    expect(screen.getByText(notice)).toBeTruthy();
+  });
 
   // A reopened terminal in a pane that cannot measure itself falls back to the
   // kept-alive engine's grid after the measure wait. The engine's grid moves

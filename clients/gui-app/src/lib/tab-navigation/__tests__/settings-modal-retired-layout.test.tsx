@@ -128,7 +128,7 @@ function openRouter(history: RouterHistory) {
     routeTree: rootRoute.addChildren([
       createRoute({
         getParentRoute: () => rootRoute,
-        path: "/epics/$epicId/$tabId",
+        path: "/task/$epicId/$tabId",
       }),
       createRoute({
         getParentRoute: () => rootRoute,

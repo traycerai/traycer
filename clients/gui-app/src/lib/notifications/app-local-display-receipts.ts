@@ -1,3 +1,4 @@
+import { writeSetting } from "@/lib/persist/setting-storage";
 import {
   appLocalNotificationDisplayReceiptKey,
   appLocalNotificationDisplayReceiptNotificationPrefix,
@@ -53,10 +54,7 @@ export function hasAppLocalDisplayReceipt(
 export function recordAppLocalDisplayReceipt(
   version: AppLocalDisplayReceiptVersion,
 ): void {
-  window.localStorage.setItem(
-    appLocalNotificationDisplayReceiptKey(version),
-    "1",
-  );
+  writeSetting(appLocalNotificationDisplayReceiptKey(version), "1");
   compactNotificationVersions(version);
   compactNotificationIds(version);
 }
@@ -80,7 +78,7 @@ export function recordAppLocalDisplayRefusal(
 ): void {
   const key = appLocalNotificationDisplayReceiptKey(version);
   if (window.localStorage.getItem(key) === "1") return;
-  window.localStorage.setItem(key, REFUSED);
+  writeSetting(key, REFUSED);
 }
 
 export function hasAppLocalDisplayRefusal(

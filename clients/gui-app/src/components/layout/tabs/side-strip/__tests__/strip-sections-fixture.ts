@@ -43,7 +43,7 @@ export function epicTab(epicId: string): HeaderTab {
     id: `tab-${epicId}`,
     epicId,
     hostId: null,
-    route: `/epics/${epicId}`,
+    route: `/task/${epicId}`,
     name: epicId,
     icon: null,
     canClose: true,

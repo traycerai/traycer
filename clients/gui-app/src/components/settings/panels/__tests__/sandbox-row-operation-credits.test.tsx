@@ -428,7 +428,7 @@ describe("sandbox row operations", () => {
         within(menu).getByRole("menuitem", { name: "Add credits ↗" }),
       );
       expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith(
-        expect.stringMatching(/\/billing$/),
+        expect.stringMatching(/\/billing\?from=app$/),
         "account",
         null,
       );

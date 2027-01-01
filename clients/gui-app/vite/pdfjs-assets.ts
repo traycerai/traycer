@@ -18,18 +18,16 @@
  * result same-origin - so `connect-src 'self'` already covers the fetches and
  * `script-src 'wasm-unsafe-eval'` already covers the codecs.
  */
-import { cpSync, createReadStream, existsSync, statSync } from "node:fs";
+import {
+  cpSync,
+  createReadStream,
+  existsSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Connect, Plugin } from "vite";
-
-/**
- * Output directory the data files are copied into, relative to the page.
- *
- * `pdf-asset-urls.ts` resolves the same segment against `document.baseURI`;
- * `pdf-asset-urls.test.ts` holds the two together.
- */
-export const PDFJS_ASSET_DIR = "pdfjs";
 
 /**
  * The pdf.js data directories worth shipping, and why:
@@ -72,6 +70,24 @@ export const pdfjsDistRoot = dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
 
+/** The same number as the viewer's own `version` export. */
+export const pdfjsVersion = readPackageVersion(pdfjsDistRoot);
+
+function readPackageVersion(packageRoot: string): string {
+  const manifest: unknown = JSON.parse(
+    readFileSync(join(packageRoot, "package.json"), "utf8"),
+  );
+  if (
+    typeof manifest !== "object" ||
+    manifest === null ||
+    !("version" in manifest) ||
+    typeof manifest.version !== "string"
+  ) {
+    throw new Error(`${packageRoot} names no version`);
+  }
+  return manifest.version;
+}
+
 const CONTENT_TYPES = new Map<string, string>([
   [".js", "text/javascript"],
   [".wasm", "application/wasm"],
@@ -104,7 +120,8 @@ function resolveServableFile(requestPath: string): string | null {
   return absolutePath;
 }
 
-export function pdfjsAssets(): Plugin {
+/** `assetDir` is the folder below the site's root the files go to. */
+export function pdfjsAssets(assetDir: string): Plugin {
   let outDir = "";
   const serve: Connect.NextHandleFunction = (request, response, next) => {
     const requestPath = decodeURIComponent((request.url ?? "/").split("?")[0]);
@@ -123,13 +140,13 @@ export function pdfjsAssets(): Plugin {
       outDir = config.build.outDir;
     },
     configureServer(server) {
-      server.middlewares.use(`/${PDFJS_ASSET_DIR}`, serve);
+      server.middlewares.use(`/${assetDir}`, serve);
     },
     writeBundle() {
       for (const directory of PDFJS_ASSET_DIRECTORIES) {
         cpSync(
           join(pdfjsDistRoot, directory),
-          join(outDir, PDFJS_ASSET_DIR, directory),
+          join(outDir, assetDir, directory),
           { recursive: true, filter: isShippedAsset },
         );
       }

@@ -268,6 +268,7 @@ function base64Of(bytes: Uint8Array): string {
 /** Native handlers reach the page through requests; this one is reached by `serve`. */
 class FixtureArtifactBridge implements SandboxArtifactBridge {
   readonly policySource = null;
+  readonly workerServing = null;
   private readonly handlers = new Set<
     (request: SandboxArtifactRequest) => void
   >();

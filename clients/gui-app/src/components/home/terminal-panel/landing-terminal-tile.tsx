@@ -16,6 +16,7 @@ import {
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { TerminalLoadingSkeleton } from "@/components/epic-canvas/renderers/terminal-loading-skeleton";
+import { TerminalInputLostNotice } from "@/components/epic-canvas/renderers/terminal-connection-overlay";
 import { TerminalGridMeasureProbe } from "@/components/epic-canvas/renderers/terminal-grid-measure-probe";
 import {
   TerminalXtermHost,
@@ -611,6 +612,7 @@ export function LandingTerminalTileLive(props: {
             onTerminalReady={null}
           />
         </Suspense>
+        <TerminalInputLostNotice handle={handle} />
       </div>
     </div>
   );

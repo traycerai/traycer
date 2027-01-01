@@ -38,6 +38,7 @@ export interface WaitingTaskMoveRequest {
 
 /** A move the overview started; the moving dialog shows it. */
 export interface StartedTaskMove {
+  readonly viewerId: string;
   readonly taskId: string;
   readonly moveId: string;
   readonly teamName: string;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { holdAmbientAudioSession } from "@/lib/audio-session";
 import { isChromiumBrowser } from "@/lib/chromium-browser";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import classicUrl from "./chimes/classic.wav";
 import prismUrl from "./chimes/prism.wav";
@@ -205,19 +205,35 @@ export function prepareNotificationChimeAudio(): void {
 }
 
 /**
+ * Whether the browser counts this event as the person's act. On a touch screen
+ * it is the lift of the finger and not the press. True where a browser cannot
+ * say.
+ */
+function pageIsActivated(): boolean {
+  const browser: { readonly userActivation?: UserActivation } = navigator;
+  return browser.userActivation?.isActive ?? true;
+}
+
+/**
  * Runs `run` once, on the person's next press or key anywhere in the window,
- * which is the moment audio is allowed to start. Answers how to call it off.
+ * which is the moment audio is allowed to start. In a browser tab an event the
+ * browser does not count is passed over, so the one try is not wasted. Answers
+ * how to call it off.
  */
 export function onNextAudioGesture(run: () => void): () => void {
   const removeListeners = (): void => {
     window.removeEventListener("pointerdown", runAndRemove, true);
+    window.removeEventListener("pointerup", runAndRemove, true);
     window.removeEventListener("keydown", runAndRemove, true);
   };
+  const web = isWebApp();
   const runAndRemove = (): void => {
+    if (web && !pageIsActivated()) return;
     run();
     removeListeners();
   };
   window.addEventListener("pointerdown", runAndRemove, true);
+  if (web) window.addEventListener("pointerup", runAndRemove, true);
   window.addEventListener("keydown", runAndRemove, true);
   return removeListeners;
 }

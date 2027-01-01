@@ -4,6 +4,7 @@ import {
   redactSensitiveText,
   reduceRequestTargetToPath,
   reduceUrlToOriginAndPath,
+  SENSITIVE_KEY_PATTERN,
 } from "../redaction";
 
 describe("redactSensitiveText session cookies", () => {
@@ -137,6 +138,17 @@ describe("URL reduction", () => {
 });
 
 describe("Telegram attach ticket paths", () => {
+  it("masks the dashboard path, the attach body and the proof in traces", () => {
+    expect(
+      redactSensitiveText("/api/user/telegram-ticket/abcdefghijklmnop/attach"),
+    ).toBe("/api/user/telegram-ticket/<redacted>/attach");
+    expect(redactSensitiveText('{"ticket":"abcdefghijklmnop"}')).toBe(
+      '{"ticket":<redacted>}',
+    );
+    expect(redactSensitiveText("DPoP: malformed")).toBe("DPoP: <redacted>");
+    expect(SENSITIVE_KEY_PATTERN.test("http.request.header.dpop")).toBe(true);
+    expect(SENSITIVE_KEY_PATTERN.test("ticket")).toBe(true);
+  });
   it("redacts 16-64 character tickets under /telegram/ticket/, including trailing - or _, and is idempotent", () => {
     const sixteen = "0123456789abcdef";
     const sixtyFour = `${"a".repeat(62)}-_`;

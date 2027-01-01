@@ -212,6 +212,7 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
       <AssistantRowSendRecords message={message}>
         <AssistantMessageBody
           segments={message.segments}
+          splitReplySegments={message.splitReplySegments}
           backgroundToolBlockIds={backgroundToolBlockIds}
           runState={message.runState}
           messageId={message.id}

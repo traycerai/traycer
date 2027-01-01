@@ -338,8 +338,8 @@ export const queryClient = createAppQueryClient();
  * paths by construction. Crash reports record the same console line, and each
  * shell drops a host's message there before the line is kept
  * (`clients/shared/platform/console-breadcrumb.ts`,
- * `clients/mobile/src/report-egress.ts`). A new sink for these logs (telemetry,
- * auto-upload) must drop it too.
+ * `clients/shared/crash-reports/report-egress.ts`). A new sink for these logs
+ * (telemetry, auto-upload) must drop it too.
  */
 function describeRequestError(error: unknown): AppLogFields {
   return error instanceof HostRpcError

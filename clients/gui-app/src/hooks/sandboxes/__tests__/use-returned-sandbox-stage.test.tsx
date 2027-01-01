@@ -71,6 +71,7 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
@@ -679,6 +680,37 @@ describe("useLandingReturnedSandbox", () => {
     expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
   });
 
+  it.each([719, 720.5, 2147483648, "720", null])(
+    "rejects a returned draft with an invalid Linux period %j",
+    (keepProgramsMinutes) => {
+      const target = {
+        ...STAGED_NEW_TARGET,
+        shape: { ...STAGED_NEW_TARGET.shape, keepProgramsMinutes },
+      };
+      expect(
+        parseReturnedSandbox({
+          target,
+          userId: "user-a",
+          clientRequestId: null,
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("rejects a returned Windows draft with a Linux program period", () => {
+    const target = {
+      ...STAGED_NEW_TARGET,
+      shape: {
+        ...STAGED_NEW_TARGET.shape,
+        os: "windows",
+        keepProgramsMinutes: 720,
+      },
+    };
+    expect(
+      parseReturnedSandbox({ target, userId: "user-a", clientRequestId: null }),
+    ).toBeNull();
+  });
+
   it("never writes the window's host pin when it restores", () => {
     installReturnedDraft("draft-a", RETURNED);
     const before = useSurfaceHostSelectionStore.getState().selections;
@@ -693,6 +725,15 @@ describe("useLandingReturnedSandbox", () => {
 
   it.each([
     { name: "legacy record", task: {} },
+    ...[720, 4320].map((keepProgramsMinutes) => ({
+      name: `Linux sandbox with ${keepProgramsMinutes} minutes`,
+      task: {
+        target: {
+          ...STAGED_NEW_TARGET,
+          shape: { ...STAGED_NEW_TARGET.shape, keepProgramsMinutes },
+        },
+      },
+    })),
     {
       name: "choice before the first create",
       task: {

@@ -571,6 +571,7 @@ export function installLegendListTestClock(): void {
   vi.useFakeTimers({
     toFake: [
       "Date",
+      "performance",
       "setTimeout",
       "clearTimeout",
       "setInterval",

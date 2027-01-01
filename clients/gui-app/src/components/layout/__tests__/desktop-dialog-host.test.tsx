@@ -325,6 +325,7 @@ function createBaseRunnerHost(): IRunnerHost {
     environmentTransport: fetchEnvironmentTransport,
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     hasLocalHost: true,
     canCopyImages: true,
     readsClipboardQuietly: false,
@@ -422,6 +423,7 @@ function createBaseRunnerHost(): IRunnerHost {
     },
     notifications: {
       systemSettings: null,
+      browserPermission: null,
       show: () => Promise.resolve("presented" as const),
       onForegroundDisplay: () => ({ dispose: () => undefined }),
       onClick: () => ({ dispose: () => undefined }),
@@ -858,7 +860,7 @@ function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -1357,7 +1359,7 @@ describe("<DesktopDialogHost />", () => {
 
     const router = renderDesktopDialogHost(
       createRunnerHost([], [], []),
-      `/epics/e-a/${tabId}`,
+      `/task/e-a/${tabId}`,
     );
     fireEvent.click(
       await screen.findByTestId(`open-epic-new-window-row-${EPIC_A.id}`),

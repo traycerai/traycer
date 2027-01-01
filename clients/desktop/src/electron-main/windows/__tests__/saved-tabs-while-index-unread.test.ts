@@ -58,7 +58,7 @@ afterEach(async () => {
 });
 
 const routeOf = ({ epicId, id }: PerWindowEpicViewTab): string =>
-  `/epics/${epicId}/${id}`;
+  `/task/${epicId}/${id}`;
 
 /** What a window saves with `tabs` open, the last one in front. */
 function windowWith(tabs: readonly PerWindowEpicViewTab[]): PerWindowSnapshot {

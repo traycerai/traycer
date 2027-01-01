@@ -47,7 +47,9 @@ function receiptKey(draftId: string): string {
   return retirementPrefix() + encodeURIComponent(draftId);
 }
 
-function readRetirement(draftId: string): LandingDraftRetirement | undefined {
+export function readLandingDraftRetirement(
+  draftId: string,
+): LandingDraftRetirement | undefined {
   return (
     volatileRetirements.get(receiptKey(draftId)) ??
     readLandingRetirementAt(receiptKey(draftId)) ??
@@ -112,7 +114,8 @@ export function placePhoneLandingSend(
   sent: SentLanding | undefined,
   place: () => void,
 ): void {
-  if (desktopLandingSends() || readRetirement(draftId)) return place();
+  if (desktopLandingSends() || readLandingDraftRetirement(draftId))
+    return place();
   const key = receiptKey(draftId);
   placingPhoneDrafts.add(key);
   try {
@@ -128,7 +131,7 @@ export function retirePhoneLandingSend(
   draftId: string,
   sent: SentLanding | undefined,
 ): void {
-  if (desktopLandingSends() || readRetirement(draftId)) return;
+  if (desktopLandingSends() || readLandingDraftRetirement(draftId)) return;
   if (sent && sent.accountId !== currentDraftBlobOwnerId()) return;
   writeRetirement(draftId, {
     sentLanding: sent,
@@ -144,7 +147,7 @@ export function sentLandingVersion(draftId: string): SentLanding | null {
     ? useLandingSendStamps
         .getState()
         .view?.deliveries.find((row) => row.draftId === draftId)?.sentLanding
-    : readRetirement(draftId)?.sentLanding;
+    : readLandingDraftRetirement(draftId)?.sentLanding;
   return saved && saved.accountId === currentDraftBlobOwnerId() ? saved : null;
 }
 
@@ -156,7 +159,7 @@ export function bindSentLandingDelete(
 ): boolean {
   if (desktopLandingSends())
     return bindDesktopLandingDelete(draftId, target, revision);
-  const receipt = readRetirement(draftId);
+  const receipt = readLandingDraftRetirement(draftId);
   if (
     !receipt?.pendingDelete ||
     receipt.sentLanding?.landing.operationId !== target.landing.operationId ||
@@ -195,7 +198,7 @@ export function retireLandingDraft(
   if (desktopLandingSends())
     return recordDesktopLandingDraftRetirement(draftId, hostId, false);
   placingPhoneDrafts.delete(receiptKey(draftId));
-  if (readRetirement(draftId) !== undefined) return true;
+  if (readLandingDraftRetirement(draftId) !== undefined) return true;
   writeRetirement(draftId, {
     hostId,
     pendingDelete: hostId !== null,
@@ -215,7 +218,7 @@ export function retireLandingDraftForRetract(
   draftId: string,
   hostId: string,
 ): void {
-  const receipt = readRetirement(draftId);
+  const receipt = readLandingDraftRetirement(draftId);
   if (receipt?.pendingDelete === true || receipt?.sentLanding) return;
   writeRetirement(draftId, {
     ...receipt,
@@ -230,7 +233,7 @@ export function resolveLandingDraftRetirementOwner(
   draftId: string,
   hostId: string,
 ): void {
-  const receipt = readRetirement(draftId);
+  const receipt = readLandingDraftRetirement(draftId);
   if (receipt === undefined || receipt.ownerResolved) return;
   writeRetirement(draftId, {
     ...receipt,
@@ -260,19 +263,20 @@ export function landingDraftIsRetiredByList(
 ): boolean {
   return (
     retiredIds.has(draftId) ||
-    (readRetirement(draftId) !== undefined && landingDraftIsRetired(draftId))
+    (readLandingDraftRetirement(draftId) !== undefined &&
+      landingDraftIsRetired(draftId))
   );
 }
 
 /** Admission for draft data that can lag a desktop delivery notice. */
-export function landingDraftAdmission(draftId: string) {
+export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
   return readLandingAdmission(draftId, null);
 }
 export function readLandingAdmission(
   draftId: string,
   returns: LandingReturn[] | null,
 ): LandingDraftAdmission {
-  const retirement = readRetirement(draftId);
+  const retirement = readLandingDraftRetirement(draftId);
   if (!desktopLandingSends())
     return retirement === undefined ? "allowed" : "retired";
   const current = readDesktopLandingAdmission(draftId, returns);
@@ -298,7 +302,7 @@ export function readListedDraftsAllowedToRestore(
   if (
     !desktopLandingSends() ||
     ids.length < 2 ||
-    ids.some((id) => readRetirement(id) !== undefined)
+    ids.some((id) => readLandingDraftRetirement(id) !== undefined)
   )
     return null;
   return readDesktopAllowedDraftIds(ids, returns);
@@ -318,7 +322,7 @@ function scheduleLegacyRetirementMigration(): void {
     migrationScheduled = false;
     let retry = false;
     for (const id of retiredIds()) {
-      const receipt = readRetirement(id);
+      const receipt = readLandingDraftRetirement(id);
       if (receipt === undefined) continue;
       if (
         importDesktopLandingDraftRetirement(
@@ -355,7 +359,7 @@ export function landingDraftPresentation(
 ): LandingDraftAdmission {
   if (!desktopLandingSends())
     return placingPhoneDrafts.has(receiptKey(draftId)) ||
-      readRetirement(draftId) === undefined
+      readLandingDraftRetirement(draftId) === undefined
       ? "allowed"
       : "retired";
   return desktopLandingDraftPresentation(draftId, view);
@@ -364,7 +368,7 @@ export function landingDraftPresentation(
 function pendingLandingRetirement(
   draftId: string,
 ): LandingDraftRetirement | undefined {
-  const receipt = readRetirement(draftId);
+  const receipt = readLandingDraftRetirement(draftId);
   if (receipt?.pendingDelete !== true) return undefined;
   return !desktopLandingSends() ||
     desktopLandingDraftAdmission(draftId) === "retired"
@@ -406,7 +410,7 @@ export function pendingLandingDraftDeletesForHost(
 export function unsettledLandingDraftRetirementIds(): readonly string[] {
   const out: string[] = [];
   for (const draftId of retiredIds()) {
-    const receipt = readRetirement(draftId);
+    const receipt = readLandingDraftRetirement(draftId);
     if (receipt === undefined) continue;
     if (receipt.pendingDelete || !receipt.ownerResolved) out.push(draftId);
   }
@@ -414,7 +418,7 @@ export function unsettledLandingDraftRetirementIds(): readonly string[] {
 }
 
 export function completeLandingDraftDelete(draftId: string): void {
-  const receipt = readRetirement(draftId);
+  const receipt = readLandingDraftRetirement(draftId);
   if (
     receipt === undefined ||
     (!receipt.pendingDelete && receipt.ownerResolved)

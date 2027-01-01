@@ -135,7 +135,7 @@ describe("surfaceHostOpenedTab with the real nested-focus router", () => {
     const previous = router.history.location.href;
     const visit = (instanceId: string) =>
       router.navigate({
-        to: "/epics/$epicId/$tabId",
+        to: "/task/$epicId/$tabId",
         params: { epicId: EPIC, tabId: PRESENTING_TAB },
         search: normalizeEpicFocusSearch({
           focusPaneId: paneId,

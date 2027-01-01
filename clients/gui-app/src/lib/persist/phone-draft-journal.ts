@@ -31,6 +31,9 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "./keys";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { contentHasInput } from "@/lib/composer/composer-content";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { supportsExclusiveDraftWrites } from "./account-storage-lock";
 import { isConcurrentTyping, rebasePhoneDraft } from "./phone-draft-edits";
 import {
@@ -104,6 +107,10 @@ export function withPhoneComposerWrite(
   } finally {
     composerWrite = previous;
   }
+}
+
+export function phoneComposerWriteIntent(): ComposerWrite | undefined {
+  return composerWrite;
 }
 
 export function installPhoneDraftReturn(
@@ -1000,6 +1007,30 @@ interface JournalOptions {
   readonly admitted: () => boolean;
 }
 
+/** A box whose text or attachments are only in this page. */
+export interface UnsavedBox {
+  readonly id: string;
+  readonly content: JsonContent | null;
+  /** How many browser annotations are with it. */
+  readonly annotations: number;
+}
+
+function rowAnnotations(row: PreferenceFieldRecord): number {
+  const captured = isFieldRecord(row.captures) ? row.captures.records : [];
+  return [row.browserAnnotations, captured].reduce<number>(
+    (count, records) => count + (Array.isArray(records) ? records.length : 0),
+    0,
+  );
+}
+
+function rowHoldsInput(row: PreferenceFieldRecord | null): boolean {
+  return (
+    row !== null &&
+    (rowAnnotations(row) > 0 ||
+      (isJsonContent(row.content, 0) && contentHasInput(row.content)))
+  );
+}
+
 /** Pending edits live in this document until the storage grant. A durable
  * operation must complete before any subsequent holder changes the row. */
 export class PhoneDraftJournal {
@@ -1022,7 +1053,7 @@ export class PhoneDraftJournal {
   private readonly commits = new PhoneDraftCommits(
     () => this.current(),
     () => {
-      if (!this.refreshDue) return;
+      if (!this.refreshDue && !this.alone) return;
       if (this.current()) this.options.refresh();
       for (const key of this.divergent.keys()) {
         if (!this.holdsPaste(key)) this.divergent.delete(key);
@@ -1032,7 +1063,9 @@ export class PhoneDraftJournal {
   );
   private readonly replacements = new Map<string, string>();
   private readonly deferred: Batch[] = [];
+  private readonly queued = new Set<Batch>();
   private applying = false;
+  private alone = false;
   private get activeKey(): string {
     return this.key("pending", "active");
   }
@@ -1040,6 +1073,80 @@ export class PhoneDraftJournal {
     this.refreshDue = false;
     this.commits.cancel();
     this.deferred.length = 0;
+    this.queued.clear();
+  }
+  /**
+   * The sign-in ended while edits wait for the grant. They are saved under the
+   * account they were typed in, unless a Clear comes first. Returns false when
+   * nothing waits. Call it while the editors still hold their rows.
+   */
+  goOnAlone(): boolean {
+    if (!this.unsaved) return false;
+    for (const change of [...this.queued].flatMap((batch) => batch.changes)) {
+      try {
+        promotions.get(change)?.();
+      } catch {
+        // The text is saved without its cards rather than not at all.
+      }
+      promotions.delete(change);
+    }
+    this.alone = true;
+    this.commits.goOnAlone();
+    return true;
+  }
+  /**
+   * The edits a person typed into a box since the last clear or send of it, by
+   * box, that are only in this page. Those before it belong to what was sent.
+   */
+  private typedEdits(): Map<string, { batch: Batch; change: Change }[]> {
+    const edits = new Map<string, { batch: Batch; change: Change }[]>();
+    const sealed = new Set<string>();
+    for (const batch of [...this.queued].reverse()) {
+      const sends = batch.changes.some(({ field }) => field === FENCES);
+      for (const change of batch.changes) {
+        const { field, key, value, authored } = change;
+        const box = JSON.stringify([field, key]);
+        const intent = composerWrites.get(change);
+        if (field === FENCES || sealed.has(box) || intent === "host") continue;
+        const typed =
+          !sends &&
+          typeof intent !== "object" &&
+          rowHoldsInput(entry(value, field, key));
+        if (!typed) sealed.add(box);
+        else if (authored)
+          edits.set(box, [...(edits.get(box) ?? []), { batch, change }]);
+      }
+    }
+    return edits;
+  }
+  /** What each box shows of it, latest edit first applied. */
+  unsavedBoxes(): readonly UnsavedBox[] {
+    return [...this.typedEdits()].flatMap(([id, [{ change }]]) => {
+      const row = entry(change.value, change.field, change.key);
+      return row === null
+        ? []
+        : [
+            {
+              id,
+              content: isJsonContent(row.content, 0) ? row.content : null,
+              annotations: rowAnnotations(row),
+            },
+          ];
+    });
+  }
+  /** Leaves every clear, receipt and settlement in the queue. */
+  dropTypedEdits(): void {
+    for (const { batch, change } of [...this.typedEdits().values()].flat())
+      batch.changes.splice(batch.changes.indexOf(change), 1);
+  }
+  get owner(): string {
+    return this.options.owner;
+  }
+  get refused(): boolean {
+    return this.commits.refused;
+  }
+  get goesOnAlone(): boolean {
+    return this.alone;
   }
   get unsaved(): boolean {
     return this.commits.unsaved;
@@ -1056,7 +1163,7 @@ export class PhoneDraftJournal {
   }
   private current(): boolean {
     return (
-      this.options.admitted() &&
+      (this.alone || this.options.admitted()) &&
       this.lifetime === phoneDraftLifetime(this.options.local)
     );
   }
@@ -1554,7 +1661,11 @@ export class PhoneDraftJournal {
         this.conflicts.add(tuple[1]);
     }
   }
-  recover(rows: Map<string, string>, granted: boolean): boolean {
+  recover(
+    rows: Map<string, string>,
+    granted: boolean,
+    looking: boolean,
+  ): boolean {
     if (!this.current()) throw new Error("Draft storage was cleared");
     this.collectConflicts(rows);
     if (granted) {
@@ -1565,6 +1676,7 @@ export class PhoneDraftJournal {
       );
     }
 
+    if (looking) return false;
     const active = this.parseBatch(rows.get(this.activeKey) ?? null);
     if (active !== null || this.conflicts.size > 0)
       this.commits.enqueue(
@@ -2071,6 +2183,7 @@ export class PhoneDraftJournal {
     for (const batch of this.deferred.splice(0)) {
       const ids = affectedIds(batch);
       let durable = false;
+      this.queued.add(batch);
       const commit = () => {
         this.applying = true;
         try {
@@ -2093,6 +2206,7 @@ export class PhoneDraftJournal {
             }
             this.append(changes);
             durable = true;
+            this.queued.delete(batch);
           }
           this.drain();
         } finally {

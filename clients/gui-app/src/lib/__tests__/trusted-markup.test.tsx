@@ -7,6 +7,34 @@ afterEach(() => {
 });
 
 describe("trustedMarkupToReactNodes", () => {
+  it.each(["html", "svg"] as const)(
+    "keeps %s label text and images without image-map links or forms",
+    (contentType) => {
+      const label = [
+        '<div xmlns="http://www.w3.org/1999/xhtml">Plan',
+        '<img alt="Overview" usemap="#plan">',
+        '<map name="plan"><area href="https://example.test/plan"></map>',
+        '<form action="/plan"><button formaction="/plan">Open</button></form>',
+        "</div>",
+      ].join("");
+      const markup =
+        contentType === "svg"
+          ? `<svg xmlns="http://www.w3.org/2000/svg"><foreignObject>${label}</foreignObject></svg>`
+          : label;
+      const { container } = render(
+        <div>{trustedMarkupToReactNodes(markup, contentType)}</div>,
+      );
+
+      expect(container.textContent).toContain("Plan");
+      expect(container.querySelector("img")?.getAttribute("alt")).toBe(
+        "Overview",
+      );
+      expect(
+        container.querySelector("area, form, [formaction], [usemap]"),
+      ).toBeNull();
+    },
+  );
+
   it("renders mermaid SVG that contains lenient HTML inside foreignObject", () => {
     const nodes = trustedMarkupToReactNodes(
       [

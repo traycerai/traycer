@@ -1,3 +1,4 @@
+import { updateTaskAddress } from "@traycer-clients/shared/task-address";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { appendTaskTabItems, reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
@@ -3937,7 +3938,10 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     tabStripLayout: withoutRetiredLayoutFields(
       parseJsonValue(obj.tabStripLayout) ?? null,
     ),
-    activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
+    activeRoute:
+      typeof obj.activeRoute === "string"
+        ? updateTaskAddress(obj.activeRoute)
+        : null,
   };
 }
 

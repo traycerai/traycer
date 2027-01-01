@@ -1,6 +1,7 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
+import { isWebApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
 // Variant, size and font are independent.
@@ -13,9 +14,11 @@ import { cn } from "@/lib/utils";
 //   - `variant="title"` — a heading that can be edited in place: plain text,
 //     level with what is under it, until it is pointed at or focused.
 //   - `size` — this app's fields come in one HEIGHT and three type steps. The
-//     base is `text-ui md:text-ui-sm`, which is the 16px-on-mobile rule that
-//     stops iOS zooming a focused field; `sm` opts out of it deliberately
-//     (a dialog whose whole form is compact), and `xs` is the toolbar field.
+//     base is `text-ui md:text-ui-sm`, a step larger in the phone layout; `sm`
+//     opts out of it deliberately (a dialog whose whole form is compact), and
+//     `xs` is the toolbar field. All follow the person's text size, so what
+//     keeps an iPhone's browser from zooming in on a focused field is the 16px
+//     floor in `index.css`.
 //   - `font="mono"` — the VALUE is code: a path, an env var, a branch name, an
 //     API key. Orthogonal to both of the above, which is why it is its own
 //     axis rather than a `mono` variant.
@@ -48,6 +51,15 @@ const inputVariants = cva(
   },
 );
 
+// In a browser tab a password manager offers to save whatever is typed in a
+// password field. This app has no password sign-in: these fields hold API keys
+// and other secrets, so the three marks ask each manager to stay out.
+const SECRET_FIELD_MARKS = {
+  "data-1p-ignore": "",
+  "data-lpignore": "true",
+  "data-bwignore": "",
+};
+
 function Input({
   className,
   type,
@@ -62,6 +74,7 @@ function Input({
       type={type}
       data-slot="input"
       className={cn(inputVariants({ variant, size, font }), className)}
+      {...(type === "password" && isWebApp() ? SECRET_FIELD_MARKS : undefined)}
       {...props}
     />
   );

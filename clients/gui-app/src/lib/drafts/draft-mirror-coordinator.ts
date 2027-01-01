@@ -152,6 +152,7 @@ import {
   landingDocumentWorkspace,
   landingDraftHasUnsyncedEdit,
   landingDraftIsDirty,
+  landingDraftRememberOwn,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
   landingDraftOpenHere,
@@ -179,7 +180,9 @@ import {
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
+  catchUpWithStoredComposerDraft,
   composerDraftWriteIsRetired,
+  composerAuthorElsewhere,
   dispatchComposerDelete,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
@@ -188,6 +191,7 @@ import {
   submittedDraftReceiptsForHost,
   admittedComposerDraftId,
   readComposerDraftSnapshot,
+  composerEditGoesOnFrom,
   reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
@@ -320,6 +324,24 @@ export function readSessionEpoch(): number {
  */
 export function hasDraftMirrorSession(hostId: string): boolean {
   return sessions.has(hostId);
+}
+
+const saveFailingListeners = new Set<() => void>();
+
+/** Whether `hostId` saves the draft: false too while its saves keep failing. */
+export function draftMirrorTakes(hostId: string, draftId: string): boolean {
+  const entry = sessions.get(hostId);
+  return entry !== undefined && !entry.session.failsToSave(draftId);
+}
+
+/** Hears a computer stop taking a draft, see {@link draftMirrorTakes}. */
+export function subscribeDraftSavesFailing(listener: () => void): () => void {
+  saveFailingListeners.add(listener);
+  stoppedSessionListeners.add(listener);
+  return () => {
+    saveFailingListeners.delete(listener);
+    stoppedSessionListeners.delete(listener);
+  };
 }
 
 export function listedDeleteWitness(
@@ -1113,6 +1135,8 @@ const sink: DraftMirrorSink = {
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
+  catchUpWithStored: catchUpWithStoredComposerDraft,
+  authorElsewhere: composerAuthorElsewhere,
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
   },
@@ -1122,6 +1146,10 @@ const sink: DraftMirrorSink = {
         [{ ...sync, confirmedOwn: true }],
         new Map(),
       );
+  },
+  composerEditGoesOnFrom,
+  rememberOwnLanding(draftId, ownerHostId) {
+    landingDraftRememberOwn(draftId, ownerHostId);
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     rememberDraftSynced({
@@ -1601,8 +1629,8 @@ class ComposerListingInstalls {
               currentDraftBlobOwnerId() !== row.sessionOwner
             )
               return row.settle(false);
-            if (!saved)
-              return row.fail(new Error("Could not persist composer draft"));
+            // Its journal tries the save again, not another listing.
+            if (!saved) return row.settle(false);
             installed();
           })
           .catch(row.fail);
@@ -3248,6 +3276,9 @@ function buildDraftMirrorSession(
       if (sessions.get(hostId)?.session === session) {
         notifyStoppedSessionListeners();
       }
+    },
+    onSaveFailing: () => {
+      for (const listener of saveFailingListeners) listener();
     },
   });
   return session;

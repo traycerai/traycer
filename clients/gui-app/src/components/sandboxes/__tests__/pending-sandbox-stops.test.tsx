@@ -101,10 +101,8 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 import { recordMapStorageKey } from "@/lib/persist/keys";
-import {
-  PendingSandboxSendStrip,
-  PendingSandboxSendsDriver,
-} from "../pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
+import { PendingSandboxSendStrip } from "../pending-sandbox-sends";
 
 import { StoppedSandboxSendReceiptStrip } from "../stopped-sandbox-send-receipts";
 import {

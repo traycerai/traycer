@@ -1358,6 +1358,32 @@ describe("account-bound epic tab moves", () => {
     }
   });
 
+  it("clears the source window's saved address when a move takes the tab an old address names", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-epic-move-old-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved],
+        activeTabId: moved.id,
+        activeRoute: "/epics/epic-a/tab-a?focusArtifactId=artifact-1",
+      });
+      await draftWindowInvoke(
+        RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+        101,
+        moved.epicId,
+        moved.name,
+        moved.id,
+      );
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("window-a").activeRoute).toBeNull();
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("force-closes an unseeded destination window when the account changes before beforeLoad", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-epic-move-unseeded-"),
@@ -3575,7 +3601,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         activeTabId: "account-b-tab",
         landingDrafts: [accountBDraft],
         activeLandingDraftId: null,
-        activeRoute: "/epics/account-b-epic/account-b-tab",
+        activeRoute: "/task/account-b-epic/account-b-tab",
         tabStripLayout: accountBLayout,
       });
 
@@ -3625,7 +3651,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         landingDrafts: [{ id: draftId, content: accountBDraft.content }],
         activeTabId: "account-b-tab",
         activeLandingDraftId: null,
-        activeRoute: "/epics/account-b-epic/account-b-tab",
+        activeRoute: "/task/account-b-epic/account-b-tab",
         tabStripLayout: accountBLayout,
       });
       expect(JSON.stringify(projection)).not.toContain(`tab:draft:${draftId}`);
@@ -6293,7 +6319,7 @@ describe("account-aware per-window reset", () => {
           },
         ],
       },
-      activeRoute: `/epics/epic-${name}/tab-${name}`,
+      activeRoute: `/task/epic-${name}/tab-${name}`,
       landingDraftEdits: [
         {
           kind: "create" as const,
@@ -6438,7 +6464,7 @@ describe("account-aware per-window reset", () => {
       activeTabId: "tab-a",
       canvasByTabId: { "tab-a": { layout: "split" } },
       tabStripLayout: neutralLayout,
-      activeRoute: "/epics/epic-a/tab-a",
+      activeRoute: "/task/epic-a/tab-a",
     };
     const emptied = {
       epicTabs: [],

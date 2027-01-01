@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { dismissBlockedLink } from "@/lib/links/blocked-link-toast";
 
 /**
  * Pending OAuth attempts survive navigation. Include hostId because this
@@ -51,17 +52,23 @@ export const useModelProviderPendingAuthStore =
     entries: {},
     upsert: (entry) => {
       const id = keyString(entry.key);
+      const replaced = Object.hasOwn(get().entries, id)
+        ? get().entries[id].authorizationUrl
+        : null;
+      // A replaced sign-in takes its blocked-tab offer along.
+      if (replaced !== null && replaced !== entry.authorizationUrl) {
+        dismissBlockedLink(replaced);
+      }
       set((state) => ({ entries: { ...state.entries, [id]: entry } }));
     },
     remove: (key, attemptId) => {
       const id = keyString(key);
+      const existing = Object.hasOwn(get().entries, id)
+        ? get().entries[id]
+        : null;
+      if (existing === null || existing.attemptId !== attemptId) return;
+      dismissBlockedLink(existing.authorizationUrl);
       set((state) => {
-        const existing = Object.hasOwn(state.entries, id)
-          ? state.entries[id]
-          : null;
-        if (existing === null || existing.attemptId !== attemptId) {
-          return state;
-        }
         const next = { ...state.entries };
         delete next[id];
         return { entries: next };

@@ -32,7 +32,7 @@ import {
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -62,6 +62,9 @@ import {
 } from "@/stores/sandboxes/opening-send-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/epic-canvas/renderers/browser-sessions-provider", () => ({
   BrowserSessionsHostBoundary: (props: { readonly children: ReactNode }) =>
     props.children,

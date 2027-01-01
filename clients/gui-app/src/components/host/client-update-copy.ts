@@ -1,6 +1,6 @@
 import type { MobileAppPlatform } from "@/lib/mobile-app";
 
-/** Null is a dev browser tab, which belongs to neither mobile store. */
+/** Null names neither mobile store. */
 export function mobileStoreUpdateNote(
   platform: MobileAppPlatform | null,
 ): string {
