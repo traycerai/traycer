@@ -72,6 +72,7 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 type HostLookup =
   import("@traycer-clients/shared/host-client/ordered-directory").HostLookup;
 export interface DesktopDirectory {
+  readonly membership: import("@traycer-clients/shared/host-client/ordered-directory").DirectoryMembership;
   readonly coverageRevision?: number;
   readonly complete: boolean;
   readonly decisions: readonly [

@@ -2597,7 +2597,7 @@ it("refreshes open Settings versions, updates and key alerts on the desktop minu
       response: { hosts: [row] },
       fleetRevision: 2,
       directory: {
-        complete: true,
+        ...windowAnswer([row], 1).directory,
         decisions: [[row.hostId, { kind: "present", observedAt: 60_000 }]],
       },
     });
@@ -2619,6 +2619,13 @@ function windowAnswer(hosts: HostListItem[], coverageRevision: number) {
     directory: {
       complete: true,
       coverageRevision,
+      membership: {
+        generation: coverageRevision,
+        entries: hosts.map((row) => {
+          if (!row.owner) throw new Error("missing owner");
+          return [row.hostId, { ...row.owner, joined: 1 }];
+        }),
+      },
       decisions: hosts.map((row) => [
         row.hostId,
         { kind: "present", observedAt: 42 },
@@ -2667,58 +2674,28 @@ it.each([false, true])(
   },
 );
 
-it("rejects delayed rows for removed and transferred computers without losing the neighbour", async () => {
+it("retires coverage without replacing the list or ticking Settings", () => {
   const fake = buildFakeBridge(null);
-  const held = Promise.withResolvers<void>();
-  const x = officeRow(),
-    other = { ...x, hostId: "other" },
-    neighbour = { ...x, hostId: "unchanged" };
-  const prior = windowAnswer([x, other, neighbour], 1);
   const host = new DesktopRunnerHost({
     signInUrl: "https://auth.example.invalid",
-    bridge: {
-      ...fake.bridge,
-      listRegisteredHosts: async () => {
-        await held.promise;
-        return { kind: "ok", ...prior };
-      },
-    },
+    bridge: fake.bridge,
   });
   try {
     const native = host.nativeHostListings;
-    fake.emitRegisteredHostsChange(prior);
-    const pending = host.listRegisteredHosts("token");
+    fake.emitRegisteredHostsChange(windowAnswer([officeRow()], 1));
     const ticks = vi.fn();
     const stop = host.onRegisteredHostsChange(ticks);
     const live = native.current("user-a", "token");
     if (!live) throw new Error("missing fleet");
     const old = native.directoryFor(live.response);
     if (old?.kind !== "complete") throw new Error("incomplete fleet");
-    fake.emitRegisteredHostsChange({
-      identityKey: "user-a",
-      coverageLost: 2,
-    });
+    fake.emitRegisteredHostsChange({ identityKey: "user-a", coverageLost: 2 });
     expect(ticks).not.toHaveBeenCalled();
     expect(old.coverageLost?.aborted).toBe(true);
     expect(old.enumerate()).toBeNull();
+    expect(old.lookup("office").kind).toBe("present");
     expect(native.current("user-a", "token")?.response).toBe(live.response);
     stop?.dispose();
-    fake.emitRegisteredHostsChange(
-      windowAnswer(
-        [
-          { ...other, owner: { kind: "team", id: "team-1", name: "Platform" } },
-          neighbour,
-        ],
-        2,
-      ),
-    );
-    held.resolve();
-    const reply = await pending;
-    if (reply.kind !== "ok") throw new Error("missing delayed reply");
-    const view = native.directoryFor(reply.response);
-    expect(view?.lookup(x.hostId).kind).toBe("withdrawn");
-    expect(view?.lookup(other.hostId).kind).toBe("withdrawn");
-    expect(view?.lookup(neighbour.hostId).kind).toBe("present");
   } finally {
     host.dispose();
   }
@@ -2751,6 +2728,7 @@ it("keeps direct and live listings distinct through first K, revision-only repla
     response: { hosts: [row] },
     directory: {
       complete: false,
+      membership: windowAnswer([row], 1).directory.membership,
       decisions: [
         [row.hostId, { kind: "present", observedAt: 42 }],
         ["other", { kind: "withheld", reason: "duplicate" }],
@@ -2854,6 +2832,7 @@ it("keeps direct and live listings distinct through first K, revision-only repla
       response: { hosts: [] },
       directory: {
         complete: false,
+        membership: { generation: 2, entries: [] },
         decisions: [[row.hostId, { kind: "withdrawn" }]],
       },
     });
@@ -2862,6 +2841,13 @@ it("keeps direct and live listings distinct through first K, revision-only repla
     expect(admission.access()).toBe(false);
     fake.emitRegisteredHostsChange({
       ...listing,
+      directory: {
+        ...listing.directory,
+        membership: {
+          generation: 3,
+          entries: [[row.hostId, { kind: "user", id: "user-a", joined: 3 }]],
+        },
+      },
       response: {
         hosts: [{ ...row, registrationRevision: "5", pqPublicKey: key }],
       },

@@ -190,6 +190,7 @@ export function registeredHostList(
   return {
     response: { hosts, ...(blockedHosts.length ? { blockedHosts } : {}) },
     directory: {
+      membership: view.membership,
       coverageRevision: view.coverageRevision,
       complete: view.kind === "complete" && !!view.enumerate(),
       decisions,

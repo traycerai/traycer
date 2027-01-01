@@ -74,6 +74,7 @@ import type {
   TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
+import type { DesktopView } from "../../host/registered-host-list";
 import type {
   DesktopPublishedHostSnapshot,
   RegisteredHostsPush,
@@ -556,6 +557,181 @@ function buildFleetSourceWithPublisher(overrides: {
     },
   };
 }
+
+describe("membership across desktop directory deliveries", () => {
+  async function windowReader() {
+    const { directoryLogin, readDesktopDirectory, registeredHostList } =
+      await import("../../host/registered-host-list");
+    const { DesktopListings } =
+      await import("../../../renderer-shell/desktop-listings");
+    const session = new DesktopAuthSession();
+    setVerifiedSession(session, signedInSnapshot("user-a", "token-1"));
+    const login = directoryLogin(session);
+    if (!login) throw new Error("missing login");
+    const service = "http://localhost:5005";
+    const native = new DesktopListings(service);
+    const signal = native.begin("token-1");
+    const read = async (hosts: HostListItem[], caller: object) => {
+      const result = await readDesktopDirectory({
+        login,
+        caller,
+        current: () => true,
+        service,
+        read: "desktop-window:user-action",
+        blocked: [],
+        rawIds: new Set(),
+        changed: null,
+        check: undefined,
+        transport: async () => ({ kind: "ok", response: { hosts } }),
+      });
+      if (!("lookup" in result)) throw new Error("missing answer");
+      return result;
+    };
+    const deliver = (
+      answer: Required<Pick<RegisteredHostsListing, "response" | "directory">>,
+      push: boolean,
+    ) => {
+      const { response, directory } = answer;
+      if (push) {
+        const published = native.publish({
+          response,
+          directory,
+          identityKey: "user-a",
+        });
+        if (!published) throw new Error("missing push");
+        return native.directoryFor(published);
+      }
+      native.attach(response, directory, signal);
+      return native.directoryFor(response);
+    };
+    return {
+      read,
+      deliver,
+      serialize: (view: DesktopView) => registeredHostList(view, []),
+    };
+  }
+
+  const cases = ["partial", "complete"].flatMap((first) =>
+    ["same owner", "removed", "transferred", "returned"].flatMap((change) =>
+      [false, true].map((delayed) => ({
+        first,
+        change,
+        delayed,
+        order:
+          delayed && change === "removed" && first === "partial"
+            ? "cold window gets [Z] before delayed [X,Y,Y,Z]"
+            : delayed
+              ? "fleet first"
+              : "direct first",
+      })),
+    ),
+  );
+
+  it.each(cases)(
+    "$first direct list, X $change, $order",
+    async ({ first, change, delayed }) => {
+      const { read, deliver, serialize } = await windowReader();
+      const x = buildHostListItem("office");
+      const y = buildHostListItem("duplicate");
+      const z = buildHostListItem("neighbour");
+      const old = serialize(
+        await read(first === "partial" ? [x, y, y, z] : [x, z], {}),
+      );
+      expect(old.directory.complete).toBe(first === "complete");
+      expect(old.response.hosts.map((row) => row.hostId)).toContain(x.hostId);
+      if (change === "returned") await read([z], {});
+      const next = serialize(
+        await read(
+          change === "removed"
+            ? [z]
+            : change === "transferred"
+              ? [buildTeamHostListItem(x.hostId), z]
+              : [x, z],
+          {},
+        ),
+      );
+      const directFirst = delayed ? undefined : deliver(old, false);
+      const fleet = deliver(next, true);
+      if (fleet?.kind !== "complete") throw new Error("missing complete fleet");
+      const prior = directFirst ?? deliver(old, false);
+      expect(prior?.lookup(z.hostId).kind).toBe("present");
+      expect(prior?.lookup(x.hostId).kind).toBe(
+        change === "same owner" ? "present" : "withdrawn",
+      );
+      expect(fleet.enumerate()).toEqual(next.response.hosts);
+    },
+  );
+
+  it.each([false, true])(
+    "a seeded window loses X even when the partial fleet arrives first (%s)",
+    async (delayed) => {
+      const { read, deliver, serialize } = await windowReader();
+      const x = buildHostListItem("office");
+      const y = buildHostListItem("duplicate");
+      const z = buildHostListItem("neighbour");
+      const seed = deliver(serialize(await read([x, z], {})), true);
+      const saved = seed?.lookup(x.hostId);
+      if (saved?.kind !== "present") throw new Error("missing access");
+      const removed = serialize(await read([z], {}));
+      const partial = serialize(
+        await read([z, buildHostListItem("added"), y, y], {}),
+      );
+      expect(partial.directory.complete).toBe(false);
+      if (!delayed) deliver(removed, false);
+      deliver(partial, true);
+      expect(saved.access()).toBe(false);
+      if (delayed) deliver(removed, false);
+      expect(saved.access()).toBe(false);
+      expect(seed?.lookup(z.hostId).kind).toBe("present");
+    },
+  );
+
+  it.each(["removed", "returned", "transferred"])(
+    "withdraws delayed display after X is %s",
+    async (mode) => {
+      const { read, deliver, serialize } = await windowReader();
+      const x = buildHostListItem("office");
+      const z = buildHostListItem("neighbour");
+      const caller = {};
+      const seed = deliver(serialize(await read([x, z], caller)), true);
+      const original = seed?.lookup(x.hostId);
+      if (original?.kind !== "present") throw new Error("missing grant");
+      const blocked = serialize(await read([x, x, z], caller));
+      const held = deliver(blocked, true);
+      expect(held?.lookup(x.hostId)).toMatchObject({
+        kind: "withheld",
+        display: { owner: x.owner },
+      });
+      await read([z], {});
+      const y = buildHostListItem("duplicate");
+      const current =
+        mode === "removed"
+          ? []
+          : [mode === "returned" ? x : buildTeamHostListItem(x.hostId)];
+      deliver(serialize(await read([...current, z, y, y], {})), false);
+      const late = deliver(blocked, false);
+      expect(original.access()).toBe(false);
+      expect(late?.lookup(x.hostId).kind).toBe("withdrawn");
+      expect(held?.lookup(x.hostId).kind).toBe("withdrawn");
+      expect(held?.lookup(z.hostId).kind).toBe("present");
+    },
+  );
+
+  it("reprojecting an old fleet after an owner transfer cannot withdraw the new grant", async () => {
+    const { read, deliver, serialize } = await windowReader();
+    const x = buildHostListItem("office");
+    const z = buildHostListItem("neighbour");
+    const retained = await read([x, z], {});
+    const next = deliver(
+      serialize(await read([buildTeamHostListItem(x.hostId), z], {})),
+      false,
+    );
+    const old = deliver(serialize(retained), true);
+    expect(old?.lookup(x.hostId).kind).toBe("withdrawn");
+    expect(old?.lookup(z.hostId).kind).toBe("present");
+    expect(next?.lookup(x.hostId).kind).toBe("present");
+  });
+});
 
 it.each(["present", "duplicate", "missing-key"])(
   "a direct sighting retires the fleet and browser absence (%s)",

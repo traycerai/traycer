@@ -45,7 +45,16 @@ export type HostLookup =
   | { kind: "withheld"; reason: Reason; display?: Display; cause?: unknown }
   | { kind: "withdrawn" | "absent" };
 
+export type DirectoryGrant = Pick<HostOwnerPrincipal, "kind" | "id"> & {
+  readonly joined: number;
+};
+export interface DirectoryMembership {
+  readonly generation: number;
+  readonly entries: readonly (readonly [string, DirectoryGrant])[];
+}
+
 interface Lookup {
+  readonly membership: DirectoryMembership;
   /** Orders coverage across direct replies and live IPC deliveries. */
   readonly coverageRevision?: number;
   readonly ids: Iterable<string>;
@@ -160,10 +169,22 @@ function sameOwner(a: HostOwnerPrincipal, b: HostOwnerPrincipal) {
 }
 
 function lookupView(
+  scope: Population,
   slots: ReadonlyMap<string, Slot>,
   missing: (id: string) => HostLookup,
 ): Lookup {
+  // Freeze active grants when the view is made. A retained view can be
+  // projected again after a transfer, and a partial one may omit a member.
+  const membership: DirectoryMembership = {
+    generation: scope.generation,
+    entries: Array.from(scope.owners, ([id, { owner }]) => {
+      const joined = scope.joined.get(id);
+      if (joined === undefined) throw new Error("Missing directory membership");
+      return [id, { kind: owner.kind, id: owner.id, joined }];
+    }),
+  };
   return {
+    membership,
     get ids() {
       return slots.keys();
     },
@@ -771,7 +792,7 @@ export class DirectoryIssue {
         slots.size === snapshot.size &&
         [...slots].every(([id, slot]) => snapshot.get(id) === slot);
       const view = directoryResult(
-        lookupView(snapshot, (id) => {
+        lookupView(scope, snapshot, (id) => {
           const prior = absent.get(id)?.();
           return prior?.kind === "absent" || prior?.kind === "withdrawn"
             ? prior
@@ -936,6 +957,11 @@ export class DirectoryIssue {
     const full = finality();
     publish(full);
     if (!eligible()) return { kind: "discarded" };
-    return directoryResult(lookupView(slots, missing), full, coverage, raw);
+    return directoryResult(
+      lookupView(scope, slots, missing),
+      full,
+      coverage,
+      raw,
+    );
   }
 }

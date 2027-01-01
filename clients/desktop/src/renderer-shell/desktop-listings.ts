@@ -5,6 +5,7 @@ import {
   registrationStatus,
 } from "@traycer-clients/shared/host-client/host-registration";
 import type {
+  DirectoryGrant,
   DirectoryResult,
   HostLookup,
 } from "@traycer-clients/shared/host-client/ordered-directory";
@@ -17,7 +18,6 @@ import type {
 } from "../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../ipc-contracts/window-types";
 
-type Owner = { kind: string; id: string; since: number };
 type View = Extract<DirectoryResult, { kind: "partial" | "complete" }>;
 
 export class DesktopListings implements NativeHostListings {
@@ -29,7 +29,8 @@ export class DesktopListings implements NativeHostListings {
     identity: string;
   } | null = null;
   // Changing or withdrawing an owner retires captured access permanently.
-  private readonly owners = new Map<string, Owner>();
+  private owners = new Map<string, DirectoryGrant>();
+  private generation = -1;
   private coverageRevision = 0;
   private coverage = new AbortController();
   private serial = 0;
@@ -66,6 +67,7 @@ export class DesktopListings implements NativeHostListings {
   }
   clear() {
     this.owners.clear();
+    this.generation = -1;
     this.coverageRevision = 0;
     this.coverage.abort();
     this.coverage = new AbortController();
@@ -127,54 +129,45 @@ export class DesktopListings implements NativeHostListings {
   ) {
     const revision = directory.coverageRevision ?? 0;
     this.advanceCoverage(revision);
-    const current = revision === this.coverageRevision;
-    const coverageLost = current ? this.coverage.signal : AbortSignal.abort();
+    const coverageLost =
+      revision === this.coverageRevision
+        ? this.coverage.signal
+        : AbortSignal.abort();
     const registry = hostRegistryUrl(this.service);
     const rows = new Map(response.hosts.map((row) => [row.hostId, row]));
     const decisions = new Map(directory.decisions);
-    const captured = new Map<string, Owner>();
-    if (current && directory.complete) {
-      for (const id of this.owners.keys())
-        if (!decisions.has(id)) this.owners.delete(id);
-    }
-    for (const [id, decision] of decisions) {
-      if (decision.kind === "withdrawn" || decision.kind === "absent") {
-        if (current) this.owners.delete(id);
-        continue;
-      }
-      const prior = this.owners.get(id);
-      const owner =
-        decision.kind === "present" ? rows.get(id)?.owner : undefined;
-      if (owner) {
-        const matches = prior?.kind === owner.kind && prior.id === owner.id;
-        // A delayed delivery may retain a continuous neighbour, but it
-        // cannot install a removed owner or borrow a later grant.
-        if (!current && (!matches || prior.since > revision)) {
-          decisions.set(id, { kind: "withdrawn" });
-          continue;
-        }
-        if (!matches)
-          this.owners.set(id, {
-            kind: owner.kind,
-            id: owner.id,
-            since: revision,
-          });
-      }
-      const member = this.owners.get(id);
-      if (member) captured.set(id, member);
+    const { generation, entries } = directory.membership;
+    const captured = new Map(entries);
+    if (generation > this.generation) {
+      this.generation = generation;
+      this.owners = captured;
     }
     const lookup = (id: string): HostLookup => {
       const member = captured.get(id);
-      const access = () =>
-        !signal.aborted && (!member || this.owners.get(id) === member);
-      if (!access()) return { kind: "withdrawn" };
       const decision = decisions.get(id);
+      // A retained display belongs to the original grant too. Rejoining
+      // under the same owner never makes an earlier capture current.
+      const access = () => {
+        if (signal.aborted) return false;
+        if (!member) return true;
+        const current = this.owners.get(id);
+        return (
+          current?.joined === member.joined &&
+          current.kind === member.kind &&
+          current.id === member.id
+        );
+      };
+      if (!access()) return { kind: "withdrawn" };
       if (!decision || decision.kind === "absent")
         return directory.complete && !coverageLost.aborted
           ? { kind: "absent" }
           : { kind: "withheld", reason: "unknown" };
-      if (decision.kind !== "present") return decision;
       const row = rows.get(id);
+      const owner =
+        decision.kind === "withheld" ? decision.display?.owner : row?.owner;
+      if (owner && (owner.kind !== member?.kind || owner.id !== member.id))
+        return { kind: "withdrawn" };
+      if (decision.kind !== "present") return decision;
       if (!row?.owner) return { kind: "withheld", reason: "invalid" };
       const authority = { signal, userId: row.owner.id, canAccess: access };
       const status = () => {
@@ -213,6 +206,7 @@ export class DesktopListings implements NativeHostListings {
       directory.complete
         ? {
             kind: "complete",
+            membership: directory.membership,
             coverageLost,
             lookup,
             ids,
@@ -223,7 +217,7 @@ export class DesktopListings implements NativeHostListings {
                 ? response.hosts
                 : null,
           }
-        : { kind: "partial", lookup, ids },
+        : { kind: "partial", membership: directory.membership, lookup, ids },
     );
   }
 }
