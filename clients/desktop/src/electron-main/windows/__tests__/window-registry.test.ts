@@ -196,6 +196,25 @@ describe("WindowRegistry", () => {
     expect(changes.length).toBeGreaterThan(0);
   });
 
+  it("skips a destroyed window before reading its webContents", () => {
+    const window = new FakeWindow(10);
+    const registry = new WindowRegistry({
+      createWindow: () => window,
+      loadWindow: async () => undefined,
+    });
+    // Run before the registry's own closed listener removes the record.
+    window.on("closed", () => {
+      Object.defineProperty(window, "webContents", {
+        get() {
+          throw new TypeError("Object has been destroyed");
+        },
+      });
+      expect(registry.windowIdsByRecency()).toEqual([]);
+    });
+    registry.register("closing", window, null);
+    window.destroy();
+  });
+
   it("drops a crashed renderer from the MRU candidates and signals the sibling", async () => {
     let nextWebContentsId = 50;
     const created: FakeWindow[] = [];
