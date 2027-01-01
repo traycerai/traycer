@@ -47,20 +47,20 @@ beforeEach(() => {
 describe("openExternalLink", () => {
   it("resolves once the browser has the link", async () => {
     await expect(
-      openLink("https://platform.traycer.ai/_/sessions"),
+      openLink("https://traycer.ai/sessions"),
     ).resolves.toBeUndefined();
 
     expect(openWithSystemHandler).toHaveBeenCalledExactlyOnceWith(
-      "https://platform.traycer.ai/_/sessions",
+      "https://traycer.ai/sessions",
     );
   });
 
   it("rejects when the OS could not open it, so the renderer can say so", async () => {
     openWithSystemHandler.mockRejectedValue(new Error("no handler"));
 
-    await expect(
-      openLink("https://platform.traycer.ai/_/sessions"),
-    ).rejects.toThrow("The link didn't open in your browser.");
+    await expect(openLink("https://traycer.ai/sessions")).rejects.toThrow(
+      "The link didn't open in your browser.",
+    );
   });
 
   it("rejects a link the scheme gate refuses, without reaching the OS", async () => {

@@ -245,7 +245,7 @@ export function DevicesSessionsPanel() {
     }
     stepUpPrompt.reject(new StepUpSignInAgainError());
     setStepUpPrompt(null);
-    const sessionsUrl = `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/_/sessions`;
+    const sessionsUrl = `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/sessions`;
     // The browser didn't open: the address still gets the person there.
     openLink(sessionsUrl, "account", null).catch(() => {
       setActionError(
