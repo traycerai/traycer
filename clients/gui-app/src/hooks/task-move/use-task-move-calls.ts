@@ -195,10 +195,11 @@ export function useTaskMovePreviewQuery(
 }
 
 /** Every call that changes a move: start, cancel, request, decline. */
-export type TaskMoveWriteCall = Exclude<
-  TaskMoveCall,
-  { readonly op: "get" | "preview" }
->;
+export type TaskMoveWriteCall =
+  | Exclude<TaskMoveCall, { readonly op: "get" | "preview" | "decline" }>
+  | (Extract<TaskMoveCall, { op: "decline" }> & {
+      readonly selfRequest: boolean;
+    });
 
 function useTaskMoveMutationActive(op: TaskMoveWriteCall["op"]): boolean {
   return (
@@ -309,7 +310,10 @@ function useTaskMoveWrite(
     mutationFn: async (call) => {
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
-      const result = await sendTaskMove(session.auth, call);
+      const result = await sendTaskMove(
+        session.auth,
+        call.op === "decline" ? { op: call.op, body: call.body } : call,
+      );
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
@@ -325,7 +329,11 @@ function useTaskMoveWrite(
     },
     onError: (_error, call) => {
       if (current?.() === false) return;
-      overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
+      const message =
+        call.op === "decline" && call.selfRequest
+          ? "Couldn't cancel the move"
+          : WRITE_FAILURE_LINES[call.op];
+      overMenu(() => toast.error(message));
     },
     onSettled: (_answer, _error, call) => {
       if (current?.() === false) return;

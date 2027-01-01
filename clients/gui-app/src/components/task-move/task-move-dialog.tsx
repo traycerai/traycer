@@ -341,6 +341,7 @@ function TaskMoveAcceptDialog(props: {
     onDecline: () =>
       decline.mutate({
         op: "decline",
+        selfRequest: request.selfRequest,
         body: { taskId: target.taskId, moveId: target.moveId },
       }),
     onRequestRefused: endIfRequestRefused,

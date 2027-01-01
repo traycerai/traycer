@@ -229,7 +229,7 @@ function tooMany(facts: MoveFacts): MoveReason {
       ? `${count.toLocaleString("en-US")} chats would move: ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many`
       : "";
   const required = trees
-    .filter((tree) => !tree.root.isPrivate && tree.offline === null)
+    .filter((tree) => !canStay(tree))
     .reduce((sum, tree) => sum + tree.members.length, 0);
   if (count > TASK_MOVE_MAX_ITEMS && required <= TASK_MOVE_MAX_ITEMS)
     return {
@@ -255,9 +255,37 @@ function tooMany(facts: MoveFacts): MoveReason {
   };
 }
 
-function editableClash(tree: Tree): boolean {
-  return (
-    tree.root.isPrivate || tree.offline?.disabledBy?.reason === "owner-clash"
+function canStay(tree: Tree): boolean {
+  return tree.root.isPrivate || tree.offline !== null;
+}
+
+const tryAgain = way(
+  "Try again in a few minutes",
+  "If it keeps happening, contact support.",
+  "Contact support",
+);
+
+function ambiguousChat(code: ReasonCode): BlockedMove {
+  return blocked(
+    code,
+    "A chat can’t move",
+    "We couldn’t tell which chat has the problem.",
+    tryAgain,
+  );
+}
+
+function ambiguousChoice(
+  plan: MoveFacts["draftPlan"],
+  trees: readonly Tree[],
+  chatId: string,
+): boolean {
+  // A clash after Leave can only be about the choice itself. The other
+  // matching row may be hidden from the viewer.
+  if (plan?.leaveChatIds.includes(chatId)) return true;
+  if (trees.length < 2) return false;
+  if (plan?.privateChatIds.includes(chatId)) return true;
+  return trees.some(
+    (tree) => tree.root.chatId === chatId && tree.offline?.answer === "sync",
   );
 }
 
@@ -271,15 +299,11 @@ function clash(
       tree.fate.kind !== "already-at-target" &&
       tree.members.some((chat) => chat.chatId === chatId),
   );
-  const own = trees.find((item) => item.root.ownerUserId === viewer);
   const active = trees.filter(inMovePreview);
+  const own = active.find((tree) => tree.root.ownerUserId === viewer);
   const tree = own ?? active.at(0);
   const bot = tree ? label(tree.root.title, tree.root.chatId) : null;
-  const plan = facts.draftPlan;
-  if (
-    plan?.leaveChatIds.includes(chatId) ||
-    (trees.length > 1 && plan?.privateChatIds.includes(chatId))
-  )
+  if (ambiguousChoice(facts.draftPlan, trees, chatId))
     return blocked(
       "owner-clash",
       `Your choice for ${bot ?? "this bot"} fits two bots`,
@@ -289,8 +313,12 @@ function clash(
         chatId,
       }),
     );
-  if (active.length === 1 && editableClash(active[0])) return null;
+  if (active.length !== trees.length) return ambiguousChat("owner-clash");
+  // A choice applies to the entire bot, including every clashing worker.
+  // Leave at most one required tree for a duplicate, none for a held ID.
   const duplicate = active.length > 1;
+  const required = active.filter((item) => !canStay(item));
+  if (!required.length || (duplicate && required.length === 1)) return null;
   return blocked(
     "owner-clash",
     duplicate
@@ -299,7 +327,7 @@ function clash(
     duplicate
       ? "Two bots share the same identity."
       : "The bot’s identity is already in use.",
-    clashWay(facts, active, viewer),
+    clashWay(facts, required, viewer),
   );
 }
 
@@ -491,11 +519,7 @@ function chatReason(
         reason,
         `${bot} can’t move right now`,
         "We couldn’t find out why.",
-        way(
-          "Try again in a few minutes",
-          "If it keeps happening, contact support.",
-          "Contact support",
-        ),
+        tryAgain,
       );
   }
 }
@@ -517,20 +541,12 @@ function firstChatReason(
   context: Context,
 ): MoveReason | null {
   if (facts.ready.missing.some((item) => item.kind === "ambiguous"))
-    return blocked(
-      "CHAT_NOT_MOVABLE",
-      "A chat can’t move",
-      "We couldn’t tell which chat has the problem.",
-    );
+    return ambiguousChat("CHAT_NOT_MOVABLE");
   let first: { tree: Tree; problem: Tree["problems"][number] } | null = null;
   for (const item of facts.ready.missing) {
     if (item.kind !== "chat") continue;
     const { tree, problem } = item;
-    if (
-      problem.reason !== "on-target-computer" &&
-      (tree.root.isPrivate || tree.offline !== null)
-    )
-      continue;
+    if (problem.reason !== "on-target-computer" && canStay(tree)) continue;
     if (!first || chatOrder[problem.reason] < chatOrder[first.problem.reason])
       first = item;
   }
@@ -783,11 +799,7 @@ function refusal(
         code,
         "The task can’t move right now",
         "We couldn’t find out why.",
-        way(
-          "Try again in a few minutes",
-          "If it keeps happening, contact support.",
-          "Contact support",
-        ),
+        tryAgain,
       );
     case "CANCEL_NOT_ALLOWED":
     case "MOVE_ENDED":

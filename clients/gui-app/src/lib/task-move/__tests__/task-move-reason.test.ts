@@ -422,7 +422,13 @@ describe("task move reasons", () => {
     expect(reasonFor(input, {})).toMatchObject({
       kind: "blocked",
       title: "A chat can’t move",
-      ways: [],
+      ways: [
+        {
+          title: "Try again in a few minutes",
+          detail: "If it keeps happening, contact support.",
+          action: "Contact support",
+        },
+      ],
     });
     expect(
       buildMoveOverview(input, INITIAL_MOVE_CHOICES).ready.plan,
@@ -779,7 +785,11 @@ describe("task move reasons", () => {
     };
     expect(reasonFor(input, {})).toMatchObject({
       code: "owner-clash",
-      ways: [{ title: "Ask the owner to make one bot private", action: null }],
+      title: "A chat can’t move",
+      detail: "We couldn’t tell which chat has the problem.",
+      ways: [
+        { title: "Try again in a few minutes", action: "Contact support" },
+      ],
     });
     expect(
       reasonFor(input, {

@@ -47,6 +47,7 @@ const harness = vi.hoisted(() => ({
   directoryFailed: false,
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
+  toastError: vi.fn<(message: string) => void>(),
   toast:
     vi.fn<
       (
@@ -65,7 +66,9 @@ const auth = {
     sessionFamily: "fixture-session",
   }),
 };
-vi.mock("sonner", () => ({ toast: harness.toast }));
+vi.mock("sonner", () => ({
+  toast: Object.assign(harness.toast, { error: harness.toastError }),
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -205,6 +208,7 @@ beforeEach(() => {
   harness.retry.mockClear();
   harness.declineGate = null;
   harness.toast.mockReset();
+  harness.toastError.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -470,7 +474,9 @@ describe("task move request acceptance", () => {
     expect(footer?.textContent).not.toContain("Decline");
     expect(footer?.textContent).not.toContain("Close");
     if (!(footer instanceof HTMLElement)) throw new Error("Missing footer");
-    await user.click(within(footer).getByRole("button", { name: "Cancel" }));
+    const cancel = within(footer).getByRole("button", { name: "Cancel" });
+    expect(cancel.dataset.variant).toBe("ghost");
+    await user.click(cancel);
     await waitFor(() => expect(calls("decline")).toHaveLength(1));
     expect(harness.toast).toHaveBeenCalledWith("Nothing was moved.");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -497,9 +503,32 @@ describe("task move request acceptance", () => {
     harness.requesterId = "user-me";
     mountAccept();
     await screen.findByRole("button", { name: "Accept and move" });
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" }).dataset.variant).toBe(
+      "ghost",
+    );
     expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
   });
+
+  it.each([
+    ["self-request", "user-me", "Couldn't cancel the move"],
+    ["another person's request", "user-dana", "Couldn't decline. Try again."],
+  ])(
+    "shows the matching error when cancelling %s fails",
+    async (_label, requesterId, expected) => {
+      harness.requesterId = requesterId;
+      const declineAnswer = Promise.withResolvers<void>();
+      harness.declineGate = declineAnswer.promise;
+      const user = userEvent.setup();
+      mountAccept();
+      const actionName = requesterId === "user-me" ? "Cancel" : "Decline";
+      await user.click(await screen.findByRole("button", { name: actionName }));
+      await waitFor(() => expect(calls("decline")).toHaveLength(1));
+      declineAnswer.reject(new Error("transport unavailable"));
+      await waitFor(() =>
+        expect(harness.toastError).toHaveBeenCalledWith(expected),
+      );
+    },
+  );
 
   it.each(["user-dana", null])(
     "keeps ghost Decline for a request from %s",

@@ -16,6 +16,25 @@ import { taskMoveReason } from "../task-move-reason";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
+  it("keeps only usable team names that differ from their ids and are not emails", () => {
+    const names = namesOf(undefined, [
+      { environmentId: "env-id", ownerId: "org-id", label: "org-id" },
+      { environmentId: "env-equal", ownerId: "org-equal", label: "env-equal" },
+      {
+        environmentId: "env-email",
+        ownerId: "org-email",
+        label: "team@example.com",
+      },
+      {
+        environmentId: "env-named",
+        ownerId: "org-named",
+        label: "Acme Platform",
+      },
+    ]);
+
+    expect([...names]).toEqual([["env-named", "Acme Platform"]]);
+  });
+
   const reasonContext = {
     viewerUserId: INPUTS.viewerUserId,
     names: INPUTS.names,

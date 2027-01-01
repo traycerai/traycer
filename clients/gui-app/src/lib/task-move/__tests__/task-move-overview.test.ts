@@ -80,26 +80,101 @@ describe("task move review model", () => {
     },
   );
 
-  it("keeps an offline owner clash in review until a fresh preview", () => {
+  it.each([false, true])(
+    "keeps Leave available for a held ID with a missing copy: %s",
+    (missingCopy) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const root = { ...INPUTS.chats[2], chatId: "shared-root" };
+      const worker = {
+        ...root,
+        chatId: "worker-clash",
+        parentChatId: root.chatId,
+      };
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        chats: [root, worker],
+        sources: [{ hostId: MINI, label: "Mac mini", state: "off" }],
+        preview: {
+          ...preview,
+          blockingChats: missingCopy
+            ? [
+                { chatId: root.chatId, reason: "no-synced-copy" },
+                { chatId: worker.chatId, reason: "owner-clash" },
+              ]
+            : [{ chatId: root.chatId, reason: "owner-clash" }],
+        },
+      };
+      const syncChoices = {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { [root.chatId]: "sync" as const },
+      };
+      const sync = buildMoveOverview(inputs, syncChoices);
+      expect(
+        taskMoveReason(facts(inputs, syncChoices), {
+          viewerUserId: INPUTS.viewerUserId,
+          names: INPUTS.names,
+          sourceAdmin: false,
+          planHandle: null,
+          refusals: [],
+          move: null,
+          failed: false,
+        }),
+      ).toBeNull();
+      expect(sync.bots.offlineChoices[0]?.syncDisabledReason).toContain(
+        missingCopy ? "No synced copy" : "identity is already in use",
+      );
+      expect(sync.bots.offlineChoices[0]?.answer).toBeNull();
+      expect(sync.plan).toBeNull();
+
+      const leaveChoices = {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { [root.chatId]: "leave" as const },
+      };
+      const leave = buildMoveOverview(
+        { ...inputs, preview: null },
+        leaveChoices,
+      );
+      expect(leave.bots.offlineChoices[0]?.answer).toBe("leave");
+      expect(leave.plan).toBeNull();
+      expect(
+        buildMoveOverview(
+          { ...inputs, preview: { ...preview, blockingChats: [] } },
+          leaveChoices,
+        ).plan,
+      ).not.toBeNull();
+    },
+  );
+
+  it("keeps distinct private and shared worker clashes editable until cleared and rechecked", () => {
     const preview = INPUTS.preview;
     if (preview === null) throw new Error("expected a preview");
-    const root = INPUTS.chats[2];
+    const own = { ...INPUTS.chats[0], chatId: "own-root", isPrivate: true };
+    const ids = ["worker-a", "worker-b"];
+    const other = {
+      ...INPUTS.chats[1],
+      chatId: "other-root",
+      ownerUserId: "user-other",
+    };
+    const chats = [own, other].flatMap((root) => [
+      root,
+      ...ids.map((chatId) => ({ ...root, chatId, parentChatId: root.chatId })),
+    ]);
     const inputs: MoveInputs = {
       ...INPUTS,
-      chats: [root],
-      sources: [{ hostId: MINI, label: "Mac mini", state: "off" }],
+      chats,
       preview: {
         ...preview,
-        blockingChats: [{ chatId: root.chatId, reason: "owner-clash" }],
+        blockingChats: ids.map((chatId) => ({ chatId, reason: "owner-clash" })),
       },
     };
-    const syncChoices = {
+    const choices = {
       ...INITIAL_MOVE_CHOICES,
-      offline: { [root.chatId]: "sync" as const },
+      privateTicked: new Set([own.chatId]),
     };
-    const sync = buildMoveOverview(inputs, syncChoices);
+    const blocked = buildMoveOverview(inputs, choices);
     expect(
-      taskMoveReason(facts(inputs, syncChoices), {
+      taskMoveReason(facts(inputs, choices), {
         viewerUserId: INPUTS.viewerUserId,
         names: INPUTS.names,
         sourceAdmin: false,
@@ -109,23 +184,24 @@ describe("task move review model", () => {
         failed: false,
       }),
     ).toBeNull();
-    expect(sync.bots.offlineChoices[0]?.syncDisabledReason).toContain(
+    expect(blocked.privateSection?.privateBots).toMatchObject([
+      { chatId: own.chatId, ticked: true },
+    ]);
+    expect(blocked.privateSection?.privateBots[0]?.refusal).toContain(
       "identity is already in use",
     );
-    expect(sync.bots.offlineChoices[0]?.answer).toBeNull();
-    expect(sync.plan).toBeNull();
-
-    const leaveChoices = {
-      ...INITIAL_MOVE_CHOICES,
-      offline: { [root.chatId]: "leave" as const },
-    };
-    const leave = buildMoveOverview(inputs, leaveChoices);
-    expect(leave.bots.offlineChoices[0]?.answer).toBe("leave");
-    expect(leave.plan).toBeNull();
+    expect(blocked.plan).toBeNull();
+    const clearedChoices = INITIAL_MOVE_CHOICES;
+    const checking = buildMoveOverview(
+      { ...inputs, preview: null },
+      clearedChoices,
+    );
+    expect(checking.privateSection?.privateBots[0]?.ticked).toBe(false);
+    expect(checking.plan).toBeNull();
     expect(
       buildMoveOverview(
         { ...inputs, preview: { ...preview, blockingChats: [] } },
-        leaveChoices,
+        clearedChoices,
       ).plan,
     ).not.toBeNull();
   });

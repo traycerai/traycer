@@ -229,7 +229,7 @@ test("blocked requests distinguish cancelling your own from declining someone el
   const own = await open(page, "self-request");
   const actions = own.locator('[data-slot="dialog-footer"] button');
   await expect(actions).toHaveText(["Cancel", "Check again"]);
-  await expect(actions.first()).toHaveAttribute("data-variant", "secondary");
+  await expect(actions.first()).toHaveAttribute("data-variant", "ghost");
 });
 
 test("a waiting request renders the recipient strip", async ({ page }) => {

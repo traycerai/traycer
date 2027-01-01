@@ -32,6 +32,7 @@ export function namesOf(
   collaborators: EpicCollaboratorsView | undefined,
   environments: ReadonlyArray<{
     readonly environmentId: string;
+    readonly ownerId: string;
     readonly label: string;
   }>,
 ): ReadonlyMap<string, string> {
@@ -45,9 +46,9 @@ export function namesOf(
     if (safe === null || safe === person.email.trim()) continue;
     names.set(person.userId, safe);
   }
-  for (const environment of environments) {
-    if (environment.label !== environment.environmentId)
-      names.set(environment.environmentId, environment.label);
+  for (const { environmentId, ownerId, label } of environments) {
+    const name = personName(environmentId, label);
+    if (name && name !== ownerId) names.set(environmentId, name);
   }
   return names;
 }
