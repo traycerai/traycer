@@ -1,6 +1,10 @@
 import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
 import { agentOf, readKeptPicks } from "@/stores/composer/kept-picks-store";
-import { queueEditOpenForChat } from "@/stores/worktree/worktree-intent-staging-store";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import {
+  queueEditOpenForChat,
+  readStagedWorktreeIntent,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import {
@@ -100,6 +104,11 @@ export interface ParkedEvictedSend {
   readonly input: ChatComposerSubmitInput;
   /** Who owned the chat's computer when the person pressed Send. */
   readonly hostOwner: HostOwnerRead | null;
+  /**
+   * The folders staged at the press, unless an earlier waiting message has
+   * them. They stay staged until a send takes them.
+   */
+  readonly folders: WorktreeIntent | null;
   /** The pending row the transcript draws while the message waits. */
   readonly row: PendingUserMessage;
   readonly onOriginSignIn: () => boolean;
@@ -183,6 +192,7 @@ export function parkedSend(
       input.hostOwner === undefined
         ? hostOwnerAtPress(hostId)
         : input.hostOwner,
+    folders: null,
     onOriginSignIn,
     row: {
       clientActionId: uuidv4(),
@@ -360,13 +370,37 @@ function keepNotSent(
     accountContext: row.accountContext,
     sentFromHostId: address.hostId,
     deliveryPolicy: input.deliveryPolicy,
-    worktreeIntent: row.restoreWorktreeIntent,
+    worktreeIntent: send.folders,
     sentAt: row.timestamp,
   });
   if (!saved) return false;
   finishReconnectDraft(input.restore);
   releaseComposerContentImageRoots(imageRootsHolder(send));
   return true;
+}
+
+function stagedFolders({
+  epicId,
+  chatId,
+  hostId,
+}: ChatDraftAddress & { readonly hostId: string }): WorktreeIntent | null {
+  return readStagedWorktreeIntent({
+    surface: "owner",
+    hostId,
+    epicId,
+    ownerKind: "chat",
+    ownerId: chatId,
+  });
+}
+
+function foldersAtPress(
+  address: ChatDraftAddress & { readonly hostId: string },
+  waiting: readonly ParkedEvictedSend[],
+): WorktreeIntent | null {
+  const staged = stagedFolders(address);
+  return waiting.some(({ folders }) => jsonValuesEqual(folders, staged))
+    ? null
+    : staged;
 }
 
 /** {@link handBack}, for a failure nothing else has told the person about. */
@@ -734,12 +768,11 @@ export function useEvictedChatSend(input: {
         releaseIfIdle();
         return false;
       }
-      const parkedMessage = parkedSend(
-        accepted,
-        sender,
-        hostId,
-        onOriginSignIn,
-      );
+      const waiting = parkedRef.current;
+      const parkedMessage = {
+        ...parkedSend(accepted, sender, hostId, onOriginSignIn),
+        folders: foldersAtPress({ epicId, chatId, hostId }, waiting),
+      };
       const send: ParkedEvictedSend =
         handle === null
           ? parkedMessage
@@ -750,7 +783,6 @@ export function useEvictedChatSend(input: {
               turn: reserveTurn(sender.userId, parkedMessage.row),
             };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
-      const waiting = parkedRef.current;
       rememberPress(send, sender.userId);
       replaceParked([...waiting, send]);
       if (waiting.length > 0) return true;
@@ -842,11 +874,17 @@ export function useEvictedChatSend(input: {
     );
     if (changed.length === 0) return;
     const address = { epicId, chatId, hostId };
-    // The box has one set of choices. A message sent with others stays in the
-    // chat as "Not sent", with its own.
+    // The box has one set of choices, folders included. A message sent with
+    // others stays in the chat as "Not sent", with its own.
+    const shownFolders = stagedFolders(address);
     const last = changed[changed.length - 1];
     const inBox = boxShowsRun(address, last)
-      ? changed.filter((send) => sameRun(send, last))
+      ? changed.filter(
+          (send) =>
+            sameRun(send, last) &&
+            (send.folders === null ||
+              jsonValuesEqual(send.folders, shownFolders)),
+        )
       : [];
     const returned = changed.filter(
       (send) => inBox.includes(send) || keepNotSent(address, send),

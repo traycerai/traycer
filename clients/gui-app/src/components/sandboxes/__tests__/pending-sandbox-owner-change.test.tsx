@@ -25,6 +25,7 @@ import {
 } from "./pending-sandbox-send-fixture";
 import { createMessageSessionHarness } from "./message-session-harness";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { act, screen, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -66,6 +67,9 @@ import {
   closeQueueEditStaging,
   openQueueEditStaging,
   queueEditStagingKey,
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -295,7 +299,10 @@ describe("a message for a chat whose sandbox is waking", () => {
     onTestFinished(await installLocksAndHydrateComposer());
   });
 
-  function seedsInChat(returnRequested: PendingSandboxSend["returnRequested"]) {
+  function seedsInChat(
+    returnRequested: PendingSandboxSend["returnRequested"],
+    worktreeIntent: WorktreeIntent | null,
+  ) {
     const row = sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
@@ -308,7 +315,7 @@ describe("a message for a chat whose sandbox is waking", () => {
       ...SEEDED,
       target: RESUME_TARGET,
       send: {
-        request: { kind: "message", chatId: CHAT.chatId },
+        request: { kind: "message", chatId: CHAT.chatId, worktreeIntent },
         ...(returnRequested === undefined ? {} : { returnRequested }),
       },
     });
@@ -317,8 +324,9 @@ describe("a message for a chat whose sandbox is waking", () => {
 
   function waitsInChat(
     returnRequested: PendingSandboxSend["returnRequested"],
+    worktreeIntent: WorktreeIntent | null,
   ): void {
-    const row = seedsInChat(returnRequested);
+    const row = seedsInChat(returnRequested, worktreeIntent);
     mocks.wake.mockResolvedValue({ kind: "awake" });
     answerSandboxRows([row], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
@@ -327,7 +335,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   }
 
   it("goes back to the chat's box, and says why once", async () => {
-    waitsInChat(undefined);
+    waitsInChat(undefined, null);
     act(() => {
       installHostDirectoryRows([TEAM]);
       answerHost(SANDBOX_HOST, CODEX_READY);
@@ -360,7 +368,7 @@ describe("a message for a chat whose sandbox is waking", () => {
     },
   ])("stays in the chat as not sent when its box $box", async (box) => {
     onTestFinished(() => closeQueueEditStaging(QUEUE_EDIT));
-    waitsInChat(undefined);
+    waitsInChat(undefined, null);
     box.take();
     act(() => {
       installHostDirectoryRows([TEAM]);
@@ -383,8 +391,46 @@ describe("a message for a chat whose sandbox is waking", () => {
     expect(shown.lines).toEqual([]);
   });
 
+  const folders = (workspacePath: string): WorktreeIntent => ({
+    entries: [
+      { kind: "local", workspacePath, repoIdentifier: null, isPrimary: true },
+    ],
+  });
+  it.each([
+    { picked: "nothing", newer: null },
+    { picked: "other folders", newer: folders("/newer") },
+  ])(
+    "keeps its folders, with $picked picked for the next message",
+    async ({ newer }) => {
+      const key: WorktreeStagingKey = {
+        surface: "owner",
+        hostId: SANDBOX_HOST,
+        epicId: CHAT.epicId,
+        ownerKind: "chat",
+        ownerId: CHAT.chatId,
+      };
+      const { setIntent, resetForTests } =
+        useWorktreeIntentStagingStore.getState();
+      onTestFinished(resetForTests);
+      setIntent(key, folders("/repo"));
+      waitsInChat(undefined, folders("/repo"));
+      useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
+      if (newer !== null) setIntent(key, newer);
+      act(() => {
+        installHostDirectoryRows([TEAM]);
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      await waitFor(() => expect(waiting()).toBeUndefined());
+
+      expect(
+        Object.values(useUnsentMessageStore.getState().messages),
+      ).toMatchObject([{ worktreeIntent: folders("/repo") }]);
+      expect(readStagedWorktreeIntent(key)).toEqual(newer);
+    },
+  );
+
   it("still stays in the chat when it is finished later, with no owner to read", async () => {
-    waitsInChat(undefined);
+    waitsInChat(undefined, null);
     useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
     saving.refused = true;
     onTestFinished(() => {
@@ -412,7 +458,7 @@ describe("a message for a chat whose sandbox is waking", () => {
 
   it("records that it belongs in the chat before it goes to a free box", async () => {
     const recorded: unknown[] = [];
-    waitsInChat(undefined);
+    waitsInChat(undefined, null);
     onTestFinished(
       usePendingSandboxSendStore.subscribe(({ sends }) => {
         if (Object.hasOwn(sends, SEND_ID))
@@ -432,7 +478,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   it("stays in the chat when its box was taken before it got there, with no owner to read", async () => {
     installHostDirectoryRows([UNREADABLE]);
     useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
-    waitsInChat({ saveInDrafts: false, inChat: true, destination: null });
+    waitsInChat({ saveInDrafts: false, inChat: true, destination: null }, null);
 
     await waitFor(() => expect(waiting()).toBeUndefined());
     expect(
@@ -449,7 +495,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   }
 
   it("stays in the chat when its owner changed after it was already going back", async () => {
-    seedsInChat(undefined);
+    seedsInChat(undefined, null);
     await ownsTheSend();
     const { beginReturn } = usePendingSandboxSendStore.getState();
     expect(beginReturn(SEND_ID, false, null, false)).toBe(true);
@@ -474,7 +520,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   });
 
   it("keeps a recorded return to Drafts when its owner changes after", async () => {
-    seedsInChat(undefined);
+    seedsInChat(undefined, null);
     await ownsTheSend();
     const { beginReturn } = usePendingSandboxSendStore.getState();
     expect(beginReturn(SEND_ID, true, null, false)).toBe(true);
@@ -486,7 +532,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   });
 
   it("stays in the chat when it was stopped and only the saved stop names its sandbox", async () => {
-    seedsInChat(undefined);
+    seedsInChat(undefined, null);
     const stopStage = readStagedSandbox(pendingSendSurfaceKey(SEND_ID));
     if (stopStage === null) throw new Error("the stage is missing");
     usePendingSandboxSendStore.setState(({ sends }) => ({
@@ -508,7 +554,7 @@ describe("a message for a chat whose sandbox is waking", () => {
 
   it("goes to Drafts when that was asked for before the owner changed", async () => {
     installHostDirectoryRows([TEAM]);
-    waitsInChat({ saveInDrafts: true, destination: null });
+    waitsInChat({ saveInDrafts: true, destination: null }, null);
 
     await waitFor(() => expect(waiting()).toBeUndefined());
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
@@ -516,7 +562,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   });
 
   it("keeps waiting to go when the owner is the same", async () => {
-    waitsInChat(undefined);
+    waitsInChat(undefined, null);
     act(() => {
       installHostDirectoryRows([PERSONAL]);
       answerHost(SANDBOX_HOST, CODEX_READY);
@@ -546,7 +592,7 @@ describe("a message for a chat whose sandbox is waking", () => {
         session.handle.dispose();
       });
       installHostDirectoryRows([UNREADABLE]);
-      waitsInChat(undefined);
+      waitsInChat(undefined, null);
       session.openAsOwner();
       act(() => answerHost(SANDBOX_HOST, CODEX_READY));
       await waitFor(() => expect(session.sent).toHaveLength(1));

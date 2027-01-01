@@ -312,6 +312,35 @@ describe("a message held back while its box can't take it", () => {
     chat.handle.dispose();
     expect(kept()).toEqual([NOT_SENT]);
   });
+
+  describe("and it was sent with folders of its own", () => {
+    const pick = (folders: WorktreeIntent) =>
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, folders);
+
+    beforeEach(async () => {
+      pick(FOLDER);
+      await heldBack(1);
+      expect(stagedFolder()).toEqual(FOLDER);
+    });
+
+    it("keeps them when the chat closes, so the next message doesn't run in them", () => {
+      chat.handle.dispose();
+      expect(
+        Object.values(useUnsentMessageStore.getState().messages),
+      ).toMatchObject([{ worktreeIntent: FOLDER }]);
+      expect(stagedFolder()).toBeUndefined();
+    });
+
+    it("leaves other folders staged when they were picked since", () => {
+      const newer = {
+        entries: [{ ...FOLDER.entries[0], workspacePath: "/newer" }],
+      };
+      pick(newer);
+      chat.handle.dispose();
+      expect(kept()).toEqual([NOT_SENT]);
+      expect(stagedFolder()).toEqual(newer);
+    });
+  });
 });
 
 describe("an opening given back for its new owner before it was sent", () => {

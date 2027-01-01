@@ -2,7 +2,7 @@
  * A desktop message held back for its computer's new owner, whose draft the
  * desktop's main process answers for.
  */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitHostHandoff,
   hostDispatchIsCurrent,
@@ -21,6 +21,11 @@ import {
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   createLegacyChatSessionHarness,
@@ -186,6 +191,31 @@ it("stays in the chat as not sent at once when a newer draft has its desktop box
   expect(state().failedSendRestoration).toBeNull();
   expect(useLandingDraftStore.getState().drafts).toEqual([]);
   expect(main.asked).toContain("finish-displaced-draft-return");
+});
+
+it("takes its folders off the next message when the chat can't save one and closes", async () => {
+  const key: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: ADDRESS.hostId,
+    epicId: ADDRESS.epicId,
+    ownerKind: "chat",
+    ownerId: ADDRESS.chatId,
+  };
+  const { setIntent, resetForTests } = useWorktreeIntentStagingStore.getState();
+  onTestFinished(resetForTests);
+  setIntent(key, {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  });
+  await heldBack("displaced", true);
+  chat.handle.dispose();
+  expect(readStagedWorktreeIntent(key)).toBeNull();
 });
 
 it.each(LEFT)(

@@ -9252,12 +9252,16 @@ function buildChatSessionStore(
     };
 
     /**
-     * Leaves a message in the chat as "Not sent". Main lets go of the draft it
-     * holds for the send only once this copy is saved.
+     * Leaves a message in the chat as "Not sent". It keeps its folders, so the
+     * ones its action put back leave the composer: the next message must not
+     * run in them. Main lets go of the draft it holds for the send only once
+     * this copy is saved.
      */
     const keepUnsent = (
+      clientActionId: string | null,
       send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
     ): boolean => {
+      if (clientActionId !== null) releaseStagingRevisionFor(clientActionId);
       const saved = keepUnsentMessage({
         ...send,
         userId: options.userId,
@@ -9297,7 +9301,7 @@ function buildChatSessionStore(
       retry: "resume" | "manual",
     ): void => {
       const messageId = uuidv4();
-      keepUnsent({
+      keepUnsent(null, {
         messageId,
         content: input.content,
         spoken: true,
@@ -9363,14 +9367,17 @@ function buildChatSessionStore(
       reason: string | null,
     ): boolean => {
       const message = recoverableSend(send, reason);
-      return message !== null && keepUnsent(message);
+      return message !== null && keepUnsent(send.clientActionId, message);
     };
 
     /** The same for one that may have arrived: Retry asks under its own id. */
     const keepUnconfirmed = (send: PendingChatAction): void => {
       const message = recoverableSend(send, null);
       if (message !== null)
-        keepUnsent({ ...message, unconfirmedActionId: send.clientActionId });
+        keepUnsent(send.clientActionId, {
+          ...message,
+          unconfirmedActionId: send.clientActionId,
+        });
     };
 
     /** The same for a message held by its recovery record. */
@@ -9379,7 +9386,7 @@ function buildChatSessionStore(
       reason: string,
     ): boolean =>
       draftWriteStillCurrent(recovery.lifetime) &&
-      keepUnsent({
+      keepUnsent(recovery.clientActionId, {
         messageId: recovery.messageId,
         content: recovery.wireContent,
         restoreContent: recovery.restore.content,
@@ -17471,10 +17478,9 @@ function buildChatSessionStore(
       const returned = get().failedSendRestoration;
       if (
         returned?.clientActionId === clientActionId &&
-        returned.mainDisplaced === true &&
-        keepReturnedInChat()
+        returned.mainDisplaced === true
       )
-        releaseStagingRevisionFor(clientActionId);
+        keepReturnedInChat();
     };
 
     /**
@@ -17886,9 +17892,6 @@ function buildChatSessionStore(
             "The message was not accepted.",
           ),
         );
-        // The message keeps its folders; the composer's next one must not run
-        // in them.
-        releaseStagingRevisionFor(frame.clientActionId);
         // The row says it; the host's own notice for it would say it again.
         suppressNoticeAfterDispatch(frame.clientActionId);
         return "unsent";

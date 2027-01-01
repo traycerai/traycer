@@ -878,6 +878,36 @@ describe("an image sent again after its computer got another owner", () => {
     expect(state().lastCopyPrompts).toEqual({});
   });
 
+  it("keeps its folders when the chat closes, so the next message doesn't run in them", async () => {
+    const key: WorktreeStagingKey = {
+      surface: "owner",
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      ownerKind: "chat",
+      ownerId: CHAT_ID,
+    };
+    const folders: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    useWorktreeIntentStagingStore.getState().setIntent(key, folders);
+    onTestFinished(() =>
+      useWorktreeIntentStagingStore.getState().resetForTests(),
+    );
+    const { ids } = await refusedThenMoved(1);
+    expect(readStagedWorktreeIntent(key)).toEqual(folders);
+    harness?.handle.dispose();
+
+    expect(readUnsentMessage(ids[0])?.worktreeIntent).toEqual(folders);
+    expect(readStagedWorktreeIntent(key)).toBeNull();
+  });
+
   it("stays in the chat as not sent behind another one on its way to the box", async () => {
     const { state, ids } = await refusedThenMoved(2);
     const first = state().failedSendRestoration;

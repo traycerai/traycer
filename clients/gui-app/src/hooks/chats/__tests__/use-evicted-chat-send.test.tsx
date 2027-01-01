@@ -2,6 +2,9 @@ import {
   closeQueueEditStaging,
   openQueueEditStaging,
   queueEditStagingKey,
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import {
   afterEach,
@@ -30,6 +33,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HydrateChatResponse } from "@traycer/protocol/host/epic/chat-hydration";
 import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -757,9 +761,12 @@ describe("useEvictedChatSend", () => {
       const notSent = () =>
         Object.values(useUnsentMessageStore.getState().messages);
 
-      async function movedAfterPick(send: SendRender): Promise<void> {
+      async function movedAfterPick(
+        send: SendRender,
+        ...inputs: readonly ChatComposerSubmitInput[]
+      ): Promise<void> {
         installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
-        await parkAndHydrate(send, INPUT);
+        await parkAndHydrate(send, ...inputs);
         act(() => {
           useKeptPicksStore.getState().keep(
             { ...CHAT, userId: SENDER.userId },
@@ -787,7 +794,7 @@ describe("useEvictedChatSend", () => {
 
       it("stays in the chat as not sent, with its own", async () => {
         const { send } = mount({ served: true, held: true });
-        await movedAfterPick(send);
+        await movedAfterPick(send, INPUT);
 
         expect(take(send)).toEqual([]);
         expect(send.result.current.parked).toEqual([]);
@@ -801,6 +808,83 @@ describe("useEvictedChatSend", () => {
         expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
       });
 
+      describe("and folders staged at the press", () => {
+        const KEY: WorktreeStagingKey = {
+          surface: "owner",
+          hostId: CHAT.hostId,
+          epicId: CHAT.epicId,
+          ownerKind: "chat",
+          ownerId: CHAT.chatId,
+        };
+        const folders = (workspacePath: string): WorktreeIntent => ({
+          entries: [
+            {
+              kind: "local",
+              workspacePath,
+              repoIdentifier: null,
+              isPrimary: true,
+            },
+          ],
+        });
+        const { setIntent, resetForTests } =
+          useWorktreeIntentStagingStore.getState();
+        afterEach(resetForTests);
+
+        it.each([
+          { picked: "nothing", newer: null },
+          { picked: "other folders", newer: folders("/newer") },
+        ])(
+          "keeps them, with $picked picked for the next message",
+          async ({ newer }) => {
+            setIntent(KEY, folders("/repo"));
+            const { send } = mount({ served: true, held: true });
+            await movedAfterPick(send, INPUT);
+            if (newer !== null) act(() => setIntent(KEY, newer));
+
+            expect(take(send)).toEqual([]);
+            expect(notSent()).toMatchObject([
+              { worktreeIntent: folders("/repo") },
+            ]);
+            expect(readStagedWorktreeIntent(KEY)).toEqual(newer);
+          },
+        );
+
+        it("leaves the box to the message sent with the folders it shows", async () => {
+          installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+          setIntent(KEY, folders("/first"));
+          const { send } = mount({ served: true, held: true });
+          await parkAndHydrate(send, INPUT);
+          act(() => setIntent(KEY, folders("/second")));
+          park(send, SECOND_INPUT);
+          act(() => {
+            installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
+          });
+
+          expect(take(send)).toEqual([]);
+          expect(send.result.current.parked).toEqual([]);
+          expect(notSent()).toMatchObject([
+            {
+              restoreContent: INPUT.content,
+              worktreeIntent: folders("/first"),
+            },
+          ]);
+          expect(draftOf(CHAT.chatId)?.content).toEqual(SECOND_INPUT.content);
+          expect(readStagedWorktreeIntent(KEY)).toEqual(folders("/second"));
+        });
+
+        it("gives them to the first message waiting, not to each", async () => {
+          setIntent(KEY, folders("/repo"));
+          const { send } = mount({ served: true, held: true });
+          await movedAfterPick(send, INPUT, SECOND_INPUT);
+
+          expect(take(send)).toEqual([]);
+          expect(notSent().map((message) => message.worktreeIntent)).toEqual([
+            folders("/repo"),
+            null,
+          ]);
+        });
+      });
+
       it("keeps waiting, unsent, while that cannot be saved", async () => {
         const local = localStorage.setItem.bind(localStorage);
         const full = vi
@@ -812,7 +896,7 @@ describe("useEvictedChatSend", () => {
           });
         onTestFinished(() => full.mockRestore());
         const { send } = mount({ served: true, held: true });
-        await movedAfterPick(send);
+        await movedAfterPick(send, INPUT);
 
         expect(take(send)).toEqual([]);
         expect(send.result.current.parked).toHaveLength(1);

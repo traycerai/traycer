@@ -1,8 +1,15 @@
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   moveToUnsentMessages,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
+import {
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  worktreeStagingKeyString,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 
 /**
  * What becomes of a message held back because its computer changed owner,
@@ -25,13 +32,42 @@ export function heldBackAnswer(message: {
 
 /**
  * Moves a message that never left into its chat as "Not sent". `false` where
- * that could not be saved: its source is then still the only copy.
+ * that could not be saved: its source is then still the only copy. Its folders
+ * go with it: its chat's next message must not run in them.
  */
 export function keepHeldBackMessage(
   message: Omit<UnsentMessage, "reason" | "unconfirmedActionId">,
 ): boolean {
-  return moveToUnsentMessages({
+  const kept = moveToUnsentMessages({
     ...message,
     reason: HOST_OWNER_CHANGED_MESSAGE,
   });
+  if (kept) unstageFoldersOf(message);
+  return kept;
+}
+
+/** Clears its chat's staged folders, unless others were picked since. */
+function unstageFoldersOf({
+  hostId,
+  epicId,
+  chatId,
+  worktreeIntent,
+}: Pick<
+  UnsentMessage,
+  "hostId" | "epicId" | "chatId" | "worktreeIntent"
+>): void {
+  const key: WorktreeStagingKey = {
+    surface: "owner",
+    hostId,
+    epicId,
+    ownerKind: "chat",
+    ownerId: chatId,
+  };
+  const staged = readStagedWorktreeIntent(key);
+  if (staged === null || !jsonValuesEqual(staged, worktreeIntent)) return;
+  const staging = useWorktreeIntentStagingStore.getState();
+  staging.releaseIntentForDispatch(
+    key,
+    staging.revisionByKey[worktreeStagingKeyString(key)] ?? 0,
+  );
 }
