@@ -60,6 +60,11 @@ import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { commitHostInstallSourceWithAttempt } from "../host/update-mutation";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import {
+  macSwapAdmissionFor,
+  retryWhileHostStarts,
+} from "../host/mac-swap-admission";
+import { createMacSwapLifecycle } from "../service/mac-swap-lifecycle";
+import {
   gateStoreFormatFloor,
   ungatedStoreFormatFloorEvidence,
   type StoreFormatFloorEvidence,
@@ -133,7 +138,9 @@ export interface HostInstallArgs {
   // where Desktop owns registration via SMAppService. A null-runtime
   // archive simply lands as `activationUnknown` debt. Truly bytes-only:
   // no stop, no register/rewrite, no start, even when a service is
-  // already registered on POSIX. Windows requires a fresh slot.
+  // already registered on POSIX. Windows requires a fresh slot. The app's
+  // own install on a Mac differs unless forced: it refuses a busy host and
+  // restarts an idle one around the swap (`host/mac-swap-admission.ts`).
   // `createServiceInstallLifecycle`'s `bootstrap:
   // null` still rewrites and re-loads an EXISTING registration post-
   // swap, which is not what this flag promises.
@@ -152,8 +159,8 @@ export interface HostInstallArgs {
   // `host stop --force`. Without it a busy host denies the claim and
   // the install aborts with `E_HOST_BUSY`.
   // Mutually exclusive with `ifIdle` (one refuses on busy work, the
-  // other kills it). Inert on the bytes-only path (`noServiceRegister`):
-  // that path performs no stop for force to escalate.
+  // other kills it). On the bytes-only path (`noServiceRegister`) it only
+  // skips the busy check of the app's own install on a Mac.
   readonly force: boolean;
   /**
    * Install even when a chat store on this machine is stamped in a format the
@@ -294,25 +301,39 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           args.acceptStoreFormatLoss,
         );
 
-        // Skip the whole lifecycle for bytes-only installs. See
+        const { environment } = ctx.runtime;
+        const macSwap = macSwapAdmissionFor("host install", environment, {
+          changesOnlyFiles: args.noServiceRegister,
+          force: args.force,
+          origin: args.lifecycleOrigin,
+        });
+        // Skip the whole lifecycle for other bytes-only installs. See
         // `noServiceRegister`.
         const handle: ServiceInstallLifecycleHandle | null =
-          args.noServiceRegister
-            ? null
-            : createServiceInstallLifecycle({
-                stagedUpdate: false,
-                environment: ctx.runtime.environment,
+          macSwap !== null
+            ? createMacSwapLifecycle({
+                environment,
                 command: "host install",
-                bootstrap: {
-                  enableLinger: args.enableLinger,
-                  allowSelfInvocation: args.allowSelfInvocation,
-                },
-                force: args.force,
+                stagedUpdate: false,
+                admission: macSwap,
                 onWillStopHost: null,
-                // `host install` advances no attempt record - it is not an
-                // update - so it observes neither swap barrier.
-                hooks: NO_INSTALL_PHASE_HOOKS,
-              });
+              })
+            : args.noServiceRegister
+              ? null
+              : createServiceInstallLifecycle({
+                  stagedUpdate: false,
+                  environment: ctx.runtime.environment,
+                  command: "host install",
+                  bootstrap: {
+                    enableLinger: args.enableLinger,
+                    allowSelfInvocation: args.allowSelfInvocation,
+                  },
+                  force: args.force,
+                  onWillStopHost: null,
+                  // `host install` advances no attempt record - it is not an
+                  // update - so it observes neither swap barrier.
+                  hooks: NO_INSTALL_PHASE_HOOKS,
+                });
         const lifecycle =
           handle !== null
             ? handle.lifecycle
@@ -348,85 +369,92 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             Date.now(),
           ),
         };
-        const result = await withCliUpdateExecutionSegment(
-          contenderOptions,
-          async (capability) => {
-            const verify = (): Promise<void> =>
-              requireCliUpdateMutationCapability(capability, contenderOptions);
-            // The outer attempt capability intentionally spans staging. This
-            // preserves the existing no-download-under-cli-lock rule while
-            // refusing active/corrupt attempt state before the first byte.
-            const staged = await stageHostInstallSource({
-              environment: ctx.runtime.environment,
-              source,
-              onProgress: (info) => ctx.progress(info),
-              recordVersionOverride: null,
-              verifyMutationCapability: verify,
-              // No attempt record to advance; see `hooks` above.
-              beforeExtract: async () => {},
-            });
-            try {
-              return await withCliAttemptMutation(
-                capability,
-                contenderOptions,
-                async () => {
-                  if (windowsFreshInstall) {
-                    await assertFreshWindowsInstallSlot(
-                      ctx.runtime.environment,
-                    );
-                  }
-                  // A desktop install never replaces a host a person started in a
-                  // terminal: refused before the busy probe and the commit's stop,
-                  // and the catch below scrubs the staged download. Bytes-only
-                  // (`--no-service-register`) stops nothing and is not refused.
-                  if (!args.noServiceRegister) {
-                    await refuseDesktopDisruptionOfForegroundRun(
-                      "host install",
-                      ctx.runtime.environment,
-                      args.lifecycleOrigin,
-                    );
-                  }
-                  if (args.ifIdle) {
-                    await assertHostNotBusy(ctx.runtime.environment);
-                  }
-                  beginCommit();
-                  // Version hold recorded via the committer's post-swap observer,
-                  // at the true successful-swap boundary under this mutation lock
-                  // and keyed on the ACTUAL committed vs previous records: a `host
-                  // install --release X` below the prior install (the desktop's
-                  // rollback UI drives exactly this, ordinary AND bytes-only) is
-                  // held, bound to the committed `installId`. A forward/equal
-                  // install writes nothing.
-                  return commitHostInstallSourceWithAttempt(
-                    capability,
-                    contenderOptions,
-                    args.lifecycleOrigin,
-                    {
-                      environment: ctx.runtime.environment,
-                      staged,
-                      freshWindowsSlot: windowsFreshInstall,
-                      onProgress: (info) => ctx.progress(info),
-                      lifecycle,
-                      onWillSwap: null,
-                      storeFormatFloor,
-                      onSwapCommitted: holdVersionOnSwapCommitted(
+        const result = await retryWhileHostStarts(macSwap, () =>
+          withCliUpdateExecutionSegment(
+            contenderOptions,
+            async (capability) => {
+              const verify = (): Promise<void> =>
+                requireCliUpdateMutationCapability(
+                  capability,
+                  contenderOptions,
+                );
+              // Before the download. The commit asks again.
+              await macSwap?.admit();
+              // The outer attempt capability intentionally spans staging. This
+              // preserves the existing no-download-under-cli-lock rule while
+              // refusing active/corrupt attempt state before the first byte.
+              const staged = await stageHostInstallSource({
+                environment: ctx.runtime.environment,
+                source,
+                onProgress: (info) => ctx.progress(info),
+                recordVersionOverride: null,
+                verifyMutationCapability: verify,
+                // No attempt record to advance; see `hooks` above.
+                beforeExtract: async () => {},
+              });
+              try {
+                return await withCliAttemptMutation(
+                  capability,
+                  contenderOptions,
+                  async () => {
+                    if (windowsFreshInstall) {
+                      await assertFreshWindowsInstallSlot(
                         ctx.runtime.environment,
-                      ),
-                    },
-                  );
-                },
-              );
-            } catch (err) {
-              // A failed final mutation leaves the pre-staged temp owned by this
-              // execution segment. Scrub it before capability release.
-              await discardStagedHostInstallSource(
-                ctx.runtime.environment,
-                staged,
-                verify,
-              );
-              throw err;
-            }
-          },
+                      );
+                    }
+                    // A desktop install never replaces a host a person started in a
+                    // terminal: refused before the busy probe and the commit's stop,
+                    // and the catch below scrubs the staged download. The Mac
+                    // lifecycle performs its own check before the stop.
+                    if (!args.noServiceRegister) {
+                      await refuseDesktopDisruptionOfForegroundRun(
+                        "host install",
+                        ctx.runtime.environment,
+                        args.lifecycleOrigin,
+                      );
+                    }
+                    if (args.ifIdle) {
+                      await assertHostNotBusy(ctx.runtime.environment);
+                    }
+                    beginCommit();
+                    // Version hold recorded via the committer's post-swap observer,
+                    // at the true successful-swap boundary under this mutation lock
+                    // and keyed on the ACTUAL committed vs previous records: a `host
+                    // install --release X` below the prior install (the desktop's
+                    // rollback UI drives exactly this, ordinary AND bytes-only) is
+                    // held, bound to the committed `installId`. A forward/equal
+                    // install writes nothing.
+                    return commitHostInstallSourceWithAttempt(
+                      capability,
+                      contenderOptions,
+                      args.lifecycleOrigin,
+                      {
+                        environment: ctx.runtime.environment,
+                        staged,
+                        freshWindowsSlot: windowsFreshInstall,
+                        onProgress: (info) => ctx.progress(info),
+                        lifecycle,
+                        onWillSwap: null,
+                        storeFormatFloor,
+                        onSwapCommitted: holdVersionOnSwapCommitted(
+                          ctx.runtime.environment,
+                        ),
+                      },
+                    );
+                  },
+                );
+              } catch (err) {
+                // A failed final mutation leaves the pre-staged temp owned by this
+                // execution segment. Scrub it before capability release.
+                await discardStagedHostInstallSource(
+                  ctx.runtime.environment,
+                  staged,
+                  verify,
+                );
+                throw err;
+              }
+            },
+          ),
         );
 
         ctx.runtime.logger.info("Host install command completed", {

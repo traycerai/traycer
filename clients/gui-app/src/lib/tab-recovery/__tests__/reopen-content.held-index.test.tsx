@@ -99,7 +99,8 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
   HtmlArtifactDownloadMenuItem: () => null,
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: NO_ARTIFACTS }),

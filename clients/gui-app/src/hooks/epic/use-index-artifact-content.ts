@@ -50,6 +50,7 @@ import {
   readHostReadiness,
   useReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import {
@@ -504,8 +505,9 @@ function useIndexContentReader(
 /**
  * `artifactId`'s content, pinned at the `content` grade while mounted;
  * `null` where the task is not read through the index lane. While the index is
- * withheld it stays on the content last answered, which reads as awaiting its
- * next answer.
+ * withheld, or the task's next session has yet to answer, it stays on the
+ * content last answered, which reads as awaiting its next answer. Key the
+ * caller by artifact: what is kept is not checked against `artifactId`.
  */
 export function useDisplayedIndexArtifactContent(
   artifactId: string,
@@ -534,10 +536,90 @@ export function useDisplayedIndexArtifactContent(
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
   )
     setLast(pair === null ? null : { pair, scope });
-  return useMemo(
+  const content = useMemo(
     () => contentFromPin(view, pair, reader, confirmed),
     [view, pair, reader, confirmed],
   );
+  return useContentUntilAnswered(content, scope);
+}
+
+/** What an artifact last showed, and who it was read for. */
+interface SettledContent {
+  readonly content: IndexArtifactContent;
+  readonly scope: string | null;
+  readonly userId: string | null;
+  /** Another reader took over since and has yet to answer. */
+  readonly outlived: boolean;
+}
+
+/**
+ * `content`, or what was on show while its reader has yet to answer. Another
+ * session, computer or authority starts with nothing to say, and that is no
+ * reason to take a page away and draw it again. What is kept reads as
+ * awaiting its next answer, and its own reader decides what it may still
+ * serve. It is never kept for another account.
+ */
+function useContentUntilAnswered(
+  content: IndexArtifactContent | null,
+  scope: string | null,
+): IndexArtifactContent | null {
+  const userId = useAuthStore(accountUserId);
+  const [settled, setSettled] = useState<SettledContent | null>(null);
+  const last = settled?.content ?? null;
+  const kept = useMemo(
+    () => (last === null ? null : awaitingAnswer(last)),
+    [last],
+  );
+  if (
+    settled !== null &&
+    settled.userId === userId &&
+    (settled.outlived || settled.scope !== scope) &&
+    !isAnswer(content)
+  ) {
+    if (!settled.outlived) setSettled({ ...settled, outlived: true });
+    return kept;
+  }
+  const next = settledBy(settled, { content, scope, userId });
+  if (next !== settled) setSettled(next);
+  return content;
+}
+
+/** Whether the reader of `content` has said what it serves, or that it is gone. */
+function isAnswer(content: IndexArtifactContent | null): boolean {
+  if (content === null) return false;
+  return (
+    content.state === "closed" ||
+    (content.state === "shown" && content.shown.answered)
+  );
+}
+
+/** What to keep now that `now` is on show: nothing where it shows nothing. */
+function settledBy(
+  settled: SettledContent | null,
+  now: {
+    readonly content: IndexArtifactContent | null;
+    readonly scope: string | null;
+    readonly userId: string | null;
+  },
+): SettledContent | null {
+  const { content, scope, userId } = now;
+  if (content?.state !== "shown" && content?.state !== "closed") return null;
+  const same =
+    settled !== null &&
+    !settled.outlived &&
+    settled.content === content &&
+    settled.scope === scope &&
+    settled.userId === userId;
+  return same ? settled : { content, scope, userId, outlived: false };
+}
+
+function awaitingAnswer(content: IndexArtifactContent): IndexArtifactContent {
+  return content.state === "shown"
+    ? {
+        ...content,
+        shown: { ...content.shown, answered: false, awaiting: true },
+      }
+    : content;
 }
 
 function contentFromPin(

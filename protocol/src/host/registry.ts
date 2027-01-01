@@ -1122,6 +1122,8 @@ import {
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessV12,
+  epicGrantAccessV13,
+  epicGrantAccessUpgradeV12ToV13,
   epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusUpgradeV10ToV11,
@@ -1872,8 +1874,12 @@ import {
   workspaceBindingRemoveEntryResponseSchema,
   worktreeSetEntryModeRequestSchema,
   worktreeSetEntryModeResponseSchema,
+  worktreeGetRepoScriptsRequestSchema,
+  worktreeGetRepoScriptsResponseSchema,
   worktreeSetRepoScriptsRequestSchema,
+  worktreeSetRepoScriptsRequestSchemaV10,
   worktreeSetRepoScriptsResponseSchema,
+  worktreeSetRepoScriptsResponseSchemaV10,
   worktreeSetRepoBranchPrefixRequestSchema,
   worktreeSetRepoBranchPrefixResponseSchema,
   worktreeGetBindingRequestSchema,
@@ -2876,8 +2882,36 @@ export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
   method: "worktree.setRepoScripts",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetRepoScriptsRequestSchemaV10,
+  responseSchema: worktreeSetRepoScriptsResponseSchemaV10,
+});
+
+// `@1.1` adds the optional `requireWorktreeRoot` and `openedWith`, and the
+// `reason` of a refusal. Every host built on this protocol announces the minor,
+// so it doesn't prove that a host checks them. `worktree.getRepoScripts` does:
+// only a host with a handler for it announces it, and that one lands together
+// with the checks.
+export const worktreeSetRepoScriptsV11 = defineRpcContract({
+  method: "worktree.setRepoScripts",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetRepoScriptsRequestSchema,
   responseSchema: worktreeSetRepoScriptsResponseSchema,
+});
+export const worktreeSetRepoScriptsUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetRepoScriptsV10,
+  typeof worktreeSetRepoScriptsV11
+>({
+  from: worktreeSetRepoScriptsV10.schemaVersion,
+  to: worktreeSetRepoScriptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const worktreeGetRepoScriptsV10 = defineRpcContract({
+  method: "worktree.getRepoScripts",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeGetRepoScriptsRequestSchema,
+  responseSchema: worktreeGetRepoScriptsResponseSchema,
 });
 
 // `worktree.setRepoBranchPrefix@1.0` - a brand-new method (not a version bump
@@ -11219,7 +11253,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11232,6 +11266,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicGrantAccessV12,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
+        3: {
+          contract: epicGrantAccessV13,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -13644,14 +13682,33 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "worktree.setRepoScripts": {
+  // An older host lacks the checks at Save too, so the app then opens and saves
+  // as before.
+  "worktree.getRepoScripts": {
     degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
         0: {
+          contract: worktreeGetRepoScriptsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "worktree.setRepoScripts": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
           contract: worktreeSetRepoScriptsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetRepoScriptsV11,
+          upgradeFromPreviousVersion: worktreeSetRepoScriptsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

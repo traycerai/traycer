@@ -1162,7 +1162,7 @@ describe("useLandingComposerActions", () => {
       },
     );
 
-    act(() => {
+    const press = () => {
       result.current.submit({
         draftId: null,
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
@@ -1171,8 +1171,17 @@ describe("useLandingComposerActions", () => {
         settled: null,
         toolbar: defaultToolbar(),
       });
+    };
+    act(press);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(result.current.worktreeRefusal).toEqual({
+      hostId: TEST_HOST_ID,
+      draftId: null,
     });
-
+    const first = result.current.worktreeRefusal;
+    act(press);
+    expect(result.current.worktreeRefusal).not.toBe(first);
+    expect(toast.info).not.toHaveBeenCalled();
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
@@ -1183,6 +1192,12 @@ describe("useLandingComposerActions", () => {
         })
       ],
     ).toBeDefined();
+    act(() => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setSuspendedWorkspacePaths(key, []);
+    });
+    expect(toast.dismiss).not.toHaveBeenCalled();
     queryClient.clear();
   });
 

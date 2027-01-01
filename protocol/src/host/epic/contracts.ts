@@ -87,6 +87,7 @@ import {
   getArtifactShareResponseSchema,
   grantEpicAccessRequestSchema,
   grantEpicAccessResponseSchema,
+  grantEpicAccessResponseSchemaV13,
   listCommentThreadsRequestSchema,
   listCommentThreadsRequestSchemaPreHtml,
   listCommentThreadsResponseSchema,
@@ -1328,6 +1329,25 @@ export const epicGrantAccessUpgradeV11ToV12 = defineUpgradePath<
 >({
   from: epicGrantAccessV11.schemaVersion,
   to: epicGrantAccessV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// 1.3 adds `missedInviteIndices` to the answer. A 1.2 peer's answer upgrades
+// without it, and a 1.2 caller's response schema strips it.
+export const epicGrantAccessV13 = defineRpcContract({
+  method: "epic.grantAccess",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: grantEpicAccessRequestSchema,
+  responseSchema: grantEpicAccessResponseSchemaV13,
+});
+
+export const epicGrantAccessUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicGrantAccessV12,
+  typeof epicGrantAccessV13
+>({
+  from: epicGrantAccessV12.schemaVersion,
+  to: epicGrantAccessV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

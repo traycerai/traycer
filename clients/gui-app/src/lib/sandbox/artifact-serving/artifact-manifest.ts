@@ -31,3 +31,24 @@ export function resolveManifestPath(
     return null;
   return manifest.files[path];
 }
+
+/** Whether both name the same files with the same bytes, or neither is there. */
+export function artifactManifestsEqual(
+  left: ArtifactManifest | null,
+  right: ArtifactManifest | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  const paths = Object.keys(left.files);
+  if (paths.length !== Object.keys(right.files).length) return false;
+  return paths.every((path) => {
+    if (!Object.hasOwn(right.files, path)) return false;
+    const a = left.files[path];
+    const b = right.files[path];
+    return (
+      a.sha256 === b.sha256 &&
+      a.byteLength === b.byteLength &&
+      a.mediaType === b.mediaType
+    );
+  });
+}

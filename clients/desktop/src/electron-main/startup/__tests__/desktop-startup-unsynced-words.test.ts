@@ -265,6 +265,10 @@ vi.mock("../../host/host-controller", async () => {
     },
   };
 });
+const recordInstalledDesktopApp = vi.hoisted(() =>
+  vi.fn(() => Promise.resolve()),
+);
+vi.mock("../../host/desktop-app-record", () => ({ recordInstalledDesktopApp }));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     readPolicy(): Promise<{ mode: string; rev: number }> {
@@ -699,6 +703,13 @@ afterEach(() => {
 
 afterAll(() => {
   rmSync(sandbox.base, { recursive: true, force: true });
+});
+
+it("records the installed app beside the host, also with no host to manage", async () => {
+  await bootOneWindow([]);
+  expect(recordInstalledDesktopApp).toHaveBeenCalledExactlyOnceWith(
+    `${sandbox.root}/host`,
+  );
 });
 
 describe("quit with several windows", () => {

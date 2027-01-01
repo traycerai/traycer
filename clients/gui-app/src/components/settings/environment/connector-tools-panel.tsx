@@ -5,6 +5,7 @@ import {
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
+import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -294,6 +295,7 @@ function EmptyTools(props: {
       workspaceRoot: null,
       serverName: server.name,
       forceRefresh: true,
+      failurePrefix: prefix,
     });
   };
   return (
@@ -316,11 +318,18 @@ function ToolReads(props: {
   readonly empty: ReactNode;
   readonly onRetry: () => void;
 }): ReactNode {
+  const prefix = useConnectorFailurePrefix();
   if (props.reading) return <MutedAgentSpinner />;
   if (props.unread.length === 0) return props.empty;
+  // Any other failure may never have reached that computer.
+  const from = props.unread.every((list) =>
+    isProviderNativeRpcError(list.error),
+  )
+    ? prefix
+    : "";
   return (
     <>
-      <ConnectorLine tone="failed">Couldn't read the tools</ConnectorLine>
+      <ConnectorLine tone="failed">{`${from}Couldn't read the tools`}</ConnectorLine>
       <div>
         <Button type="button" variant="outline" onClick={props.onRetry}>
           {COPY.tryAgain}
