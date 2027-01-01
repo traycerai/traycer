@@ -10065,12 +10065,11 @@ describe("<ChatTile />", () => {
         createdAt: 1,
       });
       const tile = await mountHiddenStreamingTile();
-      const streaming = {
+      emitStreamingSnapshot({
         messages: [hostUserMessage(), streamingAssistantMessage()],
         pendingInterviews: [],
         queueItems: [],
-      };
-      emitStreamingSnapshot(streaming);
+      });
       await screen.findByText("Weighing the options.", { exact: false });
       await settleLegendList();
       const list = vi.spyOn(chatMessagesModule, "ChatMessages");
@@ -10078,9 +10077,6 @@ describe("<ChatTile />", () => {
       tile.setPaneVisible(false);
       await settleLegendList();
       const hidden = list.mock.lastCall?.[0];
-      // The whole chat again, as the host sends it when one part of it moved.
-      emitStreamingSnapshot(streaming);
-      await settleLegendList();
       const body = vi.spyOn(
         backgroundTranscriptModule,
         "useBackgroundTranscript",
@@ -10118,8 +10114,8 @@ describe("<ChatTile />", () => {
         });
       });
       await settleLegendList();
-      // The tile acts on both while hidden. The app, which is compiled, draws
-      // its list again only for a prop that changed.
+      // The tile acts on that command while hidden. The app, which is compiled,
+      // draws its list again only for a prop that changed.
       expect(shallow(list.mock.lastCall?.[0], hidden)).toBe(true);
 
       tile.setPaneVisible(true);

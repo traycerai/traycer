@@ -4167,6 +4167,24 @@ function useClearAbortedScrollRequest(
 }
 
 /**
+ * The turn of the session in `view`. Rows that stand in for a session still
+ * loading come from the one before it, whose turn may be long over: the turn is
+ * then that of `handle`, the session that loads.
+ */
+function useDrawnTurn(
+  view: StoreApi<ChatSessionState>,
+  rows: {
+    readonly handle: ChatSessionStoreHandle;
+    readonly standsIn: boolean;
+  },
+): DrawnTurnFields {
+  return useStore(
+    rows.standsIn ? rows.handle.store : view,
+    useShallow(selectDrawnTurnFields),
+  );
+}
+
+/**
  * Hands the tile's body its transcript. Hiding and revealing switch the store
  * it is read from during render, but not the fields, unless the chat missed
  * something: only then is the body drawn, in the render that shows it.
@@ -4232,12 +4250,10 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
     DRAWN_VIEW_POLICY,
   );
   const sessionTranscript = useStore(store, useShallow(selectTranscriptFields));
-  // Rows that stand in for a session still loading come from the one before it,
-  // whose turn may be long over: the turn is then the new session's.
-  const drawnTurn = useStore(
-    transcriptSession === sendSession ? store : props.handle.store,
-    useShallow(selectDrawnTurnFields),
-  );
+  const drawnTurn = useDrawnTurn(store, {
+    handle: props.handle,
+    standsIn: transcriptSession !== sendSession,
+  });
   const stillDrawn = textStillDrawn(
     openingText,
     visible ? openingText : drawnText,

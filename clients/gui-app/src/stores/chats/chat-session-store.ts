@@ -40,7 +40,6 @@ import {
 import { computerReturnPossible } from "./chat-owner-return";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { shallow } from "zustand/shallow";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   accountWriteLifetimeCurrent,
@@ -766,11 +765,6 @@ export type RequestDecision = Extract<
   ChatOwnerActionFrame,
   { readonly kind: "requestDecide" }
 >["decision"];
-
-/** `held` while `next` has the same entries, so what follows it is not drawn again. */
-function heldIfSame<T extends object>(held: T, next: T): T {
-  return shallow(held, next) ? held : next;
-}
 
 /** Omitted means unchanged (a host below 1.55 never sends it); only an explicit null releases the hold. */
 function retirementHoldAfter(
@@ -10052,55 +10046,30 @@ function buildChatSessionStore(
           // that neither array is RETAINED, and `{...chat, messages: []}`
           // would still hold `events` (and any transcript-bearing field a
           // later minor adds). See `ChatSessionRecord`.
-          //
-          // A new record on every snapshot, also when it says the same: an
-          // answer to a settings write counts only until the next snapshot,
-          // which `settleKeptPicks` tells by this identity.
           chat: chatRecordWithoutTranscript(frame.snapshot.chat),
           currentComposerSettings: nextComposerSettings,
-          // A host sends the whole snapshot again when one part of it moved.
-          // What it only repeats keeps its identity below: the chat's tiles
-          // compare these by identity, and a new one redraws them.
-          access: replaceEqualDeep(state.access, frame.snapshot.access),
+          access: frame.snapshot.access,
           messages,
           events: frame.snapshot.chat.events,
-          queue: replaceEqualDeep(state.queue, queue),
+          queue,
           sendWouldQueue: frame.snapshot.sendWouldQueue,
           sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
           lastSendSnapshotRevision: (state.sendHostFrameRevision ?? 0) + 1,
           queueBaselineEpoch: transcriptBaselineEpoch,
           runStatus: frame.snapshot.runStatus,
           retirementHold: frame.snapshot.retirementHold ?? null,
-          activeTurn: replaceEqualDeep(
-            state.activeTurn,
-            frame.snapshot.activeTurn,
-          ),
+          activeTurn: frame.snapshot.activeTurn,
           turnInProgress: frame.snapshot.turnInProgress,
           turnLifecycleRevision: nextTurnLifecycleRevision(state, {
             activeTurn: frame.snapshot.activeTurn,
             turnInProgress: frame.snapshot.turnInProgress,
             runStatus: frame.snapshot.runStatus,
           }),
-          pendingApprovals: replaceEqualDeep(
-            state.pendingApprovals,
-            frame.snapshot.pendingApprovals,
-          ),
-          pendingFileEditApprovals: replaceEqualDeep(
-            state.pendingFileEditApprovals,
-            frame.snapshot.pendingFileEditApprovals,
-          ),
-          pendingInterviews: replaceEqualDeep(
-            state.pendingInterviews,
-            frame.snapshot.pendingInterviews,
-          ),
-          accumulatedFileChanges: replaceEqualDeep(
-            state.accumulatedFileChanges,
-            frame.snapshot.accumulatedFileChanges,
-          ),
-          backgroundItems: replaceEqualDeep(
-            state.backgroundItems,
-            frame.snapshot.backgroundItems,
-          ),
+          pendingApprovals: frame.snapshot.pendingApprovals,
+          pendingFileEditApprovals: frame.snapshot.pendingFileEditApprovals,
+          pendingInterviews: frame.snapshot.pendingInterviews,
+          accumulatedFileChanges: frame.snapshot.accumulatedFileChanges,
+          backgroundItems: frame.snapshot.backgroundItems,
           // Straight across, deliberately WITHOUT the `??` fallback the
           // neighbours take: for these two `undefined` is a value ("no
           // traversal", "no offer") rather than an omission, and it is the one
@@ -10130,18 +10099,9 @@ function buildChatSessionStore(
             frame.snapshot.pendingFallback,
             connectionEpoch,
           ),
-          managedCommands: replaceEqualDeep(
-            state.managedCommands,
-            frame.snapshot.managedCommands,
-          ),
-          heldUpdates: replaceEqualDeep(
-            state.heldUpdates,
-            frame.snapshot.heldUpdates,
-          ),
-          portForwards: replaceEqualDeep(
-            state.portForwards,
-            frame.snapshot.portForwards,
-          ),
+          managedCommands: frame.snapshot.managedCommands,
+          heldUpdates: frame.snapshot.heldUpdates,
+          portForwards: frame.snapshot.portForwards,
           // Drop per-item stops whose task has left the running-only list
           // (its terminal landed) and clear the stop-all flag once nothing
           // is left running, so settled rows never stay disabled. A stop
@@ -10178,8 +10138,8 @@ function buildChatSessionStore(
             )
               ? null
               : state.pendingBackgroundSessionStop,
-          pendingActions: heldIfSame(state.pendingActions, pendingActions),
-          acceptedActions: heldIfSame(state.acceptedActions, acceptedActions),
+          pendingActions,
+          acceptedActions,
           pendingUserMessages: settled.pendingUserMessages,
           // Every swept cancel is settled here whichever way it went, so none
           // can outlive the connection that stranded it.
@@ -15833,19 +15793,12 @@ function buildChatSessionStore(
       | "subscriberMayAct"
     > => {
       const stated = statedAccessPublication(snapshot);
-      const held = get();
       return {
         ...stated,
-        chatRole: replaceEqualDeep(held.chatRole, stated.chatRole),
-        accessVerdict: replaceEqualDeep(
-          held.accessVerdict,
-          stated.accessVerdict,
-        ),
-        publication: replaceEqualDeep(held.publication, stated.publication),
         subscriberMayAct: subscriberMayActAfterSnapshot(
           stated.accessVerdict,
           snapshot.access.canAct,
-          held.subscriberMayAct,
+          get().subscriberMayAct,
         ),
       };
     };
@@ -18692,10 +18645,7 @@ function buildChatSessionStore(
           liveProviderUsage: undefined,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
-          pendingRequests: replaceEqualDeep(
-            get().pendingRequests,
-            frame.snapshot.pendingRequests,
-          ),
+          pendingRequests: frame.snapshot.pendingRequests,
           settledRequests: withSettledRequests(
             get().settledRequests,
             frame.snapshot.pendingRequests,
