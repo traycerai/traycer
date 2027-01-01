@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   type QueryClient,
   useQueryClient,
@@ -32,7 +33,8 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
   const runnerHost = useRunnerHost();
   const { hostManagement } = runnerHost;
   const queryClient = useQueryClient();
-  return useMutation<TraycerUninstallResult, Error, void, number>({
+  const writesBeforeRef = useRef(0);
+  return useMutation<TraycerUninstallResult>({
     mutationKey: runnerMutationKeys.uninstallTraycer(),
     mutationFn: () => {
       if (hostManagement === null) {
@@ -40,15 +42,14 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
           new Error("Removing Traycer is not available on this platform."),
         );
       }
+      writesBeforeRef.current = removedWrites(queryClient, hostManagement);
       return hostManagement.uninstallTraycer();
     },
-    onMutate: () =>
-      hostManagement === null ? 0 : removedWrites(queryClient, hostManagement),
     // `declined` is main's refusal - a host started in a terminal, another
     // Traycer process holding the lock - and it removed NOTHING (not even the
     // removed-by-user mark), so it is a notice with main's own words rather
     // than a failure, and the row stays on Remove Traycer.
-    onSuccess: async (result, _input, writesBefore) => {
+    onSuccess: async (result) => {
       if (result.kind === "declined") {
         toastHostRepairDeclined("Remove Traycer", result.message);
         return;
@@ -57,14 +58,16 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
       // The desktop can answer well after the removal ended. A Reinstall since
       // then, here or in another window, cleared the saved removal.
       const saved = await hostManagement.getRemovalState().catch(() => null);
-      if (saved?.removedByUser === false) return;
+      const cleared = saved?.removedByUser === false;
       // A host that came up since the click and still runs is newer too. One
       // that is gone again is the one this removal stopped.
-      const cameUp = removedWrites(queryClient, hostManagement) > writesBefore;
-      if (cameUp && hostRuns(runnerHost)) return;
+      const cameUp =
+        removedWrites(queryClient, hostManagement) > writesBeforeRef.current;
+      if (cameUp && (cleared || hostRuns(runnerHost))) return;
+      // A cleared removal ends an earlier attempt's result too.
       queryClient.setQueryData(
         runnerQueryKeys.traycerRemoved(hostManagement),
-        result,
+        cleared ? null : result,
       );
     },
     onSettled: () => {

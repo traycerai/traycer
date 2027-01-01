@@ -389,6 +389,11 @@ describe("HostProvisioningController - staged wait and localHostState derivation
         hostManagement: management,
       });
       const { queryClient } = mountProvisioningLifecycle(host);
+      // An earlier attempt's result, which the one in flight replaces or ends.
+      queryClient.setQueryData(runnerQueryKeys.traycerRemoved(management), {
+        ...removed,
+        kind: "incomplete",
+      });
       const { result } = renderHook(() => useRunnerUninstallTraycer(), {
         wrapper: ({ children }) => (
           <QueryClientProvider client={queryClient}>
@@ -406,8 +411,7 @@ describe("HostProvisioningController - staged wait and localHostState derivation
       await act(() => removal);
 
       expect(
-        queryClient.getQueryData(runnerQueryKeys.traycerRemoved(management)) ??
-          null,
+        queryClient.getQueryData(runnerQueryKeys.traycerRemoved(management)),
       ).toEqual(kept ? removed : null);
     },
   );
