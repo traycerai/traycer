@@ -17,6 +17,7 @@ import {
   waitingFrameIn,
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { ArtifactPagesUnsupportedError } from "@/lib/sandbox/artifact-pages/worker-artifacts";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -521,4 +522,49 @@ describe("<CanvasArtifactEditor /> a playing board that reloads", () => {
     expect(onScreen(TITLE)).toBe(next.iframe);
     expect(document.activeElement).toBe(surface);
   });
+});
+
+it("says once that this browser cannot open the boards, and offers no control", async () => {
+  const host = runnerHost();
+  if (host.sandboxArtifacts === null) throw new Error("no serving bridge");
+  vi.spyOn(host.sandboxArtifacts, "register").mockRejectedValue(
+    new ArtifactPagesUnsupportedError(),
+  );
+  const paths = [BOARD, OTHER, "boards/third.html"];
+  const store = storeFromFixture({
+    pages: [{ id: "page-1", name: "Flow" }],
+    boards: Object.fromEntries(
+      paths.map((path, i) => [
+        path,
+        { x: i * 200, y: 0, w: 100, h: 100, title: path },
+      ]),
+    ),
+    notes: {},
+    order: paths,
+  });
+  render(
+    <RunnerHostContext value={host}>
+      <TooltipProvider>
+        <CanvasArtifactEditor
+          artifactId={ARTIFACT_ID}
+          store={store}
+          user={{ name: "Reader", color: "#112233" }}
+          sourceForBoard={(path) => boardSource(path, path, readSpan)}
+          boardFiles={null}
+          frameEvents={null}
+          liveSlotBudget={3}
+          boardByteLengths={null}
+        />
+      </TooltipProvider>
+    </RunnerHostContext>,
+  );
+  await flush();
+  await advance(1_000);
+
+  expect(
+    screen.getAllByText(
+      "This browser can't open this artifact. Open it in the desktop app.",
+    ),
+  ).toHaveLength(1);
+  expect(screen.queryAllByRole("button")).toEqual([]);
 });
