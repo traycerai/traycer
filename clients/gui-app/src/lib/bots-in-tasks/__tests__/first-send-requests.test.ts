@@ -71,6 +71,8 @@ function sendWithWorkspace(
   return r.send.sendChatDraft(draft, {
     settings: SETTINGS,
     showsAnotherPick: false,
+    shownPayer: null,
+    chatWasMade: () => Promise.reject(new Error("not asked")),
     threadIsAway: false,
     workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
     ...workspace,
@@ -121,6 +123,8 @@ describe("the first Send of a thread draft", () => {
     await r.send.sendChatDraft(draft, {
       settings: SETTINGS,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: true,
       workspaceMode: "folderless",
       worktreeIntent: null,
@@ -400,6 +404,8 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         showsAnotherPick: false,
+        shownPayer: null,
+        chatWasMade: () => Promise.reject(new Error("not asked")),
         threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
@@ -445,6 +451,8 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         showsAnotherPick: false,
+        shownPayer: null,
+        chatWasMade: () => Promise.reject(new Error("not asked")),
         threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,
@@ -544,8 +552,10 @@ describe("Retry", () => {
     const draft = await typed(r, BOT_TARGET, "hello");
     const press = {
       showsAnotherPick: true,
+      shownPayer: null,
       threadIsAway: false,
       workspaceMode: deriveWorkspaceMode(1, null),
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       flushLocalDraft: null,
       readPendingEdit: null,
       onFlushError: null,
@@ -595,8 +605,10 @@ describe("Retry", () => {
       settings: haiku,
       run: { sent: haiku, picked: undefined },
       showsAnotherPick: false,
+      shownPayer: null,
       threadIsAway: false,
       workspaceMode: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       flushLocalDraft: null,
       readPendingEdit: null,
       onFlushError: null,
@@ -741,6 +753,7 @@ describe("the computer of a thread draft", () => {
       draft,
       { model: pick.model, profileId: pick.profileId },
       pick,
+      true,
     );
 
     await r.store.setChatDraftHost(draft, "other-host", "person");

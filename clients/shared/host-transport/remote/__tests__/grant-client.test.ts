@@ -26,10 +26,7 @@ import {
 } from "../../../host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "../../../host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "../../../host-client/remote-fetcher";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "../../../host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "../../../host-client/sandbox-control";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../test-fixtures/authenticated-user";
 
 const AUTHN = "https://authn.test";
@@ -1125,10 +1122,10 @@ describe("attach grant providers on a frozen sandbox", () => {
       });
     }
 
-    it("keeps the paused-credits sentence for a sandbox its row names as the reader's own", async () => {
+    it("names no one's credits for a sandbox its row names as the reader's own, which a team may pay for", async () => {
       stub402({ code: "sandbox_frozen" });
       installRows([PERSONAL_ROW]);
-      expectFatal(await refusedProvision(), SANDBOX_FROZEN_MESSAGE);
+      expectFatal(await refusedProvision(), SANDBOX_OUT_OF_CREDITS);
     });
 
     it("says the sandbox is out of credits, with no remedy, for a team's sandbox", async () => {
@@ -1174,10 +1171,10 @@ describe("attach grant providers on a frozen sandbox", () => {
       });
     }
 
-    it("keeps the paused-credits sentence for a frozen sandbox its row names as the reader's own", async () => {
+    it("names no one's credits for a frozen sandbox its row names as the reader's own", async () => {
       stub402({ code: "sandbox_frozen" });
       installRows([PERSONAL_ROW]);
-      expectReason(await refusedMint(), SANDBOX_FROZEN_MESSAGE);
+      expectReason(await refusedMint(), SANDBOX_OUT_OF_CREDITS);
     });
 
     it("says the sandbox is out of credits when the directory has no row for the host", async () => {

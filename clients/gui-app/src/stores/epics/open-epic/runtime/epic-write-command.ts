@@ -7,6 +7,7 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
+  WriteCommandSendContext,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
@@ -639,7 +640,7 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    fieldValues: readonly (string | number | null)[] | null,
+    context: WriteCommandSendContext,
   ): Promise<EpicWriteCommandSent>;
 }
 

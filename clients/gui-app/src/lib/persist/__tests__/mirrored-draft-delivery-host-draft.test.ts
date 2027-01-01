@@ -239,6 +239,7 @@ it("after a chat is created, keeps a new conversation's draft from another devic
       clientActionId: "create",
       content: MESSAGE_CONTENT,
       settings: PICKED_SETTINGS,
+      accountContext: { type: "PERSONAL" },
       worktreeIntent: null,
     },
   );

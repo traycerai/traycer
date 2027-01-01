@@ -428,6 +428,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
               configuration={{ kind: "personal" }}
               credits={{ kind: "personal" }}
               unreachable={false}
+              payerLost={false}
               frozenOffersAddCredits={false}
               now={Date.now()}
               settingsFailed={false}
@@ -445,6 +446,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
               configuration={{ kind: "personal" }}
               credits={{ kind: "personal" }}
               unreachable={false}
+              payerLost={false}
               frozenOffersAddCredits={false}
               now={Date.now()}
               settingsFailed={false}

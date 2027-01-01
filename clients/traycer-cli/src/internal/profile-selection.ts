@@ -1,4 +1,4 @@
-/** Profile defaults are method-specific: create is ambient, fork inherits. */
+/** Profile defaults are method-specific: see each parser. */
 import {
   AMBIENT_PROFILE_ID_SENTINEL,
   type ConcreteProfileSelection,
@@ -7,10 +7,14 @@ import {
 } from "@traycer/protocol/host/agent/shared";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 
+/**
+ * Create omission leaves a Traycer agent on the account its creator's chat
+ * pays with. Any other agent starts on the local sign-in, as with `ambient`.
+ */
 export function parseCreateProfileSelection(
   profile: string | null,
 ): ProfileSelection {
-  if (profile === null) return { kind: "ambient" };
+  if (profile === null) return { kind: "inherit_sender" };
   return parseConcreteProfileSelection(profile);
 }
 

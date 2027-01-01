@@ -28,6 +28,14 @@ import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pair
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { shownPayer } from "@/lib/traycer-accounts/shown-payer";
+import { PENDING_TRAYCER_ACCOUNTS } from "@/lib/traycer-accounts/traycer-accounts";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   useWorktreeIntentStagingStore,
@@ -86,7 +94,12 @@ vi.mock(
           tabProviders.subscribe,
           () => tabProviders.providers,
         );
-        return providers === null ? query : { ...query, data: { providers } };
+        return providers === null
+          ? query
+          : {
+              ...query,
+              data: { providers, traycerProfileScope: "personal-and-seats" },
+            };
       },
       useFollowedAccounts: (
         client: Parameters<typeof actual.useFollowedAccounts>[0],
@@ -189,6 +202,40 @@ const STAGING_KEY: WorktreeStagingKey = {
 };
 
 describe("React on a bot's bubble, through the chat tile", () => {
+  it("waits for the payer before sending a reaction on the remembered team", async () => {
+    await botConversation(REACTIONS_MINOR);
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((h) => h.chatId === CHAT_ARTIFACT.id);
+    const chat = handle?.store.getState().chat;
+    if (!handle || !chat) throw new Error("missing chat");
+    act(() => {
+      installPayers(laneHostId(), birch);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+      handle.store.setState({
+        chat: {
+          ...chat,
+          settings: {
+            ...QUEUED_SETTINGS,
+            harnessId: "traycer",
+            profileId: null,
+          },
+        },
+      });
+    });
+    const before = toastTexts().length;
+    await pickHeart();
+    expect(chatHarness.sent.filter((f) => f.kind === "send")).toEqual([]);
+    expect(toastTexts().slice(before)).toEqual(["Loading accounts"]);
+    act(() => tabProviders.publish([]));
+    await pickHeart();
+    expect(chatHarness.sent.filter((f) => f.kind === "send")).toMatchObject([
+      { settings: { profileId: "traycer:team:team-a" }, accountContext: atlas },
+    ]);
+  });
+
   it("sends the reaction with nothing of the composer: no restore copy, no attachments, the chat's own settings, and the staged worktree pick untouched", async () => {
     await botConversation(REACTIONS_MINOR);
     const stagingKey = { ...STAGING_KEY, hostId: laneHostId() };
@@ -337,6 +384,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
     const earlier = actions();
     const later = actions();
     const sendWaitsRefusal = () => null;
+    const payer = shownPayer(PENDING_TRAYCER_ACCOUNTS);
     const view = renderHook(
       (props: {
         readonly settings: ChatRunSettings;
@@ -348,6 +396,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
           viewerUserId: "owner-1",
           hostId,
           settings: props.settings,
+          payer,
           canSend: true,
           sendWaitsRefusal,
           chatActions: props.chatActions,

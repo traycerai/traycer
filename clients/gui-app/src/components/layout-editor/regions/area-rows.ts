@@ -13,7 +13,10 @@ import {
   type RowDependency,
   type RowRule,
 } from "@/components/layout-editor/regions/row-availability";
-import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability";
+import {
+  isDesktopLayoutRowAvailable,
+  isMobileFooterRowAvailable,
+} from "@/lib/settings/settings-availability";
 
 /**
  * Declare area rows in display order. Share RowDependency with region rows
@@ -28,6 +31,8 @@ export type AreaRowId =
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "taskTitleActions"
+  | "showWorkers"
+  | "botsOrdering"
   | "resourceReadings"
   | "readingWidth"
   | "wideReadingWidth"
@@ -108,10 +113,27 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     depends: DESKTOP_LAYOUT_ROW,
   },
   {
+    id: "showWorkers",
+    surface: "sidebar",
+    place: "trailing",
+    depends: INDEPENDENT,
+  },
+  {
+    id: "botsOrdering",
+    surface: "sidebar",
+    place: "trailing",
+    depends: INDEPENDENT,
+  },
+  {
     id: "resourceReadings",
     surface: "sidebar",
     place: "trailing",
-    depends: DESKTOP_LAYOUT_ROW,
+    // A narrow browser still shows readings in the terminal switcher.
+    depends: {
+      under: null,
+      availability: (context) =>
+        isDesktopLayoutRowAvailable(context.shell) ? LIVE : ABSENT,
+    },
   },
   {
     id: "readingWidth",

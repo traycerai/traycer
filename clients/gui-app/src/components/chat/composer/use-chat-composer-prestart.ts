@@ -6,8 +6,9 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
+  catalogMatchesSelection,
   catalogSettledFor,
   settingsFromDerived,
   type ComposerToolbarState,
@@ -32,8 +33,7 @@ export function prestartCatalogReady(
     catalogSettledFor(toolbar, hostId) ||
     (catalog.hostId === hostId &&
       catalog.modelsFailed &&
-      catalog.modelsHarnessId === selection.harnessId &&
-      catalog.modelsProfileId === selection.profileId &&
+      catalogMatchesSelection(catalog, selection) &&
       selection.modelSlug.length > 0)
   );
 }
@@ -122,7 +122,7 @@ export function useChatComposerPrestart(input: {
         epicId,
         chatId,
         settings,
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(settings, hostId),
       });
     },
     [

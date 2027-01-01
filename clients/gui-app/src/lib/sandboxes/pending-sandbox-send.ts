@@ -10,6 +10,7 @@ import { ownValue } from "@/lib/own-value";
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
@@ -180,6 +181,7 @@ import {
   placementPickedSince,
   type ReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
@@ -353,6 +355,8 @@ export interface PendingSandboxSendInput {
   readonly fromSurfaceKey: string;
   /** An admitted landing send can transfer only the stage it checked. */
   readonly expectedStage?: StagedSandbox;
+  /** `pressedCreateAccount`, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly stageCurrent?: () => boolean;
   readonly unwindCurrent?: () => boolean;
   readonly recoveryCurrent?: () => boolean;
@@ -801,6 +805,7 @@ function publishHandedSendUnchecked(
       sendTaken: true,
       openTerminal: input.request.kind === "terminal",
     },
+    pressedAccount: input.pressedAccount,
     restoreCurrent: context.guarded
       ? () =>
           input.unwindCurrent?.() === true &&
@@ -2491,16 +2496,14 @@ export type ReturnedSandboxPick =
       readonly target: Extract<StagedSandboxTarget, { kind: "existing" }>;
     };
 
-/** Only an unanswered create carries its original task back to Drafts. */
+/** Only an unanswered create carries what it was sent with back to Drafts. */
 export function returnedDestination(
   pick: ReturnedSandboxPick,
 ): ReturnedSandbox {
   return {
     target: pick.target,
     clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    ...(pick.kind === "stage" && pick.createTaskId !== undefined
-      ? { createTaskId: pick.createTaskId }
-      : {}),
+    ...(pick.kind === "stage" ? stagedCreateOrigin(pick) : {}),
   };
 }
 
@@ -2604,9 +2607,7 @@ export function stagedSandboxDestination(
     return {
       target,
       clientRequestId,
-      ...(clientRequestId !== null && stage.createTaskId !== undefined
-        ? { createTaskId: stage.createTaskId }
-        : {}),
+      ...(clientRequestId === null ? {} : stagedCreateOrigin(stage)),
     };
   }
   return {

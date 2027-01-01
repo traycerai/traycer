@@ -9,7 +9,10 @@ import {
   dispatchEpicWriteCommand,
   stoppedUnsent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
-import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  WriteCommandOutcome,
+  WriteCommandSendContext,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   EpicWriteCommandTransportUnavailableError,
@@ -256,7 +259,7 @@ export function createEpicSessionHandle(
       commandId: string,
       intent: unknown,
       attempt: number,
-      fieldValues: readonly (string | number | null)[] | null,
+      { fieldValues, deleteViewId }: WriteCommandSendContext,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -294,6 +297,9 @@ export function createEpicSessionHandle(
             epicId,
             requester: requesterForHandleHost,
             owner: userId,
+            canReplayDelete: () =>
+              deleteViewId !== undefined &&
+              created.store.getState().artifactDeleteView?.id === deleteViewId,
             ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
               ? {
                   lane: {
@@ -367,8 +373,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent, attempt, fieldValues) => {
-        const send = sendWriteCommand(commandId, intent, attempt, fieldValues);
+      writeCommand: (commandId, intent, attempt, context) => {
+        const send = sendWriteCommand(commandId, intent, attempt, context);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },

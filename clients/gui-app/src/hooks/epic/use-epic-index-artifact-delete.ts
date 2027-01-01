@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   toHostRpcError,
   type HostRpcError,
@@ -18,6 +19,7 @@ import {
 } from "@/hooks/use-write-press";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { limitArtifactDeleteReplay } from "@/lib/artifacts/artifact-delete-replay";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -132,13 +134,17 @@ export function useEpicIndexArtifactDelete(
       isEditableRole(actingPermissionRole(handle.store.getState()));
     if (!canSend()) return null;
     const deleteRequester = client.createRequesterForHostId(hostId);
-    const signal = guardHostDispatch(new AbortController().signal, canSend);
+    const dispatch = guardHostDispatch(new AbortController().signal, canSend);
     const send = async (
       artifactId: string,
     ): Promise<IndexArtifactDeleteResult> => {
       if (!current()) return { outcome: "unknown" };
       try {
         const key = crypto.randomUUID();
+        const signal =
+          hostId === POOL_HOST_ID
+            ? dispatch
+            : limitArtifactDeleteReplay(dispatch, undefined);
         const { deleted, committedSeq } = await mutation.mutateAsync({
           epicId: session.epicId,
           artifactId,
