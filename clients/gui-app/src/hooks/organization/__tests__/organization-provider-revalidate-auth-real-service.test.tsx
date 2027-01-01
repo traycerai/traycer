@@ -649,16 +649,8 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
       });
     });
     expect(await screen.findByText("Personal · $0.00 left")).toBeTruthy();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-    const externalRead = realAuthService.revalidateCurrentContext();
+    // The page reads the balance again each time it has read the offers.
     await waitFor(() => expect(queue).toHaveLength(2));
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-    });
-    await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
-
     act(() => {
       queue[1]?.resolve({
         userId: "user-1",
@@ -666,10 +658,27 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
         personalCredits: 0,
       });
     });
-    await externalRead;
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    const externalRead = realAuthService.revalidateCurrentContext();
     await waitFor(() => expect(queue).toHaveLength(3));
     act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+    act(() => {
       queue[2]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 0,
+      });
+    });
+    await externalRead;
+    await waitFor(() => expect(queue).toHaveLength(4));
+    act(() => {
+      queue[3]?.resolve({
         userId: "user-1",
         teams: [TEAM_A],
         personalCredits: 40,
@@ -677,6 +686,15 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     });
 
     expect(await screen.findByText("Personal · $40.00 left")).toBeTruthy();
+    // The return read the offers too.
+    await waitFor(() => expect(queue).toHaveLength(5));
+    act(() => {
+      queue[4]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 40,
+      });
+    });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const sharedUser = queryClient.getQueryData<AuthenticatedUser>(
       authQueryKeys.user(realAuthService),
@@ -684,7 +702,7 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     expect(sharedUser?.userSubscription.bundleSummary?.bundleRemaining).toBe(
       40,
     );
-    expect(queue).toHaveLength(3);
+    expect(queue).toHaveLength(5);
   });
 
   it("a pushed membership removal invalidates a held team balance before it can return", async () => {
@@ -770,6 +788,11 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
       queue[3]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
     });
     expect(await screen.findByText("Personal · $40.00 left")).toBeTruthy();
+    // The person's own offers were read, and the balance again after them.
+    await waitFor(() => expect(queue).toHaveLength(5));
+    act(() => {
+      queue[4]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
+    });
 
     act(() => {
       heldAdminAnswer.resolve({
