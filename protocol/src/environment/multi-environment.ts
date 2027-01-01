@@ -130,14 +130,14 @@ export const directoryPageSchema = lazySchema(() =>
 );
 // Absence requires a lookup. An empty final page is explicit. Never fall back
 // to defaults on an invalid page. Keep actingAs in the enclosing user record.
-export const authenticatedUser31Schema = lazySchema(() => {
-  const current = authenticatedUserResponseRecordV300.schema;
-  return current.extend({
-    environments: current.shape.environments.extend({
-      directory: directoryPageSchema.optional(),
+export const authenticatedUser31Schema = lazySchema(() =>
+  z.intersection(
+    authenticatedUserResponseRecordV300.schema,
+    z.object({
+      environments: z.object({ directory: directoryPageSchema.optional() }),
     }),
-  });
-});
+  ),
+);
 
 export const bindingSchema = lazySchema(() =>
   environmentTargetSchema
