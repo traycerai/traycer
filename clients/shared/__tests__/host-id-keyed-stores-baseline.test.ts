@@ -191,7 +191,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The pair a person approved before a pin save was interrupted. A retry checks both the installed pair and the current offer before consuming the approval.",
+      "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
   },
   "shared/host-client/host-key-pin.ts::changedStaticKeys": {
     class: "NOT-AN-ANSWER",
