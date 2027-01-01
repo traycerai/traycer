@@ -179,7 +179,12 @@ function baseInput(
     activeEditingQueueItemId: null,
     dispatchUi: () => undefined,
     setEpicRunSettings: () => undefined,
-    persistChatRunSettings: () => undefined,
+    settingsWrites: {
+      persist: () => undefined,
+      changeAccount: () => Promise.resolve(true),
+      accountChangeRefusal: () => null,
+    },
+    viewerUserId: null,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
     sendWaitsRefusal: () => null,

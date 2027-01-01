@@ -663,14 +663,16 @@ import {
 import { useHostGone } from "@/hooks/chats/use-chat-move-destinations";
 import {
   useEpicCreateChatForHost,
-  useEpicUpdateChatRunSettings,
   type CreateChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   useChatCloneTargetLabel,
   type ChatCloneOnHostSwitch,
 } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
-import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
+import {
+  useChatSettingsWrites,
+  type ChatSettingsWrites,
+} from "@/hooks/chats/use-chat-settings-writes";
 import {
   useComposedWordHolds,
   useShownChatSession,
@@ -700,7 +702,6 @@ import {
   readKeptPicks,
   withPick,
   type KeptPick,
-  useKeptPicksStore,
   type KeptPicksChat,
 } from "@/stores/composer/kept-picks-store";
 import {
@@ -7809,6 +7810,13 @@ function useChatTileSessionViewModel(
     autoLate: props.keptAutoLate === true,
     harnesses: displayCatalog,
   });
+  const settingsWrites = useChatSettingsWrites({
+    handle,
+    epicId: currentEpicId,
+    chatId: node.id,
+    keptPicksChat: keptPicks.chat,
+  });
+  const { accountChangeRefusal } = settingsWrites;
   const currentComposerSettings = keptPicks.forSend;
   // The TILE-OWNED send paths (next step, implement-plan, inline edit)
   // take the same permission clamp the composer's toolbar store applies, and
@@ -7880,7 +7888,12 @@ function useChatTileSessionViewModel(
     tabHostClient,
     nextStepSettings.harnessId,
   );
-  const sendWait = useTileSendWait({ keptPicks, sandboxSend, agentInstall });
+  const sendWait = useTileSendWait({
+    keptPicks,
+    sandboxSend,
+    agentInstall,
+    accountChangeRefusal,
+  });
   const { refusal: sendWaitsRefusal } = sendWait;
   const { refusal: sendNowInstallRefusal, drawn: sendNowInstall } =
     useChatAgentInstall(tabHostClient, sendNowSettings.harnessId);
@@ -7891,8 +7904,11 @@ function useChatTileSessionViewModel(
     onMoved: drawInstallsAgain,
   };
   const sendNowRefusal = useCallback(
-    () => sandboxSendRefusalNow() ?? sendNowInstallRefusal(),
-    [sandboxSendRefusalNow, sendNowInstallRefusal],
+    () =>
+      sandboxSendRefusalNow() ??
+      accountChangeRefusal() ??
+      sendNowInstallRefusal(),
+    [accountChangeRefusal, sandboxSendRefusalNow, sendNowInstallRefusal],
   );
   const { harnessId: commandsHarnessId, profileId: commandsProfileId } =
     currentComposerSettings;
@@ -8963,6 +8979,11 @@ function useChatTileSessionViewModel(
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
+      const accountWait = accountChangeRefusal();
+      if (accountWait !== null) {
+        toast(accountWait);
+        return false;
+      }
       const liveState = handle.store.getState();
       if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
         return enqueueFollowUp(
@@ -9060,6 +9081,7 @@ function useChatTileSessionViewModel(
       return submitOrdinaryMessage(input, liveState, profile.userId);
     },
     [
+      accountChangeRefusal,
       activeEditingQueueItemId,
       activeEditingMessageId,
       uiState.queueEditReplyQuote,
@@ -9457,39 +9479,6 @@ function useChatTileSessionViewModel(
       sendImplementPlanMessage,
     ],
   );
-  // Durable settings sync: mirror composer selection changes onto the host's
-  // per-chat record so headless turns (incoming A2A messages) run on the
-  // freshly picked profile. Best-effort - an old host rejects the optional
-  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
-  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
-  // local chain) so a task-wide switch's sibling writes
-  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
-  // composer writes too, not just against each other.
-  const updateChatRunSettings = useEpicUpdateChatRunSettings();
-  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
-  const { chat: keptPicksChat } = keptPicks;
-  const persistChatRunSettings = useCallback(
-    (settings: ChatRunSettings): void => {
-      const { chat: writtenOver } = handle.store.getState();
-      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
-        epicId: currentEpicId,
-        chatId: node.id,
-        settings,
-      }).then((taken) => {
-        if (taken !== null)
-          useKeptPicksStore
-            .getState()
-            .writeTaken(keptPicksChat, writtenOver, taken);
-      });
-    },
-    [
-      currentEpicId,
-      handle.store,
-      keptPicksChat,
-      node.id,
-      updateChatRunSettingsMutateAsync,
-    ],
-  );
   // The folder dialog asking about an edit's Save closes the moment the
   // edit's row leaves the queue, saying why: nothing is left to save, and
   // its Save button goes with it.
@@ -9533,7 +9522,8 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     dispatchUi,
     setEpicRunSettings,
-    persistChatRunSettings,
+    settingsWrites,
+    viewerUserId: currentUserId,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
     sendWaitsRefusal: sendNowRefusal,
@@ -10866,8 +10856,8 @@ const AGENT_MODEL_LOADING =
   "The agent's model is loading — try again in a moment.";
 
 /**
- * Whether a message of the tile's own has to wait: for the chat's sandbox, the
- * model of a kept agent or the agent's install. `reason` is what a button says
+ * Whether a message of the tile's own has to wait: for the chat's sandbox, its
+ * change of account, the model of a kept agent or the agent's install. `reason` is what a button says
  * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
  * the call.
  */
@@ -10881,22 +10871,24 @@ function useTileSendWait(input: {
     readonly refusalNow: () => string | null;
   };
   readonly agentInstall: ChatAgentInstall;
+  readonly accountChangeRefusal: ChatSettingsWrites["accountChangeRefusal"];
 }): {
   readonly waits: boolean;
   readonly reason: string | null;
   readonly refusal: () => string | null;
 } {
-  const { sandboxSend, agentInstall } = input;
+  const { sandboxSend, agentInstall, accountChangeRefusal } = input;
   const { chat, agentModelUnresolved } = input.keptPicks;
   const { refusalNow: sandboxRefusal } = sandboxSend;
   const { refusal: installRefusal } = agentInstall;
   const refusal = useCallback(
     () =>
       sandboxRefusal() ??
+      accountChangeRefusal() ??
       (readKeptPicks(chat)?.agent?.model === ""
         ? AGENT_MODEL_LOADING
         : installRefusal()),
-    [chat, installRefusal, sandboxRefusal],
+    [accountChangeRefusal, chat, installRefusal, sandboxRefusal],
   );
   const reason =
     sandboxSend.refusal ??

@@ -32,6 +32,7 @@ import {
 } from "@/lib/chats/decide-steer-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import type { ChatSettingsWrites } from "@/hooks/chats/use-chat-settings-writes";
 import {
   endDraftAside,
   setDraftAside,
@@ -54,6 +55,7 @@ import {
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import {
@@ -415,14 +417,8 @@ export interface ChatQueueActionsInput {
     settings: ChatRunSettings,
     timestamp: number,
   ) => void;
-  /**
-   * Fire-and-forget durable sync of the chat's run settings to the host
-   * (`epic.updateChatRunSettings`), so a profile/model switch that is never
-   * followed by a send still governs headless turns (e.g. incoming
-   * agent-to-agent messages). Failures (old host: E_HOST_UNSUPPORTED) fall
-   * back to the legacy persist-on-next-send behavior.
-   */
-  readonly persistChatRunSettings: (settings: ChatRunSettings) => void;
+  readonly settingsWrites: ChatSettingsWrites;
+  readonly viewerUserId: string | null;
   /**
    * The row under an open edit has left the queue, begun or removed. Called
    * before the edit ends, so the tile's folder dialog for that edit closes
@@ -500,7 +496,8 @@ export function useChatQueueActions(
     activeEditingQueueItemId,
     dispatchUi,
     setEpicRunSettings,
-    persistChatRunSettings,
+    settingsWrites,
+    viewerUserId,
     onEditedRowLeftQueue,
     personWriteRefusal,
     sendWaitsRefusal,
@@ -1218,6 +1215,11 @@ export function useChatQueueActions(
     [chatActions, settleSteerRestart, steerRestartPrompt],
   );
 
+  const {
+    persist: persistChatRunSettings,
+    changeAccount,
+    accountChangeRefusal,
+  } = settingsWrites;
   const handleComposerSettingsChange = useCallback(
     (settings: ChatRunSettings, settingsForHistory: ChatRunSettings): void => {
       const permissionModeChanged =
@@ -1227,13 +1229,39 @@ export function useChatQueueActions(
         settings.harnessId === currentComposerSettings.harnessId;
       setEpicRunSettings(currentEpicId, settingsForHistory, Date.now());
       handle.store.getState().setCurrentComposerSettings(settings);
-      // Durable sync: the host's per-chat settings must not lag the composer,
-      // or a headless agent-to-agent turn runs on the previously sent profile.
-      persistChatRunSettings(settings);
+      const accountChanged = profileChanged && settings.harnessId === "traycer";
       // Live-mirror: pending queued prompts always resolve the latest toolbar
       // settings. Exclude the item open for editing (it commits on submit); the
       // store also skips no-op updates and when there are no pending items.
-      chatActions.restampQueuedItemSettings(settings, activeEditingQueueItemId);
+      const mirrorToQueue = (latest: ChatRunSettings): void =>
+        chatActions.restampQueuedItemSettings(latest, activeEditingQueueItemId);
+      // Durable sync: the host's per-chat settings must not lag the composer,
+      // or a headless agent-to-agent turn runs on the previously sent profile.
+      if (accountChanged) {
+        const { profileId } = settings;
+        void changeAccount(settings, currentComposerSettings.profileId).then(
+          (pays) => {
+            if (!pays) return;
+            const { queue, currentComposerSettings: latest } =
+              handle.store.getState();
+            for (const item of queue.items) {
+              if (
+                item.queueItemId !== activeEditingQueueItemId &&
+                waitsOnAnotherAccount(item, viewerUserId, profileId)
+              )
+                chatActions.queueSettingsUpdate(item.queueItemId, {
+                  ...item.settings,
+                  profileId,
+                });
+            }
+            mirrorToQueue(latest ?? settings);
+          },
+        );
+      } else {
+        persistChatRunSettings(settings);
+        // The queue follows once the account it would name pays.
+        if (accountChangeRefusal() === null) mirrorToQueue(settings);
+      }
       // Both live-turn forwards below read store state at call time (see
       // steerQueuedItemNow): closing over per-snapshot objects would
       // re-create this callback every streamed token → lowerComposer →
@@ -1254,15 +1282,19 @@ export function useChatQueueActions(
       // on the rate-limited profile the user just moved off. A
       // cross-harness change is NOT a profile switch (profile ids are
       // harness-scoped) - the full tuple on the next send covers it.
+      // The account of a running Traycer turn never changes.
       if (
         profileChanged &&
+        !accountChanged &&
         isChatRunInProgress(handle.store.getState().runStatus)
       ) {
         chatActions.updateActiveProfile(settings.harnessId, settings.profileId);
       }
     },
     [
+      accountChangeRefusal,
       activeEditingQueueItemId,
+      changeAccount,
       chatActions,
       currentComposerSettings.permissionMode,
       currentComposerSettings.profileId,
@@ -1271,6 +1303,7 @@ export function useChatQueueActions(
       handle.store,
       persistChatRunSettings,
       setEpicRunSettings,
+      viewerUserId,
     ],
   );
 
@@ -1316,6 +1349,26 @@ export function useChatQueueActions(
             onRestart: confirmSteerRestart,
           },
   };
+}
+
+/**
+ * Whether `item` is a waiting message of the person's own that Traycer would
+ * charge to another account than `profileId`.
+ */
+function waitsOnAnotherAccount(
+  item: OpenChatQueuedItem,
+  viewerUserId: string | null,
+  profileId: string | null,
+): item is OpenChatQueuedPromptItem {
+  return (
+    item.kind === "prompt" &&
+    item.sender.type === "user" &&
+    item.sender.userId === viewerUserId &&
+    (item.status === "pending" || item.status === "paused") &&
+    !isOptimisticQueuedItem(item) &&
+    item.settings.harnessId === "traycer" &&
+    item.settings.profileId !== profileId
+  );
 }
 
 /**
