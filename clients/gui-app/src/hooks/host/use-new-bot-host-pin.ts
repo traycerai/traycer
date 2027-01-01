@@ -16,7 +16,10 @@ import {
   type SurfaceHostPin,
   type SurfaceHostPinTier,
 } from "@/hooks/host/use-surface-host-pin";
-import type { NewBotDraftHost } from "@/lib/composer/new-bot-draft-host";
+import {
+  draftCanHoldHost,
+  type NewBotDraftHost,
+} from "@/lib/composer/new-bot-draft-host";
 import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
 import {
   composerHonorsPin,
@@ -342,10 +345,7 @@ function useDraftHost(
       takeTaskPin(epicId, fleet, taskPin);
       return;
     }
-    if (
-      answer.hostId !== null &&
-      (answer.settled || (draft.choseThere && answer.holdable))
-    )
+    if (answer.hostId !== null && draftCanHoldHost(answer, draft.choseThere))
       placeDraft(epicId, fleet, { hostId: answer.hostId, chosenBy: "hold" });
   }, [
     answer,

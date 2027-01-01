@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
 import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import {
   composerHonorsPin,
+  heldLandingComputer,
   stageHonorsPin,
   readComposerHostIdSnapshot,
   startPageStagedAhead,
@@ -26,7 +28,25 @@ import {
   useStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useShallow } from "zustand/react/shallow";
+import { draftCanHoldHost } from "@/lib/composer/new-bot-draft-host";
+import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
+import {
+  captureAccountWriteLifetime,
+  accountWriteLifetimeCurrent,
+} from "@/lib/persist/preference-storage";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
+import { dispatchRefusesHost } from "@/hooks/host/use-pool-computer-unavailable";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import {
+  isLandingDraftEmpty,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   browserTabId,
@@ -34,6 +54,7 @@ import {
 } from "@/lib/browser-tab-identity";
 import {
   composerSurfaceKey,
+  type SurfacePinFleetView,
   landingDraftOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -109,9 +130,79 @@ function useShownDraftHost(
   return { resolvedHostId, hold };
 }
 
+interface LandingHostPin extends NewBotHostPin {
+  readonly connecting: boolean;
+}
+
+/** A message holds a settled answer. A folder or model the person chose
+ * there can hold it sooner. Seeded defaults alone leave an empty page free. */
+function useHeldComputer(
+  draftId: string | null,
+  answer: NewBotHostAnswer,
+  fleet: SurfacePinFleetView,
+  following: boolean,
+): string | null {
+  // The editor publishes before the debounced write to the draft store.
+  const runtime =
+    draftId !== null && draftRuntimeRegistry.hasRuntime(draftId)
+      ? draftRuntimeRegistry.getOrHydrate(draftId)
+      : null;
+  const editing = useSyncExternalStore(
+    useCallback(
+      (notify) => runtime?.store.subscribe(notify) ?? (() => {}),
+      [runtime],
+    ),
+    () =>
+      runtime === null
+        ? null
+        : !isEmptyLandingDraftContent(runtime.store.getState().content),
+  );
+  const facts = useLandingDraftStore(
+    useShallow((state) => {
+      const draft =
+        draftId === null
+          ? undefined
+          : state.drafts.find((row) => row.id === draftId);
+      if (!draft || draft.namedHostId !== null) return null;
+      const choseThere =
+        draft.computerChoice === "model" ||
+        (draft.computerChoice === "folder" &&
+          draft.workspace.folders.length > 0);
+      return {
+        held: draft.heldComputerId,
+        choseThere,
+        occupied: choseThere || (editing ?? !isLandingDraftEmpty(draft)),
+      };
+    }),
+  );
+  const held = heldLandingComputer(facts?.held, fleet, answer.foreignHostId);
+  const lifetime = captureAccountWriteLifetime();
+  useLayoutEffect(() => {
+    if (!facts || draftId === null || !accountWriteLifetimeCurrent(lifetime))
+      return;
+    if (runtime === null && draftRuntimeRegistry.hasRuntime(draftId)) return;
+    let next = held;
+    if (!following || !facts.occupied) next = null;
+    else if (
+      held === null &&
+      !answer.onSandbox &&
+      draftCanHoldHost(answer, facts.choseThere)
+    )
+      next = heldLandingComputer(
+        answer.hostId ?? undefined,
+        fleet,
+        answer.foreignHostId,
+      );
+    if ((facts.held ?? null) !== next) {
+      useLandingDraftStore.getState().setHeldComputer(draftId, next);
+    }
+  }, [answer, draftId, facts, fleet, following, held, lifetime, runtime]);
+  return following && facts?.occupied ? held : null;
+}
+
 /**
  * This window's composer host pin for `draftId`, or for a page with no draft
- * yet (`null`). While nothing is picked, or a picked sandbox sleeps, the one
+ * yet (`null`). Without a pick or a draft holding a computer, the one
  * order for a new bot answers (`newBotHost`). `resolvedHostId` is what the
  * chip renders and what every create the composer performs must address (the
  * composer is placement, and its resolved host decides where a chat/epic
@@ -120,7 +211,7 @@ function useShownDraftHost(
  *
  * A pick affects only this window's composer.
  */
-export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
+export function useLandingDraftHostPin(draftId: string | null): LandingHostPin {
   const pick = useComposerSurfacePick();
   const windowStage = useStagedSandbox(useComposerSurfaceHostKey());
   const draftStage = useStagedSandboxStore((state) =>
@@ -128,10 +219,28 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
       ? null
       : (state.bySurface[landingDraftOwnSurfaceKey(draftId)] ?? null),
   );
-  const answer = useNewTaskHost(startPageStagedAhead(windowStage, draftStage));
+  const staged = startPageStagedAhead(windowStage, draftStage);
+  const answer = useNewTaskHost(staged);
   const fleet = useSurfacePinFleet();
   const servedByCloud = useServedByCloud();
-  const { honoredSelection } = pick;
+  const held = useHeldComputer(
+    draftId,
+    answer,
+    fleet,
+    pick.selection === null && !staged,
+  );
+  const honoredSelection = pick.honoredSelection ?? held;
+  const local = useReactiveLocalHostId();
+  const connecting = useSelectionAuthorityStore((state) => {
+    if (held === null || !state.attached) return false;
+    // The serving computer holds a session even without a return watch.
+    // An idle remote computer can instead be dialled on demand.
+    if (servingComputerHostIdOf(state) === held)
+      return !state.leases.some(
+        (lease) => lease.hostId === held && lease.status === "ready",
+      );
+    return dispatchRefusesHost(state, held, () => local);
+  });
   const current = honoredSelection ?? answer.hostId;
   const { resolvedHostId, hold } = useShownDraftHost(
     draftId,
@@ -140,6 +249,9 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
   );
   return {
     ...pick,
+    connecting,
+    honoredSelection,
+    isPinned: pick.isPinned || held !== null,
     resolvedHostId,
     readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
     followingHostId: answer.hostId,
@@ -156,7 +268,7 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
 }
 
 /** {@link useLandingDraftHostPin} for the draft the window shows. */
-export function useComposerSurfaceHostPin(): NewBotHostPin {
+export function useComposerSurfaceHostPin(): LandingHostPin {
   return useLandingDraftHostPin(
     useLandingDraftStore((state) => state.activeDraftId),
   );
