@@ -59,7 +59,7 @@ const BAD_RETURNS = [
   { ...RETURNED, outstandingMc: 11 },
   // These add up to the target, so only the named amount or bound is wrong.
   { ...RETURNED, newCreditsMc: 31, outstandingMc: -1 },
-  { ...RETURNED, restoredMc: 61, voidedMc: -1 },
+  { ...RETURNED, restoredMc: 61, voidedMc: -1, outstandingMc: 0 },
   { ...RETURNED, voidedMc: 5, outstandingMc: 5 },
   { ...RETURNED, targetMc: 101, outstandingMc: 31 },
 ];
