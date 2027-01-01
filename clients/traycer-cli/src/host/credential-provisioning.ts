@@ -126,6 +126,7 @@ export type HostCredentialProvisionOutcome =
   // authn refused the host-only token for that reason, or the host's own door
   // refused the session and named its reason.
   | { readonly kind: "not-a-member" }
+  | { readonly kind: "registration-superseded" }
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
 
@@ -961,6 +962,8 @@ export async function provisionInstalledHostCredential(
           // An explicit compatibility refusal identifies an unsupported host.
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
+            if (reason.details.recovery?.reason === "registration_superseded")
+              return { kind: "registration-superseded" };
             const owner = refusedBy.get(reason.details);
             if (
               hostFloorRefusal(
@@ -1115,6 +1118,23 @@ function observeNextAck(
       finish({ kind: "token-refused" }, true);
     });
     session.onStatusChange((status, reason, retryCause) => {
+      if (
+        silentTimer === null &&
+        retryCause?.recovery?.reason === "registration_superseded"
+      ) {
+        finish(
+          {
+            kind: "fatal",
+            reason: {
+              kind: "fatalError",
+              details: retryCause,
+              signInVerdict: null,
+            },
+          },
+          true,
+        );
+        return;
+      }
       if (
         retryCause?.doorReason === "registering" ||
         (reason?.kind === "fatalError" &&

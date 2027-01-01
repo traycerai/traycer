@@ -1009,6 +1009,32 @@ describe("a one-shot command against a team host that cannot yet check membershi
     });
   });
 
+  it("ends a stopped personal delete before the pre-open deadline", async () => {
+    const settled = settledOf(
+      buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
+    );
+    await refuseOpenWith(0, {
+      kind: "fatalError",
+      details: {
+        code: "UNAUTHORIZED",
+        reason: "paused",
+        doorReason: "not_admitted",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        recovery: { reason: "registration_superseded" },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      await Promise.race([settled, Promise.resolve("waiting")]),
+    ).toMatchObject({
+      error: { code: CLI_ERROR_CODES.AUTH_REJECTED, message: "Sign in again" },
+    });
+    expect(
+      harness.sockets.flatMap((socket) => framesOfKind(socket, "subscribe")),
+    ).toEqual([]);
+  });
   it("ends the delete with the team-membership sentence when its deadline passes while the host still cannot check", async () => {
     const settled = settledOf(
       buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),

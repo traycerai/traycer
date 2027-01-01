@@ -1,4 +1,9 @@
 import {
+  confirmPersonalTakeover,
+  signInPairFingerprint,
+} from "@traycer-clients/shared/auth/personal-takeover";
+import type { PendingTakeover } from "../auth/pending-takeover";
+import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -149,6 +154,7 @@ export class FileTokenStore {
   // still has an outstanding cancellation for its own saved bearer. Keyed by
   // the bearer's fingerprint, so no superseded bearer is held.
   private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
+  private appliedSignIn: string | null = null;
   private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
@@ -664,6 +670,7 @@ export class FileTokenStore {
             `credentials sign-in did not apply: ${result.outcome}`,
           );
         }
+        this.appliedSignIn = signInPairFingerprint(credentials);
         return "saved";
       } catch (error) {
         if (!isDiskFullSignInError(error)) throw error;
@@ -909,6 +916,37 @@ export class FileTokenStore {
       const version = accept();
       if (version !== null) this.settleSignIn(token);
       return version;
+    });
+  }
+
+  // A sibling can settle the very same session before the initiating
+  // document acknowledges it. Only a successful save advances this witness.
+  confirmTakeover(
+    approval: PendingTakeover,
+    token: string,
+    current: () => boolean,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const live = () =>
+        !this.disposed && approval.pair === this.appliedSignIn && current();
+      let confirmed = false;
+      try {
+        confirmed =
+          live() &&
+          (await confirmPersonalTakeover(
+            approval.scope,
+            approval.intentId,
+            token,
+            approval.pair,
+            this.store,
+            live,
+          ));
+      } finally {
+        if (!confirmed)
+          log.warn(
+            "[file-token-store] personal host recovery confirmation was not saved",
+          );
+      }
     });
   }
 

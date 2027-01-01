@@ -134,6 +134,7 @@ ipcRenderer.on(
 export interface DeviceFlowSessionBridge {
   readonly authorization: DeviceFlowAuthorization;
   onResult(handler: Listener<DeviceFlowResult>): Disposable;
+  accepted(): void;
   pollNow(): void;
   cancel(): void;
 }
@@ -163,6 +164,12 @@ export function buildDeviceFlowBridge(): DeviceFlowBridgeSurface {
       const attemptId = response.attemptId;
       return {
         authorization: response.authorization,
+        accepted: () => {
+          void invokeRunnerHost(
+            RunnerHostInvoke.deviceFlowAccepted,
+            attemptId,
+          ).catch(() => undefined);
+        },
         pollNow: () => {
           // Best-effort nudge: a rejection (handler threw, or the channel is
           // gone during shutdown) must not become an unhandled rejection.
