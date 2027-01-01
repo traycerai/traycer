@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -88,8 +89,6 @@ function installRecord(version: string, executablePath: string) {
     installedAt: "2026-01-01T00:00:00.000Z",
     source: { kind: "registry" as const, value: version },
     archiveSha256: "a".repeat(64),
-    // Irrelevant here: every case is decided before or without a digest
-    // comparison mattering to the close count.
     executableSha256: null,
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
@@ -133,27 +132,34 @@ describe("placedFileFingerprint - the opened descriptor is closed on every path"
     expect(closeTracking.spies[0]).toHaveBeenCalledTimes(1);
   });
 
-  it("closes the handle exactly once after a regular file is read to completion", async () => {
+  it("checks every chunk and closes the descriptor even when a whole-file allocation would fail", async () => {
     const installDir = paths.hostInstallDir("production");
     mkdirSync(installDir, { recursive: true });
     const executablePath = join(installDir, "traycer-host");
-    writeFileSync(executablePath, "binary-bytes");
-    await writeHostInstallRecord(
-      "production",
-      installRecord("1.2.3", executablePath),
-    );
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 7, 42);
+    writeFileSync(executablePath, bytes);
+    await writeHostInstallRecord("production", {
+      ...installRecord("1.2.3", executablePath),
+      executableSha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    closeTracking.onHandleOpened = (handle) => {
+      vi.spyOn(handle, "readFile").mockRejectedValue(
+        new RangeError("whole file exceeds buffer limit"),
+      );
+    };
 
-    const evidence = await readAttemptRecoveryEvidence(
-      "production",
-      paths.hostHomeDir("production"),
-    );
-    // No recorded digest (see `installRecord` above), so this reads as
-    // `unreadable` rather than `verified` - the read still completed, which
-    // is the only thing this test cares about.
-    expect(evidence.installed).toEqual({ kind: "unreadable" });
-
-    expect(closeTracking.spies).toHaveLength(1);
-    expect(closeTracking.spies[0]).toHaveBeenCalledTimes(1);
+    const home = paths.hostHomeDir("production");
+    expect(
+      (await readAttemptRecoveryEvidence("production", home)).installed.kind,
+    ).toBe("verified");
+    bytes[bytes.length - 1] = 0;
+    writeFileSync(executablePath, bytes);
+    expect(
+      (await readAttemptRecoveryEvidence("production", home)).installed.kind,
+    ).toBe("unreadable");
+    expect(closeTracking.spies).toHaveLength(2);
+    for (const close of closeTracking.spies)
+      expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("closes the handle exactly once when the stat identity changes between the two reads", async () => {

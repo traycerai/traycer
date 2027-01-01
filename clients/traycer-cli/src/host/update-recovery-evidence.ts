@@ -686,7 +686,18 @@ async function placedFileFingerprint(
   try {
     const before = await handle.stat();
     if (!before.isFile()) return "unreadable";
-    const bytes = await handle.readFile();
+    // The same inode and timestamps can survive a same-size rewrite on
+    // filesystems with coarse clocks. Each proof needs its own digest.
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(Math.min(before.size, 256 * 1024));
+    let offset = 0;
+    while (offset < before.size) {
+      const length = Math.min(chunk.length, before.size - offset);
+      const { bytesRead } = await handle.read(chunk, 0, length, offset);
+      if (bytesRead === 0) return "unreadable";
+      hash.update(chunk.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
     const after = await handle.stat();
     const pathStats = await lstat(path);
     if (
@@ -700,7 +711,7 @@ async function placedFileFingerprint(
     }
     return {
       bytes: before.size,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sha256: hash.digest("hex"),
     };
   } catch {
     return "unreadable";
