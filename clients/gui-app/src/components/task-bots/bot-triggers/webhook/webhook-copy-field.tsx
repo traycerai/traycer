@@ -11,28 +11,33 @@ import {
   useWebhookPressStore,
   type WebhookCopyPart,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
+import { cn } from "@/lib/utils";
 
 const COPIED_MS = 2_000;
 
 const ANNOUNCED = {
-  address: "Address copied",
-  key: "Key copied",
-} as const satisfies Record<WebhookCopyPart, string>;
+  address: { asking: "Copying address", done: "Address copied" },
+  key: { asking: "Copying key", done: "Key copied" },
+} as const satisfies Record<WebhookCopyPart, Record<"asking" | "done", string>>;
 
 /**
- * A Copy button whose text may still be on its way. The write starts in the
- * press itself, because a phone refuses one that starts after a wait.
+ * A Copy button that shows it is working while it asks for its text. The write
+ * starts in the press itself, because a phone refuses one that starts after a
+ * wait.
  */
 export function WebhookCopyButton(props: {
   readonly label: "Copy" | "Copy as header";
   /** What is copied, as named to a screen reader: `address`, `key`. */
   readonly part: WebhookCopyPart;
-  readonly text: () => Promise<string>;
+  /** The text, or how to ask for it. */
+  readonly text: string | (() => Promise<string>);
   readonly primary: boolean;
   readonly className: string | undefined;
   readonly onCopied: () => void;
@@ -44,6 +49,12 @@ export function WebhookCopyButton(props: {
     onSuccess: onCopied,
     onError: null,
   });
+  const word = copied ? "Copied" : label;
+  // Holds the word drawn at the press, so the button keeps its width.
+  const slot = useWriteSlot<typeof word>();
+  const asking = typeof text !== "string" && slot.holder !== null;
+  const done = copied && !asking;
+  const name = label === "Copy" ? `Copy ${part}` : label;
   return (
     <>
       <Button
@@ -51,11 +62,15 @@ export function WebhookCopyButton(props: {
         data-copy={part}
         size="default-touch"
         variant={props.primary ? "default" : "outline"}
-        className={props.className}
-        aria-label={!copied && label === "Copy" ? `Copy ${part}` : undefined}
+        className={cn("relative", props.className)}
+        aria-label={done ? undefined : name}
+        aria-disabled={asking ? true : undefined}
         onClick={() => {
+          const release = slot.take(word);
+          if (release === null) return;
           copyWith(async () => {
-            const asked = text();
+            const asked =
+              typeof text === "string" ? Promise.resolve(text) : text();
             try {
               await writeClipboardTextWhenReady(asked);
             } catch (error) {
@@ -66,14 +81,27 @@ export function WebhookCopyButton(props: {
                 ),
               );
               throw error;
+            } finally {
+              release();
             }
           });
         }}
       >
-        {copied ? "Copied" : label}
+        {asking ? (
+          <AgentSpinningDots
+            className="absolute"
+            testId={undefined}
+            variant={undefined}
+            tone="inherit"
+          />
+        ) : null}
+        <span className={asking ? "opacity-0" : undefined}>
+          {slot.holder ?? word}
+        </span>
       </Button>
       <span role="status" className="sr-only">
-        {copied ? ANNOUNCED[part] : null}
+        {asking ? ANNOUNCED[part].asking : null}
+        {done ? ANNOUNCED[part].done : null}
       </span>
     </>
   );
@@ -128,7 +156,7 @@ export function WebhookAddressAndKey(props: {
           <WebhookCopyButton
             label="Copy"
             part="address"
-            text={() => Promise.resolve(address)}
+            text={address}
             primary={next === "address"}
             className="min-w-16.5"
             onCopied={() => markCopied(bindingId, "address")}

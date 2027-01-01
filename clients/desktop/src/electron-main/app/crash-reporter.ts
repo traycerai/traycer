@@ -170,7 +170,9 @@ export function initCrashReporter(): void {
   });
   installSupportReportSizeGuard();
   installSentryRateLimitObserver();
-  markSentryEnabled();
+  markSentryEnabled((message, context) => {
+    SentryElectron.captureMessage(message, context);
+  });
   log.info("[crash-reporter] sentry initialized", { environment });
 }
 

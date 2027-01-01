@@ -37,7 +37,7 @@ export interface FileEditSessionController {
   readonly state: FileEditRuntimeState | null;
   readonly activate: (
     request: DiffEditActivationRequest,
-    diskContent: string,
+    disk: string | FileEditDiskSnapshot,
   ) => Promise<DiffEditActivationResult>;
   readonly setDraft: (content: string) => void;
   readonly flush: () => void;
@@ -51,9 +51,11 @@ export function useFileEditSession(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly identity: FileEditIdentity;
   readonly diskContent: string | null;
+  readonly acceptDiskRead?: () => boolean;
   readonly surfaceId: string;
   readonly autoAttach: boolean;
 }): FileEditSessionController {
+  const { acceptDiskRead } = props;
   const identityKey = useMemo(
     () => fileEditIdentityKey(props.identity),
     [props.identity],
@@ -102,7 +104,8 @@ export function useFileEditSession(props: {
         if (signal.aborted || attachmentRef.current !== current) return;
         if (
           current.runtime.store.getState().contentRevision !==
-          observed.contentRevision
+            observed.contentRevision ||
+          acceptDiskRead?.() === false
         ) {
           controller.abort();
           return;
@@ -137,7 +140,13 @@ export function useFileEditSession(props: {
       reconcile();
     });
     return () => controller.abort();
-  }, [identityKey, props.diskContent, props.autoAttach, props.surfaceId]);
+  }, [
+    identityKey,
+    props.diskContent,
+    acceptDiskRead,
+    props.autoAttach,
+    props.surfaceId,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -182,7 +191,12 @@ export function useFileEditSession(props: {
     let cancelled = false;
     void fileContentRevision(diskContent)
       .then((revision) => {
-        if (cancelled || generationRef.current !== generation) return;
+        if (
+          cancelled ||
+          generationRef.current !== generation ||
+          acceptDiskRead?.() === false
+        )
+          return;
         const attached = fileEditRuntimeRegistry.attach({
           identity: props.identity,
           initialDisk: { content: diskContent, revision },
@@ -201,6 +215,7 @@ export function useFileEditSession(props: {
     identityKey,
     props.autoAttach,
     props.diskContent,
+    acceptDiskRead,
     props.identity,
     props.surfaceId,
     writer,
@@ -209,7 +224,7 @@ export function useFileEditSession(props: {
   const activate = useCallback(
     async (
       request: DiffEditActivationRequest,
-      diskContent: string,
+      disk: string | FileEditDiskSnapshot,
     ): Promise<DiffEditActivationResult> => {
       const generation = generationRef.current + 1;
       generationRef.current = generation;
@@ -227,13 +242,20 @@ export function useFileEditSession(props: {
         if (attachmentRef.current === current) {
           attachmentRef.current = null;
         }
-        const revision = await fileContentRevision(diskContent);
-        if (!request.isCurrent() || generationRef.current !== generation) {
+        const initialDisk =
+          typeof disk === "string"
+            ? { content: disk, revision: await fileContentRevision(disk) }
+            : disk;
+        if (
+          !request.isCurrent() ||
+          generationRef.current !== generation ||
+          acceptDiskRead?.() === false
+        ) {
           return { kind: "rejected" };
         }
         const attached = fileEditRuntimeRegistry.attach({
           identity: props.identity,
-          initialDisk: { content: diskContent, revision },
+          initialDisk,
           surfaceId: props.surfaceId,
           writer,
         });
@@ -261,7 +283,7 @@ export function useFileEditSession(props: {
         ? { kind: "activated" }
         : { kind: "rejected" };
     },
-    [identityKey, props.identity, props.surfaceId, writer],
+    [identityKey, props.identity, acceptDiskRead, props.surfaceId, writer],
   );
 
   const setDraft = useCallback(

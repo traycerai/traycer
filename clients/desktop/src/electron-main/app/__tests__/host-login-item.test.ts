@@ -214,7 +214,7 @@ function makeFakeChild(): FakeChildHandle {
 
 // Imported AFTER the mocks so module-init evaluates against them.
 const {
-  canRefreshHostLoginItem,
+  probeHostLoginItemRefresh,
   registerHostLoginItem,
   readHostLaunchdJobTarget,
   readLegacyHostLaunchdJobTarget,
@@ -224,6 +224,7 @@ const {
   readParkedRegistrationTakeover,
   retireCompetingCliRegistrationAtLaunch,
   overrideAgentPrintRunnerForTests,
+  overridePrintDisabledRunnerForTests,
   runLaunchctlBootout,
   withHostLoginItemRegistrationLock,
   hasPendingLoginItemRevision,
@@ -382,6 +383,17 @@ function agentJobNotFoundPrintResult(): ProbeCommandResult {
   };
 }
 
+function printDisabledResult(entries: readonly string[]): ProbeCommandResult {
+  return {
+    exitCode: 0,
+    stdout: ["disabled services = {", ...entries, "\t}", ""].join("\n"),
+    stderr: "",
+    timedOut: false,
+    spawnFailed: false,
+    signal: null,
+  };
+}
+
 // What `launchctl print gui/<uid>/<agent-label>` answers when launchd holds
 // the agent's job: any exit-0 print is a job launchd found, which the shared
 // classifier reads as `observed`. This is the healthy-machine default every
@@ -431,6 +443,7 @@ beforeEach(() => {
     bootoutDrainPending = false;
     return agentJobNotFoundPrintResult();
   });
+  overridePrintDisabledRunnerForTests(async () => printDisabledResult([]));
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-login-item-"));
   // Throwing backstop, re-armed for every test: reaching the bootout spawn
   // without an explicit stub is a test bug, and the ONLY acceptable failure
@@ -448,6 +461,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   overrideAgentPrintRunnerForTests(null);
+  overridePrintDisabledRunnerForTests(null);
   rmHook.afterRemoveRecreate = null;
   rmSync(workHome, { recursive: true, force: true });
 });
@@ -2479,7 +2493,10 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     overrideAgentPrintRunnerForTests(async () => agentJobNotFoundPrintResult());
 
     await expect(
-      registerHostLoginItem(undefined, canRefreshHostLoginItem),
+      registerHostLoginItem(
+        undefined,
+        async () => (await probeHostLoginItemRefresh()) === "allowed",
+      ),
     ).resolves.toBe("deferred-busy");
     expect(bootout).not.toHaveBeenCalled();
     expect(setLoginItemSettings).not.toHaveBeenCalled();
@@ -2494,11 +2511,155 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
       target.endsWith(".agent") ? agentJobLoadedPrintResult() : cli,
     );
 
-    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
     cli = { ...cli, timedOut: true };
-    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
     cli = agentJobNotFoundPrintResult();
-    await expect(canRefreshHostLoginItem()).resolves.toBe(true);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("allowed");
+  });
+
+  it("does not refresh an agent job that is loaded but has no process yet", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    const loaded = agentJobLoadedPrintResult();
+    overrideAgentPrintRunnerForTests(async (target) =>
+      target.endsWith(".agent")
+        ? {
+            ...loaded,
+            stdout: loaded.stdout
+              .replace("state = running", "state = spawn scheduled")
+              .replace("\tpid = 4242\n", ""),
+          }
+        : agentJobNotFoundPrintResult(),
+    );
+
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
+  });
+
+  const unreadable = printDisabledResult(['"ai.traycer.host" => maybe']);
+  it.each([
+    {
+      name: "disabled",
+      listing: printDisabledResult([
+        '\t\t"ai.traycer.host.agent" => enabled',
+        '\t\t"ai.traycer.host" => disabled',
+      ]),
+      verdict: "fallback-disabled",
+    },
+    {
+      name: "enabled, but macOS has the agent's own label disabled",
+      listing: printDisabledResult(['\t\t"ai.traycer.host.agent" => disabled']),
+      verdict: "fallback-disabled",
+    },
+    {
+      name: "in no readable listing",
+      listing: unreadable,
+      verdict: "fallback-unknown",
+    },
+    {
+      name: "in a listing that timed out",
+      listing: { ...printDisabledResult([]), timedOut: true },
+      verdict: "fallback-unknown",
+    },
+    {
+      name: "in a listing launchctl refused",
+      listing: { ...printDisabledResult([]), exitCode: 1 },
+      verdict: "fallback-unknown",
+    },
+  ])(
+    "keeps the running agent through a refresh when the fallback service is $name",
+    async ({ listing, verdict }) => {
+      getLoginItemSettings.mockReturnValue({ status: "enabled" });
+      writePendingRevisionMarker();
+      const bootout = vi.fn((): never => {
+        throw new Error("unexpected bootout");
+      });
+      setBootoutSpawnFnForTests(bootout);
+      overrideAgentPrintRunnerForTests(async (target) =>
+        target.endsWith(".agent")
+          ? agentJobLoadedPrintResult()
+          : agentJobNotFoundPrintResult(),
+      );
+      const domains: string[] = [];
+      overridePrintDisabledRunnerForTests(async (domain) => {
+        domains.push(domain);
+        return listing;
+      });
+
+      await expect(probeHostLoginItemRefresh()).resolves.toBe(verdict);
+      await expect(
+        registerHostLoginItem(
+          undefined,
+          async () => (await probeHostLoginItemRefresh()) === "allowed",
+        ),
+      ).resolves.toBe("deferred-busy");
+      expect(new Set(domains)).toEqual(
+        new Set([`gui/${process.getuid?.() ?? 0}`]),
+      );
+      expect(bootout).not.toHaveBeenCalled();
+      expect(setLoginItemSettings).not.toHaveBeenCalled();
+      expect(await hasPendingLoginItemRevision("production")).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      name: "stops before the agent when the fallback is disabled",
+      disabledAfterFirstBootout: true,
+    },
+    {
+      name: "boots the agent out while the fallback stays enabled",
+      disabledAfterFirstBootout: false,
+    },
+  ])(
+    "rechecks the fallback between bootouts: $name",
+    async ({ disabledAfterFirstBootout }) => {
+      getLoginItemSettings.mockReturnValue({ status: "enabled" });
+      writePendingRevisionMarker();
+      overrideAgentPrintRunnerForTests(async (target) =>
+        target.endsWith(".agent")
+          ? agentJobLoadedPrintResult()
+          : agentJobNotFoundPrintResult(),
+      );
+      const booted: string[] = [];
+      setBootoutSpawnFnForTests((_command, args) => {
+        booted.push(args[1]);
+        if (args[1].endsWith(".agent"))
+          throw new Error("agent bootout reached");
+        if (disabledAfterFirstBootout) {
+          overridePrintDisabledRunnerForTests(async () =>
+            printDisabledResult(['\t\t"ai.traycer.host" => disabled']),
+          );
+        }
+        throw new Error("nothing to boot out");
+      });
+      await registerHostLoginItem(
+        undefined,
+        async () => (await probeHostLoginItemRefresh()) === "allowed",
+      );
+      const uid = process.getuid?.() ?? 0;
+      expect(booted).toEqual(
+        disabledAfterFirstBootout
+          ? [`gui/${uid}/ai.traycer.host`]
+          : [`gui/${uid}/ai.traycer.host`, `gui/${uid}/ai.traycer.host.agent`],
+      );
+    },
+  );
+
+  it("refreshes when only other labels are disabled", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    overrideAgentPrintRunnerForTests(async (target) =>
+      target.endsWith(".agent")
+        ? agentJobLoadedPrintResult()
+        : agentJobNotFoundPrintResult(),
+    );
+    overridePrintDisabledRunnerForTests(async () =>
+      printDisabledResult([
+        '\t\t"ai.traycer.host.staging" => disabled',
+        '\t\t"ai.traycer.host" => enabled',
+      ]),
+    );
+
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("allowed");
   });
 
   it("removes a competing CLI manifest when the agent is enabled", async () => {

@@ -51,6 +51,8 @@ interface DraftInput {
   readonly surfaceKey: string | null;
   readonly ownerId: string | null;
   readonly eligible: boolean;
+  /** Covering the same draft can keep a refusal, never permission to start. */
+  readonly covered?: boolean;
   readonly signIn: StagedSendSignInCheck;
   readonly refused: () => void;
   readonly hasDraft: boolean;
@@ -162,6 +164,12 @@ function autoStartEnabled(
   return key !== null && choices[key] === true;
 }
 
+/** The account a create of `stage` would name now. */
+function useNextCreateAccount(stage: StagedSandbox | null): AccountContext {
+  const account = useDefaultTraycerAccount();
+  return (stage === null ? null : nextCreateAccount(stage)) ?? account;
+}
+
 /** `your credits` / `Acme's credits`; `null` is a team the app cannot name. */
 function creditsInSentence(payer: StageConfiguration | null): string {
   if (payer === null) return "a team's credits";
@@ -183,9 +191,7 @@ export function useDraftSandboxStart(input: DraftInput): {
   const { surfaceKey, ownerId, hasDraft } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
   const accountCredits = useAccountCredits(null);
-  const nextAccount = useDefaultTraycerAccount();
-  const account =
-    (stage === null ? null : nextCreateAccount(stage)) ?? nextAccount;
+  const account = useNextCreateAccount(stage);
   const userId = useAuthStore((state) => {
     const verified = signedInUserId(state);
     return state.profile === null || state.profile.userId === verified
@@ -212,23 +218,31 @@ export function useDraftSandboxStart(input: DraftInput): {
   }, [automatic, mode, offer]);
 
   // Send takes precedence over a balance check that has not issued a create.
-  const [pending] = useState(() => createStore<symbol | null>(() => null));
-  const checking = useStore(pending) !== null;
+  const [pending] = useState(() =>
+    createStore<{ token: symbol; canStart: boolean } | null>(() => null),
+  );
+  const checking = useStore(pending)?.canStart === true;
   const beforeSubmit = useCallback(() => {
     pending.setState(null, true);
   }, [pending]);
-  const { signIn, refused, eligible } = input;
+  const { signIn, refused, eligible, covered } = input;
   const stillAllowed = useLiveFlag(
     offer !== null && offer.preparation !== null,
   );
   useLayoutEffect(
     () => beforeSubmit,
-    [beforeSubmit, eligible, ownerId, stage, surfaceKey, userId],
+    [beforeSubmit, ownerId, stage, surfaceKey, userId],
   );
+  useLayoutEffect(() => {
+    if (eligible) return;
+    if (covered) {
+      pending.setState((read) => read && { ...read, canStart: false }, true);
+    } else beforeSubmit();
+  }, [beforeSubmit, covered, eligible, pending]);
 
   const start = useCallback(
     async (press: "once" | "always" | "typing") => {
-      if (!offer?.preparation || key === null || pending.getState() !== null)
+      if (!offer?.preparation || key === null || pending.getState()?.canStart)
         return;
       const current = () =>
         readStagedSandbox(offer.surfaceKey) === offer.stage &&
@@ -241,21 +255,22 @@ export function useDraftSandboxStart(input: DraftInput): {
             payerKey(offer.target, pressedCreateAccount(offer.stage)));
       if (!current()) return;
       const token = Symbol();
-      pending.setState(token, true);
+      pending.setState({ token, canStart: true }, true);
       // Send can supersede this start without undoing the preference.
       if (press === "always")
         useSandboxShapeMemoryStore.getState().setAutoStart(key, true);
       const reason = await signIn
         .beforeSend(offer.stage)
         .catch(() => undefined);
-      if (pending.getState() !== token) return;
+      const read = pending.getState();
+      if (read?.token !== token) return;
       beforeSubmit();
       if (!current()) return;
       if (reason !== null) {
         refused();
         return;
       }
-      if (!stillAllowed()) return;
+      if (!read.canStart || !stillAllowed()) return;
       useStagedSandboxStore.getState().report(offer.surfaceKey, {
         ownerId,
         draftStart: true,

@@ -97,6 +97,7 @@ import {
   deriveWedgeVerdict,
   type ProbeCommandResult,
   isSmAppServiceLaunchAgentPath,
+  parseLaunchctlDisabledServices,
   parseLaunchctlPrintFields,
   SMAPPSERVICE_PATH_UNKNOWN,
   SERVICE_MANAGEMENT_JOB_TYPE,
@@ -886,21 +887,7 @@ async function disabledServices(
       tolerateNonZeroExit: true,
     });
     if (result.exitCode !== 0) return null;
-    const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
-      result.stdout.trim(),
-    )?.[1];
-    if (body === undefined) return null;
-    const entries = new Map<string, boolean>();
-    for (const line of body.split("\n")) {
-      if (!line.trim()) continue;
-      const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
-        line.trim(),
-      );
-      const key = entry?.[1];
-      if (entry === null || key === undefined || entries.has(key)) return null;
-      entries.set(key, entry[2] === "disabled" || entry[2] === "true");
-    }
-    return entries;
+    return parseLaunchctlDisabledServices(result.stdout);
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     return null;

@@ -178,6 +178,14 @@ describe("the macOS job's filter", () => {
     expect(filterKeeps(paths)).toEqual(paths);
   });
 
+  it("keeps the shared Vitest setup its two configs load", () => {
+    const paths = [
+      "scripts/vitest-run-temp.ts",
+      "scripts/vitest-cache-inputs.ts",
+    ];
+    expect(filterKeeps(paths)).toEqual(paths);
+  });
+
   it("skips what only feeds a bundle the Linux build lane builds", () => {
     expect(
       filterKeeps([
