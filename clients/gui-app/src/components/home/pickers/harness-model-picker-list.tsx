@@ -1,6 +1,6 @@
 import {
   Virtuoso,
-  type IndexLocationWithAlign,
+  type FlatIndexLocationWithAlign,
   type VirtuosoHandle,
 } from "react-virtuoso";
 import type { HarnessModelRow } from "@/components/home/data/harness-model-search";
@@ -10,7 +10,14 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { ReactNode, RefObject } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { flushSync } from "react-dom";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -24,7 +31,7 @@ interface HarnessModelPickerListProps {
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly hasQuery: boolean;
-  readonly initialTopMostItemIndex: IndexLocationWithAlign;
+  readonly initialTopMostItemIndex: FlatIndexLocationWithAlign;
   readonly catalogLoading: boolean;
   readonly catalogError: boolean;
   readonly hostUnavailableLabel: string | null;
@@ -85,6 +92,31 @@ export function HarnessModelPickerList(
     onRetryModels,
   } = props;
 
+  const initialCount = Math.min(rows.length, 12);
+  const [overflowKey, setOverflowKey] = useState<string | null>(null);
+  const measured = useRef<Element | null>(null);
+  const checkFit = useCallback(
+    (last: HTMLDivElement | null) => {
+      const list = last?.closest('[role="listbox"]');
+      // Picking another row keeps the same list open. Never recenter it.
+      if (!last || !list || measured.current === list) return;
+      // The popover gets its available height after the ref attaches.
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        measured.current = list;
+        if (
+          initialTopMostItemIndex.index !== 0 &&
+          last.getBoundingClientRect().bottom >
+            list.getBoundingClientRect().bottom
+        )
+          flushSync(() => setOverflowKey(listKey));
+      });
+      observer.observe(list);
+      return () => observer.disconnect();
+    },
+    [listKey, initialTopMostItemIndex.index],
+  );
+
   const stateRow = ModelRowsState({
     catalogLoading,
     catalogError,
@@ -118,9 +150,14 @@ export function HarnessModelPickerList(
     );
   }
 
+  // Centering hides the list until scrolling settles. Start at zero when
+  // every row mounts together, then fall back to centering before paint if
+  // the actual rows (including group headers) overflow.
+  const center = overflowKey === listKey;
+  const checkAll = initialCount === rows.length && !center;
   return (
     <Virtuoso<undefined>
-      key={listKey}
+      key={`${listKey}:${center ? "center" : "top"}`}
       ref={listRef}
       id={listboxId}
       role="listbox"
@@ -129,8 +166,12 @@ export function HarnessModelPickerList(
       computeItemKey={(index) => rows.at(index)?.id ?? index}
       defaultItemHeight={44}
       increaseViewportBy={120}
-      initialItemCount={Math.min(rows.length, 12)}
-      initialTopMostItemIndex={initialTopMostItemIndex}
+      initialItemCount={initialCount}
+      initialTopMostItemIndex={
+        initialTopMostItemIndex.index === 0 || checkAll
+          ? 0
+          : initialTopMostItemIndex
+      }
       totalCount={rows.length}
       // eslint-disable-next-line react/no-unstable-nested-components
       itemContent={(index) => {
@@ -139,7 +180,10 @@ export function HarnessModelPickerList(
         const previous = index > 0 ? rows.at(index - 1) : null;
         const groupHeader = providerGroupHeader(row, previous ?? null);
         return (
-          <div className="px-1 py-0.5">
+          <div
+            ref={index === rows.length - 1 && checkAll ? checkFit : undefined}
+            className="px-1 py-0.5"
+          >
             {groupHeader === null ? null : (
               <ProviderGroupHeader
                 label={groupHeader}
