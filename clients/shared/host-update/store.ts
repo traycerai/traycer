@@ -1602,7 +1602,7 @@ function recomputeIntent(
     if (
       decision.kind !== "create" ||
       request.action !== "start" ||
-      (intent.kind === "park-staged-apply" && request.trigger !== "manual") ||
+      request.trigger === "support-floor" ||
       request.expected !== null ||
       request.initialPhase !== "preparing" ||
       request.initialContinuation !== null ||

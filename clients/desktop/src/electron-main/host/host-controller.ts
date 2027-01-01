@@ -727,6 +727,7 @@ interface InstallResultShape {
   readonly installGeneration: string | null;
   readonly postSwapError: string | null;
   readonly postSwapAction: string | null;
+  readonly stoppedBeforeSwap: boolean;
 }
 
 function parseInstallResult(raw: unknown): InstallResultShape {
@@ -737,6 +738,7 @@ function parseInstallResult(raw: unknown): InstallResultShape {
       installGeneration: null,
       postSwapError: null,
       postSwapAction: null,
+      stoppedBeforeSwap: false,
     };
   }
   const lifecycle = isPlainObject(raw.serviceLifecycle)
@@ -756,6 +758,7 @@ function parseInstallResult(raw: unknown): InstallResultShape {
       lifecycle !== null && typeof lifecycle.postSwapAction === "string"
         ? lifecycle.postSwapAction
         : null,
+    stoppedBeforeSwap: lifecycle?.stoppedBeforeSwap === true,
   };
 }
 
@@ -773,6 +776,7 @@ interface EnsureResultShape {
     | null;
   readonly installGeneration: string | null;
   readonly postSwapError: string | null;
+  readonly stoppedBeforeSwap: boolean;
 }
 
 function parseEnsureResult(raw: unknown): EnsureResultShape {
@@ -786,6 +790,7 @@ function parseEnsureResult(raw: unknown): EnsureResultShape {
       action: null,
       installGeneration: null,
       postSwapError: null,
+      stoppedBeforeSwap: false,
     };
   }
   const action =
@@ -807,6 +812,9 @@ function parseEnsureResult(raw: unknown): EnsureResultShape {
       typeof raw.installGeneration === "string" ? raw.installGeneration : null,
     postSwapError:
       typeof raw.postSwapError === "string" ? raw.postSwapError : null,
+    stoppedBeforeSwap:
+      isPlainObject(raw.serviceLifecycle) &&
+      raw.serviceLifecycle.stoppedBeforeSwap === true,
   };
 }
 
@@ -2929,8 +2937,7 @@ export class HostController {
   // ---- Shared locked macOS SMAppService activation cycle ------------------
   //
   // Used by BOTH `activateInstalled` directly and `applyStaged`'s packaged-
-  // macOS branch (after its own non-disruptive bytes-only apply already
-  // committed the record) - the choreography past that point is identical:
+  // macOS branch (when the CLI has not brought up the new host) - the choreography past that point is identical:
   // re-read state under the desktop-held lock, probe busy, cycle
   // SMAppService, wait for readiness, stamp if the record was null.
 
@@ -5077,6 +5084,7 @@ export class HostController {
     ) {
       return this.startInstalledHostThenEnsure(policy);
     }
+    const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const ensure = await this.runPackagedMacBytesEnsure(force, policy);
     if (ensure.kind === "refused") return ensure.outcome;
     const result = ensure.result;
@@ -5103,7 +5111,7 @@ export class HostController {
       }
       return this.startOrAwaitInstalledHost();
     }
-    return this.activatePackagedMacForConverge(force, null);
+    return this.activatePackagedMacAfterEnsure(force, result, prePid);
   }
 
   /**
@@ -5157,7 +5165,7 @@ export class HostController {
       if (version !== null && (await this.publishReachableHostSnapshot())) {
         return { kind: "ok", value: { running: true, version } };
       }
-      return this.activatePackagedMacForConverge(false, null);
+      return this.activatePackagedMacAfterEnsure(false, ensure.result, null);
     }
     if (
       started.kind === "deferred" &&
@@ -5279,7 +5287,81 @@ export class HostController {
     return published !== null && (await publishedHostProcessIsGone(published));
   }
 
-  /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */
+  private async activatePackagedMacAfterEnsure(
+    force: boolean,
+    ensured: EnsureResultShape,
+    prePid: number | null,
+  ): Promise<MutationOutcome<ConvergeReadyOk>> {
+    if (await this.macSwapRestartedHost(ensured, prePid)) {
+      const version = await this.runningInstalledRuntimeVersion();
+      if (version !== null) {
+        return { kind: "ok", value: { running: true, version } };
+      }
+    }
+    return this.activatePackagedMacForConverge(force, null);
+  }
+
+  /**
+   * Whether the host the command stopped for its swap came back on the new
+   * files. The command only asked launchd for that start. On `false` the
+   * caller registers the login item again.
+   */
+  private async macSwapRestartedHost(
+    swapped: Pick<
+      ApplyResultShape,
+      | "stoppedBeforeSwap"
+      | "postSwapError"
+      | "runtimeVersion"
+      | "installGeneration"
+    >,
+    prePid: number | null,
+  ): Promise<boolean> {
+    if (!swapped.stoppedBeforeSwap || swapped.postSwapError !== null) {
+      return false;
+    }
+    try {
+      await this.completeServiceStart(
+        prePid,
+        swapped.runtimeVersion === null ? swapped.installGeneration : null,
+        swapped.runtimeVersion,
+        false,
+      );
+      return true;
+    } catch (err) {
+      log.warn(
+        "[host-controller] the host did not come back after its files were replaced; registering the login item again",
+        { err },
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The published host's pid, or a refusal when macOS may not start that host
+   * again after the swap stops it.
+   */
+  private async prepareMacSwap(): Promise<
+    | { readonly kind: "ready"; readonly prePid: number | null }
+    | {
+        readonly kind: "failed";
+        readonly message: string;
+        readonly errorCode: null;
+      }
+  > {
+    const published = await readRunningHostIdentity(this.layout);
+    if (published === null || (await publishedHostProcessIsGone(published))) {
+      return { kind: "ready", prePid: null };
+    }
+    return readHostLoginItemStatus() === "requires-approval"
+      ? {
+          kind: "failed",
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+          errorCode: null,
+        }
+      : { kind: "ready", prePid: published.pid };
+  }
+
+  /** `host ensure --no-service-register`: the CLI installs bytes and registers nothing. */
   private async runPackagedMacBytesEnsure(
     force: boolean,
     policy: ConvergeReadyVersionPolicy | "background",
@@ -6016,7 +6098,12 @@ export class HostController {
               "defer",
               async () => {
                 // Explicit update: no --keep-installed or --respect-hold.
-                const outcome = (await this.isPackagedMacOwned())
+                const mac = await this.isPackagedMacOwned();
+                if (mac) {
+                  const swap = await this.prepareMacSwap();
+                  if (swap.kind === "failed") return swap;
+                }
+                const outcome = mac
                   ? await this.convergeReadyPackagedMac(force, "pinned-minimum")
                   : await this.convergeReadyCliOwned(
                       force,
@@ -6419,6 +6506,8 @@ export class HostController {
   ): Promise<StagedApplyCommandOutcome> {
     const respectHold = launch !== null;
     const expectedStageFingerprint = stage.fingerprint;
+    const swap = await this.prepareMacSwap();
+    if (swap.kind === "failed") return swap;
     let raw: unknown;
     try {
       raw = await this.streamBundledWithPrivateOption(
@@ -6428,6 +6517,7 @@ export class HostController {
           "--no-service",
           "--expected-stage-fingerprint",
           expectedStageFingerprint,
+          ...(force ? ["--force"] : []),
           ...(respectHold ? ["--respect-hold"] : []),
         ],
         ["--desktop-staged-target", stage.version],
@@ -6484,7 +6574,17 @@ export class HostController {
     }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
-    if (respectHold) {
+    if (await this.macSwapRestartedHost(result, swap.prePid)) {
+      return {
+        kind: "ok",
+        value: {
+          appliedVersion: result.version ?? "",
+          runningActivated: true,
+          applied: true,
+        },
+      };
+    }
+    if (respectHold && !result.stoppedBeforeSwap) {
       if (await isHostRemovedByUser()) {
         return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
       }
@@ -6520,7 +6620,7 @@ export class HostController {
       };
     }
     const activation = await this.runLockedMacActivationCycle(
-      false,
+      force,
       "activate",
       false,
       false,
@@ -7358,6 +7458,8 @@ export class HostController {
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
+    const swap = await this.prepareMacSwap();
+    if (swap.kind === "failed") return swap;
     let raw: unknown;
     try {
       raw = await this.streamBundled<unknown>([
@@ -7366,9 +7468,9 @@ export class HostController {
         "--release",
         pin,
         "--no-service-register",
+        ...(force ? ["--force"] : []),
       ]);
     } catch (err) {
-      // Bytes-only install never busy-checks CLI-side either.
       return this.classifyMutationSubprocessError(err, "retry-with-force");
     }
     const result = parseInstallResult(raw);
@@ -7376,14 +7478,16 @@ export class HostController {
     // post-commit (continuation: "activate"), same as apply's mac path.
     // Preserve Force consent on pin resubmission so activation can proceed past
     // a busy host.
-    const activation = await this.runLockedMacActivationCycle(
-      force,
-      "activate",
-      false,
-      false,
-      null,
-      null,
-    );
+    const activation = (await this.macSwapRestartedHost(result, swap.prePid))
+      ? { kind: "ok" as const, value: { activated: true } }
+      : await this.runLockedMacActivationCycle(
+          force,
+          "activate",
+          false,
+          false,
+          null,
+          null,
+        );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<InstallVersionOk>;
     }

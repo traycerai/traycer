@@ -1,8 +1,16 @@
+import { readStopIntent } from "../../host/stop-intent";
 import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,10 +19,7 @@ import {
   readHostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
 import { hostHomeDir, hostInstallDir, hostStagedDir } from "../../store/paths";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-} from "../../installer/install";
+import { currentInstallArch } from "../../installer/install";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
@@ -41,7 +46,7 @@ function installRecord(): HostInstallRecord {
     installId: "install-1.7.0",
     version: "1.7.0",
     runtimeVersion: null,
-    platform: currentInstallPlatform(),
+    platform: "darwin",
     arch: currentInstallArch(),
     installedAt: "2026-01-01T00:00:00.000Z",
     source: { kind: "registry", value: "1.7.0" },
@@ -66,7 +71,7 @@ function stagedRecord(): HostStagedRecord {
     signatureKeyId: "test-key",
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     executablePath: "traycer-host",
-    platform: currentInstallPlatform(),
+    platform: "darwin",
     arch: currentInstallArch(),
     executableSha256: null,
   };
@@ -86,7 +91,8 @@ async function seedInstallAndStage(): Promise<void> {
 }
 
 function spawnWorker(
-  boundary: "before-rename" | "after-rename",
+  boundary: "before-rename" | "between-renames" | "after-rename",
+  version: string,
   gatePath: string,
   resultPath: string,
 ): ChildProcess {
@@ -94,7 +100,7 @@ function spawnWorker(
     process.platform === "darwin" ? "native" : "darwin-launch";
   const child = spawn(
     "bun",
-    ["run", WORKER, boundary, gatePath, resultPath, platformMode],
+    ["run", WORKER, boundary, gatePath, resultPath, platformMode, version],
     {
       env: {
         ...process.env,
@@ -175,6 +181,12 @@ async function readBytes(path: string): Promise<string> {
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "traycer-host-apply-crash-"));
   stubHome(home, vi);
+  await writeFile(
+    join(home, "launchctl"),
+    "#!/bin/sh\necho 'Could not find service' >&2\nexit 113\n",
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", `${home}${delimiter}${process.env.PATH ?? ""}`);
   await seedInstallAndStage();
 });
 
@@ -192,10 +204,58 @@ afterEach(async () => {
 describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
   "host apply - process death at the macOS bytes-only swap boundary",
   () => {
+    // A restart asks a supervisor from 1.3.0 to exit 77. Older ones exit 0.
+    // Only launchd can supply the relaunch itself after the command dies.
+    for (const version of ["1.2.0", "1.7.0"]) {
+      it.each(["before-rename", "between-renames"] as const)(
+        `requests a restart of ${version} before a %s crash`,
+        async (boundary) => {
+          const gate = join(home, "start-worker");
+          const result = join(home, "result.json");
+          await writeFile(
+            join(home, "launchctl"),
+            `#!/bin/sh
+case "$1 $2" in
+  "print "*.agent) echo 'managed_by = com.apple.xpc.ServiceManagement
+state = running
+pid = 4242' ;;
+  *) echo 'Could not find service' >&2; exit 113 ;;
+esac
+`,
+          );
+          await writeFile(gate, "go");
+          const child = spawnWorker(boundary, version, gate, result);
+          expect(await waitFor(childExit(child), boundary)).toMatchObject({
+            signal: "SIGKILL",
+          });
+          expect(await readStopIntent(ENVIRONMENT)).toMatchObject({
+            reason: "restart",
+            requestedByPid: child.pid,
+          });
+          const root = hostHomeDir(ENVIRONMENT);
+          let old = hostInstallDir(ENVIRONMENT);
+          if (boundary === "between-renames") {
+            await expect(
+              readFile(installRecord().executablePath),
+            ).rejects.toMatchObject({ code: "ENOENT" });
+            const aside = (await readdir(root)).find((name) =>
+              name.startsWith("install.old-"),
+            );
+            if (!aside) throw new Error("missing old install");
+            old = join(root, aside);
+          }
+          expect(await readBytes(join(old, "traycer-host"))).toBe(OLD_BYTES);
+          expect(
+            await readBytes(join(hostStagedDir(ENVIRONMENT), "traycer-host")),
+          ).toBe(STAGED_BYTES);
+        },
+      );
+    }
+
     it("leaves the old install and stage intact when killed before the rename", async () => {
       const gatePath = join(home, "start-worker");
       const resultPath = join(home, "result.json");
-      const child = spawnWorker("before-rename", gatePath, resultPath);
+      const child = spawnWorker("before-rename", "", gatePath, resultPath);
       const exited = childExit(child);
       void exited.catch(() => undefined);
 
@@ -221,7 +281,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       const gatePath = join(home, "start-worker");
       const resultPath = join(home, "result.json");
       await mkdir(join(hostHomeDir(ENVIRONMENT), "update-last-attempt.json"));
-      const child = spawnWorker("after-rename", gatePath, resultPath);
+      const child = spawnWorker("after-rename", "", gatePath, resultPath);
       const exited = childExit(child);
       void exited.catch(() => undefined);
       await writeFile(gatePath, "go");

@@ -1984,6 +1984,66 @@ async function launchdJobMayRespawn(
   return !lastExitWasClean(fields);
 }
 
+/** The job's process, `null` for none, `unknown` when launchctl gave no answer. */
+async function readLaunchdJobPid(
+  serviceTarget: string,
+  run: ProcessRunner,
+): Promise<number | null | "unknown"> {
+  const result = await printLaunchdTarget(serviceTarget, run);
+  const probe = classifyLaunchctlPrintResult(result, null, null);
+  if (probe.kind === "indeterminate") return "unknown";
+  if (probe.kind === "absent") return null;
+  const { pid, jobState } = probe.runState;
+  if (pid.kind === "observed" && pid.value > 0) return pid.value;
+  if (
+    jobState.kind !== "observed" ||
+    jobState.value.toLowerCase() === "running"
+  )
+    return "unknown";
+  return null;
+}
+
+/**
+ * The host process launchd's supervisor started from `installDir`, whether or
+ * not it has published `pid.json`. Orphans and the host's own children run
+ * from the same folder, so only a direct child of the supervisor counts.
+ * `unknown` when launchctl or ps gave no answer.
+ */
+export async function findLaunchdHostProcess(
+  label: ServiceLabel,
+  installDir: string,
+): Promise<number | null | "unknown"> {
+  const run = runCommand;
+  const supervisors = await Promise.all(
+    [smAppServiceAgentLabelId(label), label.id].map((id) =>
+      readLaunchdJobPid(`${guiDomain()}/${id}`, run),
+    ),
+  );
+  if (supervisors.includes("unknown")) return "unknown";
+  if (supervisors.every((pid) => pid === null)) return null;
+  const listed = await run("ps", ["-axww", "-o", "pid=,ppid=,command="], {
+    env: undefined,
+    cwd: undefined,
+    timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
+    tolerateNonZeroExit: true,
+  }).catch((cause: unknown) => {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  });
+  if (listed === null || listed.exitCode !== 0) return "unknown";
+  for (const line of listed.stdout.split("\n")) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+    if (
+      row !== null &&
+      supervisors.includes(Number(row[2])) &&
+      row[3].includes(`${installDir}/`)
+    ) {
+      return Number(row[1]);
+    }
+  }
+  return null;
+}
+
 /** Only explicit absence or a settled clean exit establishes a parked stop. */
 export async function macosServiceTeardownSettled(
   label: ServiceLabel,
@@ -3450,6 +3510,12 @@ async function stopServiceForRestart(
   }
   const { force } = options;
   if (!force && options.shutdownMode === "require-cooperative") {
+    const supervisor = options.restartForUpdate
+      ? await readLaunchdJobPid(
+          `${guiDomain()}/${desktopAgent?.agentLabelId ?? label.id}`,
+          run,
+        )
+      : null;
     const stopped = await requireCooperativeShutdown(
       label.environment,
       "restart",
@@ -3460,6 +3526,9 @@ async function stopServiceForRestart(
       shutdownMode: options.shutdownMode,
       ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
       ...(desktopAgent === null ? { macosRawCooperativeStop: true } : {}),
+      ...(stopped === "stopped" && typeof supervisor === "number"
+        ? { macosSupervisorPid: supervisor }
+        : {}),
     };
   }
   if (desktopAgent !== null) {
@@ -3537,6 +3606,26 @@ async function waitForLaunchAgentToExit(
   }
 }
 
+/**
+ * launchd ignores a plain kickstart while the old supervisor still finishes,
+ * and one from before 1.3.0 exits 0 and owes no start. So wait until launchd
+ * shows no process for the job, or the next one. At the limit the kickstart
+ * goes ahead: it is harmless, and the caller checks that a host comes up.
+ */
+async function waitForSupervisorToLeave(
+  serviceTarget: string,
+  supervisorPid: number,
+  run: ProcessRunner,
+): Promise<void> {
+  const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
+  while (
+    performance.now() < deadline &&
+    (await readLaunchdJobPid(serviceTarget, run)) === supervisorPid
+  ) {
+    await sleep(BOOTOUT_JOB_POLL_MS);
+  }
+}
+
 async function relaunchServiceAfterRestart(
   label: ServiceLabel,
   stop: RestartStop,
@@ -3559,6 +3648,13 @@ async function relaunchServiceAfterRestart(
     }
     // A loaded job may already be the successor. Plain kickstart can start
     // an exited job but cannot recycle one that launchd already launched.
+    if (stop.macosSupervisorPid !== undefined) {
+      await waitForSupervisorToLeave(
+        `${guiDomain()}/${startLabelId}`,
+        stop.macosSupervisorPid,
+        run,
+      );
+    }
     await kickstartJob(startLabelId, run);
     return;
   }

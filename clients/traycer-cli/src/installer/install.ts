@@ -165,6 +165,11 @@ export type InstallSourceArg =
 //     callers that manage the OS service themselves.
 export interface InstallHostLifecycle {
   readonly bytesOnly?: true;
+  /**
+   * A cooperative Mac stop promises a restart. Check the data format before
+   * making that promise as well as after the host has stopped.
+   */
+  readonly macRestartAroundSwap?: true;
   readonly beforeSwap: () => Promise<void>;
   /** May veto placement after the stop and final floor check. */
   readonly confirmSwap?: () => Promise<void>;
@@ -1174,6 +1179,9 @@ export async function commitInstallFromSource(
       environment: opts.environment,
       version: record.version,
     });
+    if (opts.lifecycle.macRestartAroundSwap === true) {
+      await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
+    }
     await opts.lifecycle.beforeSwap();
   }
 
@@ -1244,15 +1252,39 @@ export async function commitInstallFromSource(
             });
           }
         };
-  await atomicSwap({
-    freshWindowsSlot: opts.freshWindowsSlot,
-    environment: opts.environment,
-    stagingDir: opts.sourceDir,
-    swapLockRecovery:
-      opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
-    verifyMutationCapability,
-    onSwappedIn,
-  });
+  try {
+    await atomicSwap({
+      freshWindowsSlot: opts.freshWindowsSlot,
+      environment: opts.environment,
+      stagingDir: opts.sourceDir,
+      swapLockRecovery:
+        opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
+      verifyMutationCapability,
+      onSwappedIn,
+    });
+  } catch (cause) {
+    // An older Mac supervisor exits cleanly after a restart request. If the
+    // old tree survived or was restored, launchd needs an explicit start.
+    if (
+      opts.lifecycle?.macRestartAroundSwap &&
+      previous !== null &&
+      !isLostMutationAuthority(cause)
+    ) {
+      const restored = await readHostInstallRecord(opts.environment).catch(
+        () => null,
+      );
+      if (restored?.installId === previous.installId) {
+        await opts.lifecycle
+          .restartAfterAbortedSwap()
+          .catch((error: unknown) => {
+            logger.warn("Host install could not restart the restored host", {
+              errorMessage: errorFromUnknown(error).message,
+            });
+          });
+      }
+    }
+    throw cause;
+  }
   opts.onCommitted();
   logger.info("Host install atomic swap completed", {
     environment: opts.environment,
