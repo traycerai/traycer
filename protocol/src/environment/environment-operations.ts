@@ -1,5 +1,6 @@
 /** Payloads for the scoped method family. Each request consumes a negotiated
  * version. Projection and capability checks belong to the answering service. */
+import type { DirectoryAuthorizedLookup } from "./directory-requests";
 import type {
   Capabilities,
   EnvironmentActor,
@@ -76,7 +77,7 @@ export type SpendSummary = Discovery & {
   spend: MonthlyTotals;
 };
 export type DirectoryLookup =
-  | { kind: "authorized"; version: EnvironmentVersion }
+  | DirectoryAuthorizedLookup
   | { kind: "discoverable"; entry: Discovery }
   | { kind: "billing"; entry: SpendSummary }
   | {
