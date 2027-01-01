@@ -75,10 +75,16 @@ describe("older webhook requests", () => {
 
     expect(titles()).toEqual(titlesOf(kept.slice(0, 50)));
     expect(cursorsRead(server)).toEqual([undefined, end]);
+    expect(
+      screen.getByText("Couldn't load older requests. Try again."),
+    ).not.toBeNull();
 
     server.state.webhooks.requestFailures[end] = undefined;
     await showOlder(user, 51);
 
+    expect(
+      screen.queryByText("Couldn't load older requests. Try again."),
+    ).toBeNull();
     expect(cursorsRead(server)).toEqual([undefined, end, end]);
   });
 

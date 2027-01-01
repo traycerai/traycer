@@ -179,6 +179,7 @@ export interface WebhookRequestList {
   readonly unsettled: ReadonlyArray<string>;
   readonly showOlder: (() => void) | null;
   readonly loadingOlder: boolean;
+  readonly olderFailed: boolean;
 }
 
 interface WebhookRef {
@@ -551,7 +552,8 @@ export function useBotWebhookRequestsQuery(
     client.invalidateQueries({ queryKey: key, exact: true }),
   );
   const older = useWriteSlot<"older">();
-  const { mutateAsync: readOlder } = useMutation({
+  const readOlder = useMutation({
+    mutationKey: key,
     mutationFn: (cursor: string) =>
       readOlderRequests(client, viewer, { bot, bindingId }, cursor),
   });
@@ -567,11 +569,17 @@ export function useBotWebhookRequestsQuery(
         : () => {
             const release = older.take("older");
             if (release === null) return;
-            void readOlder(end)
+            void readOlder
+              .mutateAsync(end)
               .catch(() => undefined)
               .finally(release);
           },
     loadingOlder: older.holder !== null,
+    olderFailed:
+      older.holder === null &&
+      readOlder.isError &&
+      readOlder.variables === end &&
+      isBotConnectorOutage(readOlder.error),
   };
 }
 

@@ -74,6 +74,7 @@ function RequestList(props: {
     unsettled,
     showOlder,
     loadingOlder,
+    olderFailed,
   } = props.requests;
   const now = useSampledNow();
   const slot = useWriteSlot<string>();
@@ -154,24 +155,31 @@ function RequestList(props: {
         ))}
       </ul>
       {showOlder === null ? null : (
-        <Button
-          type="button"
-          variant="link"
-          size="default-touch"
-          className="w-full"
-          disabled={loadingOlder}
-          onClick={showOlder}
-        >
-          {loadingOlder ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="inherit"
-            />
+        <div className="flex flex-wrap items-center justify-center gap-x-2">
+          {olderFailed ? (
+            <span role="alert" className="text-ui-xs text-destructive">
+              Couldn&apos;t load older requests. Try again.
+            </span>
           ) : null}
-          Show older
-        </Button>
+          <Button
+            type="button"
+            variant="link"
+            size="default-touch"
+            className="grow"
+            disabled={loadingOlder}
+            onClick={showOlder}
+          >
+            {loadingOlder ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="inherit"
+              />
+            ) : null}
+            Show older
+          </Button>
+        </div>
       )}
     </>
   );
