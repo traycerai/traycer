@@ -4154,6 +4154,37 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     });
   }
 
+  it("shows Devin's timeout and the usual retry for a provider error", async () => {
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="devin"
+        state={{
+          ...claudeState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            oauthArgs: ["acp"],
+            selfOpensBrowser: {},
+            remoteSafe: {},
+          }),
+          providerId: "devin",
+        }}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+
+    await refuseWith({ reason: "Authentication timed out", actionUrl: null });
+
+    expect(screen.getByText("Devin turned down this sign-in.")).toBeDefined();
+    expect(screen.getByText("Authentication timed out")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Try another account" }),
+    ).toBeDefined();
+  });
+
   it("says which provider refused, gives its reason, and offers Verify account and 'Try another account'", async () => {
     renderAntigravityBanner();
 

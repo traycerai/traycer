@@ -4962,3 +4962,100 @@ describe("antigravity browser attempt", () => {
     await run;
   });
 });
+
+/** `traycer profile login devin ambient`, against a computer that is not real. */
+describe("profile login devin (ambient)", () => {
+  const DEVIN_AUTH = { badgeText: "Devin Login", label: null, detail: null };
+
+  function runDevinLogin(fake: FakeIo): Promise<CommandResult> {
+    return buildProfileLoginCommand(
+      { provider: "devin", target: existing("ambient") },
+      fake.io,
+    )(makeCtx(false, false));
+  }
+
+  function devinAnswer(
+    status: "authenticated" | "configured",
+  ): ProvidersAwaitLoginResponse {
+    return providersAwaitLoginResponseSchema.parse({
+      ...awaitResult({ state: null }),
+      state: {
+        ...stateInput({
+          auth: "unknown",
+          authPending: false,
+          profiles: [],
+        }),
+        providerId: "devin",
+        auth: { ...DEVIN_AUTH, status },
+      },
+    });
+  }
+
+  beforeEach(() => {
+    scenario.listState = {
+      ...listState({ ...NO_PROFILES, selfOpensBrowser: true }),
+      providerId: "devin",
+    };
+    // Devin opens its own browser page and prints no link.
+    scenario.startAnswers = [startAnswer({ profileId: null, url: null })];
+  });
+
+  it("reports the sign-in once the computer answers that it is done", async () => {
+    scenario.awaitLogin = () => Promise.resolve(devinAnswer("authenticated"));
+
+    const result = await runDevinLogin(makeIo(false));
+
+    expect(result).toMatchObject({
+      exitCode: 0,
+      data: { providerId: "devin", status: "signed-in" },
+    });
+    expect(result.human).toBe("Signed in to devin (Devin).");
+  });
+
+  it("says that the sign-in did not complete when the computer only found a credential", async () => {
+    scenario.awaitLogin = () => Promise.resolve(devinAnswer("configured"));
+
+    const result = await runDevinLogin(makeIo(false));
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toBe("The sign-in did not complete.");
+  });
+
+  it("prints Devin's reason when its browser wait expires", async () => {
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: null,
+          refusal: { reason: "Authentication timed out", actionUrl: null },
+        }),
+      );
+
+    const result = await runDevinLogin(makeIo(false));
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toBe(
+      "devin (Devin) refused the sign-in: Authentication timed out",
+    );
+  });
+
+  it("keeps the sign-in open on the computer while the command waits", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const settled = deferred<ProvidersAwaitLoginResponse>();
+      scenario.awaitLogin = () => settled.promise;
+      const run = runDevinLogin(makeIo(false));
+      await vi.waitFor(() => {
+        expect(callsTo("providers.awaitLogin")).toHaveLength(1);
+      });
+
+      vi.advanceTimersByTime(60_000);
+
+      const [, touchParams] = onlyCallTo("providers.touchLogin");
+      expect(touchParams).toEqual({ providerId: "devin", profileId: null });
+      settled.resolve(devinAnswer("authenticated"));
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
