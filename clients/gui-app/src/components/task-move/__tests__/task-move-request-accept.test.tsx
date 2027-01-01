@@ -1,16 +1,39 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import {
   baseMove,
   INPUTS,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
+import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  moveDraftKey,
+  useTaskMoveDialogStore,
+} from "@/stores/task-move/task-move-dialog-store";
+import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import { TaskMoveSubmenu } from "../task-move-submenu";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -19,7 +42,25 @@ const harness = vi.hoisted(() => ({
   directoryFailed: false,
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
+  toast:
+    vi.fn<
+      (
+        message: string,
+        options: { action: { label: string; onClick: () => void } },
+      ) => void
+    >(),
 }));
+const auth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: "user-me",
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
+vi.mock("sonner", () => ({ toast: harness.toast }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -27,10 +68,13 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     readonly select: (state: {
       readonly location: { readonly pathname: string; readonly search: string };
     }) => unknown;
-  }) => options.select({ location: { pathname: "/", search: "" } }),
+  }) =>
+    options.select({
+      location: { pathname: "/epics/task-1/chat", search: "" },
+    }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+  useHostBinding: () => ({ auth }),
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
@@ -109,6 +153,7 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
 }));
 
 const { TaskMoveDialogHost } = await import("../task-move-dialog");
+let queryClient: QueryClient;
 function request(): TaskMove {
   return baseMove({
     from: { kind: "team", environmentId: "env-acme" },
@@ -121,7 +166,7 @@ function request(): TaskMove {
 }
 function mountAccept(): void {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <TaskMoveDialogHost />
     </QueryClientProvider>,
   );
@@ -137,11 +182,13 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
     .filter((call) => call.op === op);
 }
 beforeEach(() => {
+  queryClient = new QueryClient();
   harness.loading = false;
   harness.personalAvailable = true;
   harness.directoryFailed = false;
   harness.retry.mockClear();
   harness.declineGate = null;
+  harness.toast.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -178,10 +225,85 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  queryClient.clear();
+  useTaskMoveSetupStore.setState({
+    records: new Map(),
+    dismissedKeys: new Set(),
+  });
   useTaskMoveDialogStore.getState().reset();
 });
 
 describe("task move request acceptance", () => {
+  it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
+    const requestAnswer = Promise.withResolvers<unknown>();
+    harness.taskMove
+      .mockResolvedValueOnce({
+        kind: "move",
+        move: null,
+        startsAllowed: true,
+      })
+      .mockReturnValueOnce(requestAnswer.promise);
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+        <DropdownMenu>
+          <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <TaskMoveSubmenu
+              taskId="task-1"
+              title="Checkout latency"
+              source={{ teamId: "team-acme", permissionRole: "editor" }}
+              dropdown
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </QueryClientProvider>,
+    );
+    async function openMoveMenu() {
+      await user.click(screen.getByText("Menu"));
+      const moveMenu = await screen.findByRole("menuitem", {
+        name: "Move to…",
+      });
+      await waitFor(() =>
+        expect(moveMenu.getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      await user.click(moveMenu);
+      return screen.getByRole("menuitem", { name: "Personal" });
+    }
+    fireEvent.click(await openMoveMenu());
+
+    await waitFor(() => expect(calls("request")).toHaveLength(1));
+    expect(calls("request")[0]).toMatchObject({
+      body: { taskId: "task-1", recipientUserId: "user-me" },
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const personalItem = await openMoveMenu();
+    expect(personalItem.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      within(personalItem).queryByTestId("task-move-personal-sending"),
+    ).not.toBeNull();
+    await user.keyboard("{Escape}{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    requestAnswer.resolve({
+      kind: "move",
+      move: request(),
+      startsAllowed: true,
+    });
+    expect(
+      await screen.findByRole("heading", {
+        name: "Take over “Checkout latency”?",
+      }),
+    ).toBeTruthy();
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
+      taskId: "task-1",
+      moveId: MOVE_ID,
+    });
+  });
+
   it("renders the merged take-over review with display names and no member email", async () => {
     mountAccept();
     expect(
@@ -211,7 +333,7 @@ describe("task move request acceptance", () => {
   it("shows display names and roles and sends a self-request straight to Personal review", async () => {
     const user = userEvent.setup();
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queryClient}>
         <TaskMoveDialogHost />
       </QueryClientProvider>,
     );
@@ -295,4 +417,89 @@ describe("task move request acceptance", () => {
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
     );
   });
+
+  it.each(["decline", "start"] as const)(
+    "keeps task B's toast-opened review and draft when task A's %s settles late",
+    async (action) => {
+      const answerA = Promise.withResolvers<unknown>();
+      const answerB = Promise.withResolvers<unknown>();
+      const targetB = {
+        taskId: "task-2",
+        taskTitle: "Deploy staging",
+        environmentId: "env-acme",
+        teamName: "Acme Platform",
+      };
+      const moveB = { ...request(), moveId: "request-b" };
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op === "request") return answerB.promise;
+        if (call.op === action) return answerA.promise;
+        if (call.op === "preview")
+          return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+        return Promise.resolve({
+          kind: "move",
+          move: call.body.taskId === targetB.taskId ? moveB : request(),
+          startsAllowed: true,
+        });
+      });
+      const sendB = renderHook(
+        () => useSendTaskMoveRequest(targetB, targetB.taskTitle, null),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      act(() => sendB.result.current.request("user-me"));
+      await waitFor(() => expect(calls("request")).toHaveLength(1));
+      sendB.unmount();
+
+      const user = userEvent.setup();
+      mountAccept();
+      const button = await screen.findByRole("button", {
+        name: action === "start" ? "Accept and move" : "Decline",
+      });
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      await user.click(button);
+      await waitFor(() => expect(calls(action)).toHaveLength(1));
+
+      answerB.resolve({ kind: "move", move: moveB, startsAllowed: false });
+      await waitFor(() => expect(harness.toast).toHaveBeenCalledOnce());
+      const [, options] = harness.toast.mock.calls[0];
+      expect(options.action.label).toBe("Open request");
+      act(() => options.action.onClick());
+      const heading = await screen.findByRole("heading", {
+        name: "Take over “Deploy staging”?",
+      });
+      const key = moveDraftKey(targetB.taskId, "env-personal");
+      const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "host-box" };
+      act(() =>
+        useTaskMoveDialogStore.getState().setDraftChoices(key, choices),
+      );
+
+      answerA.resolve({
+        kind: "move",
+        move: {
+          ...request(),
+          state: action === "start" ? "preparing" : "cancelled",
+        },
+        startsAllowed: true,
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      const state = useTaskMoveDialogStore.getState();
+      expect(state.acceptTarget).toEqual({
+        taskId: targetB.taskId,
+        moveId: moveB.moveId,
+        taskTitle: targetB.taskTitle,
+      });
+      expect(heading.isConnected).toBe(true);
+      expect(state.draftsByKey.get(key)).toEqual(choices);
+      if (action === "start")
+        expect(state.started).toMatchObject({
+          taskId: "task-1",
+          moveId: MOVE_ID,
+        });
+    },
+  );
 });
