@@ -1,7 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SourceComputer } from "@/lib/task-move/task-move-overview";
 import { runningShell } from "@/stores/chats/test-support/running-shell";
@@ -14,7 +23,8 @@ interface Collaborators {
         readonly directUsers: ReadonlyArray<unknown>;
         readonly ownerTeam: {
           readonly teamId: string;
-          readonly role: "owner";
+          readonly role: "owner" | "editor";
+          readonly teamName: string;
           readonly members: ReadonlyArray<{
             readonly userId: string;
             readonly displayName: string;
@@ -278,6 +288,7 @@ const TEAM_OWNED: Collaborators = {
     directUsers: [],
     ownerTeam: {
       teamId: "team-acme",
+      teamName: "Acme Platform",
       role: "owner",
       members: [
         {
@@ -331,9 +342,41 @@ it("updates the move warning when a managed shell starts in an open chat", () =>
 });
 
 describe("useTaskMoveReads for a team's task", () => {
+  it("uses the person's source when the team is an editor on a shared task", () => {
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-me",
+            role: "owner",
+            displayName: "Alex Rivera",
+            email: "alex@example.com",
+          },
+        ],
+        ownerTeam: {
+          teamId: "team-north",
+          teamName: "Northwind",
+          role: "editor",
+          members: [],
+        },
+      },
+      isError: false,
+    };
+    const { result } = openReads(newClient());
+    expect(result.current.inputs.direction).toBe("personal-to-team");
+    expect(result.current.source).toEqual({
+      kind: "personal",
+      name: "Personal",
+    });
+  });
+
   it("plans nothing until the owner and the owning team's computers are known", () => {
+    const previous = useAuthStore.getState().status;
+    onTestFinished(() => useAuthStore.setState({ status: previous }));
+    useAuthStore.setState({ status: "signed-in" });
     const pending = openReads(newClient());
     expect(pending.result.current.loading).toBe(true);
+    expect(pending.result.current.source).toEqual({ kind: "loading" });
     expect(pending.result.current.inputs.sources).toEqual([]);
     cleanup();
 
@@ -364,6 +407,7 @@ describe("useTaskMoveReads for a team's task", () => {
         directUsers: [],
         ownerTeam: {
           teamId: "team-elsewhere",
+          teamName: "team-elsewhere",
           role: "owner",
           members: [],
         },
@@ -505,6 +549,69 @@ describe("useTaskMoveReads names", () => {
       "Bisect deploys",
       "On Dana's laptop",
     ]);
+  });
+});
+
+describe("useTaskMoveReads route owner labels", () => {
+  it.each([
+    ["team-acme", "  ", "Acme Platform"],
+    ["team-acme", "team-acme", "Acme Platform"],
+    ["unlisted", "unlisted", null],
+  ] as const)(
+    "resolves an owner label for %s with display name %j",
+    (teamId, teamName, label) => {
+      harness.collaborators = {
+        data: {
+          directUsers: [],
+          ownerTeam: { teamId, teamName, role: "owner", members: [] },
+        },
+        isError: false,
+      };
+      const { result } = openReads(newClient());
+      expect(result.current.source).toEqual(
+        label === null ? null : { kind: "team", name: label },
+      );
+    },
+  );
+
+  it("maps another person's owner and omits an unknown owner name", () => {
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-alex",
+            role: "owner",
+            displayName: "Alex Rivera",
+            email: "alex@example.com",
+          },
+        ],
+        ownerTeam: null,
+      },
+      isError: false,
+    };
+    const mapped = openReads(newClient());
+    expect(mapped.result.current.source).toEqual({
+      kind: "person",
+      name: "Alex Rivera",
+    });
+    cleanup();
+
+    harness.collaborators = {
+      data: {
+        directUsers: [
+          {
+            userId: "user-unknown",
+            role: "owner",
+            displayName: "unknown@example.com",
+            email: "unknown@example.com",
+          },
+        ],
+        ownerTeam: null,
+      },
+      isError: false,
+    };
+    const unknown = openReads(newClient());
+    expect(unknown.result.current.source).toBeNull();
   });
 });
 

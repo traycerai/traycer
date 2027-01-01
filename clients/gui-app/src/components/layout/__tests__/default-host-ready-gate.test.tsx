@@ -146,6 +146,7 @@ const PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -283,7 +284,9 @@ function renderGateWithModal(
           <HostReadyGate>
             <main>app</main>
           </HostReadyGate>
-          {withModal ? <WindowHostModalHost bypassed={false} /> : null}
+          {withModal ? (
+            <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
+          ) : null}
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -321,7 +324,7 @@ function renderGateWithAuthorityNarrator(options: {
           <HostReadyGate>
             <main>app</main>
           </HostReadyGate>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>

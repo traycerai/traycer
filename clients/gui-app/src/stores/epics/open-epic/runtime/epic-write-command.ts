@@ -49,10 +49,6 @@ import {
   updateArtifactStatusRequestSchema,
   type UpdateArtifactStatusRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  readEpicWriteAdoptionBaseline,
-  type DeleteAdoptionWitness,
-} from "./epic-write-adoption-baseline";
 
 export const UNCONFIRMED_WRITE_EXPIRY = "unconfirmed-write-expiry";
 
@@ -196,7 +192,6 @@ export type EpicWriteCommandIntent =
        * The worker keeps accepted view IDs separately from queued intents.
        */
       readonly artifactDeleteView?: string | null;
-      readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
       readonly kind: "reparent-artifact";
@@ -286,18 +281,13 @@ export function carriedLaneAdmission(
  * or for a move, a move of its own artifact or of a link of its destination
  * path, or a deletion that removes any of them.
  *
- * A deletion request names only its root, and the host removes whatever lies
- * under it when the request runs. One that `mayStillRun` (it went out, and
- * the host did not refuse it) therefore touches every lane write, since
- * nothing shows what was or will be under it then. One that cannot run
- * touches what its confirmed cascade held, or, never confirmed, every lane
- * write.
+ * A deletion request names only its root. Its cascade is unknown here, so
+ * it touches every lane write.
  */
 export function laneWriteTouches(
   earlier: EpicWriteCommandIntent,
   later: LaneWriteIntent,
   lane: LaneWriteAdmission,
-  mayStillRun: boolean,
 ): boolean {
   if (earlier.kind === "update-epic-title") return false;
   if (earlier.kind === later.kind && earlier.artifactId === later.artifactId) {
@@ -307,15 +297,7 @@ export function laneWriteTouches(
     later.artifactId,
     ...(lane.destinationChain ?? []).map((link) => link.artifactId),
   ];
-  if (earlier.kind === "delete-artifact") {
-    const witness = earlier.confirmedWitness;
-    if (mayStillRun || witness === undefined || witness === null) return true;
-    const removed = [
-      witness.artifact.id,
-      ...witness.descendants.map(({ artifact }) => artifact.id),
-    ];
-    return named.some((artifactId) => removed.includes(artifactId));
-  }
+  if (earlier.kind === "delete-artifact") return true;
   return (
     earlier.kind === "reparent-artifact" &&
     later.kind === "reparent-artifact" &&
@@ -386,18 +368,10 @@ function readDeleteWriteIntent(
     artifactId,
     ...(selection === true ? { fromSelection: true as const } : {}),
   } as const;
-  const supplied: unknown = Reflect.get(value, "confirmedWitness");
-  if (supplied === undefined) {
-    const view: unknown = Reflect.get(value, "artifactDeleteView");
-    if (view === undefined) return base;
-    return view === null || (typeof view === "string" && view.length > 0)
-      ? { ...base, artifactDeleteView: view }
-      : null;
-  }
-  if (supplied === null) return { ...base, confirmedWitness: null };
-  const witness = readEpicWriteAdoptionBaseline(supplied);
-  return witness?.kind === kind && witness.artifact.id === artifactId
-    ? { ...base, confirmedWitness: witness }
+  const view: unknown = Reflect.get(value, "artifactDeleteView");
+  if (view === undefined) return base;
+  return view === null || (typeof view === "string" && view.length > 0)
+    ? { ...base, artifactDeleteView: view }
     : null;
 }
 

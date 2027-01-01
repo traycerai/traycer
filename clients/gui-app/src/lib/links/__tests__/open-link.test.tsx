@@ -1,6 +1,14 @@
 import "../../../../__tests__/test-browser-apis";
 import type { ReactNode } from "react";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { PanZoomSvgViewer } from "@/editor-core/nodes/mermaid/pan-zoom-svg-viewer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
@@ -25,7 +33,7 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { LinkTargetContext } from "@/lib/links/link-target-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import {
   useOpenLink,
   useOpenLinkIn,
@@ -335,6 +343,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   setMobileApp(false);
+  setWebApp(false);
 });
 
 describe("useOpenLink in the installed mobile app", () => {
@@ -390,6 +399,59 @@ describe("useOpenLink in the installed mobile app", () => {
       expect(harness.bridged).toEqual([]);
     },
   );
+});
+
+describe("useOpenLink on the website", () => {
+  beforeEach(() => {
+    setWebApp(true);
+  });
+
+  it.each(["href", "xlink:href"])(
+    "opens a diagram's %s without navigating the task",
+    (attribute) => {
+      const bounds = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, 0, 800, 600));
+      const view = render(
+        <TooltipProvider>
+          <PanZoomSvgViewer
+            svg={`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 50"><a ${attribute}="${DOCS_URL}" target="_blank"><text>Open plan</text></a></svg>`}
+            source="trusted"
+            ariaLabel="Diagram"
+            className={undefined}
+          />
+        </TooltipProvider>,
+        { wrapper },
+      );
+      bounds.mockRestore();
+      const target = view.getByText("Open plan");
+      expect(fireEvent.click(target)).toBe(false);
+      expect(harness.bridged).toEqual([DOCS_URL]);
+    },
+  );
+
+  it("opens a plain click in a new browser tab whatever the stored setting says, and Alt-click in the app", async () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "markdown", null);
+    expect(harness.bridged).toEqual([DOCS_URL]);
+    expect(openTab).not.toHaveBeenCalled();
+
+    void openLink(DOCS_URL, "markdown", click({ altKey: true }));
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledWith(null, DOCS_URL);
+    expect(harness.bridged).toEqual([DOCS_URL]);
+  });
+
+  it("opens a localhost page of the chat's computer in the app", async () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+    expect(harness.bridged).toEqual([]);
+  });
 });
 
 describe("useOpenLink", () => {

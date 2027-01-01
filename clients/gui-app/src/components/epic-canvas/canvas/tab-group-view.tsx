@@ -129,6 +129,13 @@ import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { PublishedCloneListingContext } from "../renderers/published-clone-listing-context";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { useHoldStartedRemoteSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -2184,6 +2191,29 @@ function RetryUpgradedOwner({
   );
 }
 
+function useHoldCopyOwner(node: PublishedChatTileRef, active: boolean): void {
+  // When another computer serves the task, the return watch lets go.
+  // Keep the visible chat's own dial alive while its probe waits for ready.
+  const visible = useTileBodyVisible();
+  const viewer = useAuthStore((state) => state.profile?.userId);
+  const foreground = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    isDocumentVisible,
+    isDocumentVisible,
+  );
+  const authorized = useCloudChatHasCloudAuthorization();
+  const shown = foreground && visible && active;
+  const ownCopy = shown && authorized && viewer === node.ownerUserId;
+  const entry = useHostDirectoryEntry(ownCopy ? node.ownerHostId : null);
+  const personal = entry?.owner?.kind === "user" && entry.owner.id === viewer;
+  useHoldStartedRemoteSession(
+    personal && isRemoteHostDirectoryEntry(entry) && !entry.sandbox
+      ? entry
+      : null,
+    "chat-copy-owner",
+  );
+}
+
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
@@ -2193,6 +2223,7 @@ function PoolCopyOwnerProbe(props: {
   const directory = useHostBinding()?.directory ?? null;
   const ownerLease = useHostLease(node.ownerHostId);
   const available = useCopyOwnerAvailable(node);
+  useHoldCopyOwner(node, available && ownerLease?.status !== "dead");
   const { retryOwnerProbe } = useChatTileSessionBinding(
     node.chatId,
     node.ownerHostId,

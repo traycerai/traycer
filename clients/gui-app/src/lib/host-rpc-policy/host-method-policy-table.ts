@@ -2997,6 +2997,15 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // The settings that follow the account, never polled: another device's change
+  // can wait for the next read.
+  "userSettings.get": { ...LATEST_SCHEDULING, poll: null },
+  // Each body holds its own changes, so no merge may stand in for another.
+  "userSettings.merge": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Some open cards have no Retry. Only those readers opt in, and a
   // successful list needs no further reads on a timer.
   "environment.list": {

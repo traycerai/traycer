@@ -659,6 +659,26 @@ describe("ws-protocol canonical Zod schemas", () => {
   });
 
   describe("fatalErrorDetailsSchema", () => {
+    it("keeps storage exhaustion optional across chat open peers", () => {
+      const legacy = {
+        code: "CHAT_OPEN_FAILED",
+        reason: "Try again.",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      const full = { ...legacy, storageFull: true };
+      expect(fatalErrorDetailsSchema.parse(legacy)).toEqual(legacy);
+      expect(fatalErrorDetailsSchema.parse(full)).toEqual(full);
+      expect(
+        fatalErrorDetailsSchema.omit({ storageFull: true }).parse(full),
+      ).toEqual(legacy);
+      expect(
+        fatalErrorDetailsSchema.safeParse({ ...legacy, storageFull: false })
+          .success,
+      ).toBe(false);
+    });
+
     it("accepts an INCOMPATIBLE detail with null incompatibleMethods", () => {
       const details = {
         code: "INCOMPATIBLE" as const,

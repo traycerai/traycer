@@ -34,6 +34,8 @@ import {
 } from "vitest";
 import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -1507,17 +1509,19 @@ function groupView(
   paneVisible: boolean,
 ): ReactNode {
   return (
-    <QueryClientProvider client={routingMenuQueryClient}>
-      <TooltipProvider>
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          <TabGroupView
-            epicId="epic-1"
-            tabId={VIEW_TAB_ID}
-            pane={pane(tabs, activeTabId)}
-          />
-        </PaneVisibilityContext.Provider>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            <TabGroupView
+              epicId="epic-1"
+              tabId={VIEW_TAB_ID}
+              pane={pane(tabs, activeTabId)}
+            />
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </RunnerHostProvider>
   );
 }
 

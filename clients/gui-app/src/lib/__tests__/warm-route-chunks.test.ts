@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeChunkWarmers } from "@/lib/warm-route-chunks";
 
-const EPIC_MODULES = ["@/components/epic-tabs/epic-surface"];
+const EPIC_MODULES = [
+  "@/components/epic-tabs/epic-surface",
+  "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
+];
+
+const WEB_MODULES = [
+  ...EPIC_MODULES,
+  "@/components/home/landing-draft-surface",
+  "@/providers/draft-surface-provider",
+];
 
 const DESKTOP_MODULES = [
   ...EPIC_MODULES,
@@ -9,12 +18,15 @@ const DESKTOP_MODULES = [
   "@/providers/draft-surface-provider",
   "@/components/epics/history-surface",
   "@/components/settings/settings-surface",
+  "@/components/epics/history-modal-content",
+  "@/components/settings/settings-modal-content",
   "@/components/sample-workspace/sample-workspace-surface",
 ];
 
 // The task page, and the Start Page that imports it.
 const TASK_PAGE_MODULES = [
   "@/components/epic-tabs/epic-surface",
+  "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
   "@/components/home/landing-draft-surface",
 ];
 
@@ -27,6 +39,12 @@ const imported = new Set<string>();
 // kind's deferred components, which read the module's component export.
 const COMPONENT_EXPORTS: ReadonlyMap<string, string> = new Map([
   ["@/components/epic-tabs/epic-surface", "EpicSurface"],
+  [
+    "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
+    "HostedChatSurfaces",
+  ],
+  ["@/components/epics/history-modal-content", "HistoryModalContent"],
+  ["@/components/settings/settings-modal-content", "SettingsModalContent"],
   ["@/components/home/landing-draft-surface", "LandingDraftSurface"],
   ["@/providers/draft-surface-provider", "DraftSurfaceProvider"],
 ]);
@@ -74,6 +92,24 @@ describe("warmRouteChunks", () => {
     vi.unstubAllGlobals();
     const mobile = await import("@/lib/mobile-app");
     mobile.setMobileApp(false);
+    mobile.setWebApp(false);
+  });
+
+  it("warms only the task and Start Page surfaces on the website", async () => {
+    const { warmRouteChunks, releaseTaskPageWarmUp } = await loadWarmer(
+      false,
+      [],
+    );
+    const mobile = await import("@/lib/mobile-app");
+
+    warmRouteChunks();
+    // The shell says which it is after the router asked to be warmed.
+    mobile.setWebApp(true);
+    releaseTaskPageWarmUp();
+    await vi.runAllTimersAsync();
+    await settleImports();
+
+    expect([...imported].toSorted()).toEqual([...WEB_MODULES].toSorted());
   });
 
   it("warms every surface but the task page at idle on desktop, and that one once the window has drawn", async () => {
@@ -210,19 +246,25 @@ describe("warmRouteChunks", () => {
 
 describe("routeChunkWarmers", () => {
   it("pins the exact phone warmer list, in order", () => {
-    expect(routeChunkWarmers(true).map((warmer) => warmer.module)).toEqual([
+    expect(routeChunkWarmers("mobile").map((warmer) => warmer.module)).toEqual([
       "@/components/epic-tabs/epic-surface",
+      "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
     ]);
   });
 
   it("pins the exact desktop warmer list, in order", () => {
-    expect(routeChunkWarmers(false).map((warmer) => warmer.module)).toEqual([
-      "@/components/epic-tabs/epic-surface",
-      "@/components/home/landing-draft-surface",
-      "@/providers/draft-surface-provider",
-      "@/components/epics/history-surface",
-      "@/components/settings/settings-surface",
-      "@/components/sample-workspace/sample-workspace-surface",
-    ]);
+    expect(routeChunkWarmers("desktop").map((warmer) => warmer.module)).toEqual(
+      [
+        "@/components/epic-tabs/epic-surface",
+        "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
+        "@/components/home/landing-draft-surface",
+        "@/providers/draft-surface-provider",
+        "@/components/epics/history-surface",
+        "@/components/settings/settings-surface",
+        "@/components/epics/history-modal-content",
+        "@/components/settings/settings-modal-content",
+        "@/components/sample-workspace/sample-workspace-surface",
+      ],
+    );
   });
 });

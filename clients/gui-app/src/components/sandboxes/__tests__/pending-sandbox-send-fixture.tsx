@@ -155,10 +155,10 @@ import { browserTabId } from "@/lib/browser-tab-identity";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
 import {
   PendingSandboxSendForChat,
   PendingSandboxSendStrip,
-  PendingSandboxSendsDriver,
 } from "../pending-sandbox-sends";
 
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";

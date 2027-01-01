@@ -101,7 +101,7 @@ describe("<HostTrustAlertBridge />", () => {
     toast.warning.mockClear();
   });
 
-  it("names the host and the recovery when a host key no longer matches its pin", () => {
+  it("falls back to the host id when no computer name is available", () => {
     renderWithTrustBridge().mismatch({
       hostId: "host-there",
       pinLocation: "/Users/me/pins.json",
@@ -110,7 +110,7 @@ describe("<HostTrustAlertBridge />", () => {
     expect(toast.warning).toHaveBeenCalledTimes(1);
     const [message] = toast.warning.mock.calls[0] ?? [];
     expect(message).toContain("host-there");
-    expect(message).toContain("Settings → Hosts");
+    expect(message).toContain("Connection blocked");
     expect(message).not.toContain("/Users/me/pins.json");
   });
 

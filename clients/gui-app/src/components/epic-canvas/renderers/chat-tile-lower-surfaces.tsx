@@ -59,6 +59,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
+  AGENT_CHAT_NOTICE,
   chatPowersNotice,
   conflictChatNotice,
   conflictReportContext,
@@ -402,10 +403,6 @@ export interface ChatLowerAccessState {
   /** Re-subscribes the chat stream to refresh an unconfirmed or unavailable verdict. */
   readonly onRetryAccess: (() => void) | undefined;
 }
-
-/** What stands where an agent's message box would be. */
-export const AGENT_CHAT_NOTICE =
-  "Workers take their work from their bot. Message the bot instead.";
 
 /**
  * Whether Send is open. Owner controls (`canAct`) keep the host's last answer

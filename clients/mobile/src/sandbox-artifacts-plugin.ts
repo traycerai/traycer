@@ -36,6 +36,7 @@ export const SandboxArtifacts =
 /** Native listeners live with the runner, so an unmounted URL gets an answer. */
 export class MobileSandboxArtifacts implements SandboxArtifactBridge {
   readonly policySource: string | null;
+  readonly workerServing = null;
   private readonly mounts = new Set<string>();
   private readonly requests = new Map<string, string>();
   private readonly requestHandlers = new Set<

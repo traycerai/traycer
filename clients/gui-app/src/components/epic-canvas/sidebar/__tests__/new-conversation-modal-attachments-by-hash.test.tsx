@@ -92,6 +92,9 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {

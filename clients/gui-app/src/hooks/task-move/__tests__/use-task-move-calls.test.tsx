@@ -11,11 +11,13 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   baseMove,
   MOVE_ID,
+  surroundingsOf,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { claimBlockingLayer } from "@/components/layout/shell/blocking-layer-claim";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
+import { buildTaskMoveMovingModel } from "@/lib/task-move/task-move-progress";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   moveDraftKey,
@@ -36,8 +38,9 @@ const harness = vi.hoisted(() => ({
       ) => void
     >(),
 }));
+const signInSource = signalSource("user-me");
 const auth = {
-  ...signalSource("user-me").auth,
+  ...signInSource.auth,
   taskMove: harness.taskMove,
   chosenSignIn: () => ({
     userId: harness.userId,
@@ -258,6 +261,18 @@ describe("useTaskMoveAvailable", () => {
 });
 
 describe("useTaskMoveSendMutation", () => {
+  const startBody = {
+    taskId: "task-1",
+    moveId: MOVE_ID,
+    plan: {
+      to: { kind: "personal" as const },
+      targetHostId: "host-2",
+      privateChatIds: [],
+      leaveChatIds: [],
+      cloudCopyChatIds: [],
+    },
+  };
+
   it("rejects an unusable answer and reads the move again", async () => {
     harness.taskMove.mockResolvedValue({ kind: "unavailable" });
     const read = renderHook(() => useTaskMoveQuery("task-1", false), {
@@ -294,22 +309,18 @@ describe("useTaskMoveSendMutation", () => {
     await act(async () => {
       await read.result.current.refetch();
     });
+    act(() => {
+      queryClient.setQueryData(
+        taskMoveQueryKeys.move("user-me", "task-1"),
+        answered(baseMove({ moveId: "move-ended", state: "done" }), true),
+      );
+    });
     const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
     const failedRefetch = waitForMoveQuery("error", true);
     await act(async () => {
       await send.result.current.mutateAsync({
         op: "start",
-        body: {
-          taskId: "task-1",
-          moveId: MOVE_ID,
-          plan: {
-            to: { kind: "personal" },
-            targetHostId: "host-2",
-            privateChatIds: [],
-            leaveChatIds: [],
-            cloudCopyChatIds: [],
-          },
-        },
+        body: startBody,
       });
     });
     await failedRefetch;
@@ -318,9 +329,393 @@ describe("useTaskMoveSendMutation", () => {
     );
     expect(state?.status).toBe("error");
     expect(state?.data).toMatchObject({
-      move: { state: "preparing" },
+      move: { moveId: MOVE_ID, state: "preparing" },
     });
   });
+
+  it("does not apply a late start answer after sign-in changes and the mutation unmounts", async () => {
+    const started = Promise.withResolvers<TaskMoveRead>();
+    const sent = Promise.withResolvers<void>();
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "start") return Promise.resolve({ kind: "unavailable" });
+      sent.resolve();
+      return started.promise;
+    });
+    const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+    const prior = answered(
+      baseMove({ moveId: "move-old", state: "done" }),
+      true,
+    );
+    queryClient.setQueryData(queryKey, prior);
+    const onAnswer = vi.fn();
+    const send = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+      wrapper,
+    });
+    const pending = send.result.current.mutateAsync({
+      op: "start",
+      body: startBody,
+    });
+    await sent.promise;
+    send.unmount();
+    const writes: string[] = [];
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query.queryKey === queryKey) {
+        writes.push(event.action.type);
+      }
+    });
+    harness.userId = "user-other";
+    signInSource.move("change");
+    const writesAfterSwitch = writes.length;
+    await act(async () => {
+      started.resolve(answered(moveIn("preparing"), false));
+      await pending;
+    });
+    unsubscribe();
+
+    expect(queryClient.getQueryData(queryKey)).toEqual(prior);
+    expect(writes).toHaveLength(writesAfterSwitch);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(harness.taskMove.mock.calls.map(([call]) => call.op)).toEqual([
+      "start",
+    ]);
+  });
+
+  it("cancels an older read before starting and keeps the start answer when its follow-up read fails", async () => {
+    const olderRead = Promise.withResolvers<TaskMoveRead>();
+    const start = Promise.withResolvers<TaskMoveRead>();
+    const olderReadStarted = Promise.withResolvers<void>();
+    const startSent = Promise.withResolvers<void>();
+    let getCount = 0;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "start") {
+        startSent.resolve();
+        return start.promise;
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        olderReadStarted.resolve();
+        return olderRead.promise;
+      }
+      return Promise.resolve({ kind: "unavailable" });
+    });
+    const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+    const ended = answered(
+      baseMove({ moveId: "move-ended", state: "done" }),
+      true,
+    );
+    queryClient.setQueryData(queryKey, answered(null, true));
+    const read = renderHook(() => useTaskMoveQuery("task-1", false), {
+      wrapper,
+    });
+    let readPromise: Promise<unknown> | undefined;
+    act(() => {
+      readPromise = read.result.current.refetch();
+    });
+    await olderReadStarted.promise;
+
+    const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
+    const pending = send.result.current.mutateAsync({
+      op: "start",
+      body: startBody,
+    });
+    await startSent.promise;
+
+    await act(async () => {
+      olderRead.resolve(ended);
+      await readPromise;
+    });
+    await act(async () => {
+      start.resolve(answered(moveIn("preparing"), false));
+      await pending;
+    });
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+
+    expect(getCount).toBe(2);
+    expect(queryClient.getQueryData(queryKey)).toEqual(
+      answered(moveIn("preparing"), false),
+    );
+
+    read.unmount();
+  });
+
+  const otherMove = answered(
+    baseMove({ moveId: "move-b", state: "done" }),
+    true,
+  );
+  const accepted = answered(moveIn("preparing"), false);
+
+  async function startWhilePollFindsEndedMove() {
+    const start = Promise.withResolvers<TaskMoveRead>();
+    const sent = Promise.withResolvers<void>();
+    const olderPoll = Promise.withResolvers<TaskMoveRead>();
+    const fresh = Promise.withResolvers<
+      TaskMoveRead | { kind: "unavailable" }
+    >();
+    harness.taskMove
+      .mockResolvedValueOnce(answered(null, true))
+      .mockImplementationOnce(() => {
+        sent.resolve();
+        return start.promise;
+      })
+      .mockResolvedValueOnce(otherMove)
+      .mockReturnValueOnce(olderPoll.promise)
+      .mockReturnValueOnce(fresh.promise);
+
+    const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+    const initialProps: { poll: true | "while-moving" } = { poll: true };
+    const read = renderHook(
+      ({ poll }: typeof initialProps) => useTaskMoveQuery("task-1", poll),
+      { wrapper, initialProps },
+    );
+    await waitForMoveQuery("success", true);
+    const onAnswer = vi.fn();
+    const send = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+      wrapper,
+    });
+    const pending = send.result.current.mutateAsync({
+      op: "start",
+      body: startBody,
+    });
+    await sent.promise;
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
+
+    // The next poll is still in flight when Start answers. It cannot tell
+    // which move came last, so the check must issue its own read.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(getCalls()).toHaveLength(3);
+    await act(async () => {
+      start.resolve(accepted);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toHaveLength(4);
+    expect(send.result.current.isPending).toBe(true);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
+
+    async function finish(result: TaskMoveRead | { kind: "unavailable" }) {
+      const callsBefore = getCalls().length;
+      await act(async () => {
+        fresh.resolve(result);
+        await pending;
+        olderPoll.resolve(otherMove);
+      });
+      expect(getCalls()).toHaveLength(callsBefore);
+      return queryClient.getQueryData<TaskMoveRead>(queryKey);
+    }
+    return { finish, onAnswer, read, queryKey };
+  }
+
+  const progress = answered(
+    baseMove({
+      chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "pending" }],
+    }),
+    false,
+  );
+  it.each([
+    {
+      outcome: "fails",
+      latest: { kind: "unavailable" } as const,
+      expected: accepted,
+    },
+    {
+      outcome: "confirms the start with updated progress",
+      latest: progress,
+      expected: progress,
+    },
+  ])(
+    "shows progress and Cancel when the fresh read $outcome",
+    async ({ latest, expected }) => {
+      const { finish, onAnswer } = await startWhilePollFindsEndedMove();
+      const cached = await finish(latest);
+      expect(cached).toEqual(expected);
+      if (cached?.kind !== "move" || !cached.move)
+        throw new Error("Missing move");
+      expect(
+        buildTaskMoveMovingModel(cached.move, surroundingsOf({})).canCancel,
+      ).toBe(true);
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith(accepted, {
+        op: "start",
+        body: startBody,
+      });
+    },
+  );
+
+  it("ignores the start if a fresh read confirms the other ended move", async () => {
+    const { finish, onAnswer } = await startWhilePollFindsEndedMove();
+    expect(await finish(otherMove)).toEqual(otherMove);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("corrects a fallback start on the next while-moving poll", async () => {
+    const { finish, read, queryKey } = await startWhilePollFindsEndedMove();
+    read.rerender({ poll: "while-moving" });
+    expect(await finish({ kind: "unavailable" })).toEqual(accepted);
+    harness.taskMove.mockResolvedValueOnce(otherMove);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
+  });
+
+  it("does not write or hand off a start after sign-out during the fresh read", async () => {
+    const { finish, onAnswer } = await startWhilePollFindsEndedMove();
+    act(() => useAuthStore.setState({ status: "signed-out" }));
+    expect(await finish(accepted)).toEqual(otherMove);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  async function finishAfterPoll(
+    polled: TaskMoveRead,
+    verification: TaskMoveRead | { kind: "unavailable" },
+  ) {
+    const { finish, onAnswer, queryKey } = await startWhilePollFindsEndedMove();
+    harness.taskMove.mockResolvedValueOnce(polled);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(getCalls()).toHaveLength(5);
+    expect(queryClient.getQueryData(queryKey)).toEqual(polled);
+    const count = queryClient.getQueryState(queryKey)?.dataUpdateCount;
+    const cached = await finish(verification);
+    expect(cached).toEqual(polled);
+    expect(queryClient.getQueryState(queryKey)?.dataUpdateCount).toBe(count);
+    return { cached, onAnswer };
+  }
+
+  it.each([
+    { outcome: "returns preparing", result: accepted },
+    { outcome: "fails", result: { kind: "unavailable" } as const },
+  ])(
+    "keeps Cancel unavailable after a poll sees the commit and verification $outcome",
+    async ({ result }) => {
+      const { cached, onAnswer } = await finishAfterPoll(
+        answered(moveIn("committed"), false),
+        result,
+      );
+      if (cached?.kind !== "move" || !cached.move)
+        throw new Error("Missing move");
+      expect(
+        buildTaskMoveMovingModel(cached.move, surroundingsOf({})).canCancel,
+      ).toBe(false);
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith(accepted, {
+        op: "start",
+        body: startBody,
+      });
+    },
+  );
+
+  it("keeps a running move when verification returns an older cancellation", async () => {
+    const { onAnswer } = await finishAfterPoll(
+      answered(baseMove({ moveId: "move-c", state: "preparing" }), false),
+      answered(
+        baseMove({
+          moveId: "move-b",
+          state: "cancelled",
+          endReason: "cancelled",
+        }),
+        true,
+      ),
+    );
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("keeps a later poll even when it repeats the same ended move", async () => {
+    const { onAnswer } = await finishAfterPoll(otherMove, accepted);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "the same move has reached handover",
+      op: "start" as const,
+      current: baseMove({
+        state: "committed",
+        chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "copied" }],
+      }),
+      callback: true,
+      answer: baseMove({ state: "preparing" }),
+    },
+    {
+      name: "a newer move has replaced the started move",
+      op: "start" as const,
+      current: baseMove({ moveId: "move-b", state: "preparing" }),
+      answer: baseMove({ state: "preparing" }),
+      callback: false,
+    },
+    {
+      name: "a newer move has replaced the cancelled move",
+      op: "cancel" as const,
+      current: baseMove({ moveId: "move-b", state: "preparing" }),
+      answer: baseMove({ state: "cancelled", endReason: "cancelled" }),
+      callback: false,
+    },
+    {
+      name: "the same move is still preparing with copied chats",
+      op: "start" as const,
+      current: baseMove({
+        state: "preparing",
+        chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "copied" }],
+      }),
+      answer: baseMove({
+        state: "preparing",
+        chats: [{ chatId: "chat-1", sourceHostId: "host-1", state: "pending" }],
+      }),
+      callback: true,
+    },
+  ])(
+    "does not apply a delayed $op answer after $name",
+    async ({ op, current, answer, callback }) => {
+      const delayed = Promise.withResolvers<TaskMoveRead>();
+      const sent = Promise.withResolvers<void>();
+      harness.taskMove
+        .mockResolvedValueOnce(
+          answered(op === "start" ? null : moveIn("preparing"), false),
+        )
+        .mockImplementationOnce(() => {
+          sent.resolve();
+          return delayed.promise;
+        })
+        .mockResolvedValueOnce(answered(current, false))
+        .mockResolvedValue({ kind: "unavailable" });
+      const read = renderHook(() => useTaskMoveQuery("task-1", true), {
+        wrapper,
+      });
+      await waitForMoveQuery("success", true);
+      const onAnswer = vi.fn();
+      const send = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+        wrapper,
+      });
+      const pending =
+        op === "start"
+          ? send.result.current.mutateAsync({ op, body: startBody })
+          : send.result.current.mutateAsync({
+              op,
+              body: { taskId: "task-1", moveId: MOVE_ID },
+            });
+      await sent.promise;
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      act(() =>
+        useTaskMoveDialogStore
+          .getState()
+          .setMoveHidden("task-1", current.moveId, true),
+      );
+      await act(async () => {
+        delayed.resolve(answered(answer, false));
+        await pending;
+      });
+      await waitForMoveQuery("error", true);
+      expect(
+        queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+      ).toEqual(answered(current, false));
+      if (callback) {
+        expect(onAnswer).toHaveBeenCalledWith(answered(answer, false), {
+          op,
+          body:
+            op === "start" ? startBody : { taskId: "task-1", moveId: MOVE_ID },
+        });
+      } else {
+        expect(onAnswer).not.toHaveBeenCalled();
+      }
+      read.unmount();
+    },
+  );
 });
 
 describe("useSendTaskMoveRequest", () => {

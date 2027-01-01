@@ -122,6 +122,8 @@ import {
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
+  landingDraftChangedInOtherTab,
+  placeSentLandingDraft,
   landingSiblingPending,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -148,6 +150,7 @@ import {
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   resolveTabIdForEpic,
@@ -200,10 +203,7 @@ import {
   type SendableMessage,
   type SuppliedFiles,
 } from "@/lib/composer/message-files";
-import {
-  landingImagePartition,
-  sessionImageBytes,
-} from "@/lib/composer/landing-image-store";
+import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import {
   requireAccountStorageLock,
   supportsExclusiveDraftWrites,
@@ -217,13 +217,11 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
   pruneGuardedRecoveryDraft,
+  tabRecoveryWindowId,
 } from "@/lib/tab-recovery/history";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
-import {
-  placePhoneLandingSend,
-  recordDesktopLandingDraftRetirement,
-} from "@/lib/drafts/landing-draft-retirement";
+import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftImageByteWaitEnded,
   resolveDraftImageBytes,
@@ -965,7 +963,7 @@ function settleConfirmedOpening(
   placeConfirmedLandingDraft(draftId, () => {
     const released = releaseConfirmedOpening(row, opening, hostId, userId);
     if (!released) return placeCreatedEpicInBackground(epicId, "");
-    placePhoneLandingSend(draftId, opening.sentLanding, () => {
+    placeSentLandingDraft(draftId, opening.sentLanding, () => {
       if (replaceShownDraft(draftId, epicId, navigate)) return;
       placeCreatedEpicInBackground(epicId, "");
       useLandingDraftStore.getState().deleteDraft(draftId);
@@ -1905,6 +1903,14 @@ export function useLandingComposerActions(
         ): void => {
           // The placement takes the Start page away, with what was typed there.
           deliverStartPageOpening(attempt.draftId, sentTask);
+          // Only remember the person's pick when no replacement harness ran.
+          if (toolbar.historyOverride?.harnessId === undefined)
+            applyAccountWrite(workspaceContext.lifetime, () => {
+              recordAccountLastPick({
+                ...settings,
+                ...toolbar.historyOverride,
+              });
+            });
           // The task's surface has shown this tab's record since the press;
           // the placement opens that record rather than a new one.
           const landed = runtime.pendingTask.landed(attempt);
@@ -1934,9 +1940,13 @@ export function useLandingComposerActions(
           // its text and its marker: one marked anew since is still a new
           // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
-          // draft.
+          // draft. Text another browser tab added meanwhile was not sent.
+          const changedElsewhere = landingDraftChangedInOtherTab(
+            attempt.draftId,
+          );
           const asSent =
             settlement.kind === "current" &&
+            !changedElsewhere &&
             introDraftMarkedAs(attempt.draftId, introAtSend);
           if (
             (asSent || settlement.kind === "closed") &&
@@ -1960,6 +1970,8 @@ export function useLandingComposerActions(
             );
             return;
           }
+          const closedAsSent =
+            settlement.kind === "closed" && !changedElsewhere;
           const place = () => {
             args.onCreated?.(epicId);
             if (asSent) {
@@ -1977,11 +1989,11 @@ export function useLandingComposerActions(
             // Keep later edits, but delete a closed row so sent text does not
             // remain as a draft alongside the new epic.
             placeCreatedEpicInBackground(epicId, epicTitle);
-            if (settlement.kind === "closed")
+            if (closedAsSent)
               useLandingDraftStore.getState().deleteDraft(attempt.draftId);
           };
-          if (asSent || settlement.kind === "closed")
-            placePhoneLandingSend(attempt.draftId, sentLanding, place);
+          if (asSent || closedAsSent)
+            placeSentLandingDraft(attempt.draftId, sentLanding, place);
           else place();
         };
 
@@ -4380,7 +4392,7 @@ function placeStagedDesktopTask(input: {
   if (!current()) return null;
   const history = captureGuardedRecoveryDraftPrune(
     accountId,
-    landingImagePartition(),
+    tabRecoveryWindowId(),
     draftId,
   );
   if (history === null || !current()) return null;
@@ -4494,7 +4506,7 @@ function openEpicBeforeCreate(
     );
   };
   if (draft && lifetime.accountId && !desktopLandingSends())
-    placePhoneLandingSend(
+    placeSentLandingDraft(
       draft.id,
       captureSentLanding(draft, lifetime.accountId),
       place,

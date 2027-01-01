@@ -67,9 +67,11 @@ import {
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  surfaceLiftsForKeyboard,
+  useVirtualKeyboardInsetWhen,
+} from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { isMobileApp } from "@/lib/mobile-app";
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { requestLandingTerminalClose } from "@/lib/terminals/landing-terminal-close-coordinator";
@@ -1966,10 +1968,11 @@ function LandingTerminalPanelContents(
     fullOverlay,
     panelOpen: props.panelOpen,
     panelWidthFraction: props.panelWidthFraction,
-    // Browser-only, like the epic tile view's padding: the installed app's
-    // shell already subtracts `--keyboard-inset` in its safe-height tokens,
+    // Dev browser tab only, like the epic tile view's padding: the installed
+    // app's and the website's shell already subtracts `--keyboard-inset` in its safe-height tokens,
     // so the measured inset would double the lift there.
-    keyboardInsetPx: keyBarActive && !isMobileApp() ? keyboardInset : 0,
+    keyboardInsetPx:
+      keyBarActive && surfaceLiftsForKeyboard() ? keyboardInset : 0,
   });
   const handlePanelTransitionEnd = useCallback(
     (event: ReactTransitionEvent<HTMLElement>): void => {
@@ -2486,10 +2489,9 @@ function useLandingTerminalShortcuts(args: {
             );
           },
           // Same digit convention as the canvas strip: physical "1"-"9"
-          // reach tabs 1-9; "0" maps to index -1 and falls through. Counted
-          // over the strip's REAL rows in display order, through the same
-          // projection the strip renders, so the placeholder is skipped rather
-          // than shifting every digit past it.
+          // reach tabs 1-9. Counted over the strip's REAL rows in display
+          // order, through the same projection the strip renders, so the
+          // placeholder is skipped rather than shifting every digit past it.
           dispatch: (digit) => {
             const index = digit - 1;
             const state = useLandingPanelStore.getState();

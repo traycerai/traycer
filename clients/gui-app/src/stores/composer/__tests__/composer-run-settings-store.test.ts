@@ -3,6 +3,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import {
   COMPOSER_RUN_SETTINGS_EPIC_CAP,
   migrateComposerRunSettingsPersistedState,
+  selectLastRunSettingsBeforeAccountPick,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import { composerRunSettingsKey } from "@/lib/persist";
@@ -656,5 +657,35 @@ describe("composer run settings store", () => {
         useComposerRunSettingsStore.getState().epicRunSettingsByEpicHost,
       ).toEqual({});
     });
+  });
+});
+
+describe("selectLastRunSettingsBeforeAccountPick", () => {
+  const PICK = {
+    harnessId: "claude",
+    model: "sonnet-4.5",
+    reasoningEffort: null,
+    serviceTier: null,
+  } as const;
+  const state = {
+    globalLastRunSettingsByHostId: {
+      [HOST_A]: REGULAR_RUN_SETTINGS,
+    },
+    legacyGlobalLastRunSettings: EPIC_RUN_SETTINGS,
+  };
+
+  it("keeps a computer's own memory over the account's pick", () => {
+    expect(selectLastRunSettingsBeforeAccountPick(state, HOST_A, PICK)).toEqual(
+      REGULAR_RUN_SETTINGS,
+    );
+  });
+
+  it("leaves a new computer to the account's pick, and to the old memory without one", () => {
+    expect(
+      selectLastRunSettingsBeforeAccountPick(state, HOST_B, PICK),
+    ).toBeNull();
+    expect(selectLastRunSettingsBeforeAccountPick(state, HOST_B, null)).toEqual(
+      EPIC_RUN_SETTINGS,
+    );
   });
 });

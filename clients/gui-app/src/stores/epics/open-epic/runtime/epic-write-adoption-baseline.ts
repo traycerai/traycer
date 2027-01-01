@@ -121,7 +121,7 @@ export interface ConfirmedStructuralWrite {
 type ArtifactIdentity = z.infer<typeof artifactIdentitySchema>;
 type CascadeMember = z.infer<typeof cascadeMemberSchema>;
 
-export function readEpicWriteAdoptionBaseline(
+function readEpicWriteAdoptionBaseline(
   value: unknown,
 ): EpicWriteAdoptionBaseline | null {
   const parsed = baselineSchema.safeParse(value);
@@ -196,7 +196,6 @@ export function captureDependentAdoptionProof(
 ): DependentAdoptionProof | null {
   const witness = captureAdoptionBaseline(displayed, intent);
   if (!isStructuralBaseline(witness) || earlier.length === 0) return null;
-  if (!matchesDeleteConfirmation(intent, witness)) return null;
   const derivesWitness = (overlays: readonly StructuralOverlay[]) => {
     const projected = overlays.reduce(applyStructuralAdoptionOverlay, raw);
     const candidate = captureAdoptionBaseline(projected, intent);
@@ -374,22 +373,6 @@ export function captureAdoptionBaseline(
   return artifact === null
     ? null
     : artifactBaseline(raw, intent, row, artifact);
-}
-
-export function matchesDeleteConfirmation(
-  intent: EpicWriteCommandIntent,
-  baseline: EpicWriteAdoptionBaseline,
-): boolean {
-  if (
-    intent.kind !== "delete-artifact" ||
-    intent.confirmedWitness === undefined
-  ) {
-    return true;
-  }
-  return (
-    intent.confirmedWitness !== null &&
-    matchesAdoptionBaseline(intent.confirmedWitness, baseline)
-  );
 }
 
 function sameArtifact(

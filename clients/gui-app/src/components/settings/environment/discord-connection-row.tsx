@@ -13,7 +13,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { BotCountButton, ConnectorBotList } from "./connector-bots";
 import { useDisconnectLabel, UNLINK_MY_ACCOUNT } from "./connector-row-actions";
 import { AttemptWaysOn, ReturnCodeEntry } from "./connector-attempt";
-import { attemptPhase, attemptStatus } from "./connector-attempt-status";
+import { useAttempt } from "./use-attempt";
 import { attemptFailure } from "./connector-list-model";
 import {
   ConnectorLine,
@@ -147,11 +147,9 @@ export function DiscordTrip(props: {
   readonly held: boolean;
 }): ReactNode {
   const { view, tryAgain, leave } = props.trip;
-  /** The approval whose code is being typed. The next one starts without. */
-  const [typing, setTyping] = useState<number | null>(null);
+  const attempt = useAttempt(view, NAME);
   const environment = useKnownConfigurationName();
-  const phase = attemptPhase(view);
-  if (phase === "failed") {
+  if (attempt === null) {
     const { retry, line } = attemptFailure(view, {
       catalogueId: DISCORD,
       name: NAME,
@@ -167,7 +165,7 @@ export function DiscordTrip(props: {
       />
     );
   }
-  const entering = phase === "waiting" && typing === view.phase;
+  const { phase, entering } = attempt;
   const notice = returnNotice(view);
   const cancels =
     phase === "opening" ||
@@ -178,17 +176,17 @@ export function DiscordTrip(props: {
   return (
     <>
       <DiscordRowHead
-        {...attemptStatus(view, phase, NAME, COPY.waiting(NAME))}
+        {...attempt.status}
         menu={null}
         next={
-          entering ? null : (
+          attempt.asked ? null : (
             <>
               <AttemptWaysOn
                 locked={props.held}
                 cancelLocked={props.held}
                 look="row"
                 view={view}
-                onEnterCode={() => setTyping(view.phase)}
+                onEnterCode={attempt.enterCode}
                 onCopyRequest={null}
                 onCancel={leave}
               />
@@ -209,7 +207,7 @@ export function DiscordTrip(props: {
             look="row"
             view={view}
             name={NAME}
-            onBack={() => setTyping(null)}
+            onBack={attempt.back}
           />
         </ConnectorRowPanel>
       ) : null}

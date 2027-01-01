@@ -68,6 +68,7 @@ const readSpan: ArtifactReadSpan = (hash, offset, length, signal) => {
 
 class Bridge implements SandboxArtifactBridge {
   readonly policySource = null;
+  readonly workerServing = null;
   private readonly handlers = new Set<
     (request: SandboxArtifactRequest) => void
   >();

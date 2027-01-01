@@ -144,6 +144,7 @@ import type {
   CommandRecord,
 } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import {
   hasUnprovenArtifactBody,
   type ArtifactsSlice,
@@ -7966,7 +7967,6 @@ export function createOpenEpicStore(
             const lane = beginLaneWrite(intent);
             const pressedIntent =
               intent.kind === "delete-artifact" &&
-              intent.confirmedWitness === undefined &&
               intent.artifactDeleteView === undefined
                 ? {
                     ...intent,
@@ -8945,7 +8945,7 @@ export function createOpenEpicStore(
       },
       {
         ...basePersistOptions(openEpicKey(userId, epicId)),
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => settingStorage),
         partialize: (state): PersistedSlice => ({
           lastFocusedArtifactId: state.lastFocusedArtifactId,
           lastFocusedThreadId: state.lastFocusedThreadId,

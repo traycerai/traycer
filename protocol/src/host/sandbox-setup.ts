@@ -138,6 +138,44 @@ const selectedSetupSchema = lazySchema(() =>
 );
 export type SandboxSetupSelected = z.infer<typeof selectedSetupSchema>;
 
+const subscribeServerFrameSchemaV11 = lazySchema(() =>
+  z.object({
+    kind: z.literal("task"),
+    hasBinaryPayload: z.literal(false),
+    state: z
+      .object({
+        cards: z.array(taskCardSchema),
+        /** Null when not switched, or not known; a 1.0 host never sends it. */
+        selected: selectedSetupSchema.nullable().default(null),
+      })
+      .nullable(),
+  }),
+);
+export type SandboxSetupSubscribeServerFrameV11 = z.infer<
+  typeof subscribeServerFrameSchemaV11
+>;
+
+/** A repository of the setup that this sandbox's current start has not downloaded. */
+const failedRepositorySchema = lazySchema(() =>
+  z.object({
+    /**
+     * Stays the same while the start's further tries fail for this reason. A
+     * failure after a download, a later start or a changed setup has its own.
+     */
+    failureId: z.string().min(1),
+    repository: sandboxSetupRepositorySchema,
+    reason: z.enum([
+      "reconnect-needed",
+      "access-needed",
+      "conflict",
+      "interrupted",
+    ]),
+  }),
+);
+export type SandboxSetupFailedRepository = z.infer<
+  typeof failedRepositorySchema
+>;
+
 /** Each frame replaces the task view. Null clears it when setup is unavailable. */
 export const sandboxSetupSubscribeServerFrameSchema = lazySchema(() =>
   z.object({
@@ -148,6 +186,8 @@ export const sandboxSetupSubscribeServerFrameSchema = lazySchema(() =>
         cards: z.array(taskCardSchema),
         /** Null when not switched, or not known; a 1.0 host never sends it. */
         selected: selectedSetupSchema.nullable().default(null),
+        /** Empty for a viewer without a seat on this sandbox; a host before 1.2 never sends it. */
+        failedRepositories: z.array(failedRepositorySchema).default([]),
       })
       .nullable(),
   }),
@@ -175,6 +215,15 @@ export const sandboxSetupSubscribeV10 = defineStreamRpcContract({
 export const sandboxSetupSubscribeV11 = defineStreamRpcContract({
   method: "sandboxSetup.subscribe",
   schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: sandboxSetupSubscribeOpenRequestSchema,
+  serverFrameSchema: subscribeServerFrameSchemaV11,
+  clientFrameSchema: subscribeClientFrameSchema,
+});
+
+/** 1.2 adds `state.failedRepositories`. */
+export const sandboxSetupSubscribeV12 = defineStreamRpcContract({
+  method: "sandboxSetup.subscribe",
+  schemaVersion: { major: 1, minor: 2 } as const,
   openRequestSchema: sandboxSetupSubscribeOpenRequestSchema,
   serverFrameSchema: sandboxSetupSubscribeServerFrameSchema,
   clientFrameSchema: subscribeClientFrameSchema,

@@ -80,14 +80,14 @@ function seedMigration(focusedSide: "left" | "right"): void {
 function renderHost() {
   const rootRoute = createRootRoute();
   const route = createRoute({
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     getParentRoute: () => rootRoute,
     component: PhaseMigrationControllerHost,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([route]),
     history: createMemoryHistory({
-      initialEntries: ["/epics/phase-1/phase-tab?migrationSource=phase"],
+      initialEntries: ["/task/phase-1/phase-tab?migrationSource=phase"],
     }),
   });
   render(<RouterProvider router={router} />);
@@ -143,7 +143,7 @@ describe("PhaseMigrationControllerHost settlement routing", () => {
       focusedSide: "right",
       leftRatio: 0.42,
     });
-    expect(router.state.location.pathname).toBe("/epics/phase-1/phase-tab");
+    expect(router.state.location.pathname).toBe("/task/phase-1/phase-tab");
     expect(router.state.location.search).toHaveProperty(
       "migrationSource",
       "phase",
@@ -164,7 +164,7 @@ describe("PhaseMigrationControllerHost settlement routing", () => {
     );
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/phase-1/phase-tab");
+      expect(router.state.location.pathname).toBe("/task/phase-1/phase-tab");
       expect(router.state.location.search).not.toHaveProperty(
         "migrationSource",
       );

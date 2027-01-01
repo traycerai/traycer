@@ -47,6 +47,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
 import {
+  AGENT_CHAT_NOTICE,
   chatPowersNotice,
   conflictChatNotice,
   unavailableAccessNotice,
@@ -895,7 +896,6 @@ import {
 } from "@/hooks/use-write-press";
 import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
 import {
-  AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatTileLowerSurfaces,
   type ChatLowerAccessState,

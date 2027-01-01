@@ -1,6 +1,8 @@
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { canonicalChord, type ChordString } from "@/lib/keybindings/chord";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMac } from "@/lib/keybindings/platform";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
 /**
  * Whether keyboard-shortcut hints may be shown. The single place this policy
@@ -13,12 +15,15 @@ import { isMobileApp } from "@/lib/mobile-app";
  * It is the PRODUCT signal, not a viewport one: a narrow desktop window still
  * has a keyboard and keeps its hints (see `lib/mobile-app.ts`).
  *
+ * The website is opened on phones too, and there the touch pointer is what says
+ * no keyboard is at hand.
+ *
  * This hides the hint only. Every binding stays registered and dispatchable,
  * because a tablet running the installed app can have a hardware keyboard
  * attached - the keys work, they are just not advertised.
  */
 export function shortcutHintsVisible(): boolean {
-  return !isMobileApp();
+  return !isMobileApp() && !(isWebApp() && isCoarsePointer());
 }
 
 /**
@@ -30,6 +35,14 @@ const BROWSER_KEPT_CHORDS: ReadonlySet<ChordString> = new Set(
     canonicalChord,
   ),
 );
+
+/** A Mac browser's own "next tab" and "previous tab", kept the same way. */
+const MAC_BROWSER_KEPT_CHORDS: ReadonlySet<ChordString> = new Set([
+  "mod+shift+]",
+  "mod+shift+[",
+  "mod+alt+arrowright",
+  "mod+alt+arrowleft",
+]);
 
 /**
  * Display modes of a page installed as an app (Chrome's "Install" or "Open as
@@ -55,12 +68,11 @@ function isAppWindow(): boolean {
  * app and an installed app window are not browser tabs.
  */
 export function browserKeepsChord(chord: ChordString): boolean {
-  return (
-    BROWSER_KEPT_CHORDS.has(canonicalChord(chord)) &&
-    !isFramelessDesktop() &&
-    !isMobileApp() &&
-    !isAppWindow()
-  );
+  const canonical = canonicalChord(chord);
+  const kept =
+    BROWSER_KEPT_CHORDS.has(canonical) ||
+    (isWebApp() && isMac() && MAC_BROWSER_KEPT_CHORDS.has(canonical));
+  return kept && !isFramelessDesktop() && !isMobileApp() && !isAppWindow();
 }
 
 /**

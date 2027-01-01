@@ -26,6 +26,7 @@ import {
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -164,17 +165,19 @@ function request(): TaskMove {
     expiresAt: null,
   });
 }
-function mountAccept(): void {
-  render(
+function mountAccept() {
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <TaskMoveDialogHost />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
   useTaskMoveDialogStore.getState().openAccept({
     taskId: "task-1",
     moveId: MOVE_ID,
     taskTitle: "Checkout latency",
   });
+  return () => view.rerender(tree());
 }
 function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
   return harness.taskMove.mock.calls
@@ -234,6 +237,24 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it("shows the requesting team and Personal, with Decline in place of Cancel", async () => {
+    mountAccept();
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    const header = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-header"]');
+    expect(header?.textContent).toContain("Acme Platform");
+    expect(header?.textContent).toContain("Personal");
+    const footer = decline.closest('[data-slot="dialog-footer"]');
+    if (!footer) throw new Error("Missing accept footer");
+    expect(
+      Array.from(
+        footer.querySelectorAll("button"),
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Decline", "Accept and move"]);
+  });
+
   it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
     const requestAnswer = Promise.withResolvers<unknown>();
     harness.taskMove
@@ -295,7 +316,7 @@ describe("task move request acceptance", () => {
     });
     expect(
       await screen.findByRole("heading", {
-        name: "Take over “Checkout latency”?",
+        name: "Move “Checkout latency”",
       }),
     ).toBeTruthy();
     expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
@@ -308,7 +329,7 @@ describe("task move request acceptance", () => {
     mountAccept();
     expect(
       await screen.findByRole("heading", {
-        name: "Take over “Checkout latency”?",
+        name: "Move “Checkout latency”",
       }),
     ).toBeTruthy();
     expect(
@@ -356,8 +377,8 @@ describe("task move request acceptance", () => {
     await user.click(screen.getByRole("radio", { name: /You/ }));
     await user.click(screen.getByTestId("task-move-send-request"));
     expect(
-      await screen.findByRole("heading", {
-        name: "Take over “Checkout latency”?",
+      await screen.findByRole("button", {
+        name: "Accept and move",
       }),
     ).toBeTruthy();
     expect(calls("request")).toHaveLength(1);
@@ -397,25 +418,66 @@ describe("task move request acceptance", () => {
     expect(screen.queryByRole("combobox", { name: "Computer" })).toBeNull();
   });
 
-  it("locks Cancel and the dialog close control while decline is pending", async () => {
+  it("locks Decline and the dialog close control while decline is pending", async () => {
     let finish: () => void = () => undefined;
     harness.declineGate = new Promise<void>((resolve) => {
       finish = resolve;
     });
     const user = userEvent.setup();
     mountAccept();
-    await user.click(await screen.findByRole("button", { name: "Decline" }));
-    expect(
-      await screen.findByRole("button", { name: "Cancel" }),
-    ).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    await user.click(decline);
+    await waitFor(() => {
+      expect(calls("decline")).toHaveLength(1);
+      expect(decline).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+    });
     finish();
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
     );
+  });
+
+  it("closes and toasts when decline succeeds after polling already saw it cancelled", async () => {
+    const gate = Promise.withResolvers<void>();
+    harness.declineGate = gate.promise;
+    const user = userEvent.setup();
+    mountAccept();
+    await user.click(await screen.findByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "move",
+      move: { ...request(), state: "cancelled", endReason: "declined" },
+      startsAllowed: true,
+    });
+    await queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+    });
+    await screen.findByText("You declined the move. Nothing changed.");
+    expect(harness.toast).not.toHaveBeenCalled();
+    gate.resolve();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.toast).toHaveBeenCalledWith(
+      "You declined the move. Nothing changed.",
+    );
+  });
+
+  it("keeps focus while Personal resolves", async () => {
+    harness.loading = true;
+    harness.personalAvailable = false;
+    const refresh = mountAccept();
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    decline.focus();
+    harness.loading = false;
+    harness.personalAvailable = true;
+    refresh();
+    await screen.findByRole("combobox", { name: "Computer" });
+    expect(document.activeElement).toBe(decline);
   });
 
   it.each(["decline", "start"] as const)(
@@ -470,8 +532,9 @@ describe("task move request acceptance", () => {
       expect(options.action.label).toBe("Open request");
       act(() => options.action.onClick());
       const heading = await screen.findByRole("heading", {
-        name: "Take over “Deploy staging”?",
+        name: "Move “Deploy staging”",
       });
+      expect(document.activeElement).toBe(heading);
       const key = moveDraftKey(targetB.taskId, "env-personal");
       const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "host-box" };
       act(() =>
@@ -494,6 +557,7 @@ describe("task move request acceptance", () => {
         taskTitle: targetB.taskTitle,
       });
       expect(heading.isConnected).toBe(true);
+      expect(document.activeElement).toBe(heading);
       expect(state.draftsByKey.get(key)).toEqual(choices);
       if (action === "start")
         expect(state.started).toMatchObject({

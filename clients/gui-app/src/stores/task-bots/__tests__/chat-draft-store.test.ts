@@ -1,15 +1,22 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { createStore } from "idb-keyval";
+import { createStore, set } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
-import { persistKey } from "@/lib/persist/keys";
+import {
+  epicCanvasWindowKey,
+  persistKey,
+  PERSIST_STORES,
+} from "@/lib/persist/keys";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 
+// The database's name, not the module: each case loads its own module graph.
+const CANVAS_BROWSER_DB_NAME = persistKey("epic-canvas");
 const USER = "user-1";
 const TARGET = {
   userId: USER,
@@ -701,6 +708,121 @@ describe("sweeping the drafts of closed tabs", () => {
       expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
+  it.each([
+    ["keeps", "task-1", true],
+    ["deletes", "another-task", false],
+  ])(
+    "on the website %s a closed draft when another browser tab has %s open",
+    async (_verb, epicId, kept) => {
+      const store = await loadStore();
+      const { setWebApp } = await import("@/lib/mobile-app");
+      setWebApp(true);
+      const draft = await inState(store, USER, "unsent");
+      const rows = createStore(CANVAS_BROWSER_DB_NAME, "canvases");
+      await set(
+        epicCanvasWindowKey(USER, "other-tab"),
+        JSON.stringify({
+          state: {
+            tabsById: { t: { tabId: "t", epicId, name: "A task" } },
+            openTabOrder: ["t"],
+          },
+        }),
+        rows,
+      );
+      await set(["windows", USER], new Map([["other-tab", Date.now()]]), rows);
+
+      await store.sweepClosedChatDrafts(USER, new Set());
+
+      expect((await store.readChatDraft(USER, draft.id)) !== undefined).toBe(
+        kept,
+      );
+      setWebApp(false);
+    },
+  );
+
+  it("on the website releases unsent text no tab shows, whoever had it, and removes only empty boxes", async () => {
+    const store = await loadStore();
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(true);
+    const typed = async () => {
+      const draft = await store.createChatDraft(TARGET, null);
+      await store.editChatDraft(draft, {
+        content: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "words" }] },
+          ],
+        },
+      });
+      return draft;
+    };
+    const [mine, gone, theirs, shownThere] = [
+      await typed(),
+      await typed(),
+      await typed(),
+      await typed(),
+    ];
+    const attached = await inState(store, USER, "refused");
+    const empty = await inState(store, USER, "unsent");
+    for (const [draft, windowId] of [
+      [gone, "window-with-no-rows"],
+      [theirs, "other-tab"],
+    ] as const)
+      await store.changeChatDraft(draft, (current) => ({
+        ...current,
+        windowId,
+      }));
+    const rows = createStore(CANVAS_BROWSER_DB_NAME, "canvases");
+    await set(
+      epicCanvasWindowKey(USER, "other-tab"),
+      JSON.stringify({
+        state: {
+          tabsById: { t: { tabId: "t", epicId: "task-2", name: "A task" } },
+          openTabOrder: ["t"],
+          canvasByTabId: {
+            t: {
+              root: {
+                kind: "pane",
+                id: "p",
+                tabInstanceIds: ["i"],
+                activeTabId: "i",
+                previewTabId: null,
+                activationHistory: ["i"],
+              },
+              activePaneId: "p",
+              tilesByInstanceId: {
+                i: {
+                  type: "chat-draft",
+                  id: shownThere.id,
+                  instanceId: "i",
+                  hostId: "host-1",
+                  name: "New bot",
+                },
+              },
+              sizesByGroupId: {},
+            },
+          },
+        },
+      }),
+      rows,
+    );
+    await set(["windows", USER], new Map([["other-tab", Date.now()]]), rows);
+
+    void store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(
+      new Set(
+        (await store.readReleasedChatDrafts(USER, TARGET.epicId)).map(
+          ({ id }) => id,
+        ),
+      ),
+    ).toEqual(new Set([mine.id, gone.id, attached.id]));
+    expect(await store.readChatDraft(USER, theirs.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, shownThere.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, empty.id)).toBeUndefined();
+    setWebApp(false);
+  });
+
   it("keeps drafts whose tab is open", async () => {
     const store = await loadStore();
     const open = await inState(store, USER, "unsent");
@@ -968,5 +1090,363 @@ describe("sweeping the drafts of closed tabs", () => {
     } finally {
       ownership.setDesktopEpicOwnershipBridge(null);
     }
+  });
+});
+
+describe("a box two website tabs show", () => {
+  /** A browser tab of its own, over the one database. */
+  async function loadTab(web: boolean): Promise<Store> {
+    vi.resetModules();
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(web);
+    return import("@/stores/task-bots/chat-draft-store");
+  }
+
+  const destinationIn = (tab: Store, id: string) =>
+    tab.useChatDrafts.getState().get(id)?.destination;
+
+  it("is read again in the other tab once one of them sends it", async ({
+    onTestFinished,
+  }) => {
+    const a = await loadTab(true);
+    const b = await loadTab(true);
+    const draft = await a.createChatDraft(TARGET, null);
+    await b.readChatDraft(USER, draft.id);
+    // Another account's draft, which this tab has nothing to do with.
+    await set(
+      ["user-2", draft.id],
+      { ...draft, userId: "user-2" },
+      createStore("traycer-chat-drafts", "drafts"),
+    );
+    const shown = new Set<string | undefined>();
+    const sent = Promise.withResolvers<void>();
+    onTestFinished(
+      b.useChatDrafts.subscribe((drafts) => {
+        const row = drafts.get(draft.id);
+        shown.add(row?.userId);
+        if (row?.destination === draft.chatId) sent.resolve();
+      }),
+    );
+    const channel = PERSIST_STORES.find(
+      (entry) => entry.leaf === "chat-draft-sent:v1",
+    );
+    if (channel?.kind !== "channel") throw new Error("Missing draft channel");
+    const other = new BroadcastChannel(persistKey(channel.leaf));
+    onTestFinished(() => other.close());
+    other.postMessage({ userId: "user-2", id: draft.id });
+
+    await a.changeChatDraft(draft, (current) => ({
+      ...current,
+      destination: draft.chatId,
+    }));
+
+    await sent.promise;
+    expect([...shown]).toEqual([USER]);
+  });
+
+  const text = (words: string): JsonContent => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: words }] }],
+  });
+
+  it("tells the other tab what one of them typed", async ({
+    onTestFinished,
+  }) => {
+    const a = await loadTab(true);
+    const b = await loadTab(true);
+    const draft = await a.createChatDraft(TARGET, null);
+    await b.readChatDraft(USER, draft.id);
+
+    const received = Promise.withResolvers<void>();
+    onTestFinished(
+      b.useChatDrafts.subscribe((drafts) => {
+        if (!jsonValuesEqual(drafts.get(draft.id)?.content, draft.content))
+          received.resolve();
+      }),
+    );
+    await a.editChatDraft(draft, { content: text("a long plan") });
+    await received.promise;
+    expect(b.useChatDrafts.getState().get(draft.id)?.content).toEqual(
+      text("a long plan"),
+    );
+  });
+
+  it.each([
+    { web: true, theirs: "a long plan", own: 1 },
+    { web: false, theirs: "xyz", own: 0 },
+  ])(
+    "goes on in one draft of its own beside text it had not seen, only on the website (website: $web)",
+    async ({ web, theirs, own }) => {
+      const a = await loadTab(web);
+      const draft = await a.createChatDraft(TARGET, null);
+      const b = await loadTab(web);
+      await a.editChatDraft(draft, {
+        content: text("a long plan"),
+        seen: draft.content,
+      });
+
+      let held = await b.editChatDraft(draft, {
+        content: text("x"),
+        seen: draft.content,
+      });
+      for (const [seen, next] of [
+        ["x", "xy"],
+        ["xy", "xyz"],
+      ]) {
+        if (held === undefined) throw new Error("the draft is gone");
+        held = await b.editChatDraft(held, {
+          content: text(next),
+          seen: text(seen),
+        });
+      }
+
+      expect(held?.content).toEqual(text("xyz"));
+      expect((await a.readChatDraft(USER, draft.id))?.content).toEqual(
+        text(theirs),
+      );
+      // One the tab does not show yet, so the task opens it.
+      const others = await a.readReleasedChatDrafts(USER, TARGET.epicId);
+      expect(others).toHaveLength(own);
+      for (const other of others) {
+        expect(other).toEqual(held);
+        expect(other.chatId).not.toBe(draft.chatId);
+      }
+    },
+  );
+
+  /** `draft`, holding "theirs", and the draft "mine" split off to in this tab. */
+  async function splitOff(tab: Store) {
+    const draft = await tab.createChatDraft(TARGET, null);
+    await tab.editChatDraft(draft, { content: text("theirs") });
+    const split = await tab.editChatDraft(draft, {
+      content: text("mine"),
+      seen: draft.content,
+    });
+    if (split === undefined) throw new Error("the draft is gone");
+    return { draft, split };
+  }
+
+  it("answers with no draft of its own when the browser takes back its save", async () => {
+    const tab = await loadTab(true);
+    const draft = await tab.createChatDraft(TARGET, null);
+    await tab.editChatDraft(draft, { content: text("theirs") });
+    const put = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, value, key) {
+        put.mockRestore();
+        const request = this.put(value, key);
+        request.addEventListener("success", () => this.transaction.abort());
+        return request;
+      });
+
+    await expect(
+      tab.editChatDraft(draft, { content: text("mine"), seen: draft.content }),
+    ).rejects.toThrow();
+
+    expect([...tab.useChatDrafts.getState().keys()]).toEqual([draft.id]);
+    expect(await tab.readReleasedChatDrafts(USER, TARGET.epicId)).toEqual([]);
+  });
+
+  /** This tab's saved layout, showing the draft `id`, as its canvas saves it. */
+  async function layoutOf(id: string) {
+    const rows = await import("@/stores/epics/canvas/canvas-browser-storage");
+    const { browserTabId } = await import("@/lib/browser-tab-identity");
+    const { epicCanvasWindowKey: rowKey } = await import("@/lib/persist/keys");
+    const storage = rows.openWindowRows(USER, browserTabId());
+    await rows.prepareWindowRows(USER, browserTabId());
+    rows.startSavingWindowRows();
+    const layout = JSON.stringify({
+      state: {
+        tabsById: { t: { tabId: "t", epicId: TARGET.epicId, name: "Task" } },
+        openTabOrder: ["t"],
+        canvasByTabId: {
+          t: {
+            root: {
+              kind: "pane",
+              id: "p",
+              tabInstanceIds: ["i"],
+              activeTabId: "i",
+              previewTabId: null,
+              activationHistory: ["i"],
+            },
+            activePaneId: "p",
+            tilesByInstanceId: {
+              i: {
+                type: "chat-draft",
+                id,
+                instanceId: "i",
+                hostId: "host-1",
+                name: "New bot",
+              },
+            },
+            sizesByGroupId: {},
+          },
+        },
+      },
+    });
+    return () => storage.setItem(rowKey(USER, browserTabId()), layout);
+  }
+
+  it.each(["held", "failed"])(
+    "keeps a draft it split off to for the task to open while the save of the tab's layout is %s",
+    async (save) => {
+      const tab = await loadTab(true);
+      const { draft, split } = await splitOff(tab);
+      const saveLayout = await layoutOf(split.id);
+      const leave = (type: string) =>
+        window.dispatchEvent(
+          new PageTransitionEvent(type, { persisted: true }),
+        );
+      if (save === "held") leave("pagehide");
+      else
+        vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+          throw new DOMException("quota", "QuotaExceededError");
+        });
+
+      saveLayout();
+      const adopting = tab.adoptReleasedChatDraft(split);
+      if (save === "failed") await adopting;
+
+      // The page ends here. The saved layout still names the first draft.
+      const reloaded = await loadTab(true);
+      await reloaded.sweepClosedChatDrafts(USER, new Set([draft.id]));
+      expect(
+        (await reloaded.readReleasedChatDrafts(USER, TARGET.epicId)).map(
+          ({ content }) => content,
+        ),
+      ).toEqual([text("mine")]);
+
+      if (save === "held") leave("pageshow");
+      else {
+        saveLayout();
+        await tab.adoptReleasedChatDraft(split);
+      }
+      await adopting;
+      expect(await tab.readReleasedChatDrafts(USER, TARGET.epicId)).toEqual([]);
+    },
+  );
+
+  it("leaves a draft it split off to for the next sign-in when the person signs out before the saved layout is read", async () => {
+    const tab = await loadTab(true);
+    const { split } = await splitOff(tab);
+    const saveLayout = await layoutOf(split.id);
+    const rows = await import("@/stores/epics/canvas/canvas-browser-storage");
+    const { cleanUpAfterSignOut } =
+      await import("@/lib/auth/web-sign-out-cleanup");
+    const { WebTokenStore } =
+      await import("@traycer-clients/shared/auth/web-session/web-token-store");
+    const { APP_DATA_PERSON_KEY } =
+      await import("@traycer-clients/shared/auth/web-session/app-data-person");
+    saveLayout();
+    await rows.drainCanvasBrowserStorage();
+    const show = (type: string) =>
+      window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+
+    // The layout can be neither read nor deleted while the page is away.
+    show("pagehide");
+    const adopting = tab.adoptReleasedChatDraft(split);
+    localStorage.setItem(APP_DATA_PERSON_KEY, USER);
+    const signingOut = cleanUpAfterSignOut(
+      new WebTokenStore("https://authn.test"),
+    );
+    await tab.readChatDraft(USER, split.id);
+    show("pageshow");
+    await adopting;
+    await signingOut;
+
+    const signedIn = await loadTab(true);
+    await signedIn.sweepClosedChatDrafts(USER, new Set());
+    expect(
+      (await signedIn.readReleasedChatDrafts(USER, TARGET.epicId)).map(
+        ({ content }) => content,
+      ),
+    ).toContainEqual(text("mine"));
+  });
+
+  it("removes a cleared box from a passive tab", async ({ onTestFinished }) => {
+    const a = await loadTab(true);
+    const draft = await a.createChatDraft(TARGET, null);
+    const b = await loadTab(true);
+    await b.readChatDraft(USER, draft.id);
+    expect(b.useChatDrafts.getState().has(draft.id)).toBe(true);
+    const received = Promise.withResolvers<void>();
+    onTestFinished(
+      b.useChatDrafts.subscribe((drafts) => {
+        if (!drafts.has(draft.id)) received.resolve();
+      }),
+    );
+
+    await a.clearChatDrafts();
+    await received.promise;
+
+    expect(b.useChatDrafts.getState().has(draft.id)).toBe(false);
+  });
+
+  it("saves nothing after a clear of the browser's drafts", async () => {
+    const a = await loadTab(true);
+    const draft = await a.createChatDraft(TARGET, null);
+    const b = await loadTab(true);
+    await b.readChatDraft(USER, draft.id);
+    await a.editChatDraft(draft, { content: text("one"), seen: draft.content });
+
+    const cleared = a.clearChatDrafts();
+    // Queued behind the clear, on a text this tab had not heard of.
+    const late = b.editChatDraft(draft, {
+      content: text("two"),
+      seen: draft.content,
+    });
+    await cleared;
+
+    expect(await late).toBeUndefined();
+    expect(await a.readChatDraft(USER, draft.id)).toBeUndefined();
+    expect(await a.readReleasedChatDrafts(USER, TARGET.epicId)).toEqual([]);
+    expect(b.useChatDrafts.getState().has(draft.id)).toBe(false);
+  });
+
+  it("opens no channel off the website", async ({ onTestFinished }) => {
+    const channel = vi.spyOn(globalThis, "BroadcastChannel");
+    onTestFinished(() => {
+      channel.mockRestore();
+    });
+    const tab = await loadTab(false);
+    const draft = await tab.createChatDraft(TARGET, null);
+    await tab.readChatDraft(USER, draft.id);
+
+    await tab.changeChatDraft(draft, (current) => ({
+      ...current,
+      destination: draft.chatId,
+    }));
+
+    expect(destinationIn(tab, draft.id)).toBe(draft.chatId);
+    expect(channel).not.toHaveBeenCalledWith(persistKey("chat-draft-sent:v1"));
+  });
+});
+
+describe("a website sign-out", () => {
+  it("deletes a sent box that owes nothing, and keeps one that does", async () => {
+    const {
+      createChatDraft,
+      changeChatDraft,
+      readChatDraft,
+      releaseChatDrafts,
+    } = await loadStore();
+    const [done, owes] = [
+      await createChatDraft(TARGET, null),
+      await createChatDraft(TARGET, null),
+    ];
+    await changeChatDraft(done, (current) => ({
+      ...current,
+      destination: current.chatId,
+    }));
+    await changeChatDraft(owes, (current) => ({
+      ...current,
+      destination: current.chatId,
+      later: { type: "doc", content: [{ type: "paragraph" }] },
+    }));
+
+    await releaseChatDrafts(USER);
+
+    expect(await readChatDraft(USER, done.id)).toBeUndefined();
+    expect(await readChatDraft(USER, owes.id)).toBeDefined();
   });
 });

@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  IBrowserPermissionHost,
   INotificationSystemSettingsHost,
   IPushPermissionHost,
   IRunnerHost,
@@ -17,7 +18,7 @@ import type {
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { doubleFor } from "./push-permission-double";
 import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -189,6 +190,105 @@ describe("<AlertsSettingsPanel />", () => {
     const action = await screen.findByTestId("push-permission-action");
     expect(action.textContent).toContain("Open Settings");
     expect(action.hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("<AlertsSettingsPanel /> on the website", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  function renderWeb(browserPermission: IBrowserPermissionHost): void {
+    setWebApp(true);
+    const base = createFakeRunnerHost({});
+    const runnerHost = createFakeRunnerHost({
+      notifications: { ...base.notifications, browserPermission },
+    });
+    render(
+      <Providers
+        queryClient={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+        runnerHost={runnerHost}
+      >
+        <AlertsSettingsPanel />
+      </Providers>,
+    );
+  }
+
+  function permission(
+    get: IBrowserPermissionHost["get"],
+  ): IBrowserPermissionHost {
+    return {
+      get,
+      request: () => Promise.resolve("granted"),
+      onChange: () => ({ dispose: () => undefined }),
+    };
+  }
+
+  it.each([
+    {
+      state: "prompt" as const,
+      text: "Show an alert when Traycer is not in front. A Traycer tab must stay open.",
+      turnOn: true,
+    },
+    {
+      state: "granted" as const,
+      text: "On while a Traycer tab is open.",
+      turnOn: false,
+    },
+    {
+      state: "denied" as const,
+      text: "Blocked. Allow notifications for this site in your browser's settings.",
+      turnOn: false,
+    },
+    {
+      state: "unsupported" as const,
+      text: "This browser can't show alerts.",
+      turnOn: false,
+    },
+  ])(
+    "shows the browser alerts row for $state",
+    async ({ state, text, turnOn }) => {
+      renderWeb(permission(() => Promise.resolve(state)));
+
+      expect(await screen.findByText(text)).toBeTruthy();
+      expect(screen.getByText("Browser alerts")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(
+        turnOn,
+      );
+      expect(
+        screen.getByText(
+          "What interrupts you in this browser. Every notification still appears in the bell.",
+        ),
+      ).toBeTruthy();
+      const table = screen.getByTestId("alerts-notification-kinds");
+      expect(within(table).getByText("Notify")).toBeTruthy();
+    },
+  );
+
+  it("says the browser can't show alerts when reading the permission throws", async () => {
+    renderWeb(permission(() => Promise.reject(new TypeError("no permission"))));
+
+    expect(
+      await screen.findByText("This browser can't show alerts."),
+    ).toBeTruthy();
+  });
+
+  it("asks on Turn on and then shows the new answer", async () => {
+    let state: "prompt" | "granted" = "prompt";
+    const request = vi.fn(() => {
+      state = "granted";
+      return Promise.resolve(state);
+    });
+    renderWeb({ ...permission(() => Promise.resolve(state)), request });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+
+    expect(
+      await screen.findByText("On while a Traycer tab is open."),
+    ).toBeTruthy();
+    expect(request).toHaveBeenCalledOnce();
   });
 });
 

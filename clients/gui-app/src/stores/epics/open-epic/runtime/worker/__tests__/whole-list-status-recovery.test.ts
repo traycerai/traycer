@@ -183,7 +183,7 @@ async function enqueue(
   intent: EpicWriteCommandIntent,
 ): Promise<void> {
   const pressed =
-    intent.kind === "delete-artifact" && intent.confirmedWitness === undefined
+    intent.kind === "delete-artifact"
       ? {
           ...intent,
           artifactDeleteView: worker.view().artifactDeleteView?.id ?? null,
@@ -298,12 +298,14 @@ it("expires an unknown computer Delete when reconnect finds its wall deadline pa
     await enqueue(worker, title);
     expect(worker.writes).toMatchObject([deleteIntent]);
     await dropStatus(worker);
+
+    // Simulate waking without running the worker's relative timer.
+    vi.setSystemTime(wallDeadlineMs - 1);
     await recoverStatus(worker, 4, SAME);
     expect(worker.writes).toMatchObject([deleteIntent]);
     await dropStatus(worker);
 
-    // Simulate waking without running the worker's relative timer.
-    vi.setSystemTime(Date.now() + 60_000);
+    vi.setSystemTime(wallDeadlineMs);
     expect(worker.view().writeCommands).toMatchObject([
       { delivery: "unknown-outcome", mayHaveRun: true },
       { delivery: "queued" },

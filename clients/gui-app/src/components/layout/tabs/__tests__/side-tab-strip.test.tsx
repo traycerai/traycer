@@ -794,12 +794,12 @@ function buildRouter(
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: () => null,
   });
   const elsewhereRoute = createRoute({
@@ -2257,7 +2257,7 @@ describe("<SideTabStrip />", () => {
       const alpha = await screen.findByRole("tab", { name: "Alpha" });
       fireEvent.click(alpha);
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha"),
+        expect(router.state.location.pathname).toBe("/task/e-alpha/e-alpha"),
       );
       const settings = screen.getByRole("tab", { name: "Settings" });
       fireEvent.click(settings);
@@ -2270,7 +2270,7 @@ describe("<SideTabStrip />", () => {
 
       await waitFor(() => {
         expect(useTabsStore.getState().systemTabs.settings).toBeNull();
-        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha");
+        expect(router.state.location.pathname).toBe("/task/e-alpha/e-alpha");
         expect(
           screen
             .getByRole("tab", { name: "Alpha" })
@@ -3560,7 +3560,7 @@ describe("<SideTabStrip />", () => {
       useSideTabStripStore.setState({ collapsed: true });
 
       const router = buildRouter(
-        "/epics/e-alpha/e-alpha",
+        "/task/e-alpha/e-alpha",
         LEFT_STRIP,
         undefined,
       );
@@ -3641,7 +3641,7 @@ describe("<SideTabStrip />", () => {
         };
         useSideTabStripStore.setState({ collapsed });
         const router = buildRouter(
-          "/epics/e-alpha/e-alpha",
+          "/task/e-alpha/e-alpha",
           LEFT_STRIP,
           undefined,
         );
@@ -3683,7 +3683,7 @@ describe("<SideTabStrip />", () => {
         fireEvent.keyDown(window, { code: "Digit2", key: "2", altKey: true });
         await waitFor(() =>
           expect(router.state.location.pathname).toBe(
-            `/epics/e-${targetName.toLowerCase()}/e-${targetName.toLowerCase()}`,
+            `/task/e-${targetName.toLowerCase()}/e-${targetName.toLowerCase()}`,
           ),
         );
       },
@@ -5788,7 +5788,7 @@ describe("<SideTabStrip />", () => {
         bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },
       });
       const router = buildRouter(
-        "/epics/e-alpha/e-alpha",
+        "/task/e-alpha/e-alpha",
         LEFT_STRIP,
         undefined,
       );
@@ -5811,7 +5811,7 @@ describe("<SideTabStrip />", () => {
           altKey: true,
         });
         await waitFor(() =>
-          expect(router.state.location.pathname).toBe("/epics/e-golf/e-golf"),
+          expect(router.state.location.pathname).toBe("/task/e-golf/e-golf"),
         );
 
         await act(() => router.navigate({ to: "/epics" }));

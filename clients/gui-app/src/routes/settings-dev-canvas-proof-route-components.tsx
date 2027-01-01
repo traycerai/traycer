@@ -12,7 +12,7 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useSurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
-function CanvasProof({ hostId }: { readonly hostId: string }) {
+function CanvasProofPage({ hostId }: { readonly hostId: string }) {
   const store = useMemo(() => createCanvasEditingProofStore(), []);
   const fixture = useSyncExternalStore(
     store.subscribe,
@@ -58,14 +58,13 @@ function CanvasProof({ hostId }: { readonly hostId: string }) {
     </main>
   );
 }
-export function CanvasProofRoute() {
+export function CanvasProof() {
   const { resolvedHostId: hostId } = useSurfaceHostPin(
     CANVAS_PROOF_VIEW_TAB_ID,
   );
-  if (!import.meta.env.DEV) return <p>404 — Not found</p>;
   return hostId === null ? (
     <p role="status">Connect a device to open the canvas proof.</p>
   ) : (
-    <CanvasProof key={hostId} hostId={hostId} />
+    <CanvasProofPage key={hostId} hostId={hostId} />
   );
 }

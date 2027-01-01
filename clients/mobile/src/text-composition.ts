@@ -5,8 +5,8 @@
  * ends the composition on Android; on iOS the keyboard can keep its marked
  * text across the move, so the iOS shell also unmarks it natively.
  *
- * iOS only: `ios/App/App/TextCompositionPlugin.swift`. Android and the browser
- * entry install nothing.
+ * iOS only: `ios/App/App/TextCompositionPlugin.swift`. Android installs
+ * nothing.
  */
 import { registerPlugin } from "@capacitor/core";
 import { setNativeCompositionEnd } from "@traycer-clients/gui-app";

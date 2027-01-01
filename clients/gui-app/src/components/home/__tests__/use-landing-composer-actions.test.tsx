@@ -57,6 +57,9 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setWebApp } from "@/lib/mobile-app";
+import { landingDraftKey } from "@/lib/persist/keys";
+import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
 import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
@@ -75,7 +78,16 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingHostDocument,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  landingDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { coveredDraftState } from "@/lib/drafts/covered-drafts";
+import { setDraftLocalDeleteListener } from "@/lib/drafts/draft-local-edits";
 import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
@@ -205,6 +217,7 @@ function foldedChatMarkedLanded(): boolean {
   return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
     .result.current;
 }
+import * as lastPick from "@/stores/composer/account-last-pick-store";
 
 // First in the file: a desktop case below leaves its bridge installed.
 describe("useLandingComposerActions: the first message's files", () => {
@@ -1558,6 +1571,8 @@ describe("useLandingComposerActions", () => {
 
   it("sends the shown account and records the inherited one in last-run", async () => {
     setSingleWorkspace();
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    record.mockClear();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -1611,7 +1626,88 @@ describe("useLandingComposerActions", () => {
     expect(
       runSettings.getEpicRunSettings(tab.epicId, TEST_HOST_ID)?.profileId,
     ).toBe("profile-work");
+    expect(record).toHaveBeenCalledOnce();
 
+    queryClient.clear();
+  });
+
+  it("notes no account pick when the new task is refused", async () => {
+    setSingleWorkspace();
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    record.mockClear();
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
+      ).toBe(true);
+    });
+    const { chatId } = foldedCreateIds();
+
+    createGate.reject(new Error("refused"));
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () =>
+        !Object.hasOwn(useEpicCanvasStore.getState().pendingChatTitles, chatId),
+    );
+
+    expect(record).not.toHaveBeenCalled();
+    queryClient.clear();
+  });
+
+  it("notes no account pick when another agent ran in place of the person's own", async () => {
+    setSingleWorkspace();
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    record.mockClear();
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            harnessId: "codex",
+            model: "gpt-own",
+            profileId: null,
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useComposerRunSettingsStore
+          .getState()
+          .getGlobalRunSettings(TEST_HOST_ID)?.model,
+      ).toBe("gpt-own");
+    });
+    expect(record).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
@@ -3192,6 +3288,132 @@ describe("useLandingComposerActions", () => {
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
+  });
+
+  it.each(["open", "closed"])(
+    "keeps the other browser tab's text on reload when the sending tab is %s",
+    async (state) => {
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-landing", username: "U" },
+      });
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraftWithId("draft-two-tabs", null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, jsonContentForPrompt("first request"), null);
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = newLandingQueryClient();
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor: editorHandleForPrompt("first request"),
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+      await waitFor(() => {
+        expect(
+          landingMocks.request.mock.calls.some(
+            (call) => call[0] === "epic.create",
+          ),
+        ).toBe(true);
+      });
+      if (state === "closed") {
+        act(() => useLandingDraftStore.getState().closeDraft(draftId));
+      }
+      const key = landingDraftRowKey(
+        landingDraftKey("user-landing"),
+        draftId,
+        false,
+      );
+      const row = window.localStorage.getItem(key);
+      if (row === null) throw new Error("expected the draft's row");
+      window.localStorage.setItem(
+        key,
+        row.replace("first request", "added in the other tab"),
+      );
+
+      createGate.resolve({ roomInfo: null });
+      await waitFor(() => {
+        expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
+      });
+
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toContain(draftId);
+      expect(landingDraftAdmission(draftId)).toBe("allowed");
+      cleanup();
+      draftRuntimeRegistry.resetForTesting();
+      await useLandingDraftStore.persist.rehydrate();
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)?.content,
+      ).toEqual(jsonContentForPrompt("added in the other tab"));
+      queryClient.clear();
+    },
+  );
+
+  it("places a task sent from a covered cloud copy without retiring the computer's draft", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-landing", username: "U" },
+    });
+    const draftId = "covered-on-send";
+    const owner = landingDocument(draftId, 3, "newer text on computer");
+    const cloud = {
+      ...landingDocument(draftId, 0, "older text"),
+      origin: "replica" as const,
+    };
+    applyLandingHostDocument(owner, owner.portable.content);
+    applyLandingHostDocument(cloud, cloud.portable.content);
+    expect(coveredDraftState(draftId, OWNER_HOST_ID)).toBe("covered");
+    const removed = vi.fn();
+    setDraftLocalDeleteListener(removed);
+    onTestFinished(() => setDraftLocalDeleteListener(null));
+    const queryClient = newLandingQueryClient();
+    onTestFinished(() => queryClient.clear());
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    await act(() =>
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt("older text"),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      }),
+    );
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1),
+    );
+    expect(landingDraftAdmission(draftId)).toBe("allowed");
+    expect(coveredDraftState(draftId, OWNER_HOST_ID)).toBe("left");
+    expect(removed).not.toHaveBeenCalled();
+    const listed = landingDocument(draftId, 4, "latest on computer");
+    applyLandingHostDocument(listed, listed.portable.content);
+    expect(coveredDraftState(draftId, OWNER_HOST_ID)).toBe("answered");
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: draftId, content: listed.portable.content, origin: "own" },
+    ]);
   });
 
   it("opens the created task when the draft's model changes between Send and the create's answer", async () => {

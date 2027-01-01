@@ -1,4 +1,5 @@
 import { showOpenDialog } from "../app/open-dialog";
+import { readTaskAddress } from "@traycer-clients/shared/task-address";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
 import type { IpcMainInvokeEvent } from "electron";
@@ -291,9 +292,12 @@ async function openEpicInNewWindow(
   const canvasByTabId =
     destinationCanvas === undefined ? {} : { [movedTabId]: destinationCanvas };
   const route = buildEpicInitialRoute(epicId, movedTabId);
+  const savedAddress = readTaskAddress(
+    sourceSnapshot.activeRoute?.split(/[?#]/u, 1)[0] ?? "",
+  );
   const removeSource = () =>
     save(sourceWindowId, {
-      ...(sourceSnapshot.activeRoute?.split(/[?#]/u, 1)[0] === route
+      ...(savedAddress?.epicId === epicId && savedAddress.tabId === movedTabId
         ? { activeRoute: null }
         : {}),
       epicTabs: remainingTabs,

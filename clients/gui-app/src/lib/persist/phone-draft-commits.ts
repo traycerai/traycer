@@ -1,6 +1,8 @@
 import { toast, type ExternalToast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { isWebApp } from "@/lib/mobile-app";
 import { requireAccountStorageLock } from "./account-storage-lock";
+import { storageIsFull } from "./setting-storage";
 
 // A grant can begin and end inside an asynchronous mirror read. Keep the
 // affected IDs only for collections still preparing or sending a snapshot.
@@ -14,11 +16,64 @@ export function observePhoneDraftCommits() {
 const pending = new Set<PhoneDraftCommits>();
 const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
 let displayed: DraftSaveFailure | null = null;
+let offersRetry = false;
 const failureToast = "phone-draft-save-failed";
-function preventLoss(event: BeforeUnloadEvent): void {
-  if (pending.size > 0) event.preventDefault();
+const listeners = new Set<() => void>();
+let noticeHolds = 0;
+
+/** Hears a queue of edits get work, save it or be refused. */
+export function onUnsavedDraftsChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
-function retry(): void {
+
+/** For a screen that says itself what is not saved. A notice still due comes back after. */
+export function holdUnsavedNotice(): () => void {
+  noticeHolds += 1;
+  updateNotice();
+  return () => {
+    noticeHolds -= 1;
+    updateNotice();
+  };
+}
+
+export function tellUnsavedDraftsChange(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+function preventLoss(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+}
+function guardUnload(): void {
+  if (pending.size > 0 || refusedKeys.size > 0)
+    window.addEventListener("beforeunload", preventLoss);
+  else window.removeEventListener("beforeunload", preventLoss);
+}
+
+/** By store of the website, the keys whose typed text Local Storage refused. */
+const refusedKeys = new Map<string, ReadonlySet<string>>();
+/**
+ * Replaces what `store` could not save and no computer has. Only the names: the
+ * text is in the store, which saves it with its next change.
+ */
+export function setRefusedKeys(store: string, keys: ReadonlySet<string>): void {
+  if (keys.size > 0) refusedKeys.set(store, keys);
+  else if (!refusedKeys.delete(store)) return;
+  if (keys.size > 0 && noticeWasClosed()) displayed = null;
+  guardUnload();
+  updateNotice();
+}
+/** After a clear of the local data, whose reload must ask the person nothing. */
+export function endUnsavedDrafts(): void {
+  for (const writes of [...pending]) writes.cancel();
+  refusedKeys.clear();
+  guardUnload();
+  updateNotice();
+}
+/** Tries every edit that is not saved again. */
+export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
 }
 
@@ -32,13 +87,17 @@ function retryOptions(): ExternalToast {
   return {
     id: failureToast,
     duration: Infinity,
-    action: {
-      label: "Retry",
-      onClick: (event) => {
-        event.preventDefault();
-        retry();
-      },
-    },
+    // What is refused outside a queue is saved with the next change instead.
+    action:
+      failures.size === 0
+        ? undefined
+        : {
+            label: "Retry",
+            onClick: (event) => {
+              event.preventDefault();
+              retryUnsavedDrafts();
+            },
+          },
   };
 }
 
@@ -58,20 +117,56 @@ function reportFailure(options: ExternalToast): void {
   );
 }
 
+/** The website's one notice for every box, with the words of its Settings. */
+function reportNoRoom(options: ExternalToast): void {
+  reportableErrorToast(
+    "This browser is out of room.",
+    {
+      ...options,
+      description:
+        "What you typed may be lost if you close this page. Copy what you need, then use Clear local app state in Settings. It deletes all drafts and settings kept in this browser.",
+    },
+    {
+      title: "This browser is out of room",
+      message: "Draft storage was full.",
+      code: null,
+      source: "Composer",
+    },
+  );
+}
+
+/** By the person, or by a change of account. */
+function noticeWasClosed(): boolean {
+  const isNotice = (shown: { readonly id: string | number }): boolean =>
+    shown.id === failureToast;
+  return toast.getHistory().some(isNotice) && !toast.getToasts().some(isNotice);
+}
+
 // All writers share one Retry action. A specific warning stays visible
 // until that work clears, even if another writer fails in the meantime.
+function noticeDue(): DraftSaveFailure | null {
+  const due = [...failures.values()];
+  if (refusedKeys.size > 0) due.push(reportNoRoom);
+  return (
+    due.find((show) => show !== reportFailure && show !== reportNoRoom) ??
+    due.find((show) => show === reportNoRoom) ??
+    due.at(0) ??
+    null
+  );
+}
 function updateNotice(): void {
-  const report =
-    [...failures.values()].find((show) => show !== reportFailure) ??
-    (failures.size ? reportFailure : null);
-  if (report === displayed) return;
+  const report = noticeHolds > 0 ? null : noticeDue();
+  const retry = failures.size > 0;
+  if (report === displayed && retry === offersRetry) return;
   displayed = report;
+  offersRetry = retry;
   if (report === null) toast.dismiss(failureToast);
   else report(retryOptions());
 }
 
 /** An unsaved edit stays in this document until the account grant. Never
- * acknowledge queued work, or let it outlive its sign-in or a Clear. */
+ * acknowledge queued work, or let it outlive a Clear. On the website it goes
+ * on without its sign-in ({@link PhoneDraftCommits.goOnAlone}). */
 export class PhoneDraftCommits {
   private readonly work: Work[] = [];
   // Durable work leaves the queue immediately. IDs stay held until the
@@ -92,6 +187,9 @@ export class PhoneDraftCommits {
   }
   get unsaved(): boolean {
     return this.work.length > 0 || this.needsRefresh;
+  }
+  get refused(): boolean {
+    return this.failed;
   }
   afterRetry(): Promise<boolean> {
     return new Promise((resolve) => this.continuations.add(resolve));
@@ -116,8 +214,8 @@ export class PhoneDraftCommits {
     this.hold({ commit, report: reportFailure }, ids);
     try {
       this.commitGranted();
-    } catch {
-      this.refuse();
+    } catch (error) {
+      this.refuse(error);
     }
     return completion;
   }
@@ -125,14 +223,14 @@ export class PhoneDraftCommits {
   // durable work, then let the mounted caller recheck the live request.
   deferRecovery(commit: () => void, ids: ReadonlySet<string>): void {
     this.hold({ commit, report: reportFailure }, ids);
-    this.refuse();
+    this.refuse(null);
   }
   private hold(item: Work, ids: ReadonlySet<string>): void {
     this.work.push(item);
     for (const id of ids) this.heldIds.add(id);
-    if (pending.size === 0)
-      window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
+    guardUnload();
+    tellUnsavedDraftsChange();
   }
   private finish(saved: boolean): void {
     this.running = false;
@@ -146,24 +244,38 @@ export class PhoneDraftCommits {
     for (const resolve of this.continuations) resolve(saved);
     this.continuations.clear();
     pending.delete(this);
-    if (!pending.size) {
-      window.removeEventListener("beforeunload", preventLoss);
-    }
+    guardUnload();
     if (failures.delete(this)) updateNotice();
     this.failed = false;
+    tellUnsavedDraftsChange();
+  }
+  /** The sign-in ended and the work is still saved, as cancelled work to
+   * whoever waits for it: they would go on as the person who left. */
+  goOnAlone(): void {
+    for (const resolve of [...this.waiters, ...this.continuations])
+      resolve(false);
+    this.waiters.clear();
+    this.continuations.clear();
+    // The change of account also takes down the notice. Another refusal, once
+    // everybody has heard of the change, shows it again.
+    if (this.failed) void Promise.resolve().then(() => this.retry(null));
   }
   cancel(): void {
     this.work.length = 0;
     this.needsRefresh = false;
     this.finish(false);
   }
-  private refuse(): void {
+  private refuse(error: unknown): void {
     if (!this.unsaved) return;
-    const report = this.work[0]?.report ?? reportFailure;
+    const asked = this.work[0]?.report ?? reportFailure;
+    const full = isWebApp() && storageIsFull(error);
+    const report = asked === reportFailure && full ? reportNoRoom : asked;
     this.failed = true;
     failures.set(this, report);
     this.finish(false);
+    if (noticeWasClosed()) displayed = null;
     updateNotice();
+    tellUnsavedDraftsChange();
   }
   commitGranted(): void {
     if (this.granted) return;
@@ -198,7 +310,7 @@ export class PhoneDraftCommits {
       try {
         this.commitGranted();
       } catch (error) {
-        this.refuse();
+        this.refuse(error);
         // Only a caller whose own write failed inline can catch the error.
         // A later enqueue or a Retry may be draining some earlier work.
         if (
@@ -213,8 +325,8 @@ export class PhoneDraftCommits {
               : new Error("Draft write failed", { cause: error });
       }
     };
-    void requireAccountStorageLock((turn) => turn("save", commit)).catch(() =>
-      this.refuse(),
+    void requireAccountStorageLock((turn) => turn("save", commit)).catch(
+      (error: unknown) => this.refuse(error),
     );
     inline = false;
     if (refused !== undefined) throw refused;

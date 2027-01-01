@@ -38,6 +38,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
 // assertions use the hook's storage key.
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   // The hook SUBSCRIBES to identity regeneration; a wholesale mock that omits
   // this throws on import rather than failing an assertion. This tab's id
   // never changes here, so the subscription is inert - see

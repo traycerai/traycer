@@ -385,7 +385,7 @@ describe("DesktopStateStore writes", () => {
       const claim = store.claimUnclaimedLanding(credentialAccountHash("alice"));
       const selected = store.setWindowSnapshot("window-a", {
         ...snapshotWithTab("tab-a", "Alpha"),
-        activeRoute: "/epics/epic-e",
+        activeRoute: "/task/epic-e",
       });
       await afterBatch(claim);
       await afterBatch(selected);
@@ -396,7 +396,7 @@ describe("DesktopStateStore writes", () => {
         () => true,
       );
       expect(store.getWindowSnapshots()["window-a"]).toMatchObject({
-        activeRoute: "/epics/epic-e",
+        activeRoute: "/task/epic-e",
         landingDrafts: [{ id: row.id }],
       });
     } finally {
@@ -651,10 +651,10 @@ describe("a window's projection through main to disk", () => {
     await store.load();
     const windows = new PerWindowState(store);
     let stillWaiting = true;
-    const first = windows.update("window-a", { activeRoute: "/epics/first" });
+    const first = windows.update("window-a", { activeRoute: "/task/first" });
     vi.advanceTimersByTime(WRITE_BATCH_MS);
     const sibling = windows.update("window-b", {
-      activeRoute: "/epics/sibling",
+      activeRoute: "/task/sibling",
     });
     windows.requestWrite(() => stillWaiting);
 
@@ -668,7 +668,7 @@ describe("a window's projection through main to disk", () => {
     await sibling;
     expect(faults.tempOpens).toBe(2);
     expect(store.durableWindowSnapshots()?.["window-b"]?.activeRoute).toBe(
-      "/epics/sibling",
+      "/task/sibling",
     );
   });
 
@@ -694,7 +694,7 @@ describe("a window's projection through main to disk", () => {
             ? windows.update("window-b", { activeRoute: "/settings" })
             : null;
         if (first !== null) vi.advanceTimersByTime(WRITE_BATCH_MS);
-        const update = projection.update({ activeRoute: "/epics/second" });
+        const update = projection.update({ activeRoute: "/task/second" });
         if (lane === "already sent") await vi.advanceTimersByTimeAsync(20);
         if (lane === "unawaited") {
           await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
@@ -706,7 +706,7 @@ describe("a window's projection through main to disk", () => {
         await Promise.all([first, update]);
         expect(faults.tempOpens).toBe(first === null ? 1 : 2);
         expect(store.durableWindowSnapshots()?.["window-a"]?.activeRoute).toBe(
-          "/epics/second",
+          "/task/second",
         );
       } finally {
         projection.dispose();
@@ -929,6 +929,77 @@ describe("DesktopStateStore across an account switch", () => {
     await coldAlice.store.flush();
   });
 
+  it("loads a window's old task address as /task", async () => {
+    const writer = new DesktopStateStore({ filePath, logger });
+    await writer.load();
+    await afterBatch(
+      writer.setWindowSnapshots(
+        {
+          open: {
+            ...snapshotWithTab("tab-b", "Beta"),
+            activeRoute: "/epics/epic-b/tab-b",
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await writer.flush();
+    expect(await readFile(filePath, "utf8")).toContain("/epics/epic-b/tab-b");
+
+    const reader = new DesktopStateStore({ filePath, logger });
+    await reader.load();
+    expect(reader.getWindowSnapshots().open?.activeRoute).toBe(
+      "/task/epic-b/tab-b",
+    );
+    await reader.flush();
+  });
+
+  it("loads an old task address in an account section as /task", async () => {
+    const alice = credentialAccountHash("alice");
+    const mounted = async () => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        alice,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const writer = await mounted();
+    await afterBatch(
+      writer.store.setWindowSnapshots(
+        {
+          sealed: {
+            ...snapshotWithTab("alice-tab", "Alice"),
+            activeRoute: "/epics/epic-a/alice-tab?focusArtifactId=a",
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await afterBatch(writer.store.retireAccount(alice));
+    writer.stop();
+    await writer.store.flush();
+    const onDisk = await readFile(filePath, "utf8");
+    expect(onDisk).toContain("/epics/epic-a/alice-tab");
+
+    const reader = await mounted();
+    reader.store.resumeAccount(alice);
+    const snapshots = reader.store.getWindowSnapshots();
+    expect(snapshots.sealed?.activeRoute).toBe(
+      "/task/epic-a/alice-tab?focusArtifactId=a",
+    );
+    reader.stop();
+    await reader.store.flush();
+  });
+
   it("seals a retired account's task tabs, landing drafts, placements and lineage whole for its return, hidden from other accounts", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
@@ -962,7 +1033,7 @@ describe("DesktopStateStore across an account switch", () => {
     const aliceCanvas: Readonly<Record<string, JsonValue>> = {
       "alice-tab": { layout: "split", panes: ["a", "b"] },
     };
-    const aliceRoute = "/epics/epic-a/alice-tab";
+    const aliceRoute = "/task/epic-a/alice-tab";
     const expectedTasks = {
       epicTabs: [{ id: "alice-tab", epicId: "epic-a", name: "Alice" }],
       activeTabId: "alice-tab",
@@ -1206,7 +1277,7 @@ describe("DesktopStateStore across an account switch", () => {
         systemTabs: { history: null, settings: null },
         activationHistory: [],
       },
-      activeRoute: "/epics/epic-a/legacy-tab",
+      activeRoute: "/task/epic-a/legacy-tab",
     };
     const legacy = new DesktopStateStore({ filePath, logger });
     await legacy.load();
@@ -1321,7 +1392,7 @@ describe("DesktopStateStore across an account switch", () => {
       activeTabId: "alice-tab",
       canvasByTabId: { "alice-tab": { layout: "split" } },
       tabStripLayout: neutralLayout,
-      activeRoute: "/epics/epic-a/alice-tab",
+      activeRoute: "/task/epic-a/alice-tab",
     };
 
     const seedBob = new DesktopStateStore({ filePath, logger });
@@ -1374,7 +1445,7 @@ describe("DesktopStateStore across an account switch", () => {
             ...snapshotWithTab("alice-tab", "Alice"),
             canvasByTabId: { "alice-tab": { layout: "split" } },
             tabStripLayout: mixedLayout,
-            activeRoute: "/epics/epic-a/alice-tab",
+            activeRoute: "/task/epic-a/alice-tab",
             landingDrafts: [draft("alice-draft-1")],
             activeLandingDraftId: "alice-draft-1",
           },
@@ -1542,7 +1613,7 @@ describe("DesktopStateStore across an account switch", () => {
       activeTabId: "alice-tab",
       canvasByTabId: { "alice-tab": { layout: "split" } },
       tabStripLayout: neutralLayout,
-      activeRoute: "/epics/epic-a/alice-tab",
+      activeRoute: "/task/epic-a/alice-tab",
     };
     const archivePath = join(tempDir, "desktop-windows.unreadable-1.json");
     await writeFile(
@@ -1817,7 +1888,7 @@ describe("DesktopStateStore across an account switch", () => {
     expect(state.get("window-a").tabStripLayout).toEqual(keptLayout);
 
     await afterBatch(
-      state.update("window-a", { activeRoute: "/epics/epic-a/tab-a" }),
+      state.update("window-a", { activeRoute: "/task/epic-a/tab-a" }),
     );
     const saved = await readFile(filePath, "utf8");
     for (const text of retiredText) expect(saved).not.toContain(text);
@@ -2001,7 +2072,7 @@ describe("task tabs saved before account sections", () => {
         activeTabId: ownTab.id,
         canvasByTabId: { [ownTab.id]: ownCanvas },
         tabStripLayout: strip(ownTab.id),
-        activeRoute: `/epics/${ownTab.epicId}/${ownTab.id}`,
+        activeRoute: `/task/${ownTab.epicId}/${ownTab.id}`,
       },
     });
     await writeLegacyWindows({
@@ -2015,7 +2086,7 @@ describe("task tabs saved before account sections", () => {
           items: [splitItem],
           activeItemId: "split-t1-t2",
         },
-        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+        activeRoute: `/task/${t1.epicId}/${t1.id}`,
       },
     });
 
@@ -2077,7 +2148,7 @@ describe("task tabs saved before account sections", () => {
           items: [stripItem(otherTab.id), stripItem(t1.id)],
           activeItemId: `tab:epic:${t1.id}`,
         },
-        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+        activeRoute: `/task/${t1.epicId}/${t1.id}`,
       },
       "window-b": {
         ...emptyWindow,
@@ -2088,7 +2159,7 @@ describe("task tabs saved before account sections", () => {
           items: [stripItem(t5.id), stripItem(t3.id), stripItem(t4.id)],
           activeItemId: `tab:epic:${t5.id}`,
         },
-        activeRoute: `/epics/${t5.epicId}/${t5.id}`,
+        activeRoute: `/task/${t5.epicId}/${t5.id}`,
       },
     });
     await writeLegacyWindows({
@@ -2101,7 +2172,7 @@ describe("task tabs saved before account sections", () => {
           items: [rightAddedSplit],
           activeItemId: "split-t1-t2",
         },
-        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+        activeRoute: `/task/${t1.epicId}/${t1.id}`,
       },
       "window-b": {
         ...emptyWindow,
@@ -2112,7 +2183,7 @@ describe("task tabs saved before account sections", () => {
           items: [leftAddedSplit, bothExistingSplit],
           activeItemId: "split-t6-t5",
         },
-        activeRoute: `/epics/${t6.epicId}/${t6.id}`,
+        activeRoute: `/task/${t6.epicId}/${t6.id}`,
       },
     });
 
@@ -2171,7 +2242,7 @@ describe("task tabs saved before account sections", () => {
         activeTabId: oldTab.id,
         canvasByTabId: { [oldTab.id]: oldCanvas },
         tabStripLayout: strip(oldTab.id),
-        activeRoute: `/epics/${oldTab.epicId}/${oldTab.id}`,
+        activeRoute: `/task/${oldTab.epicId}/${oldTab.id}`,
       },
     });
 
@@ -2227,14 +2298,14 @@ describe("task tabs saved before account sections", () => {
         epicTabs: [ownTabA],
         activeTabId: ownTabA.id,
         tabStripLayout: strip(ownTabA.id),
-        activeRoute: `/epics/${ownTabA.epicId}/${ownTabA.id}`,
+        activeRoute: `/task/${ownTabA.epicId}/${ownTabA.id}`,
       },
       "window-b": {
         ...emptyWindow,
         epicTabs: [ownTabB],
         activeTabId: ownTabB.id,
         tabStripLayout: strip(ownTabB.id),
-        activeRoute: `/epics/${ownTabB.epicId}/${ownTabB.id}`,
+        activeRoute: `/task/${ownTabB.epicId}/${ownTabB.id}`,
       },
     });
     await writeLegacyWindows({
@@ -2249,7 +2320,7 @@ describe("task tabs saved before account sections", () => {
           systemTabs: { history: null, settings: null },
           activationHistory: [],
         },
-        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+        activeRoute: `/task/${t1.epicId}/${t1.id}`,
       },
       "window-b": {
         ...emptyWindow,
@@ -2262,7 +2333,7 @@ describe("task tabs saved before account sections", () => {
           systemTabs: { history: null, settings: null },
           activationHistory: [],
         },
-        activeRoute: `/epics/${t2.epicId}/${t2.id}`,
+        activeRoute: `/task/${t2.epicId}/${t2.id}`,
       },
     });
 
@@ -2304,7 +2375,7 @@ describe("task tabs saved before account sections", () => {
         epicTabs: [ownTab],
         activeTabId: ownTab.id,
         tabStripLayout: null,
-        activeRoute: `/epics/${ownTab.epicId}/${ownTab.id}`,
+        activeRoute: `/task/${ownTab.epicId}/${ownTab.id}`,
       },
     });
     await writeLegacyWindows({
@@ -2319,7 +2390,7 @@ describe("task tabs saved before account sections", () => {
           systemTabs: { history: null, settings: null },
           activationHistory: [],
         },
-        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+        activeRoute: `/task/${t1.epicId}/${t1.id}`,
       },
     });
 
@@ -2730,7 +2801,7 @@ describe("task tabs saved before account sections", () => {
       expect((await rebound).epicTabs).toEqual([legacyTab]);
 
       const writes = faults.tempOpens;
-      await main.route("window-a", admissionId, "/epics/epic-a");
+      await main.route("window-a", admissionId, "/task/epic-a");
       expect(faults.tempOpens - writes).toBe(1);
       expect(JSON.parse(await readFile(filePath, "utf8"))).toMatchObject({
         windows: { "window-a": { epicTabs: [] } },
@@ -2760,7 +2831,7 @@ describe("task tabs saved before account sections", () => {
       await main.bind("window-b", "alice");
       expect((await firstA).epicTabs).toEqual([legacyTab]);
       expect((await firstB).epicTabs).toEqual([legacyB]);
-      await main.route("window-b", admissionId, "/epics/epic-a");
+      await main.route("window-b", admissionId, "/task/epic-a");
     } finally {
       main.stop();
     }
@@ -2778,7 +2849,7 @@ describe("task tabs saved before account sections", () => {
     try {
       main.restoreLocal();
       const admissionId = await main.bind("window-a", "alice");
-      await main.route("window-a", admissionId, "/epics/epic-a");
+      await main.route("window-a", admissionId, "/task/epic-a");
     } finally {
       main.stop();
     }
@@ -2817,7 +2888,7 @@ describe("task tabs saved before account sections", () => {
       const first = main.nextSnapshot("window-a");
       const admissionId = await main.bind("window-a", "bob");
       expect((await first).epicTabs).toEqual([]);
-      await main.route("window-a", admissionId, "/epics/epic-b");
+      await main.route("window-a", admissionId, "/task/epic-b");
     } finally {
       main.stop();
     }

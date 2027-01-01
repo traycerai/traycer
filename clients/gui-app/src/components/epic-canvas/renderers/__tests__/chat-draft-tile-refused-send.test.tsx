@@ -1,6 +1,5 @@
 import {
   heldCreates,
-  answerRefused,
   sendWords,
   type,
   blocks,
@@ -9,6 +8,8 @@ import {
   tilesOf,
   composerContent,
   answerCreated,
+  answerRefused,
+  sendLocksFree,
   draftRemoved,
   saveDebounce,
   reloadPage,
@@ -19,7 +20,6 @@ import {
   bodySeam,
   doc,
   HOST,
-  locks,
   mountDraftTile,
   USER,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
@@ -248,7 +248,7 @@ describe("ChatDraftTile after Send", () => {
         destination: current.chatId,
       }));
       releaseOther();
-      await untilClockless(() => locks?.heldNames().length === 0);
+      await untilClockless(sendLocksFree);
     });
 
     expect(await readChatDraft(USER, draft.id)).toMatchObject({
@@ -568,7 +568,7 @@ describe("ChatDraftTile: a draft's files", () => {
       await untilClockless(
         () => screen.queryAllByText(HOST_OWNER_CHANGED_MESSAGE).length > 0,
       );
-      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      await untilClockless(sendLocksFree);
 
       expect(creates.requests).toEqual([]);
       const kept = await readChatDraft(USER, draft.id);

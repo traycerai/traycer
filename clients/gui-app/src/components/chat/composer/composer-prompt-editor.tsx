@@ -49,10 +49,11 @@ import type {
   FileNodeSettlement,
 } from "@/lib/composer/file-attachments";
 import { noteWritingGone, noteWritten } from "@/lib/epics/writing-in-task";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 import { cn } from "@/lib/utils";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
+import { trackUnsentComposer } from "@/lib/composer/unsent-composers";
 import {
   cancelPrimaryFocusIntent,
   handlePrimaryFocus,
@@ -786,6 +787,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   useComposerCompositionReport(editor);
 
+  useEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    return trackUnsentComposer(editor);
+  }, [editor]);
+
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
@@ -981,10 +987,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     if (editor === null || editor.isDestroyed) return;
     if (covered || preparing || waitingForInput || !isPaneFocusedNow()) return;
     // Becoming the active composer is not a user gesture. On the installed
-    // mobile app that alone must not raise the software keyboard; the explicit
-    // focus paths (tapping the composer, restoring a draft, editing a message)
-    // still do.
-    if (isMobileApp()) return;
+    // mobile app and in a phone's browser that alone must not raise the
+    // software keyboard; the explicit focus paths (tapping the composer,
+    // restoring a draft, editing a message) still do.
+    if (isPhoneAppOrTouchWebsite()) return;
     if (editor.isFocused) return;
     if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
     const focusScope = editor.view.dom.closest(

@@ -1,6 +1,10 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { epicCanvasKey } from "@/lib/persist";
+import { epicCanvasKey, epicCanvasWindowKey } from "@/lib/persist";
+import { setWebApp } from "@/lib/mobile-app";
+import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import { createStore, set } from "idb-keyval";
+import { CANVAS_BROWSER_DB_NAME } from "@/stores/epics/canvas/canvas-browser-storage";
 import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
@@ -14,6 +18,18 @@ import {
   sweepClosedChatDrafts,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+
+// A close that keeps the draft goes on to finish it: its own end signal.
+const finished = vi.hoisted(() => vi.fn<() => void>());
+vi.mock("@/lib/bots-in-tasks/finish-closed-draft", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/bots-in-tasks/finish-closed-draft")
+  >()),
+  finishClosedDraft: () => {
+    finished();
+    return Promise.resolve();
+  },
+}));
 
 const USER = "user-1";
 const PREVIOUS_USER = "user-0";
@@ -54,56 +70,65 @@ async function unsentChat(): Promise<string> {
   return draft.id;
 }
 
-/** Saves `userId`'s layout with one tab per draft, each tile under its given id. */
+/** One pane holding draft `draftId` as tile `tileId`. */
+function canvasWith(draftId: string, tileId: string): EpicCanvasState {
+  return {
+    root: {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [tileId],
+      activeTabId: tileId,
+      previewTabId: null,
+      activationHistory: [tileId],
+    },
+    activePaneId: "pane-1",
+    tilesByInstanceId: {
+      [tileId]: {
+        type: "chat-draft",
+        id: draftId,
+        instanceId: tileId,
+        name: "New chat",
+        hostId: HOST,
+      },
+    },
+    sizesByGroupId: {},
+  };
+}
+
+/** The saved layout with one tab per draft, each tile under its given id. */
+function layout(
+  tiles: ReadonlyArray<{ readonly draftId: string; readonly tileId: string }>,
+): string {
+  const tabIds = tiles.map((_, index) => `tab-${index}`);
+  const canvases = tiles.map(({ draftId, tileId }) =>
+    serializeEpicCanvasState(canvasWith(draftId, tileId)),
+  );
+  return JSON.stringify({
+    version: 1,
+    state: {
+      tabsById: Object.fromEntries(
+        tabIds.map((tabId) => [
+          tabId,
+          { tabId, epicId: "epic-1", name: "A task" },
+        ]),
+      ),
+      canvasByTabId: Object.fromEntries(
+        tabIds.map((tabId, index) => [tabId, canvases[index]]),
+      ),
+      openTabOrder: tabIds,
+      activeTabId: tabIds[0] ?? null,
+      mostRecentTabIdByEpicId: { "epic-1": tabIds[0] },
+      artifactTreeByEpicId: {},
+    },
+  });
+}
+
+/** Saves `userId`'s layout of `tiles`. */
 function saveLayout(
   userId: string,
   tiles: ReadonlyArray<{ readonly draftId: string; readonly tileId: string }>,
 ): void {
-  const tabIds = tiles.map((_, index) => `tab-${index}`);
-  const canvases = tiles.map(({ draftId, tileId }) =>
-    serializeEpicCanvasState({
-      root: {
-        kind: "pane",
-        id: "pane-1",
-        tabInstanceIds: [tileId],
-        activeTabId: tileId,
-        previewTabId: null,
-        activationHistory: [tileId],
-      },
-      activePaneId: "pane-1",
-      tilesByInstanceId: {
-        [tileId]: {
-          type: "chat-draft",
-          id: draftId,
-          instanceId: tileId,
-          name: "New chat",
-          hostId: HOST,
-        },
-      },
-      sizesByGroupId: {},
-    }),
-  );
-  window.localStorage.setItem(
-    epicCanvasKey(userId),
-    JSON.stringify({
-      version: 1,
-      state: {
-        tabsById: Object.fromEntries(
-          tabIds.map((tabId) => [
-            tabId,
-            { tabId, epicId: "epic-1", name: "A task" },
-          ]),
-        ),
-        canvasByTabId: Object.fromEntries(
-          tabIds.map((tabId, index) => [tabId, canvases[index]]),
-        ),
-        openTabOrder: tabIds,
-        activeTabId: tabIds[0] ?? null,
-        mostRecentTabIdByEpicId: { "epic-1": tabIds[0] },
-        artifactTreeByEpicId: {},
-      },
-    }),
-  );
+  window.localStorage.setItem(epicCanvasKey(userId), layout(tiles));
 }
 
 /** The clean-up has removed draft `id`, so everything before it is done. */
@@ -197,5 +222,96 @@ describe("unsent new chats when a browser loads its saved tabs", () => {
 
     expect(await readChatDraft(USER, closed)).toBeUndefined();
     expect(await readChatDraft(USER, open)).toBeDefined();
+  });
+});
+
+describe("closing an unsent new chat that two browser tabs show", () => {
+  const rows = () => createStore(CANVAS_BROWSER_DB_NAME, "canvases");
+
+  beforeEach(() => {
+    setWebApp(true);
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  /** What another browser tab of the account last saved. */
+  async function saveOtherTab(row: string): Promise<void> {
+    await set(epicCanvasWindowKey(USER, "other-tab"), row, rows());
+    await set(["windows", USER], new Map([["other-tab", Date.now()]]), rows());
+  }
+
+  /** The next close that ends with its draft kept. */
+  function keptClose(): Promise<void> {
+    return new Promise((resolve) => {
+      finished.mockImplementationOnce(resolve);
+    });
+  }
+
+  /** Shows the box in this tab and closes it as the person does. */
+  function closeBox(draftId: string): void {
+    useEpicCanvasStore.setState({
+      tabsById: { here: { tabId: "here", epicId: "epic-1", name: "A task" } },
+      canvasByTabId: { here: canvasWith(draftId, "tile-here") },
+      openTabOrder: ["here"],
+      activeTabId: "here",
+    });
+    useEpicCanvasStore.getState().closeCanvasTab("here", "pane-1", "tile-here");
+  }
+
+  it("keeps the words while the other tab shows the box, and drops them with the last close", async () => {
+    const id = await unsentChat();
+    await saveOtherTab(layout([{ draftId: id, tileId: "tile-there" }]));
+
+    const kept = keptClose();
+    closeBox(id);
+    await kept;
+    expect(await readChatDraft(USER, id)).toBeDefined();
+
+    // The other tab closed its box too.
+    await saveOtherTab(layout([]));
+    const cleaned = cleanedUp(id);
+    closeBox(id);
+    await cleaned;
+    expect(await readChatDraft(USER, id)).toBeUndefined();
+  });
+
+  it("drops them at once when the other tab has the task open without the box", async () => {
+    const id = await unsentChat();
+    await saveOtherTab(
+      layout([{ draftId: "another-draft", tileId: "tile-there" }]),
+    );
+    const cleaned = cleanedUp(id);
+
+    closeBox(id);
+    await cleaned;
+
+    expect(await readChatDraft(USER, id)).toBeUndefined();
+  });
+
+  it("keeps them when the other tab cannot be read", async () => {
+    const warned = vi.spyOn(appLogger, "warn").mockReturnValue(undefined);
+    const id = await unsentChat();
+    await saveOtherTab("{not json");
+
+    const kept = keptClose();
+    closeBox(id);
+    await kept;
+
+    expect(await readChatDraft(USER, id)).toBeDefined();
+    expect(warned).toHaveBeenCalled();
+  });
+
+  it("drops them at once outside the website, whatever other rows hold", async () => {
+    setWebApp(false);
+    const id = await unsentChat();
+    await saveOtherTab(layout([{ draftId: id, tileId: "tile-there" }]));
+    const cleaned = cleanedUp(id);
+
+    closeBox(id);
+    await cleaned;
+
+    expect(await readChatDraft(USER, id)).toBeUndefined();
   });
 });

@@ -766,6 +766,7 @@ const EMPTY_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -817,7 +818,7 @@ function renderTabOnTheWindowsComputer(): void {
               <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
             </EpicSurfaceActiveContext>
           </TestEpicSessionTab>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,

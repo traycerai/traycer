@@ -2,9 +2,9 @@
 
 This workspace is the Capacitor adapter around the shared Traycer GUI App. It
 does not start, discover, or modify a host. In the internal repository,
-`make dev-gui-app` runs the GUI App web server and host as first-class
-per-worktree services without Electron; this adapter consumes that server and
-the selected slot metadata under:
+`make dev-gui-app` runs the website's shell, the backends and the host as
+first-class per-worktree services without Electron; this adapter reads the
+selected slot's metadata under:
 
 `~/.traycer/host/dev-runs/<slot>/`
 
@@ -24,13 +24,13 @@ make dev-ios
 ```
 
 The root command resolves the current worktree's slot through the existing
-orchestrator. The launcher reads the allocated `gui-app` URL from that slot's
-`run.json`,
+orchestrator. The launcher reads the addresses that slot's `run.json`
+publishes, starts the phone's own Vite server at the port allocated for it,
 creates the ignored local web bundle when a clean checkout does not have one,
-builds/installs the native app, and connects Capacitor live reload to the same
-Vite server used for ordinary browser testing. Web/React/CSS edits reload
-without reinstalling. Capacitor config, plugin, Swift, signing, or Xcode-project
-changes still require a native rebuild. Build products and per-device Xcode
+builds/installs the native app, and connects Capacitor live reload to that
+server. Leave the launcher running: the app loads from it. Web/React/CSS edits
+reload without reinstalling. Capacitor config, plugin, Swift, signing, or
+Xcode-project changes still require a native rebuild. Build products and per-device Xcode
 state stay ignored and are recreated locally.
 
 ### Android
