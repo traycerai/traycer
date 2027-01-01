@@ -27,7 +27,10 @@ import {
   type EnvironmentHostLists,
 } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
+import {
+  type EnvironmentMembersListMember,
+  useEnvironmentMembersList,
+} from "@/hooks/environment/use-environment-members-list";
 import {
   hostEnvironmentBindingQueryKey,
   useHostEnvironmentBindings,
@@ -497,20 +500,23 @@ function sourcePlace(input: {
     : null;
 }
 
+function memberToAsk(member: EnvironmentMembersListMember, viewerId: string) {
+  if (member.inviteState !== "accepted" || member.userId === viewerId)
+    return null;
+  const name = displayPersonName(member.displayName);
+  return name === member.userId || name === member.email?.trim() ? null : name;
+}
+
 function useMoveMemberNames(environmentId: string | null, viewerId: string) {
   const list = useEnvironmentMembersList(environmentId, environmentId !== null);
   const admins: string[] = [];
   const editors: string[] = [];
-  if (!list.isError && !list.isPending) {
-    for (const member of list.members) {
-      if (member.inviteState !== "accepted" || member.userId === viewerId)
-        continue;
-      const name = displayPersonName(member.displayName);
-      if (!name || name === member.userId || name === member.email?.trim())
-        continue;
-      if (member.effectiveRole === "admin") admins.push(name);
-      if (member.effectiveRole === "editor") editors.push(name);
-    }
+  if (list.isError || list.isPending) return { admins, editors };
+  for (const member of list.members) {
+    const name = memberToAsk(member, viewerId);
+    if (!name) continue;
+    if (member.effectiveRole === "admin") admins.push(name);
+    if (member.effectiveRole === "editor") editors.push(name);
   }
   return { admins, editors };
 }
