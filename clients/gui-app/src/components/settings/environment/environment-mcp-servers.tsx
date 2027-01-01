@@ -1952,12 +1952,20 @@ function EnvironmentMcpServers({
     <>
       <McpPage
         headerControls={
-          <ConnectorListControls
-            searchRef={searchRef}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <>
+            <ConnectorListControls
+              searchRef={searchRef}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+            {environmentId !== null ? (
+              <FunnyMessagesRow
+                key={environmentId}
+                environmentId={environmentId}
+              />
+            ) : null}
+          </>
         }
       >
         <ReadConnectorList
@@ -1996,12 +2004,6 @@ function EnvironmentMcpServers({
           </McpToolPolling>
           {writeDialogs}
         </ReadConnectorList>
-        {environmentId !== null ? (
-          <FunnyMessagesRow
-            environmentId={environmentId}
-            searching={search !== ""}
-          />
-        ) : null}
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>

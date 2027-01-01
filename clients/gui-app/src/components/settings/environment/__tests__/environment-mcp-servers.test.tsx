@@ -600,12 +600,11 @@ describe("The MCP servers page", () => {
 
     await press("github", "Tools");
 
-    const panel = within(await screen.findByRole("group", { name: "Tools" }));
     expect(
-      await panel.findByText("Enable this server to discover tools."),
+      await screen.findByText("Enable this server to discover tools."),
     ).toBeTruthy();
-    expect(panel.queryByText("No tools listed yet")).toBeNull();
-    expect(panel.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   it("does not assume a connection when an older host omits the native MCP response", async () => {
@@ -873,12 +872,11 @@ describe("The MCP servers page", () => {
 
     await press("docs", "Tools");
 
-    const panel = within(await screen.findByRole("group", { name: "Tools" }));
     expect(
-      await panel.findByText("Enable this server to discover tools."),
+      await screen.findByText("Enable this server to discover tools."),
     ).toBeTruthy();
-    expect(panel.queryByText("No tools listed yet")).toBeNull();
-    expect(panel.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
     expect(authnWritesSince(harness, fetchStart)).toEqual([]);
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
   });

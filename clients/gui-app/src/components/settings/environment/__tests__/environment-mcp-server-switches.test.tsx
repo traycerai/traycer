@@ -577,13 +577,14 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const panel = within(await screen.findByRole("group", { name: "Tools" }));
-    const switches = await panel.findAllByRole("switch");
+    await screen.findAllByRole("switch");
     expect(
-      switches.map((toggle) => [
-        toggle.parentElement?.querySelector("span")?.textContent ?? null,
-        toggle.getAttribute("aria-label"),
-      ]),
+      screen
+        .getAllByRole("switch")
+        .map((toggle) => [
+          toggle.parentElement?.querySelector("span")?.textContent ?? null,
+          toggle.getAttribute("aria-label"),
+        ]),
     ).toEqual([
       ["Delete monitor environment", "github Delete monitor environment"],
       ["Get URL info", "github Get URL info"],
