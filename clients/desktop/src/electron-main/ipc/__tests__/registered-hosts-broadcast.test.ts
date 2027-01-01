@@ -152,5 +152,8 @@ describe("createRegisteredHostsPublisher", () => {
     );
     const delivery: HostDelivery = fanOut.mock.calls[0][1];
     expect(delivery.forFrame(undefined)).toStrictEqual(push);
+    publish({ identityKey: "user-a", coverageLost: 1 });
+    const notice: HostDelivery = fanOut.mock.calls[1][1];
+    expect(notice.forFrame(undefined)).toBeUndefined();
   });
 });

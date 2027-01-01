@@ -17,6 +17,7 @@ import type {
 } from "../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../ipc-contracts/window-types";
 
+type Owner = { kind: string; id: string; since: number };
 type View = Extract<DirectoryResult, { kind: "partial" | "complete" }>;
 
 export class DesktopListings implements NativeHostListings {
@@ -28,7 +29,9 @@ export class DesktopListings implements NativeHostListings {
     identity: string;
   } | null = null;
   // Changing or withdrawing an owner retires captured access permanently.
-  private readonly owners = new Map<string, { kind: string; id: string }>();
+  private readonly owners = new Map<string, Owner>();
+  private coverageRevision = 0;
+  private coverage = new AbortController();
   private serial = 0;
   private login = new AbortController();
   private token: string | null = null;
@@ -63,6 +66,9 @@ export class DesktopListings implements NativeHostListings {
   }
   clear() {
     this.owners.clear();
+    this.coverageRevision = 0;
+    this.coverage.abort();
+    this.coverage = new AbortController();
     this.login.abort();
     this.login = new AbortController();
     this.latest = null;
@@ -89,9 +95,21 @@ export class DesktopListings implements NativeHostListings {
     };
   }
 
+  private advanceCoverage(revision: number) {
+    if (revision <= this.coverageRevision) return;
+    this.coverageRevision = revision;
+    const old = this.coverage;
+    this.coverage = new AbortController();
+    old.abort();
+  }
+
   publish(push: RegisteredHostsPush) {
     if (!push.identityKey || (this.user && this.user !== push.identityKey))
       return;
+    if ("coverageLost" in push) {
+      this.advanceCoverage(push.coverageLost);
+      return;
+    }
     this.user = push.identityKey;
     const response = { ...push.response };
     if (push.directory)
@@ -107,24 +125,41 @@ export class DesktopListings implements NativeHostListings {
     directory: DesktopDirectory,
     signal: AbortSignal,
   ) {
+    const revision = directory.coverageRevision ?? 0;
+    this.advanceCoverage(revision);
+    const current = revision === this.coverageRevision;
+    const coverageLost = current ? this.coverage.signal : AbortSignal.abort();
     const registry = hostRegistryUrl(this.service);
     const rows = new Map(response.hosts.map((row) => [row.hostId, row]));
     const decisions = new Map(directory.decisions);
-    const captured = new Map<string, { kind: string; id: string }>();
-    if (directory.complete) {
+    const captured = new Map<string, Owner>();
+    if (current && directory.complete) {
       for (const id of this.owners.keys())
         if (!decisions.has(id)) this.owners.delete(id);
     }
     for (const [id, decision] of decisions) {
       if (decision.kind === "withdrawn" || decision.kind === "absent") {
-        this.owners.delete(id);
+        if (current) this.owners.delete(id);
         continue;
       }
       const prior = this.owners.get(id);
       const owner =
         decision.kind === "present" ? rows.get(id)?.owner : undefined;
-      if (owner && (prior?.kind !== owner.kind || prior.id !== owner.id))
-        this.owners.set(id, { kind: owner.kind, id: owner.id });
+      if (owner) {
+        const matches = prior?.kind === owner.kind && prior.id === owner.id;
+        // A delayed delivery may retain a continuous neighbour, but it
+        // cannot install a removed owner or borrow a later grant.
+        if (!current && (!matches || prior.since > revision)) {
+          decisions.set(id, { kind: "withdrawn" });
+          continue;
+        }
+        if (!matches)
+          this.owners.set(id, {
+            kind: owner.kind,
+            id: owner.id,
+            since: revision,
+          });
+      }
       const member = this.owners.get(id);
       if (member) captured.set(id, member);
     }
@@ -134,8 +169,8 @@ export class DesktopListings implements NativeHostListings {
         !signal.aborted && (!member || this.owners.get(id) === member);
       if (!access()) return { kind: "withdrawn" };
       const decision = decisions.get(id);
-      if (!decision)
-        return directory.complete
+      if (!decision || decision.kind === "absent")
+        return directory.complete && !coverageLost.aborted
           ? { kind: "absent" }
           : { kind: "withheld", reason: "unknown" };
       if (decision.kind !== "present") return decision;
@@ -178,10 +213,12 @@ export class DesktopListings implements NativeHostListings {
       directory.complete
         ? {
             kind: "complete",
+            coverageLost,
             lookup,
             ids,
             enumerate: () =>
               !signal.aborted &&
+              !coverageLost.aborted &&
               ids.every((id) => lookup(id).kind === "present")
                 ? response.hosts
                 : null,

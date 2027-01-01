@@ -1170,7 +1170,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       toDisposable(
         this.bridge.onRegisteredHostsChange((push) => {
           const response = this.publishFleet(push);
-          if (push.directory && !response) return;
+          if ("coverageLost" in push || (push.directory && !response)) return;
           for (const handler of this.registryHandlers)
             handler({
               identityKey: push.identityKey,

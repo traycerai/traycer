@@ -202,6 +202,27 @@ describe("ordered directory delivery", () => {
         expect(result.enumerate()).toEqual(hosts);
     }
 
+    it("notifies the empty live view once when the identical registration returns", async () => {
+      const { caller } = population();
+      const fleet = caller(true);
+      const settings = caller(false);
+      await fleet.issue().answer(x);
+      await fleet.issue().answer();
+      const saved = fleet.views.at(-1);
+      if (saved?.kind !== "complete") throw new Error("missing proof");
+      const lost = vi.fn();
+      saved.coverageLost?.addEventListener("abort", lost);
+      await settings.issue().answer();
+      expect(lost).not.toHaveBeenCalled();
+      expect(saved.lookup(x.hostId).kind).toBe("absent");
+      expectFleet(await settings.issue().answer(x), [x]);
+      expect(saved.enumerate()).toBeNull();
+      expect(saved.lookup(x.hostId).kind).toBe("withheld");
+      expect(lost).toHaveBeenCalledTimes(1);
+      expectFleet(await fleet.issue().answer(), []);
+      expect(saved.enumerate()).toBeNull();
+    });
+
     describe.each([false, true])("swapped IDs %s", (swap) => {
       it.each(["live", "action"])(
         "enumerates after a different %s caller proves removal",

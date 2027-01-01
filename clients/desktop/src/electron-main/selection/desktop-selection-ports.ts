@@ -432,6 +432,13 @@ export class DesktopHostFleetSource implements HostFleetSource {
         : { kind: "superseded" };
     };
     if (!current()) return superseded();
+    login.coverageLost = (revision) => {
+      if (!active() || login.authority.signal.aborted) return;
+      this.publication.verifiedAt = null;
+      if (this.currentSnapshot.registryComplete) this.publish();
+      if (!active() || login.authority.signal.aborted) return;
+      this.broadcast({ identityKey, coverageLost: revision });
+    };
     const readAtMs = this.options.now();
     const blocked: BlockedHost[] = [];
     const rawIds = new Set<string>();
@@ -544,23 +551,27 @@ export class DesktopHostFleetSource implements HostFleetSource {
     return listing;
   }
 
-  private publishListing(generation: number): void {
-    const listing = this.listing();
-    if (!listing) return;
-    const revision = this.publication.revision + 1;
-    this.publication = { revision, verifiedAt: null };
+  private broadcast(push: RegisteredHostsPush): void {
     try {
-      this.options.publishRegistryResponse({
-        identityKey: this.options.identity.current().identityKey,
-        ...listing,
-        fleetRevision: revision,
-      });
+      this.options.publishRegistryResponse(push);
     } catch {
       this.options.log.warn(
         "[selection-fleet] registry publication failed",
         {},
       );
     }
+  }
+
+  private publishListing(generation: number): void {
+    const listing = this.listing();
+    if (!listing) return;
+    const revision = this.publication.revision + 1;
+    this.publication = { revision, verifiedAt: null };
+    this.broadcast({
+      identityKey: this.options.identity.current().identityKey,
+      ...listing,
+      fleetRevision: revision,
+    });
     if (
       !this.disposed &&
       revision === this.publication.revision &&

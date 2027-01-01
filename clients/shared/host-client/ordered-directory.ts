@@ -46,6 +46,8 @@ export type HostLookup =
   | { kind: "withdrawn" | "absent" };
 
 interface Lookup {
+  /** Orders coverage across direct replies and live IPC deliveries. */
+  readonly coverageRevision?: number;
   readonly ids: Iterable<string>;
   lookup(id: string): HostLookup;
 }
@@ -56,10 +58,12 @@ export type DirectoryResult =
   | (Lookup & { kind: "partial" })
   | (Lookup & {
       kind: "complete";
+      readonly coverageLost?: AbortSignal;
       enumerate(): readonly HostListItem[] | null;
     });
 
 export interface DirectoryRead extends RegistrationRead {
+  coverageLost?(revision: number): void;
   /** Desktop alone can have the released pin store installed without an
    * ordered adapter. It still needs review for an unnumbered replacement. */
   legacyRefusal?(row: HostListItem, changedStaticKey: boolean): void;
@@ -106,7 +110,12 @@ const withdrawn: Slot = {
 interface Population {
   sequence: number;
   ordinary: number;
-  // Only established membership changes can invalidate a saved negative.
+  // Equivalent answers share one proof, including an empty answer.
+  coverage: {
+    ids?: ReadonlySet<string>;
+    revision: number;
+    lost: AbortController;
+  };
   generation: number;
   joined: Map<string, number>;
   outstanding: Set<DirectoryIssue>;
@@ -131,6 +140,7 @@ function populationFor(
       sequence: 0,
       ordinary: 0,
       generation: 0,
+      coverage: { revision: 0, lost: new AbortController() },
       joined: new Map(),
       outstanding: new Set(),
       callers: new WeakMap(),
@@ -171,9 +181,11 @@ function lookupView(
 function directoryResult(
   view: Lookup,
   full: () => boolean,
+  coverage: Population["coverage"],
+  raw: ReadonlySet<string>,
 ): Extract<DirectoryResult, { kind: "complete" | "partial" }> {
   const enumerate = () => {
-    if (!full()) return null;
+    if (coverage.lost.signal.aborted || !full()) return null;
     const rows: HostListItem[] = [];
     for (const id of view.ids) {
       const decision = view.lookup(id);
@@ -182,9 +194,15 @@ function directoryResult(
     }
     return rows;
   };
-  return enumerate() === null
-    ? Object.assign(view, { kind: "partial" as const })
-    : Object.assign(view, { kind: "complete" as const, enumerate });
+  const result = Object.assign(view, { coverageRevision: coverage.revision });
+  if (enumerate() === null)
+    return Object.assign(result, { kind: "partial" as const });
+  coverage.ids = raw;
+  return Object.assign(result, {
+    kind: "complete" as const,
+    enumerate,
+    coverageLost: coverage.lost.signal,
+  });
 }
 
 /** Membership is ordered at issue. Exclusions outlive the reservation that
@@ -630,9 +648,33 @@ export class DirectoryIssue {
         if (other !== this) other.losses.push(proves);
       }
     }
+    // A raw sighting can contradict a prior absence even if its key never
+    // settles. An excluded or overtaken answer has no such right.
+    const prior = scope.coverage;
+    const priorIds = prior.ids;
+    const contradicts = (id: string) => {
+      if (priorIds?.has(id)) return scope.owners.get(id)?.suspended === true;
+      const right = initial(id);
+      return (
+        right === "member" || right === "contested" || right === "positive"
+      );
+    };
+    if (
+      priorIds &&
+      (Array.from(raw).some(contradicts) || Array.from(priorIds).some(proves))
+    ) {
+      const revision = prior.revision + 1;
+      scope.coverage = { revision, lost: new AbortController() };
+      prior.lost.abort();
+      read.coverageLost?.(revision);
+      if (!eligible() || scope.coverage.revision !== revision)
+        return { kind: "discarded" };
+    }
+    const coverage = scope.coverage;
     const generation = scope.generation;
     const authority = read.authority;
     const stillAbsent = (id: string): boolean =>
+      !coverage.lost.signal.aborted &&
       (scope.joined.get(id) ?? 0) <= generation &&
       !scope.owners.has(id) &&
       !scope.disputed.has(id);
@@ -729,8 +771,15 @@ export class DirectoryIssue {
         slots.size === snapshot.size &&
         [...slots].every(([id, slot]) => snapshot.get(id) === slot);
       const view = directoryResult(
-        lookupView(snapshot, (id) => absent.get(id)?.() ?? missing(id)),
+        lookupView(snapshot, (id) => {
+          const prior = absent.get(id)?.();
+          return prior?.kind === "absent" || prior?.kind === "withdrawn"
+            ? prior
+            : missing(id);
+        }),
         () => intact && complete(),
+        coverage,
+        raw,
       );
       try {
         read.live.changed(view);
@@ -887,6 +936,6 @@ export class DirectoryIssue {
     const full = finality();
     publish(full);
     if (!eligible()) return { kind: "discarded" };
-    return directoryResult(lookupView(slots, missing), full);
+    return directoryResult(lookupView(slots, missing), full, coverage, raw);
   }
 }

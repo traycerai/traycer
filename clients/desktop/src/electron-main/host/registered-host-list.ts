@@ -31,6 +31,7 @@ export type ListTransport = (
 ) => Promise<HostRegistryResult>;
 
 export interface DirectoryLogin {
+  coverageLost?: (revision: number) => void;
   authority: RegistryAuthority;
   credential(): { bearer: string; signal: AbortSignal };
 }
@@ -127,6 +128,7 @@ export function readDesktopDirectory(options: {
       credential,
       check,
       info: (line) => log.info(line),
+      coverageLost: (revision) => login.coverageLost?.(revision),
       legacyRefusal(row, changedStaticKey) {
         blocked.push({
           hostId: row.hostId,
@@ -188,6 +190,7 @@ export function registeredHostList(
   return {
     response: { hosts, ...(blockedHosts.length ? { blockedHosts } : {}) },
     directory: {
+      coverageRevision: view.coverageRevision,
       complete: view.kind === "complete" && !!view.enumerate(),
       decisions,
     },

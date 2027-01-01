@@ -77,6 +77,7 @@ import type {
 import type {
   DesktopPublishedHostSnapshot,
   RegisteredHostsPush,
+  RegisteredHostsListing,
 } from "../../../ipc-contracts/host-types";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
@@ -526,10 +527,12 @@ function buildFleetSourceWithPublisher(overrides: {
   listRegisteredHosts: DesktopHostFleetSourceOptions["listRegisteredHosts"];
 }): {
   readonly fleet: DesktopHostFleetSource;
-  readonly published: RegisteredHostsPush[];
+  readonly published: RegisteredHostsListing[];
+  readonly lost: number[];
   readonly setNow: (value: number) => void;
 } {
-  const published: RegisteredHostsPush[] = [];
+  const published: RegisteredHostsListing[] = [];
+  const lost: number[] = [];
   let currentNow = 1_000;
   const fleet = new DesktopHostFleetSource({
     authnBaseUrl: "http://localhost:5005",
@@ -538,7 +541,8 @@ function buildFleetSourceWithPublisher(overrides: {
     host: overrides.host,
     listRegisteredHosts: overrides.listRegisteredHosts,
     publishRegistryResponse: (push) => {
-      published.push(push);
+      if ("coverageLost" in push) lost.push(push.coverageLost);
+      else published.push(push);
     },
     now: () => currentNow,
     log: silentLog,
@@ -546,11 +550,119 @@ function buildFleetSourceWithPublisher(overrides: {
   return {
     fleet,
     published,
+    lost,
     setNow: (value) => {
       currentNow = value;
     },
   };
 }
+
+it.each(["present", "duplicate", "missing-key"])(
+  "a direct sighting retires the fleet and browser absence (%s)",
+  async (mode) => {
+    const { directoryLogin, readDesktopDirectory } =
+      await import("../../host/registered-host-list");
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    localHostIdentityTestDoubles.readLastKnownLocalHostId.mockResolvedValue(
+      null,
+    );
+    const row = {
+      ...buildHostListItem("returning"),
+      pqPublicKey: pqKeyWire("returning"),
+    };
+    let rows: HostListItem[] = mode === "missing-key" ? [row] : [];
+    const { fleet, published, lost } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: rows },
+      }),
+    });
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock: createFakeAuthorityClock(1000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    try {
+      if (mode === "missing-key") {
+        await fleet.refresh();
+        rows = [];
+      }
+      await fleet.refresh();
+      const gone = () =>
+        fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, row.hostId);
+      expect(gone()).toBe(true);
+      expect(fleet.confirmsAbsent(row.hostId)).toBe(true);
+      const login = directoryLogin(authSession);
+      if (!login) throw new Error("missing login");
+      const { createBrowserSessionsHostDirectory } =
+        await import("../../browser-sessions/browser-sessions-transport");
+      const browser = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "http://localhost:5005",
+        relayBaseUrl: "https://relay.invalid",
+        localHost: () => null,
+        login: () => login,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: [] },
+        }),
+        now: () => 123_000,
+      });
+      await browser.resolve(row.hostId);
+      const listed = browser.listedHostIds();
+      if (!listed) throw new Error("missing listing");
+      expect(browser.hasCompleteListing(listed)).toBe(true);
+      const priorLosses = lost.length;
+      const publications = published.length;
+      const windowRows =
+        mode === "present"
+          ? [row]
+          : mode === "duplicate"
+            ? [row, row]
+            : [{ ...row, pqPublicKey: null }];
+      const result = await readDesktopDirectory({
+        login,
+        caller: {},
+        current: () => true,
+        read: "desktop-window:user-action",
+        blocked: [],
+        rawIds: new Set(),
+        service: "http://localhost:5005",
+        changed: null,
+        check: undefined,
+        transport: async () => ({
+          kind: "ok",
+          response: { hosts: windowRows },
+        }),
+      });
+      if (!("lookup" in result)) throw new Error("missing answer");
+      expect(result.lookup(row.hostId).kind).toBe(
+        mode === "present" ? "present" : "withheld",
+      );
+      expect(fleet.confirmsAbsent(row.hostId)).toBe(false);
+      expect(gone()).toBe(false);
+      expect(browser.hasCompleteListing(listed)).toBe(false);
+      expect(lost).toHaveLength(priorLosses + 1);
+      expect(published).toHaveLength(publications);
+      await fleet.refresh();
+      expect(gone()).toBe(true);
+      expect(browser.hasCompleteListing(listed)).toBe(false);
+    } finally {
+      engine.dispose();
+      fleet.dispose();
+    }
+  },
+);
 
 describe("conditional desktop registry reads", () => {
   const query = { include: "sandboxState,owner,pqKey" };
@@ -2174,7 +2286,7 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
     readonly identity: FakeIdentitySource;
     readonly authSession: DesktopAuthSession;
     readonly registry: RecordingRegistry;
-    readonly published: RegisteredHostsPush[];
+    readonly published: RegisteredHostsListing[];
     readonly setNow: (value: number) => void;
   }> {
     const dir = await makeTempDir();
@@ -3596,7 +3708,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
 
   /** The row the windows were last handed for `hostId`. */
   function lastPublishedRow(
-    published: readonly RegisteredHostsPush[],
+    published: readonly RegisteredHostsListing[],
     hostId: string,
   ): HostListItem | undefined {
     return published

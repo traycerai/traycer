@@ -72,6 +72,7 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 type HostLookup =
   import("@traycer-clients/shared/host-client/ordered-directory").HostLookup;
 export interface DesktopDirectory {
+  readonly coverageRevision?: number;
   readonly complete: boolean;
   readonly decisions: readonly [
     string,
@@ -107,7 +108,16 @@ export type DesktopHostListFetchResult = { readonly joined?: true } & (
  * `authContextId()` already answers with. `null` means the fetch ran
  * signed-out.
  */
-export interface RegisteredHostsPush {
+export type RegisteredHostsPush =
+  | RegisteredHostsListing
+  | {
+      readonly identityKey: string | null;
+      /** No rows and no account refresh. */
+      readonly coverageLost: number;
+      readonly fleetRevision?: never;
+    };
+
+export interface RegisteredHostsListing {
   readonly identityKey: string | null;
   readonly response: HostListResponse;
   readonly directory?: DesktopDirectory;

@@ -42,13 +42,19 @@ export function createRegisteredHostsPublisher(
   bridge: RegisteredHostsBroadcastBridge,
 ): (push: RegisteredHostsPush) => void {
   return (push) => {
-    const { directory, response, ...metadata } = push;
+    const released =
+      "coverageLost" in push
+        ? undefined
+        : {
+            identityKey: push.identityKey,
+            ...(push.fleetRevision === undefined
+              ? {}
+              : { fleetRevision: push.fleetRevision }),
+            response: releasedList(push.response),
+          };
     bridge.fanOut(
       RunnerHostEvent.registeredHostsChange,
-      new HostDelivery(
-        { ...metadata, response, directory },
-        { ...metadata, response: releasedList(response) },
-      ),
+      new HostDelivery(push, released),
     );
   };
 }
