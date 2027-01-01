@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ModelCatalogViewer } from "@/lib/query/model-catalog-evidence";
@@ -27,6 +28,7 @@ import {
 } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { OLDER_COMPUTER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
 import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
 import type {
   CloneReadDeadline,
@@ -367,8 +369,8 @@ export function cloneChatOnHostSwitch(
           args.onCloneFailed();
           return;
         }
-        if (resolution?.status === "permission-mode-unsupported") {
-          args.onPermissionModeUnsupported(resolution);
+        if (resolution !== null && resolution.status !== "ready") {
+          refuseRetry(args, resolution);
           return;
         }
         args.onHistoryUnavailable(reason);
@@ -410,6 +412,18 @@ export function cloneChatOnHostSwitch(
       innerCancel = null;
     }
   };
+}
+
+function refuseRetry(
+  args: CloneChatOnHostSwitchArgs,
+  refusal: Exclude<ClonedChatSettingsResolution, { readonly status: "ready" }>,
+): void {
+  if (refusal.status === "permission-mode-unsupported") {
+    args.onPermissionModeUnsupported(refusal);
+    return;
+  }
+  toast.error(OLDER_COMPUTER_ACCOUNT_HINT);
+  args.onCloneFailed();
 }
 
 interface ListedCloneRetry {

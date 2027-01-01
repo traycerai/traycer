@@ -21,6 +21,10 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import {
+  namedTraycerAccount,
+  settingsForComputer,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -101,9 +105,16 @@ export interface ClonedChatPermissionModeUnsupported {
   readonly attemptedModes: ReadonlyArray<PermissionMode>;
 }
 
+/** The source names the Traycer account that pays, and the target's version
+ *  reads none: a clone there would be charged to another. */
+interface ClonedChatAccountUnsupported {
+  readonly status: "account-unsupported";
+}
+
 export type ClonedChatSettingsResolution =
   | ResolvedClonedChatSettings
-  | ClonedChatPermissionModeUnsupported;
+  | ClonedChatPermissionModeUnsupported
+  | ClonedChatAccountUnsupported;
 
 type ProvidersListAnswer = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 
@@ -181,8 +192,9 @@ interface RememberedProfile {
 
 /**
  * The retry's tuple as the TARGET can run it. Never rejects and never stops
- * for the account; only the permission mode can refuse (see
- * {@link ClonedChatPermissionModeUnsupported}).
+ * for a login; the permission mode can refuse (see
+ * {@link ClonedChatPermissionModeUnsupported}), and so can the Traycer
+ * account that pays ({@link ClonedChatAccountUnsupported}).
  *
  * Harness, model and reasoning effort carry as read, unless the target's
  * catalog answers without that harness: then nothing is sent and the clone
@@ -210,6 +222,10 @@ export async function resolveClonedChatSettings(
     targetRow,
   });
   if ("status" in clamped) return clamped;
+  if (namedTraycerAccount(clamped) !== null)
+    return settingsForComputer(clamped, input.targetHostId) === clamped
+      ? { status: "ready", settings: clamped, fallenBackToAmbient: false }
+      : { status: "account-unsupported" };
   // Terminal and harnesses without managed accounts need no account match.
   if (managedProvider === null)
     return {
