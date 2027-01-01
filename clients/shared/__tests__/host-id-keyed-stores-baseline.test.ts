@@ -177,6 +177,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Expected pairs for one file rename. The desktop writer checks each against disk after directory sync before settling waiting offers.",
   },
+  "desktop/src/electron-main/host/host-key-pins.ts::interruptedPins": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A local pin pair awaiting directory sync after rename. The store drops it on exact readback after sync or when the store closes. No account data or access decision carries across sign-ins.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:
