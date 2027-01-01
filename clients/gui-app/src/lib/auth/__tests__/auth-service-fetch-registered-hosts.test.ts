@@ -7,7 +7,21 @@
  * arrives after it settles gets a real fetch; a rejected request does not pin
  * a poisoned promise for later callers.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createAuthBoundHostDirectory,
+  seedRememberedHosts,
+} from "@/lib/host/auth-bound-host-directory";
+import { setMobileApp } from "@/lib/mobile-app";
+import { rememberedHostsKey } from "@/lib/persist";
+import {
+  onTestFinished,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -352,6 +366,100 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
   }
+
+  async function signedInDirectory() {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "token-a", refreshToken: "token-a-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    const requests = vi.fn(() => Promise.resolve(hostsResponseFor("first")));
+    restoreFetch();
+    restoreFetch = installFetch((url) =>
+      String(url) === HOSTS_URL ? requests() : okWithProfile(),
+    );
+    const open = (restarting: boolean) => {
+      const directory = createAuthBoundHostDirectory({
+        auth: service,
+        runnerHost: host,
+        remoteFetcher: restarting
+          ? () => Promise.resolve({ kind: "not-asked" })
+          : null,
+        onRegistryPollTick: null,
+        localHostIdSeeder: () => Promise.resolve(null),
+      });
+      onTestFinished(() => directory.dispose());
+      return directory;
+    };
+    const directory = open(false);
+    await directory.start();
+    expect(directory.findById("first")).not.toBeNull();
+    return { service, host, requests, directory, open };
+  }
+
+  it("skips a probe while a push can still join an older Settings request", async () => {
+    const { service, requests, directory } = await signedInDirectory();
+    const old = Promise.withResolvers<Response>();
+    requests
+      .mockClear()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(hostsResponseFor("second"));
+    const settings = service.fetchRegisteredHosts(service.currentAuthEra());
+    const accept = vi.fn(() => true);
+    const started = directory.refreshIf(accept);
+    if (started) await vi.waitFor(() => expect(accept).toHaveBeenCalled());
+    const push = directory.refresh("registry-directory:ring");
+    old.resolve(hostsResponseFor("first"));
+    await Promise.all([push, settings]);
+    expect(started).toBe(false);
+    expect(requests).toHaveBeenCalledOnce();
+    expect(accept).not.toHaveBeenCalled();
+    expect(directory.findById("first")).not.toBeNull();
+  });
+
+  it("refuses a probe overtaken by a completed Settings request", async () => {
+    const { service, requests, directory, host } = await signedInDirectory();
+    const received = vi.spyOn(host, "fleetHoldsListing");
+    const slow = Promise.withResolvers<Response>();
+    requests.mockReturnValueOnce(slow.promise);
+    const accept = vi.fn(() => true);
+    expect(directory.refreshIf(accept)).toBe(true);
+    await service.fetchRegisteredHosts(service.currentAuthEra());
+    slow.resolve(hostsResponseFor("late"));
+    await vi.waitFor(() => expect(received).toHaveBeenCalledOnce());
+    expect(accept).not.toHaveBeenCalled();
+    expect(directory.findById("late")).toBeNull();
+  });
+
+  it("seeds a phone restart only from accepted listings", async () => {
+    setMobileApp(true);
+    onTestFinished(() => {
+      setMobileApp(false);
+      window.localStorage.removeItem(rememberedHostsKey("user-1"));
+    });
+    const { service, host, requests, directory, open } =
+      await signedInDirectory();
+    const restart = async () => {
+      const next = open(true);
+      await next.start();
+      await seedRememberedHosts(service, host, next);
+      return next;
+    };
+    expect((await restart()).findById("first")).not.toBeNull();
+    requests
+      .mockResolvedValueOnce(hostsResponseFor("ignored"))
+      .mockResolvedValueOnce(hostsResponseFor("second"));
+    const reject = vi.fn(() => false);
+    expect(directory.refreshIf(reject)).toBe(true);
+    await vi.waitFor(() => expect(reject).toHaveBeenCalledOnce());
+    expect((await restart()).findById("first")).not.toBeNull();
+    expect(directory.refreshIf(() => true)).toBe(true);
+    await vi.waitFor(() => expect(directory.findById("second")).not.toBeNull());
+    const next = await restart();
+    expect(next.findById("first")).toBeNull();
+    expect(next.findById("second")).not.toBeNull();
+  });
 
   it("never serves account A's in-flight host list to account B", async () => {
     const { service, host } = makeService();

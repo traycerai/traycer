@@ -1,3 +1,4 @@
+import * as sessions from "@traycer-clients/shared/host-transport/remote/index";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
@@ -944,6 +945,7 @@ it.each(["cancel", "hidden", "sign out", "rotate", "unknown"])(
 it.each([
   ["listing first", 400],
   ["initial", 100],
+  ["session drops", 400],
   ["interest first", 400],
   ["recommit", 450],
   ["no press", null],
@@ -951,6 +953,21 @@ it.each([
   "records the first usable wait from Send (%s)",
   async (order, expected) => {
     const info = vi.spyOn(appLogger, "info");
+    const listeners = new Set<() => void>();
+    let ready = order === "session drops";
+    if (ready) {
+      vi.spyOn(sessions, "hasReadyRemoteSession").mockImplementation(
+        () => ready,
+      );
+      vi.spyOn(sessions, "subscribeRemoteSessionReadiness").mockImplementation(
+        (notify) => {
+          listeners.add(notify);
+          return () => {
+            listeners.delete(notify);
+          };
+        },
+      );
+    }
     const {
       id,
       early,
@@ -968,6 +985,10 @@ it.each([
       missing: order === "interest first",
     });
     await vi.advanceTimersByTimeAsync(300);
+    if (ready) {
+      ready = false;
+      for (const notify of listeners) notify();
+    }
     if (order === "recommit") rotate();
     interest.observe("eligible");
     if (order === "recommit" || order === "interest first") {
@@ -997,6 +1018,7 @@ it.each([
     ).toMatchObject({
       waitingUsableFromSendMs: expected,
     });
+    expect(listeners.size).toBe(0);
   },
 );
 
@@ -1077,3 +1099,34 @@ it("keeps an ordinary read in charge if a probe answers before that read", async
   push.resolve(offline);
   await ordinary;
 });
+
+it.each(["starting", "resuming", "applying", "clock correction"] as const)(
+  "preserves the next poll time across a midpoint (%s)",
+  async (state) => {
+    const { early, online, list, run } = await waitingRound();
+    early.resolve(online);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(list).toHaveBeenCalledTimes(3);
+    const mid = Promise.withResolvers<SandboxListFetchResult>();
+    list.mockReturnValueOnce(mid.promise);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(list).toHaveBeenCalledTimes(4);
+    if (state === "clock correction") {
+      vi.setSystemTime(Date.now() - 60_000);
+      mid.resolve(creating);
+    } else {
+      const change =
+        state === "applying"
+          ? { state: "awake" as const, guestConfigured: null }
+          : { state };
+      mid.resolve(listOf(row(change)));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (state === "clock correction") vi.setSystemTime(Date.now() + 60_000);
+    if (state === "applying") expect(run.stage()?.step).toBe("applying");
+    await vi.advanceTimersByTimeAsync(state === "applying" ? 249 : 999);
+    expect(list).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(5);
+  },
+);

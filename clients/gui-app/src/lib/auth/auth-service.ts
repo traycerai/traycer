@@ -4630,6 +4630,21 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
+  private hostsReadVersion = 0;
+
+  /** A later push could join an older Settings read until its slot clears. */
+  idleHostsReadVersion(): number | null {
+    const pending = this.registeredHostsInFlight;
+    const era = this.currentAuthEra();
+    if (
+      pending &&
+      pending.era.identity === era.identity &&
+      pending.era.credentialGeneration === era.credentialGeneration
+    )
+      return null;
+    return this.hostsReadVersion;
+  }
+
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4744,6 +4759,7 @@ export class AuthService
       );
       return inFlight.request;
     }
+    this.hostsReadVersion++;
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,

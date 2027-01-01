@@ -68,14 +68,17 @@ export function buildDefaultRemoteFetcher(
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
-      if (!independent && isMobileApp() && era.identity !== null) {
-        rememberHosts(era.identity, pinned.hosts);
-      }
-      // Pass the exact response so the runner can confirm adoption without a
-      // second registry read.
-      return runnerHost.fleetHoldsListing(response)
-        ? { kind: "hosts-in-fleet", entries }
-        : { kind: "hosts", entries };
+      // The runner needs the exact response to confirm fleet adoption.
+      return {
+        kind: runnerHost.fleetHoldsListing(response)
+          ? "hosts-in-fleet"
+          : "hosts",
+        entries,
+        onCommit: () => {
+          if (isMobileApp() && era.identity !== null)
+            rememberHosts(era.identity, pinned.hosts);
+        },
+      };
     } catch (error) {
       return error instanceof SupersededAuthEraError
         ? { kind: "not-asked" }
@@ -134,6 +137,7 @@ export function createAuthBoundHostDirectory(
     runnerHost,
     remoteFetcher:
       options.remoteFetcher ?? buildDefaultRemoteFetcher(auth, runnerHost),
+    idleHostsReadVersion: () => auth.idleHostsReadVersion(),
     localHostIdSeeder: options.localHostIdSeeder,
     onRegistryPollTick: options.onRegistryPollTick,
     // Use the same era as fetchRegisteredHosts. Identity is the user ID,

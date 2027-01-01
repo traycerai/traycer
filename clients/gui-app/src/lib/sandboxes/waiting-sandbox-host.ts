@@ -1,3 +1,4 @@
+import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote/index";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isHostKeyRowAdmitted } from "@traycer-clients/shared/host-client/host-key-pin";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -85,6 +86,7 @@ export function watchWaitingHost(input: {
       );
   };
   const stop = sends.subscribe(mark);
+  const stopReadiness = subscribeRemoteSessionReadiness(mark);
   const change = directory.onChange(mark);
   // Rotation can confirm exactly the same rows without a directory change.
   const refresh = directory.onRefreshStateChange(mark);
@@ -124,6 +126,7 @@ export function watchWaitingHost(input: {
     dispose() {
       active = false;
       stop();
+      stopReadiness();
       change.dispose();
       refresh.dispose();
     },

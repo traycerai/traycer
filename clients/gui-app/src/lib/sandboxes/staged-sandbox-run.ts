@@ -1913,42 +1913,35 @@ async function waitForProgress(
 function nextRowTrigger(input: SandboxSettlement) {
   const { surfaceKey, deps } = input;
   const pause = roundPause(surfaceKey, deps);
-  let deadline: number | undefined;
-  const until = (end: number): Promise<RowTrigger> => {
-    const left = end - deps.now();
-    return left > 0
-      ? waitForProgress(input, deps.sleep(left))
-      : Promise.resolve("sleep");
-  };
+  let remainder: Promise<void> | undefined;
   return async (
     settled: PollReason,
     row: SandboxSummary | null | undefined,
     returned: boolean,
   ): Promise<RowTrigger> => {
-    let trigger: RowTrigger;
     const { waiting } = input;
     waiting?.observe(settled === "host" ? row : undefined, deps.now());
-    if (returned) {
-      trigger = "registration";
-    } else if (
-      deadline !== undefined &&
+    const previous = remainder;
+    remainder = undefined;
+    if (returned) return "registration";
+    if (
+      previous &&
       settled === "host" &&
-      (row === undefined || row?.state === "creating")
-    ) {
-      // Charge a slow or failed midpoint against the original pause.
-      trigger = await until(deadline);
-    } else if (waiting?.takeMidpoint()) {
-      deadline = deps.now() + POLL_INTERVAL_MS;
-      trigger = await waitForProgress(input, deps.sleep(POLL_INTERVAL_MS / 2));
-      if (trigger === "sleep") {
-        if (waiting.connected()) return trigger;
-        trigger = await until(deadline);
-      }
-    } else {
-      trigger = await waitForProgress(input, pause(settled));
-    }
-    deadline = undefined;
-    return trigger;
+      readStagedSandbox(surfaceKey)?.step !== "applying"
+    )
+      return waitForProgress(input, previous);
+    if (!waiting?.takeMidpoint()) return waitForProgress(input, pause(settled));
+
+    // Keep the original timer running through a slow or failed midpoint.
+    const full = deps.sleep(POLL_INTERVAL_MS);
+    const first = await waitForProgress(
+      input,
+      deps.sleep(POLL_INTERVAL_MS / 2),
+    );
+    if (first !== "sleep") return first;
+    if (!waiting.connected()) return waitForProgress(input, full);
+    remainder = full;
+    return first;
   };
 }
 

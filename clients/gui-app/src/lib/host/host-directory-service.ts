@@ -68,16 +68,25 @@ const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 /** What one listing commit asks of the fleet; see `fleetStepFor`. */
 type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
+type DirectoryResult = RemoteHostFetchOutcome & {
+  readonly onCommit?: () => void;
+};
+
+function hasListing(outcome: RemoteHostFetchOutcome) {
+  return outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+}
+
 export type DirectoryFetcher = (
   era: AuthEra,
   read: DirectoryRead | void,
   independent: true | void,
-) => Promise<RemoteHostFetchOutcome>;
+) => Promise<DirectoryResult>;
 
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
   /** `null` uses the shared empty listing stub. Tests can inject rows. */
   readonly remoteFetcher: DirectoryFetcher | null;
+  readonly idleHostsReadVersion?: () => number | null;
   /**
    * Share the registry timer with Settings. An omitted callback silently
    * stops its liveness updates, so require explicit `null` from shells and
@@ -129,6 +138,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private readonly poolEntry: PoolHostDirectoryEntry | null;
   private readonly remoteFetcher: DirectoryFetcher;
+  private readonly idleHostsReadVersion: () => number | null;
   private readonly onRegistryPollTick:
     | ((reason: "timer" | "ring" | "focus") => void)
     | null;
@@ -338,6 +348,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       ? loadPersistedLocalHostId()
       : null;
     this.onRegistryPollTick = options.onRegistryPollTick;
+    this.idleHostsReadVersion = options.idleHostsReadVersion ?? (() => 0);
     this.remoteFetcher =
       options.remoteFetcher === null ? fetchRemoteHosts : options.remoteFetcher;
     this.localHostIdSeeder =
@@ -816,18 +827,22 @@ export class HostDirectoryService implements IHostDirectoryService {
       identity: this.authContextId(),
       credentialGeneration: this.credentialGeneration(),
     };
+    const version = this.idleHostsReadVersion();
+    if (version === null) return false;
     this.probing = true;
     const order = this.order;
+    const acceptsProbe = (outcome: RemoteHostFetchOutcome) =>
+      this.started &&
+      this.isCurrentEra(era) &&
+      order === this.order &&
+      version === this.idleHostsReadVersion() &&
+      hasListing(outcome) &&
+      accept(outcome.entries);
     void this.performRefresh(
       era,
       order,
       "registry-directory:timer",
-      (outcome) =>
-        this.started &&
-        this.isCurrentEra(era) &&
-        order === this.order &&
-        (outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet") &&
-        accept(outcome.entries),
+      acceptsProbe,
     )
       .catch((error: unknown) =>
         appLogger.warn("[host-directory] probe failed", {
@@ -1291,13 +1306,13 @@ export class HostDirectoryService implements IHostDirectoryService {
     const previousRemoteIds = new Set(
       this.remoteEntries.map((entry) => entry.hostId),
     );
-    const listed =
-      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+    const listed = hasListing(outcome);
     this.remoteEntries = this.keepAnsweredSandboxNotes(
       listed ? [...outcome.entries] : [],
       era.identity,
       startedAt,
     );
+    outcome.onCommit?.();
     this.listedDialable = listingRead.finish(
       this.listedDialable,
       this.remoteEntries,
@@ -1618,7 +1633,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     era: AuthEra,
     read: DirectoryRead,
     independent: boolean,
-  ): Promise<RemoteHostFetchOutcome> {
+  ): Promise<DirectoryResult> {
     try {
       return await (independent
         ? this.remoteFetcher(era, read, true)
