@@ -277,13 +277,36 @@ export function environmentPickerModel(input: {
     input.hosts.some((host) => host.hostId === input.windowHostId) &&
     (input.statuses.get(input.windowHostId) ?? null) !== null;
   let defaultPick = UNRESOLVED_PICK;
-  if (windowStatusKnown) {
+  if (windowStatusKnown || windowHostIsDown(input)) {
     defaultPick =
       windowRow !== null && !windowRow.needsUpdate && windowRow.defaultsToLocal
         ? { kind: "local", hostId: windowRow.hostId, hostName: windowRow.name }
         : PERSONAL_PICK;
   }
   return { localRows, defaultPick };
+}
+
+/**
+ * This computer's own service says no host runs on it: Traycer was removed, or
+ * the host is stopped. Its status may never come, and its page is where the
+ * person reinstalls or diagnoses it, so Personal's list decides where its
+ * settings are, as for a computer that is away.
+ */
+function windowHostIsDown(input: {
+  readonly windowHostId: string | null;
+  readonly running: PersonalRunning;
+  readonly accountHosts: readonly HostScopeOption[];
+}): boolean {
+  return (
+    input.running.state === "ready" &&
+    input.accountHosts.some(
+      (host) =>
+        host.hostId === input.windowHostId &&
+        !host.connectable &&
+        (host.health.state === "not-installed" ||
+          host.health.state === "stopped"),
+    )
+  );
 }
 
 /**

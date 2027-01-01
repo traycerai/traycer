@@ -48,6 +48,7 @@ import {
   listItem,
   mountWindowHost,
   personalStatusHandler,
+  shownHostName,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
 import {
@@ -176,6 +177,47 @@ describe("Settings does not infer another computer's environment from failover",
       }, FAST_WAIT);
     },
   );
+
+  it("opens this computer's page when Traycer was removed from it before Settings opened", async () => {
+    const tree = mountOwnHostSettingsTree();
+    installThreeAccountComputers();
+    installRemoteEnvironmentClients();
+    const authority = installThreeComputerAuthority();
+    authority.goCold(WINDOW_HOST_ID);
+    setRegistryOffline(WINDOW_HOST_ID);
+    world.directory = world.directory.map((entry) =>
+      entry.hostId === WINDOW_HOST_ID
+        ? {
+            ...mockLocalHostEntry,
+            websocketUrl: null,
+            transportDialability: "not-dialable",
+          }
+        : entry,
+    );
+    world.localService = {
+      state: "not-installed",
+      version: null,
+      listenUrl: null,
+      pid: null,
+    };
+    syncAuthorityOptions(authority);
+    useSettingsEnvironmentPickStore.setState({ pick: null });
+    render(tree());
+
+    await waitFor(() => {
+      const identity = screen.getByTestId("host-identity-card");
+      expect(
+        within(identity).getByTestId("host-identity-health").textContent,
+      ).toContain("Not installed");
+    }, FAST_WAIT);
+    expect(shownHostName()).toBe(MAC_NAME);
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+      kind: "local",
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+    });
+    expectNoRemoteHostControls();
+  });
 
   it("keeps an offline registry-only own host as the unresolved default", async () => {
     const tree = mountOwnHostSettingsTree();

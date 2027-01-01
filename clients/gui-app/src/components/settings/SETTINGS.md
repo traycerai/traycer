@@ -840,7 +840,11 @@ The Environment default stays unresolved until the window's own computer is
 listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default. A window with no
+Retry. An answered host keeps its Local or Personal default. When this
+computer's own service says its host is stopped or not installed, no status is
+waited for: once Personal's host list has answered, the default is that
+computer's Local row, or Personal when the list names it, so its Host page
+opens with Reinstall or the doctor. A window with no
 host (Traycer cloud serves, or the desktop's own computer is off) waits until
 Personal's host list has answered, so it never opens on Personal and then
 moves. Any host on Personal, computer or sandbox, keeps Personal. When none
