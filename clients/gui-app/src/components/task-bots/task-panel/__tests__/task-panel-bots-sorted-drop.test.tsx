@@ -49,6 +49,7 @@ import { OrganizationProvider } from "@/hooks/organization/organization-provider
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type * as OrderParts from "../task-bots-order-parts";
@@ -272,9 +273,22 @@ function show(list: "visible" | "unmounted"): void {
 async function mountSorted(
   sort: typeof BY_NAME | typeof BY_UPDATED,
   updatedAt: readonly [number, number, number],
+  source: "task" | "layout" | "custom",
 ): Promise<void> {
   act(() => {
-    useLeftPanelStore.getState().setBotsOrdering(EPIC_ID, sort);
+    if (source === "task") {
+      useLeftPanelStore.getState().setBotsOrdering(EPIC_ID, sort);
+      return;
+    }
+    const byEpic = { ...useLeftPanelStore.getState().botsOrderingByEpicId };
+    delete byEpic[EPIC_ID];
+    useLeftPanelStore.setState({ botsOrderingByEpicId: byEpic });
+    useLayoutStore.setState((state) => ({
+      arrangement: {
+        ...state.arrangement,
+        botsOrdering: source === "custom" ? null : sort,
+      },
+    }));
   });
   panel = mountBotsList([
     bot("a", updatedAt[0]),
@@ -355,11 +369,18 @@ function storedOrdering(): unknown {
   return useLeftPanelStore.getState().botsOrderingByEpicId[EPIC_ID];
 }
 
-/** Drops C above A on the list sorted by name, and returns the save sent. */
-async function dropUnderNameSort(): Promise<CommandCall> {
-  await mountSorted(BY_NAME, [1, 2, 3]);
-  await waitFor(() => expect(botRowIds()).toEqual(["a", "b", "c"]));
-  dropBefore("c", "a");
+/** Drops A above C in Custom or C above A when sorted by name, and returns the save. */
+async function dropUnderOrdering(
+  source: "task" | "layout" | "custom",
+): Promise<CommandCall> {
+  await mountSorted(BY_NAME, [1, 2, 3], source);
+  await waitFor(() =>
+    expect(botRowIds()).toEqual(
+      source === "custom" ? ["c", "b", "a"] : ["a", "b", "c"],
+    ),
+  );
+  if (source === "custom") dropBefore("a", "c");
+  else dropBefore("c", "a");
   await waitFor(() => expect(host.commands).toHaveLength(1));
   expect(readOrdering()).toBe("custom");
   return host.commands[0];
@@ -458,8 +479,81 @@ const REFUSALS: ReadonlyArray<readonly [string, boolean, Refusal]> = [
 ];
 
 describe("a bot dropped on a sorted Bots list", () => {
+  it("writes explicit Custom through the provider for an inherited-Custom drop", async () => {
+    const save = await dropUnderOrdering("custom");
+    host.pool.current = true;
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, EPIC_ID),
+    ).toBe(false);
+
+    if (save.command.action.kind !== "botOrder")
+      throw new Error("Expected a bot order");
+    host.served.current = view(save.command.action.entries, "2", []);
+    await act(() => {
+      save.resolve({});
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(storedOrdering()).toBeNull());
+    expect(readOrdering()).toBe("custom");
+  });
+
+  it("leaves inherited Custom absent when its drop is refused", async () => {
+    const save = await dropUnderOrdering("custom");
+    await waitFor(() => expect(readPending()).toBe("out"));
+    await act(() => {
+      save.reject(new Error("socket closed"));
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(readPending()).toBe("none"));
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, EPIC_ID),
+    ).toBe(false);
+    expect(readOrdering()).toBe("custom");
+  });
+
+  it("writes explicit Custom for a kept drop under the layout sort", async () => {
+    host.pool.current = true;
+    const save = await dropUnderOrdering("layout");
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, EPIC_ID),
+    ).toBe(false);
+
+    host.served.current = view(DROPPED, "2", []);
+    await act(() => {
+      save.resolve({});
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(storedOrdering()).toBeNull());
+    expect(readOrdering()).toBe("custom");
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, botsOrdering: BY_UPDATED },
+      }));
+    });
+    expect(readOrdering()).toBe("custom");
+    expect(botRowIds()).toEqual(["c", "a", "b"]);
+  });
+
+  it("does not store Custom when a drop under the layout sort is refused", async () => {
+    const save = await dropUnderOrdering("layout");
+
+    await act(() => {
+      save.reject(new Error("socket closed"));
+      return Promise.resolve();
+    });
+
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, EPIC_ID),
+    ).toBe(false);
+    expect(readOrdering()).toBe("name");
+    expect(botRowIds()).toEqual(["a", "b", "c"]);
+  });
+
   it("saves the list as drawn with the bot moved, and reads Custom", async () => {
-    const save = await dropUnderNameSort();
+    const save = await dropUnderOrdering("task");
 
     expect(save.command.action).toEqual({
       kind: "botOrder",
@@ -475,7 +569,7 @@ describe("a bot dropped on a sorted Bots list", () => {
     "puts the sort back when %s, the list shut meanwhile",
     async (_how, pool, refuse) => {
       host.pool.current = pool;
-      const save = await dropUnderNameSort();
+      const save = await dropUnderOrdering("task");
       show("unmounted");
 
       await refuse(save);
@@ -495,7 +589,7 @@ describe("a bot dropped on a sorted Bots list", () => {
     "leaves an ordering chosen before the save is %s",
     async (_how, answer) => {
       host.pool.current = true;
-      const save = await dropUnderNameSort();
+      const save = await dropUnderOrdering("task");
       await waitFor(() => expect(readPending()).toBe("out"));
       act(() => ordering.choose?.());
       expect(readOrdering()).toBe("updated");
@@ -516,7 +610,7 @@ describe("a bot dropped on a sorted Bots list", () => {
   // it is drawn in its sort until the save is kept.
   it("draws the sort while the task is not shown, and Custom once kept", async () => {
     host.pool.current = true;
-    const save = await dropUnderNameSort();
+    const save = await dropUnderOrdering("task");
 
     act(() => {
       useTabsStore.setState({ activeItemId: null });
@@ -530,12 +624,12 @@ describe("a bot dropped on a sorted Bots list", () => {
       return Promise.resolve();
     });
 
-    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    await waitFor(() => expect(storedOrdering()).toBeNull());
   });
 
   it("keeps Custom once the pool has the save", async () => {
     host.pool.current = true;
-    const save = await dropUnderNameSort();
+    const save = await dropUnderOrdering("task");
     host.served.current = view(DROPPED, "2", []);
 
     await act(() => {
@@ -543,7 +637,7 @@ describe("a bot dropped on a sorted Bots list", () => {
       return Promise.resolve();
     });
 
-    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    await waitFor(() => expect(storedOrdering()).toBeNull());
     expect(botRowIds()).toEqual(["c", "a", "b"]);
     expect(buttonName()).toBe("Filter bots");
   });
@@ -552,7 +646,7 @@ describe("a bot dropped on a sorted Bots list", () => {
   // has that answer would draw the earlier order again for a turn.
   it("holds the dropped order until the page has the pool's answer", async () => {
     host.pool.current = true;
-    const save = await dropUnderNameSort();
+    const save = await dropUnderOrdering("task");
     host.served.current = view(DROPPED, "2", []);
 
     save.resolve({});
@@ -561,7 +655,7 @@ describe("a bot dropped on a sorted Bots list", () => {
   });
 
   it("keeps Custom once the computer serves the save it took", async () => {
-    const save = await dropUnderNameSort();
+    const save = await dropUnderOrdering("task");
     await act(() => {
       save.resolve({});
       return Promise.resolve();
@@ -572,13 +666,13 @@ describe("a bot dropped on a sorted Bots list", () => {
 
     deliver(view(DROPPED, "2", []));
 
-    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    await waitFor(() => expect(storedOrdering()).toBeNull());
     expect(botRowIds()).toEqual(["c", "a", "b"]);
   });
 
   // A chat written to under the pointer would move the row the drop is aimed at.
   it("moves no row while a bot is dragged", async () => {
-    await mountSorted(BY_UPDATED, [3, 2, 1]);
+    await mountSorted(BY_UPDATED, [3, 2, 1], "task");
     await waitFor(() => expect(botRowIds()).toEqual(["a", "b", "c"]));
     act(() => {
       useEpicDndStore.getState().canvasDragStarted(dragSource("a"), null);
@@ -595,7 +689,7 @@ describe("a bot dropped on a sorted Bots list", () => {
 
   // The saved order is C, B, A: a save here would rewrite it unasked.
   it("saves nothing and keeps the sort when the drop moves nothing", async () => {
-    await mountSorted(BY_NAME, [1, 2, 3]);
+    await mountSorted(BY_NAME, [1, 2, 3], "task");
     await waitFor(() => expect(botRowIds()).toEqual(["a", "b", "c"]));
 
     dropBefore("a", "a");

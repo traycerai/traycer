@@ -1,3 +1,4 @@
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import type { ContextBreakdownField } from "@/lib/layout/layout-values";
@@ -246,6 +247,10 @@ export interface LayoutArrangement {
    * Shipped off: a new task opens with its sidebar expanded.
    */
   readonly sidebarStartCollapsed: boolean;
+  /** Default worker visibility for a tab without a menu choice. */
+  readonly showWorkers: boolean;
+  /** Ordering for tasks without a saved ordering choice. */
+  readonly botsOrdering: BotsOrdering;
   /**
    * The menu actions shown as buttons beside the task's title, always in the
    * menu's order. Arrangement rather than a value, so a preset leaves it alone.
@@ -392,6 +397,8 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   tabStripPlacement: "left",
   sidebarSide: "right",
   sidebarStartCollapsed: false,
+  showWorkers: false,
+  botsOrdering: null,
   taskTitleActions: [],
   sideTabView: "tabs",
   taskTabLayout: "scroll",

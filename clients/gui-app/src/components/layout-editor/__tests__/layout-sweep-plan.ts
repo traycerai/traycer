@@ -102,6 +102,7 @@ import {
 } from "@/lib/layout/rail";
 import type { RegionId } from "@/lib/layout/region-id";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -1525,6 +1526,77 @@ function sidebarStartCollapsedEntries(
   ];
 }
 
+/** The default worker visibility switch in the Sidebar settings. */
+function showWorkersEntries(
+  context: LayoutFormContext,
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  const label = LAYOUT_MEMBERS.showWorkers.label;
+  return [
+    {
+      id: "surface-row:showWorkers",
+      source: "surface-row",
+      mirrors: null,
+      given,
+      write: arrangementFieldStep(
+        `${label}: ${context.arrangement.showWorkers ? "off" : "on"}`,
+        "showWorkers",
+        !context.arrangement.showWorkers,
+      ),
+      covers: ["definition:showWorkers", "arrangement:showWorkers"],
+      controls: [switchControl(NO_ROW, label)],
+    },
+  ];
+}
+
+/** The Sidebar default ordering, selected through its ordering menu. */
+function botsOrderingEntries(
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  const label = LAYOUT_MEMBERS.botsOrdering.label;
+  const chooseName = arrangementFieldStep(label + ": Name", "botsOrdering", {
+    field: "name",
+    direction: "asc",
+  });
+  const choice = (
+    id: string,
+    name: string,
+    ordering: BotsOrdering,
+    fromName: boolean,
+  ): SweepEntry => ({
+    id: "surface-row:botsOrdering:" + id,
+    source: "surface-row",
+    mirrors: "BotsOrderingDetail choose",
+    given: fromName ? [...given, chooseName] : given,
+    write: arrangementFieldStep(label + ": " + name, "botsOrdering", ordering),
+    covers: ["definition:botsOrdering", "arrangement:botsOrdering"],
+    controls: [radioControl(NO_ROW, label, name)],
+  });
+  return [
+    choice("name", "Name", { field: "name", direction: "asc" }, false),
+    choice(
+      "created",
+      "Date created",
+      { field: "created", direction: "desc" },
+      false,
+    ),
+    // The sample is already most recently updated first. Switching from
+    // Name keeps its ascending direction, so the rows visibly move.
+    choice(
+      "updated",
+      "Last updated",
+      { field: "updated", direction: "asc" },
+      true,
+    ),
+    choice(
+      "descending",
+      "Descending",
+      { field: "name", direction: "desc" },
+      true,
+    ),
+  ];
+}
+
 /** The buttons by the task title: each of the menu's actions ticked on its own. */
 function taskTitleActionEntries(
   arrangement: LayoutArrangement,
@@ -1633,6 +1705,10 @@ function areaRowEntries(
       return sidebarSideEntries(arrangement, given);
     case "sidebarStartCollapsed":
       return sidebarStartCollapsedEntries(context, given);
+    case "showWorkers":
+      return showWorkersEntries(context, given);
+    case "botsOrdering":
+      return botsOrderingEntries(given);
     case "taskTitleActions":
       return taskTitleActionEntries(arrangement, given);
     case "resourceReadings":
