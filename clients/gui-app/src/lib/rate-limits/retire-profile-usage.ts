@@ -3,6 +3,7 @@ import type { ProvidersListResponse } from "@traycer/protocol/host/provider-sche
 import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import {
   profileObservations,
+  profileComparisonObservations,
   profileRecordObservations,
 } from "@/lib/rate-limits/profile-observation-store";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
@@ -70,6 +71,37 @@ export function profileUsageRefreshPending(
   );
 }
 
+function antigravityModelPins(
+  queryClient: QueryClient,
+  hostId: string,
+  profileId: string,
+): Set<string> {
+  // A saved selection may still use a previous name. During a list
+  // replacement the last observation still has the outgoing aliases.
+  const pins = new Set([profileId]);
+  for (const list of [
+    profileComparisonObservations(queryClient).get(hostId),
+    profileObservations(queryClient).get(hostId),
+    queryClient.getQueryData<ProvidersListResponse>(
+      providersListQueryKey(hostId),
+    ),
+  ]) {
+    const provider = list?.providers.find(
+      (row) => row.providerId === "antigravity",
+    );
+    const removed = list?.removedProfiles?.filter(
+      (row) => row.providerId === "antigravity",
+    );
+    for (const row of [...(provider?.profiles ?? []), ...(removed ?? [])]) {
+      if (row.profileId !== profileId && !row.aliases?.includes(profileId))
+        continue;
+      pins.add(row.profileId);
+      for (const alias of row.aliases ?? []) pins.add(alias);
+    }
+  }
+  return pins;
+}
+
 /** Fence both query reads and profile-status mutations started before retirement. */
 export function retireProfileUsage(
   queryClient: QueryClient,
@@ -87,6 +119,7 @@ export function retireProfileUsage(
   // The same selection can now name a different sign-in. A normal
   // invalidation leaves the previous models visible during the read.
   if (providerId === "antigravity") {
+    const pins = antigravityModelPins(queryClient, hostId, profileId);
     void queryClient.resetQueries({
       queryKey: [
         ...hostQueryKeys.methodScope(hostId, "agent.gui.listModels"),
@@ -98,7 +131,7 @@ export function retireProfileUsage(
           params && typeof params === "object" && "profileId" in params
             ? params.profileId
             : null;
-        return (selected ?? "ambient") === profileId;
+        return pins.has(typeof selected === "string" ? selected : "ambient");
       },
     });
   }

@@ -1,4 +1,9 @@
-import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
+import { providersListQueryKey } from "@/lib/query-keys";
+import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
+import {
+  retireProfileUsage,
+  retireProfileUsageForRecord,
+} from "@/lib/rate-limits/retire-profile-usage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -250,6 +255,83 @@ describe("<ProvidersChangedStreamMount />", () => {
     providersMountStreamState.hasClient = true;
   });
 
+  it.each(["local", "removed", "updated"])(
+    "clears both the saved alias and the current Antigravity profile on %s retirement",
+    (event) => {
+      const client = createAppQueryClient();
+      const stop = observeProfileUsageRetirements(client);
+      const key = (profileId: string) =>
+        hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+          "host-A",
+          "agent.gui.listModels",
+          { harnessId: "antigravity", profileId, workingDirectory: null },
+        );
+      const profile = {
+        profileId: "work",
+        kind: "managed",
+        aliases: ["older-pin"],
+        credentialHome: {
+          homeAddress: "home",
+          bindingVersion: 1,
+          materialRevision: 1,
+        },
+      };
+      const list = providersListQueryKey("host-A");
+      client.setQueryData(list, {
+        providers: [{ providerId: "antigravity", profiles: [profile] }],
+      });
+      for (const id of ["work", "older-pin", "other"])
+        client.setQueryData(key(id), ["old"]);
+      const observer = new QueryObserver(client, {
+        queryKey: key("older-pin"),
+        staleTime: Infinity,
+        queryFn: () => new Promise<string[]>(() => {}),
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      try {
+        if (event === "local")
+          retireProfileUsageForRecord(client, "host-A", "antigravity", "work");
+        else if (event === "removed")
+          client.setQueryData(list, {
+            providers: [],
+            removedProfiles: [
+              {
+                providerId: "antigravity",
+                profileId: "work",
+                aliases: ["older-pin"],
+              },
+            ],
+          });
+        else
+          client.setQueryData(list, {
+            providers: [
+              {
+                providerId: "antigravity",
+                profiles: [
+                  {
+                    ...profile,
+                    aliases: [],
+                    credentialHome: {
+                      ...profile.credentialHome,
+                      bindingVersion: 2,
+                      materialRevision: 2,
+                    },
+                  },
+                ],
+              },
+            ],
+          });
+        expect(client.getQueryData(key("work"))).toBeUndefined();
+        expect(observer.getCurrentResult().data).toBeUndefined();
+        expect(client.getQueryData(key("other"))).toEqual(["old"]);
+      } finally {
+        unsubscribe();
+        stop();
+        client.clear();
+      }
+    },
+  );
+
   it.each(["change", "local", "reconnect"] as const)(
     "removes previous Antigravity models before a replacement read on %s",
     async (event) => {
@@ -275,7 +357,10 @@ describe("<ProvidersChangedStreamMount />", () => {
         staleTime: Infinity,
         queryFn: () => held.promise,
       });
-      const unsubscribe = observer.subscribe(() => undefined);
+      const refreshed = Promise.withResolvers<void>();
+      const unsubscribe = observer.subscribe((result) => {
+        if (result.isSuccess && result.data[0] === "new") refreshed.resolve();
+      });
       try {
         renderProvidersChangedStreamMount(client);
         act(() => {
@@ -291,9 +376,8 @@ describe("<ProvidersChangedStreamMount />", () => {
         );
         expect(client.getQueryData(key("host-B", null))).toEqual(["elsewhere"]);
         held.resolve(["new"]);
-        await waitFor(() =>
-          expect(observer.getCurrentResult().data).toEqual(["new"]),
-        );
+        await refreshed.promise;
+        expect(observer.getCurrentResult().data).toEqual(["new"]);
       } finally {
         unsubscribe();
         client.clear();
