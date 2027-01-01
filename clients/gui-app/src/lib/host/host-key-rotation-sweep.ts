@@ -3,16 +3,21 @@ import { remoteRegistrationIdentity } from "@traycer-clients/shared/host-client/
 
 const cacheRegistrations = new WeakMap<object, Map<string, string>>();
 
+function registrationBaseline(cache: object | undefined) {
+  const saved = cache && cacheRegistrations.get(cache);
+  if (saved) return saved;
+  const lastKeyByHost = new Map<string, string>();
+  if (cache) cacheRegistrations.set(cache, lastKeyByHost);
+  return lastKeyByHost;
+}
+
 /** A named connection can expire while its queries remain cached. Remember
  * the last admitted registration across omissions for the life of the cache. */
 export function buildHostKeyRotationSweep(deps: {
   readonly cache?: object;
   readonly sweepHostScope: (hostId: string) => void;
 }): (entries: readonly HostDirectoryEntry[]) => void {
-  const { cache } = deps;
-  const lastKeyByHost =
-    (cache && cacheRegistrations.get(cache)) ?? new Map<string, string>();
-  if (cache) cacheRegistrations.set(cache, lastKeyByHost);
+  const lastKeyByHost = registrationBaseline(deps.cache);
   return (entries) => {
     for (const entry of entries) {
       const key = remoteRegistrationIdentity(entry);

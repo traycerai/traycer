@@ -453,10 +453,12 @@ export class HostDirectoryService implements IHostDirectoryService {
       if (
         this.view &&
         store === directoryRegistrationStore() &&
-        registry === hostRegistryUrl(this.runnerHost.authnBaseUrl) &&
-        this.remoteEntries.some((entry) => ids.includes(entry.hostId))
-      )
-        this.emitIfSnapshotChanged();
+        registry === hostRegistryUrl(this.runnerHost.authnBaseUrl)
+      ) {
+        const changed = new Set(ids);
+        if (this.remoteEntries.some((entry) => changed.has(entry.hostId)))
+          this.emitIfSnapshotChanged();
+      }
     });
     this.stopPqSignals = () => {
       stopRecords();
@@ -878,7 +880,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (hostId === POOL_HOST_ID) {
       return this.poolEntry;
     }
-    return this.currentSnapshot().byId.get(hostId) ?? null;
+    return this.currentSnapshot(hostId).byId.get(hostId) ?? null;
   }
 
   private observedPid: number | null = null;
@@ -1895,7 +1897,7 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   /** The currently published entries, for synchronous action guards. */
   snapshot(): readonly HostDirectoryEntry[] {
-    return this.currentSnapshot().entries;
+    return this.currentSnapshot(null).entries;
   }
 
   // Recheck the captured admission even between notifications. Never take a
@@ -1928,20 +1930,29 @@ export class HostDirectoryService implements IHostDirectoryService {
     return this.remoteEntries;
   }
 
-  private currentSnapshot(): {
+  private currentSnapshot(hostId: string | null): {
     readonly entries: readonly HostDirectoryEntry[];
     readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
   } {
-    const remote = this.currentRows();
     const cached = this.snapshotCache;
     if (
       cached !== null &&
       cached.local === this.localEntry &&
-      cached.remote === remote &&
+      cached.remote === this.remoteEntries &&
       cached.lastKnownLocalHostId === this.lastKnownLocalHostId
     ) {
-      return cached;
+      // A single-host read only needs its own admission. A snapshot must
+      // recheck every retained row, including the local twin.
+      if (
+        !this.view ||
+        (hostId !== null &&
+          this.lastCommitIdentity === this.authContextId() &&
+          this.view.lookup(hostId).kind === "present") ||
+        this.currentRows() === cached.remote
+      )
+        return cached;
     }
+    const remote = this.currentRows();
     const entries: HostDirectoryEntry[] = [];
     const byId = new Map<string, HostDirectoryEntry>();
     const local = this.getLocalEntry();
