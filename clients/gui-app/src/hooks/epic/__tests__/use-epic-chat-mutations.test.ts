@@ -169,7 +169,10 @@ vi.mock("@/lib/chats/pending-chat-creations", async (importOriginal) => {
     clearPendingChatCreation,
   };
 });
-vi.mock("@/lib/drafts/draft-blob-transport", () => ({
+vi.mock("@/lib/drafts/draft-blob-transport", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/drafts/draft-blob-transport")
+  >()),
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations,
   putDraftBlobs,

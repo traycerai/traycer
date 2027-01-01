@@ -1,4 +1,8 @@
-import { hostOwnerAtPress, type HostOwnerRead } from "@/lib/host/host-owner";
+import {
+  hostOwnerAtPress,
+  type HostOwnerRead,
+  hostOwnerChanged,
+} from "@/lib/host/host-owner";
 import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import {
   useCallback,
@@ -86,6 +90,7 @@ import {
   currentDraftBlobOwnerId,
   isDraftBlobUnbridgeable,
   putDraftBlobs,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import {
   blobClientOnPress,
@@ -1248,7 +1253,13 @@ export function useChatMessageActions(
           if (tabHostClient !== null && getDraftBlobBridgeSupported()) {
             await putDraftBlobs(
               tabHostId,
-              blobClientOnPress(press, tabHostClient),
+              blobClientOnPress(
+                press,
+                guardedBlobClient(
+                  tabHostClient,
+                  () => !hostOwnerChanged(hostOwner, tabHostId),
+                ),
+              ),
               pending,
               currentDraftBlobOwnerId(),
             );
@@ -1258,9 +1269,8 @@ export function useChatMessageActions(
           if (edited === null || edited.sessionId !== sessionId) return;
           const supplied =
             messageFiles(edited.content).length > 0
-              ? await supplyFiles(edited.content, press)
+              ? await supplyFiles(edited.content, press, hostOwner)
               : null;
-          if (stoppedForNewOwner(hostOwner, tabHostId)) return;
           const files =
             supplied === null ? NO_FILES : suppliedOrTold(supplied, "edit");
           if (files === null) return;

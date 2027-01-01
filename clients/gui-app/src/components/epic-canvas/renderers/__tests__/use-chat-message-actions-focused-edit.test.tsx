@@ -421,8 +421,8 @@ describe("Save pressed on an edit with a file, while the rows are on their way",
     });
     const uploaded = Promise.withResolvers<void>();
     const answered = Promise.withResolvers<void>();
-    const supply = vi.fn<ChatFilesSupply>(async (content, press) => {
-      const outcome = await computer.supply(content, press);
+    const supply = vi.fn<ChatFilesSupply>(async (content, press, hostOwner) => {
+      const outcome = await computer.supply(content, press, hostOwner);
       uploaded.resolve();
       await answered.promise;
       return outcome;

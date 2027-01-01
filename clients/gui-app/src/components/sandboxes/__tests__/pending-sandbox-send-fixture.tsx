@@ -31,6 +31,7 @@ import type {
   SandboxSetupBuildLogPage,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { PutFileBlobVariables } from "@/lib/composer/file-attachment-upload";
 import type { ExternalToast } from "sonner";
 import {
@@ -669,6 +670,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
+          options: { readonly dispatchSignal?: AbortSignal | null },
         ) => Promise<unknown>;
       }
     >(),
@@ -712,7 +714,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
           | { readonly sha256: string }
           | { readonly epicId: string | null }
           | PutFileBlobVariables["request"],
+        options: { readonly dispatchSignal?: AbortSignal | null },
       ) => {
+        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+          return Promise.reject(new Error("not sent"));
         if (!("sha256" in params)) {
           mocks.wire.push(method);
           return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });

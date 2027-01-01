@@ -4,6 +4,7 @@ import {
   pressedHost,
   pressedHostOwner,
   type PressedHost,
+  type HostOwnerRead,
 } from "@/lib/host/host-owner";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
@@ -265,7 +266,10 @@ import {
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  currentDraftBlobOwnerId,
+  guardedBlobClient,
+} from "@/lib/drafts/draft-blob-transport";
 import {
   confirmAttachmentsByHash,
   createAttachmentsByHashSupported,
@@ -433,13 +437,20 @@ async function confirmCreateAttachmentHashes(input: {
    */
   readonly ownerUserId: string | null;
   readonly press: WritePress;
+  readonly hostOwner: HostOwnerRead | null;
 }): Promise<ReadonlySet<string>> {
   // No progress surface here: the modal disables its own Send and shows the
   // attachment strip, and a create from it carries far fewer images than a
   // landing submit does.
   const confirmed = await confirmAttachmentsByHash({
     ...input,
-    client: blobClientOnPress(input.press, input.client),
+    client: blobClientOnPress(
+      input.press,
+      guardedBlobClient(
+        input.client,
+        () => !hostOwnerChanged(input.hostOwner, input.hostId),
+      ),
+    ),
     onProgress: null,
   });
   return confirmed.byHash;
@@ -3064,6 +3075,7 @@ function ComputerNewConversationModalBody(
               hostId: byHashHostId,
               client: byHashClient,
               press,
+              hostOwner: pressedHostOwner(pressed, byHashHostId),
               plan,
               ownerUserId: currentDraftBlobOwnerId(),
             });
@@ -3081,6 +3093,7 @@ function ComputerNewConversationModalBody(
                       client: submitTarget.client,
                       epicId,
                       chatId: null,
+                      hostOwner: pressedHostOwner(pressed, flightHostId),
                     },
               press,
               signal: supplyEnd.signal,

@@ -372,6 +372,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        hostOwner: null,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
         historyOverride: undefined,
@@ -427,6 +428,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        hostOwner: null,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
         historyOverride: undefined,
@@ -481,6 +483,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        hostOwner: null,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
         historyOverride: undefined,
@@ -543,6 +546,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         command: "side",
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
+        hostOwner: null,
         settings: QUEUED_SETTINGS,
         historyOverride: undefined,
       });
@@ -758,6 +762,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
       void onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        hostOwner: null,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
         historyOverride: undefined,

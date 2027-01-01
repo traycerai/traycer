@@ -12,6 +12,7 @@ import {
   mount,
   mountInChat,
   PERSONAL_ENVIRONMENT_ID,
+  reloadPendingSandboxStores,
   RESUME_TARGET,
   SANDBOX_HOST,
   SANDBOX_ID,
@@ -35,6 +36,7 @@ import {
   vi,
 } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import {
   resumePendingSandboxMessageReturn,
@@ -438,6 +440,49 @@ describe("a message for a chat whose sandbox is waking", () => {
     ).toHaveLength(1);
     expect(readComposerDraftSnapshot(CHAT).content).toEqual(TYPED);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  async function ownsTheSend(): Promise<void> {
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(ownership.release);
+    expect(await ownership.ready).toBe(true);
+  }
+
+  it("stays in the chat when its owner changed after it was already going back", async () => {
+    seedsInChat(undefined);
+    await ownsTheSend();
+    const { beginReturn } = usePendingSandboxSendStore.getState();
+    expect(beginReturn(SEND_ID, false, null, false)).toBe(true);
+    installHostDirectoryRows([TEAM]);
+    expect(beginReturn(SEND_ID, false, null, true)).toBe(true);
+    await reloadPendingSandboxStores();
+    expect(waiting().returnRequested).toMatchObject({
+      saveInDrafts: false,
+      inChat: true,
+    });
+
+    installHostDirectoryRows([UNREADABLE]);
+    useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
+    await act(() => resumePendingSandboxMessageReturn(SEND_ID));
+    expect(waiting()).toBeUndefined();
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      { content: MESSAGE_CONTENT, reason: HOST_OWNER_CHANGED_MESSAGE },
+    ]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("keeps a recorded return to Drafts when its owner changes after", async () => {
+    seedsInChat(undefined);
+    await ownsTheSend();
+    const { beginReturn } = usePendingSandboxSendStore.getState();
+    expect(beginReturn(SEND_ID, true, null, false)).toBe(true);
+    expect(beginReturn(SEND_ID, false, null, true)).toBe(true);
+    expect(waiting().returnRequested).toEqual({
+      saveInDrafts: true,
+      destination: null,
+    });
   });
 
   it("stays in the chat when it was stopped and only the saved stop names its sandbox", async () => {

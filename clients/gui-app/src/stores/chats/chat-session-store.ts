@@ -6394,7 +6394,7 @@ function buildChatSessionStore(
   let returnToPresser: (pending: PendingChatAction) => void = () => undefined;
   let withdrawForNewOwner: () => void = () => undefined;
   /** The send held back for a new owner whose text is on its way to the box. */
-  let heldBackSend: PendingChatAction | null = null;
+  let heldBackSend: HashOnlyRecoveryState | null = null;
   let unsubscribeHostOwner: (() => void) | null = null;
 
   const guardedActionFrame = (
@@ -9032,17 +9032,13 @@ function buildChatSessionStore(
                 get().pendingActions,
                 clientActionId,
               );
-              if (
-                live !== null &&
-                hostOwnerChanged(live.hostOwner, options.hostId)
-              ) {
-                queueMicrotask(() => returnToPresser(live));
+              // The chat has settled it since, or a later Retry took over.
+              if (live === null || live.submittedAt !== submittedAt)
                 return false;
-              }
-              return (
-                source === "speech" ||
-                stillPending(get, clientActionId, submittedAt)
-              );
+              if (!hostOwnerChanged(live.hostOwner, options.hostId))
+                return true;
+              queueMicrotask(() => returnToPresser(live));
+              return false;
             },
           ),
           withdrawal.signal,
@@ -9374,16 +9370,12 @@ function buildChatSessionStore(
         keepUnsent({ ...message, unconfirmedActionId: send.clientActionId });
     };
 
-    /** The same for a resent message whose image recovery was given up. */
-    const keepUnsentRecovery = (
+    /** The same for a message held by its recovery record. */
+    const keepRecovery = (
       recovery: HashOnlyRecoveryState,
       reason: string,
-    ): boolean => {
-      if (
-        recovery.resent !== true ||
-        !draftWriteStillCurrent(recovery.lifetime)
-      )
-        return false;
+    ): boolean =>
+      draftWriteStillCurrent(recovery.lifetime) &&
       keepUnsent({
         messageId: recovery.messageId,
         content: recovery.wireContent,
@@ -9398,8 +9390,6 @@ function buildChatSessionStore(
         sentAt: recovery.sentAt,
         reason,
       });
-      return true;
-    };
 
     /**
      * What was said and the host had not recorded when this session ends,
@@ -17256,9 +17246,21 @@ function buildChatSessionStore(
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
-      const alreadyRecorded =
-        messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
-        keepUnsentRecovery(recovery, reason);
+      const heldBack =
+        reason === HOST_OWNER_CHANGED_MESSAGE &&
+        !pendingSandboxMessageOwnsAction(recovery.clientActionId);
+      const hostHasIt = messageDeliveryNames(
+        state.messageDelivery,
+        recovery.messageId,
+      );
+      const staysInChat =
+        !hostHasIt &&
+        (recovery.resent === true ||
+          (heldBack && state.failedSendRestoration !== null)) &&
+        draftWriteStillCurrent(recovery.lifetime);
+      // A row that could not be saved still shows here, so nothing else does.
+      if (staysInChat) keepRecovery(recovery, reason);
+      const alreadyRecorded = hostHasIt || staysInChat;
       const mainDisplaced =
         !alreadyRecorded &&
         recovery.restore.draftDeliveries !== undefined &&
@@ -17387,6 +17389,9 @@ function buildChatSessionStore(
         get().failedSendRestoration?.clientActionId !== recovery.clientActionId
       ) {
         releaseStagingRevisionFor(recovery.clientActionId);
+      } else if (heldBack) {
+        heldBackSend = recovery;
+        keepDisplacedInChat(recovery.clientActionId);
       }
     };
 
@@ -17429,16 +17434,12 @@ function buildChatSessionStore(
         get().failedSendRestoration,
         clientActionId,
       );
-      // A held sandbox send is its own copy, and returns by itself.
-      const sandboxOwned = pendingSandboxMessageOwnsAction(clientActionId);
       const answer = heldBackAnswer({
         hasWords: restore !== null || pending.spoken === true,
         mayHaveArrived: pending.resent === true,
       });
       const recovery =
-        answer !== "return" ||
-        pending.spoken === true ||
-        (slotTaken && !sandboxOwned)
+        answer !== "return" || pending.spoken === true
           ? null
           : recoveryOf(pending, messageId, restore, HOST_OWNER_CHANGED_MESSAGE);
       if (recovery === null) {
@@ -17449,7 +17450,6 @@ function buildChatSessionStore(
         return;
       }
       if (!slotTaken) putFoldersBack();
-      if (!sandboxOwned) heldBackSend = pending;
       set((state) => ({
         hashOnlyRecoveries: {
           ...state.hashOnlyRecoveries,
@@ -17458,7 +17458,6 @@ function buildChatSessionStore(
       }));
       retireUnsentAction(set, clientActionId);
       abandonHashOnlyRecovery(recovery, HOST_OWNER_CHANGED_MESSAGE, false);
-      keepDisplacedInChat(clientActionId);
     };
 
     /**
@@ -17484,14 +17483,14 @@ function buildChatSessionStore(
       const restoration = get().failedSendRestoration;
       if (restoration === null) return false;
       const { clientActionId, messageId } = restoration;
-      const pending = heldBackSend;
-      if (pending?.clientActionId !== clientActionId) return false;
+      const held = heldBackSend;
+      if (held?.clientActionId !== clientActionId) return false;
       const handBack = peekMainDraftHandBack(messageId, clientActionId);
       if (
         handBack === null ||
         (handBack.outcome === "slot" && handBack.returnedTo === null)
       ) {
-        const saved = keepUnsentSend(pending, HOST_OWNER_CHANGED_MESSAGE);
+        const saved = keepRecovery(held, HOST_OWNER_CHANGED_MESSAGE);
         if (restoration.mainDisplaced === true) {
           if (!saved) {
             // Main's copy is the only saved one, and is recovered as today.

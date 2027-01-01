@@ -1,3 +1,4 @@
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { heldBackAnswer } from "@/lib/chats/held-back-message";
 import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import {
@@ -3144,7 +3145,8 @@ function prepareAndDeliverSend(input: {
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
   markSandboxDelivery(send.id, "prepare");
-  void preparePendingChatContent(hostId, input.client, send.content, {
+  const images = queueOwnerBlobClient(input.client, send.userId, input.stage);
+  void preparePendingChatContent(hostId, images, send.content, {
     browserAnnotations,
     ownerUserId: send.userId,
   })
@@ -3175,6 +3177,7 @@ function prepareAndDeliverSend(input: {
         client: input.client,
         epicId: send.epicId,
         chatId: send.request.kind === "message" ? send.request.chatId : null,
+        hostOwner: stagedSandboxOwner(input.stage, send.userId),
       });
       if (!stillPreparing()) return;
       const content = heldContentToDeliver(prepared.content, outcome);
@@ -3381,7 +3384,7 @@ function reportPendingCapturePreparationFailure(
 
 async function preparePendingChatContent(
   hostId: string,
-  client: HostClient<HostRpcRegistry>,
+  client: DraftBlobClient,
   content: JsonContent,
   input: {
     readonly browserAnnotations: readonly BrowserAnnotationRecord[];
@@ -3446,7 +3449,7 @@ function notSent(surfaceKey: string): void {
  */
 async function contentForHost(
   hostId: string,
-  client: HostClient<HostRpcRegistry>,
+  client: DraftBlobClient,
   content: JsonContent,
   ownerUserId: string | null,
 ): Promise<{
@@ -3463,7 +3466,7 @@ async function contentForHost(
     createAttachmentsByHashSupported(hostId, "epic.createChat")
       ? await confirmAttachmentsByHash({
           hostId,
-          client: queueOwnerBlobClient(client, ownerUserId),
+          client,
           plan,
           ownerUserId,
           onProgress: null,

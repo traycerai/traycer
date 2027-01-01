@@ -7681,7 +7681,7 @@ function useChatTileSessionViewModel(
   const takeWritePress = useWritePress();
   const supplyMessageFiles = useSupplyMessageFiles();
   const supplyChatFiles = useCallback<ChatFilesSupply>(
-    (content, press) =>
+    (content, press, hostOwner) =>
       supplyMessageFiles({
         content,
         target:
@@ -7692,6 +7692,7 @@ function useChatTileSessionViewModel(
                 client: tabHostClient,
                 epicId: currentEpicId,
                 chatId: node.id,
+                hostOwner,
               },
         press,
         signal: null,
@@ -8816,8 +8817,10 @@ function useChatTileSessionViewModel(
     ],
   );
   const supplyUnsentFiles = useCallback(
-    (content: Parameters<ChatFilesSupply>[0]) =>
-      supplyChatFiles(content, takeWritePress()),
+    (
+      content: Parameters<ChatFilesSupply>[0],
+      hostOwner: HostOwnerRead | null,
+    ) => supplyChatFiles(content, takeWritePress(), hostOwner),
     [supplyChatFiles, takeWritePress],
   );
   const unconfirmedIds = useMemo(
@@ -9437,7 +9440,7 @@ function useChatTileSessionViewModel(
   // chat is asked of this computer at once, whatever this chat waits for, unless
   // its sandbox sleeps: the press then starts that and leaves the question here.
   const supplyComposerFiles = useCallback<ComposerFilesSupply>(
-    (content, press, toSideChat) => {
+    (content, press, hostOwner, toSideChat) => {
       const live = handle.store.getState();
       const held = toSideChat
         ? props.restingSandbox?.kind === "resting"
@@ -9448,7 +9451,7 @@ function useChatTileSessionViewModel(
             evictedSend?.awaitingAck === true ||
             (canHoldHere &&
               (waitingForEarlier || waitingForChatConnection(live))));
-      return held ? null : supplyChatFiles(content, press);
+      return held ? null : supplyChatFiles(content, press, hostOwner);
     },
     [
       activeEditingQueueItemId,
@@ -9521,7 +9524,11 @@ function useChatTileSessionViewModel(
       const accepted =
         messageFiles(content).length === 0
           ? deliver(NO_FILES)
-          : supplyChatFiles(content, takeWritePress()).then((outcome) => {
+          : supplyChatFiles(
+              content,
+              takeWritePress(),
+              send.hostOwner ?? null,
+            ).then((outcome) => {
               // A closed tile gave the message back to the composer meanwhile.
               if (!evictedSend.holds(send)) return false;
               const live = handle.store.getState();
@@ -9533,7 +9540,8 @@ function useChatTileSessionViewModel(
                 return false;
               }
               if (outcome.kind === "supplied") return deliver(outcome.files);
-              if (outcome.kind !== "ended")
+              // Settling it unsent gives it back for its new owner.
+              if (outcome.kind !== "ended" && outcome.kind !== "new-owner")
                 evictedSend.returnForFiles(send, outcome);
               return false;
             });
@@ -9703,8 +9711,11 @@ function useChatTileSessionViewModel(
         return submitHeldMessage(submit, "deferred-action");
       };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
-        const outcome = await supplyChatFiles(content, press);
-        if (stoppedForNewOwner(submit.hostOwner, activeHostId)) return false;
+        const outcome = await supplyChatFiles(
+          content,
+          press,
+          submit.hostOwner ?? null,
+        );
         const files = suppliedOrTold(outcome, "message");
         if (files === null) return false;
         const refusal = nextStepSendRefusal();

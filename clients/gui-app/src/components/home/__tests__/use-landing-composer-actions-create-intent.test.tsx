@@ -1802,11 +1802,22 @@ describe("useLandingComposerActions durable create intent", () => {
   });
 
   it.each([
-    { when: "still waiting", committed: false, told: 1 },
-    { when: "created from another window meanwhile", committed: true, told: 0 },
+    { when: "still waiting", committed: false, told: 1, moved: false },
+    {
+      when: "created from another window meanwhile",
+      committed: true,
+      told: 0,
+      moved: false,
+    },
+    {
+      when: "unconfirmed and its computer's owner changed",
+      committed: false,
+      told: 1,
+      moved: true,
+    },
   ])(
     "tells $told time(s) that a Retry sent nothing for its file with the task $when",
-    async ({ committed, told }) => {
+    async ({ committed, told, moved }) => {
       recordNegotiatedHostManifest(TEST_HOST_ID, {
         "epic.create": { major: 1, minor: 7 },
       });
@@ -1878,15 +1889,18 @@ describe("useLandingComposerActions durable create intent", () => {
       const row = handoffOf(epicId);
       if (row === null) throw new Error("expected the saved opening");
       // A team's computer refuses a file that nobody can supply.
+      const team = sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "T" });
       installHostDirectoryRows([
-        sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+        moved ? sandboxHostEntry(TEST_HOST_ID, null) : team,
       ]);
       onTestFinished(resetHostDirectoryRows);
       vi.mocked(toast.error).mockClear();
+      const warned = vi.mocked(toast.warning).mock.calls.length;
 
       await act(async () => {
         const retry = result.current.retryOpening(row);
         await asked.promise;
+        installHostDirectoryRows([team]);
         if (committed) {
           useInitialChatHandoffStore.getState().recordOpeningAnswer(
             row,
@@ -1908,6 +1922,11 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(handoffOf(epicId)?.opening?.committed).toBe(committed);
       expect(epicCreateCalls()).toHaveLength(1);
       expect(toast.error).toHaveBeenCalledTimes(told);
+      if (moved)
+        expect(toast.error).toHaveBeenCalledWith(
+          "Couldn’t confirm task creation. Retry to check.",
+        );
+      expect(vi.mocked(toast.warning).mock.calls).toHaveLength(warned);
     },
   );
 

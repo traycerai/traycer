@@ -299,7 +299,11 @@ describe("startSideChat", () => {
         files: [file],
         held: [file],
       });
-      const outcome = await computer.supply(content, testWritePress().press);
+      const outcome = await computer.supply(
+        content,
+        testWritePress().press,
+        null,
+      );
       if (outcome.kind !== "supplied") throw new Error("not supplied");
       const recorder = createChatRecorder();
 

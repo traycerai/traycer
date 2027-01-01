@@ -3248,6 +3248,7 @@ function ComputerLandingComposer(
             draftId: draftId ?? createdUnboundDraftIdRef.current,
             onCreated: captureSetupTaskOrigin(staged),
             owner: sandboxOwner,
+            pressedHost: () => scope?.host,
             text,
             hand: (epicId, taskHostId) => {
               const result = handLandingSandboxSend({

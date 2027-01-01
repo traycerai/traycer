@@ -1057,18 +1057,21 @@ export const usePendingSandboxSendStore =
             ).effects.includes("remove")
           )
             return false;
+          const recorded = send.returnRequested;
+          // A return to the chat can still learn that its computer moved.
           if (
-            send.returnRequested !== undefined &&
-            (send.returnRequested.saveInDrafts || !saveInDrafts)
+            recorded !== undefined &&
+            (recorded.saveInDrafts ||
+              (!saveInDrafts && (!inChat || recorded.inChat === true)))
           )
             return true;
           const requested = {
             saveInDrafts,
             ...(inChat ? { inChat: true as const } : {}),
             destination:
-              send.returnRequested === undefined
+              recorded === undefined
                 ? destination
-                : (send.returnRequested.destination ?? null),
+                : (recorded.destination ?? null),
           };
           try {
             set({

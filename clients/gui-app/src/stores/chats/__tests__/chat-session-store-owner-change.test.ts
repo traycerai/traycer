@@ -314,6 +314,43 @@ describe("a message held back while its box can't take it", () => {
   });
 });
 
+describe("an opening given back for its new owner before it was sent", () => {
+  function giveBack(reason: string): void {
+    state().returnSeededUserMessage({
+      browserAnnotations: [],
+      draftDeliveries: undefined,
+      accountContext: undefined,
+      messageId: "opening",
+      clientActionId: "send-opening",
+      content: CONTENT,
+      sender: SENDER,
+      settings: SETTINGS,
+      reason,
+    });
+    expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
+  }
+
+  it.each([
+    {
+      how: "its box is taken",
+      leave: () => state().stateFailedSendRestoration("send-opening"),
+    },
+    { how: "the chat closes first", leave: () => chat.handle.dispose() },
+  ])("stays in the chat as not sent when $how", ({ leave }) => {
+    giveBack(LINE);
+    leave();
+    expect(kept()).toEqual([
+      { content: CONTENT, settings: SETTINGS, reason: LINE },
+    ]);
+  });
+
+  it("is left as it was when it came back for another reason", () => {
+    giveBack("a.csv isn't available.");
+    state().stateFailedSendRestoration("send-opening");
+    expect(kept()).toEqual([]);
+  });
+});
+
 it.each([TEAM, PERSONAL])(
   "ends a reaction the writer still holds only for a new owner, and gives nothing back",
   async (row) => {
@@ -445,6 +482,39 @@ describe("words said on a call that the writer still holds", () => {
       ]);
     },
   );
+
+  it("do not go again once the chat has settled them", async () => {
+    sendTyped(true);
+    expect(write(held())).toBe(true);
+    chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    emitLegacySnapshot(chat.callbacks(), ADDRESS, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    expect(chat.sent).toHaveLength(2);
+    const again = held();
+    const [actionId] = Object.keys(state().pendingActions);
+    chat.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: ADDRESS.epicId,
+      chatId: ADDRESS.chatId,
+      clientActionId: actionId,
+      action: "send",
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    expect(state().pendingActions).toEqual({});
+    installHostDirectoryRows([TEAM]);
+
+    expect(write(again)).toBe(false);
+    await settle();
+    expect(kept()).toEqual([]);
+    expect(state().failedSendRestoration).toBeNull();
+  });
 
   it("stay in the chat as not sent, with the reason", async () => {
     sendTyped(true);

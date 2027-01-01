@@ -24,6 +24,10 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
   sandboxHostEntry,
@@ -133,6 +137,9 @@ function landingHost(refusedFirst: boolean) {
     host,
     creates: () =>
       host.sent().filter((request) => request.method === "epic.create").length,
+    uploads: () =>
+      host.sent().filter((request) => request.method === "drafts.putBlob")
+        .length,
   };
 }
 
@@ -154,7 +161,7 @@ describe("home Send while its computer changes owner", () => {
     },
   ])("as $wait", ({ refusedFirst, held, before }) => {
     async function sendAcross(after: typeof PERSONAL) {
-      const { host, creates } = landingHost(refusedFirst);
+      const { host, creates, uploads } = landingHost(refusedFirst);
       const read = holdImageRead(held, IMAGE_BYTES);
       const { send, settled } = mountLanding(host);
       send(imageEditor(true));
@@ -168,15 +175,16 @@ describe("home Send while its computer changes owner", () => {
           expect(settled).toHaveBeenCalled();
         });
       });
-      return creates;
+      return { creates, uploads };
     }
 
     it("is not created, and the text and image stay in one draft", async () => {
-      const creates = await sendAcross(TEAM);
+      const { creates, uploads } = await sendAcross(TEAM);
       await waitFor(() =>
         expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]),
       );
       expect(creates()).toBe(before);
+      expect(uploads()).toBe(before);
       expect(draftsHoldingTheSend()).toBe(1);
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     });
@@ -185,8 +193,9 @@ describe("home Send while its computer changes owner", () => {
       { owner: "the same", row: PERSONAL },
       { owner: "not readable", row: UNREADABLE },
     ])("is created when the owner is $owner", async ({ row }) => {
-      const creates = await sendAcross(row);
+      const { creates, uploads } = await sendAcross(row);
       await waitFor(() => expect(creates()).toBe(before + 1));
+      expect(uploads()).toBe(before + 1);
       expect(shown.lines).toEqual([]);
     });
   });
@@ -194,10 +203,22 @@ describe("home Send while its computer changes owner", () => {
   describe("again, after the first create's answer was lost", () => {
     const DRAFT_ID = "draft-repeat";
 
-    async function repeatAcross(after: typeof PERSONAL) {
+    async function repeatAcross(after: typeof PERSONAL, withFile: boolean) {
       let creates = 0;
+      const file = await deviceFile("a.csv");
+      const question = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      let asks = 0;
       const host = createAccountHost({
         "drafts.putBlob": () => ({ ok: true }),
+        "drafts.findFiles": async () => {
+          asks += 1;
+          if (asks > 1) {
+            question.resolve();
+            await answer.promise;
+          }
+          return { missing: [], unread: [] };
+        },
         "epic.create": () => {
           creates += 1;
           if (creates === 1)
@@ -216,7 +237,12 @@ describe("home Send while its computer changes owner", () => {
       recordNegotiatedHostManifest(host.hostId, {
         "epic.create": { major: 1, minor: 7 },
       });
-      const editor = imageEditor(false);
+      const editor = withFile
+        ? {
+            ...editorHandleForPrompt(PROMPT),
+            getJSON: () => docOfDeviceFiles([file]),
+          }
+        : imageEditor(false);
       const content = editor.getJSON();
       const drafts = useLandingDraftStore.getState();
       drafts.createDraftWithId(DRAFT_ID, null);
@@ -247,7 +273,9 @@ describe("home Send while its computer changes owner", () => {
       expect(creates).toBe(1);
       first.release();
 
-      const again = holdImageRead(1, IMAGE_BYTES);
+      const again = withFile
+        ? { started: question.promise, release: () => answer.resolve() }
+        : holdImageRead(1, IMAGE_BYTES);
       press();
       await again.started;
       installHostDirectoryRows([after]);
@@ -258,20 +286,26 @@ describe("home Send while its computer changes owner", () => {
       return { creates: () => creates, view: runtime.pendingTask.view };
     }
 
-    it("is not sent, and is not called unsent: the first may have made the task", async () => {
-      const { creates, view } = await repeatAcross(TEAM);
-      expect(creates()).toBe(1);
-      expect(shown.lines).toEqual([]);
-      expect(view.getState()).toMatchObject({
-        failed: true,
-        deliveryError: "Couldn’t confirm task creation. Retry to check.",
-      });
-    });
+    it.each([{ withFile: false }, { withFile: true }])(
+      "is not sent, and is not called unsent: the first may have made the task (file: $withFile)",
+      async ({ withFile }) => {
+        const { creates, view } = await repeatAcross(TEAM, withFile);
+        expect(creates()).toBe(1);
+        expect(shown.lines).toEqual([]);
+        expect(view.getState()).toMatchObject({
+          failed: true,
+          deliveryError: "Couldn’t confirm task creation. Retry to check.",
+        });
+      },
+    );
 
-    it("is sent when the owner is the same", async () => {
-      const { creates } = await repeatAcross(PERSONAL);
-      expect(creates()).toBe(2);
-      expect(shown.lines).toEqual([]);
-    });
+    it.each([{ withFile: false }, { withFile: true }])(
+      "is sent when the owner is the same (file: $withFile)",
+      async ({ withFile }) => {
+        const { creates } = await repeatAcross(PERSONAL, withFile);
+        expect(creates()).toBe(2);
+        expect(shown.lines).toEqual([]);
+      },
+    );
   });
 });

@@ -47,6 +47,12 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { readHostOwner } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { createStore } from "zustand/vanilla";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
@@ -1537,6 +1543,34 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
+  });
+
+  it("starts a staged task for the owner its computer had at Send", async () => {
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
+    const hostId = testState.placementHostId;
+    onTestFinished(() => resetHostDirectoryRows());
+    installHostDirectoryRows([sandboxHostEntry(hostId, null)]);
+    const owner = readHostOwner(hostId);
+    const checked =
+      Promise.withResolvers<
+        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
+      >();
+    testState.refetchAuthUser.mockReturnValue(checked.promise);
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+    await sendFromComposer();
+    installHostDirectoryRows([
+      sandboxHostEntry(hostId, { id: "team-1", name: "Team" }),
+    ]);
+    await act(async () => {
+      checked.resolve({ data: null, isError: false });
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+    expect(testState.startTask.mock.calls[0][0].pressedHost?.()).toEqual({
+      hostId,
+      owner,
+    });
   });
 
   it("keeps the payer shown at Send across the landing account refresh", async () => {

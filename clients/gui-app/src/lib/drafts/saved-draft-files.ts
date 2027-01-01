@@ -162,7 +162,7 @@ export async function supplySavedDraftFiles(
     // Without the task and the chat: a copy of theirs is no copy of the draft's,
     // which is what the person's cloud drafts and other drafts are served from.
     const lacking = await lackingAt(
-      { ...target, epicId: null, chatId: null },
+      { ...target, epicId: null, chatId: null, hostOwner: null },
       owed,
       signal,
     );

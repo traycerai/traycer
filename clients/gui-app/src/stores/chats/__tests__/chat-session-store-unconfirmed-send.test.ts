@@ -277,7 +277,7 @@ describe("a typed send at the end of the relay mask", () => {
         harness?.handle.store.getState().recoverUnsentMessage(send.messageId, {
           kind: "retry",
           prepare: (dispatch, { settings }) =>
-            dispatch(sendable(CONTENT), settings),
+            dispatch(sendable(CONTENT), settings, null),
         });
       expect(await retry()).toBe(allowed);
       if (!allowed) {
@@ -329,7 +329,7 @@ describe("a typed send at the end of the relay mask", () => {
             .recoverUnsentMessage(send.messageId, {
               kind: "retry",
               prepare: (dispatch, { settings }) =>
-                dispatch(sendable(CONTENT), settings),
+                dispatch(sendable(CONTENT), settings, null),
             }),
         ).toBe(true);
         expect(sendFrames(harness)[1]).toMatchObject(send);
@@ -417,7 +417,7 @@ describe("a send unanswered at the display deadline", () => {
       store.getState().recoverUnsentMessage(send.messageId, {
         kind: "retry",
         prepare: (dispatch, { settings }) =>
-          dispatch(sendable(CONTENT), settings),
+          dispatch(sendable(CONTENT), settings, null),
       });
     expect(await retry()).toBe(true);
     expect(await retry()).toBe(false);

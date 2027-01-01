@@ -74,6 +74,7 @@ interface UnsentSendsInput {
   readonly isQueueEditOpen: () => boolean;
   readonly supplyFiles: (
     content: UnsentMessage["content"],
+    hostOwner: HostOwnerRead | null,
   ) => Promise<MessageFilesOutcome>;
   /** Why nothing is sent while the account the box shows does not pay yet. */
   readonly accountChangeRefusal: () => string | null;
@@ -246,7 +247,7 @@ export function useUnsentSends(
         kind: "retry",
         prepare: async (dispatch, offer) => {
           if (toldStopped()) return false;
-          const supplied = await supplyFiles(offer.content);
+          const supplied = await supplyFiles(offer.content, hostOwner);
           if (toldStopped()) return false;
           const files = suppliedOrTold(supplied, "message");
           if (files === null) return false;

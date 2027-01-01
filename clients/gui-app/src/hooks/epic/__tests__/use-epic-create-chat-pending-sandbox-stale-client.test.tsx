@@ -38,7 +38,10 @@ vi.mock("sonner", () => ({
 const { putDraftBlobs } = vi.hoisted(() => ({
   putDraftBlobs: vi.fn<() => Promise<void>>(() => Promise.resolve()),
 }));
-vi.mock("@/lib/drafts/draft-blob-transport", () => ({
+vi.mock("@/lib/drafts/draft-blob-transport", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/drafts/draft-blob-transport")
+  >()),
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations: vi.fn(),
   putDraftBlobs,

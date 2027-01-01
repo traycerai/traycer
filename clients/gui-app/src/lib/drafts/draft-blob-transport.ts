@@ -1,3 +1,7 @@
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   draftMirrorRequestLifetime,
@@ -386,6 +390,29 @@ export type DraftBlobClient = {
    */
   readonly requestWithOptions: HostRequester<HostRpcRegistry>["requestWithOptions"];
 };
+
+/** `client`, whose every request leaves only while `current` still holds. */
+export function guardedBlobClient(
+  client: DraftBlobClient,
+  current: () => boolean,
+): DraftBlobClient {
+  return {
+    request: (method, params) =>
+      current()
+        ? client.request(method, params)
+        : Promise.reject(new Error("The upload's message is not going out")),
+    requestWithOptions: (method, params, options) => {
+      const signal = options.dispatchSignal ?? null;
+      return client.requestWithOptions(method, params, {
+        ...options,
+        dispatchSignal: guardHostDispatch(
+          AbortSignal.any(signal === null ? [] : [signal]),
+          () => hostDispatchIsCurrent(signal) && current(),
+        ),
+      });
+    },
+  };
+}
 
 interface BlobUploadScope {
   readonly ownerUserId: string | null;

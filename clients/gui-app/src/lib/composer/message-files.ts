@@ -15,7 +15,13 @@ import {
   draftMirrorWriteSignal,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
-import { readHostOwner } from "@/lib/host/host-owner";
+import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  readHostOwner,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
@@ -106,6 +112,8 @@ export function sendableContent(
 export interface MessageFilesTarget extends FileAttachmentUploadTarget {
   readonly epicId: string | null;
   readonly chatId: string | null;
+  /** Who owned the computer when the message was pressed. */
+  readonly hostOwner: HostOwnerRead | null;
 }
 
 export type MessageFilesOutcome =
@@ -117,12 +125,14 @@ export type MessageFilesOutcome =
   /** The computer did not answer, or did not get a file. Sending can work again. */
   | { readonly kind: "failed" }
   /** The computer's version takes no files. */
-  | { readonly kind: "outdated" };
+  | { readonly kind: "outdated" }
+  /** The computer has another owner than at the press, and gets no file. */
+  | { readonly kind: "new-owner" };
 
 /** Why a message with files was not sent. */
 export type MessageFilesRefusal = Extract<
   MessageFilesOutcome,
-  { readonly kind: "missing" | "failed" | "outdated" }
+  { readonly kind: "missing" | "failed" | "outdated" | "new-owner" }
 >;
 
 /** The files a surface keeps itself, beside those in the device's store. */
@@ -182,18 +192,24 @@ export async function supplyMessageFiles(
   if (files.length === 0 || files.length > MAX_FILE_ATTACHMENTS_PER_MESSAGE)
     return supplied();
   if (target === null) return { kind: "failed" };
+  const moved = () => hostOwnerChanged(target.hostOwner, target.hostId);
   const lifetime = draftMirrorWriteSignal();
   const signal = guardHostDispatch(
     anyAbortSignal(
       input.signal === null ? [lifetime] : [lifetime, input.signal],
     ),
-    () => draftMirrorWriteIsCurrent(lifetime),
+    () => draftMirrorWriteIsCurrent(lifetime) && !moved(),
   );
-  const ended = (): boolean => signal.aborted || writePressEnded(press);
-  if (ended()) return { kind: "ended" };
+  const stopped = (): MessageFilesOutcome | null => {
+    if (signal.aborted || writePressEnded(press)) return { kind: "ended" };
+    return moved() ? { kind: "new-owner" } : null;
+  };
+  const refused = stopped();
+  if (refused !== null) return refused;
   try {
     const lacking = await uploadLackingFiles(input, target, files, signal);
-    if (ended()) return { kind: "ended" };
+    const late = stopped();
+    if (late !== null) return late;
     if (lacking === null || readHostOwner(target.hostId)?.kind !== "team")
       return supplied();
     const missing = files.filter(({ hash }) => lacking.missing.has(hash));
@@ -204,7 +220,8 @@ export async function supplyMessageFiles(
       };
     return lacking.unread.size > 0 ? { kind: "failed" } : supplied();
   } catch (error: unknown) {
-    if (ended()) return { kind: "ended" };
+    const late = stopped();
+    if (late !== null) return late;
     appLogger.warn("[message-files] supplying a message's files failed", {
       error: describeLogError(error),
     });
@@ -387,6 +404,8 @@ export function messageFilesRefusalText(refusal: MessageFilesRefusal): string {
       return "Couldn't send the attached files.";
     case "missing":
       return missingFilesText(refusal.fileNames);
+    case "new-owner":
+      return HOST_OWNER_CHANGED_MESSAGE;
   }
 }
 
@@ -398,7 +417,10 @@ function missingFilesText(fileNames: readonly string[]): string {
 
 /** What to do about it: an edit takes no new files. */
 function refusalAdvice(
-  refusal: Exclude<MessageFilesRefusal, { readonly kind: "outdated" }>,
+  refusal: Extract<
+    MessageFilesRefusal,
+    { readonly kind: "missing" | "failed" }
+  >,
   surface: "message" | "edit",
 ): string {
   if (refusal.kind === "failed") return "Try again.";
@@ -410,7 +432,7 @@ function refusalAdvice(
 /** Both on one line, for a message that goes back to the composer. */
 export function messageFilesReturnReason(refusal: MessageFilesRefusal): string {
   const text = messageFilesRefusalText(refusal);
-  return refusal.kind === "outdated"
+  return refusal.kind === "outdated" || refusal.kind === "new-owner"
     ? text
     : `${text} ${refusalAdvice(refusal, "message")}`;
 }
@@ -422,6 +444,10 @@ export function showMessageFilesRefusal(
 ): void {
   if (refusal.kind === "outdated") {
     showHostOutdatedForFilesToast();
+    return;
+  }
+  if (refusal.kind === "new-owner") {
+    tellHostOwnerChanged();
     return;
   }
   reportableErrorToast(

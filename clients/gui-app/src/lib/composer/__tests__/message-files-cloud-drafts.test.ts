@@ -141,7 +141,13 @@ function rig(input: {
     send: (files) =>
       supplyMessageFiles({
         content: docOfFileNodes(files.map((file) => fileNodeAttrs(file))),
-        target: { hostId, client, epicId: "epic-1", chatId: "chat-1" },
+        target: {
+          hostId,
+          hostOwner: null,
+          client,
+          epicId: "epic-1",
+          chatId: "chat-1",
+        },
         readHeld: (hash) =>
           Promise.resolve(
             input.onDevice.find((file) => file.hash === hash)?.bytes,

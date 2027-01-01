@@ -187,6 +187,7 @@ function stopDisposition(
 export type ComposerFilesSupply = (
   content: JsonContent,
   press: WritePress,
+  hostOwner: HostOwnerRead | null,
   toSideChat: boolean,
 ) => Promise<MessageFilesOutcome> | null;
 
@@ -1544,9 +1545,13 @@ export function useChatComposerSubmit(
             return;
           }
           const supplied = hasFiles
-            ? await supplyFiles(editorContent, press, sideChatPreflight)
+            ? await supplyFiles(
+                editorContent,
+                press,
+                hostOwner,
+                sideChatPreflight,
+              )
             : null;
-          if (stoppedForNewOwner(hostOwner, targetHostId)) return;
           const files =
             supplied === null ? NO_FILES : suppliedOrTold(supplied, "message");
           if (files === null) return;

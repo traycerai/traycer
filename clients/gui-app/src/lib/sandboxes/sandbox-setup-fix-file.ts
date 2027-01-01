@@ -1,3 +1,4 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { FileAttachmentAttrs } from "@traycer/protocol/common/file-attachment";
@@ -145,7 +146,7 @@ export async function prepareSetupFixFile(input: {
       sha256: attrs.hash,
       bytesBase64,
     },
-    signal: new AbortController().signal,
+    signal: guardHostDispatch(new AbortController().signal, stillCurrent),
   });
   if (!reply.ok || !cloud.onOriginSignIn())
     throw new Error("Could not load setup.");

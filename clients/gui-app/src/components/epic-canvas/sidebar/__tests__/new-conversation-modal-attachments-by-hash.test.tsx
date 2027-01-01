@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
@@ -420,7 +421,10 @@ type FakePlacementClient = {
   readonly requestWithOptions: (
     method: string,
     params: { readonly sha256: string },
-    options: { readonly signal: AbortSignal | undefined },
+    options: {
+      readonly signal: AbortSignal | undefined;
+      readonly dispatchSignal?: AbortSignal | null;
+    },
   ) => Promise<unknown>;
 };
 
@@ -453,8 +457,17 @@ function makePlacementTarget(
       getActiveHostId: () => hostId,
       request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
       requestWithOptions: vi.fn(
-        (method: string, params: { readonly sha256: string }) => {
+        (
+          method: string,
+          params: { readonly sha256: string },
+          options: {
+            readonly signal: AbortSignal | undefined;
+            readonly dispatchSignal?: AbortSignal | null;
+          },
+        ) => {
           if (method !== "drafts.putBlob") return Promise.resolve({});
+          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+            return Promise.reject(new Error("not sent"));
           testState.putBlobCalls.push({ sha256: params.sha256, hostId });
           return new Promise<{ readonly ok: boolean }>((resolve) => {
             (testState.putBlobResponse ??= []).push(resolve);
@@ -1222,6 +1235,38 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       await submitAndSettle();
       expect(testState.createRequests).toHaveLength(1);
     });
+
+    it.each([TEAM, PERSONAL])(
+      "uploads an image still being read only to the same owner",
+      async (row) => {
+        installHostDirectoryRows([PERSONAL]);
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.createChat": { major: 1, minor: 2 },
+        });
+        const reading = Promise.withResolvers<void>();
+        const read = Promise.withResolvers<Uint8Array>();
+        imageStoreMocks.getImageBytes.mockImplementation(() => {
+          reading.resolve();
+          return read.promise;
+        });
+        renderModal(byHashImageDoc("first"));
+        act(() => {
+          testState.bodySubmit?.();
+        });
+        await reading.promise;
+        installHostDirectoryRows([row]);
+        await act(async () => {
+          read.resolve(IMAGE_BYTES);
+          await flushMicrotasks();
+        });
+        if (row === TEAM)
+          await screen.findAllByText(HOST_OWNER_CHANGED_MESSAGE);
+        else
+          await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+        expect(testState.putBlobCalls).toHaveLength(row === TEAM ? 0 : 1);
+        expect(testState.createRequests).toEqual([]);
+      },
+    );
 
     it("creates the chat when the owner is the same", async () => {
       await sendAcross(PERSONAL);

@@ -115,6 +115,7 @@ import { useHostBinding } from "@/lib/host/runtime";
 import {
   HOST_OWNER_CHANGED_MESSAGE,
   hostOwnerChanged,
+  type HostOwnerRead,
 } from "@/lib/host/host-owner";
 import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
@@ -413,10 +414,14 @@ function seededMessage(
     hostId: handoff.hostId,
     clientActionId: first.clientActionId,
     content: first.content,
+    hostOwner: first.hostOwner,
   };
 }
 
-type SupplySeedFiles = (content: JsonContent) => Promise<MessageFilesOutcome>;
+type SupplySeedFiles = (
+  content: JsonContent,
+  hostOwner: HostOwnerRead | null,
+) => Promise<MessageFilesOutcome>;
 
 /**
  * The computer is asked about files only once the chat there can take the
@@ -428,7 +433,7 @@ function useSeedFilesSupply(
 ): SupplySeedFiles | null {
   const takeWritePress = useWritePress();
   const supply = useCallback<SupplySeedFiles>(
-    (content) => supplyFiles(content, takeWritePress()),
+    (content, hostOwner) => supplyFiles(content, takeWritePress(), hostOwner),
     [supplyFiles, takeWritePress],
   );
   return chatTakesMessage ? supply : null;
@@ -507,7 +512,7 @@ function seededSendOf(content: JsonContent, files: SuppliedFiles): SeededSend {
 function useSeededSend(
   handoff: Pick<
     InitialChatHandoff,
-    "key" | "clientActionId" | "hostId" | "content"
+    "key" | "clientActionId" | "hostId" | "content" | "hostOwner"
   > | null,
   nodeId: string,
   getDraftBlobBridgeSupported: () => boolean,
@@ -515,6 +520,7 @@ function useSeededSend(
   supplyFiles: SupplySeedFiles | null,
 ): SeededSend | null {
   const content = handoff?.content ?? null;
+  const hostOwner = handoff?.hostOwner ?? null;
   // The per-REGISTRATION identity, and deliberately not `handoff.key`. The key
   // is `[userId, epicId]`, and a second create in the same epic REPLACES the
   // entry under that same key - so a key match is true across exactly the
@@ -613,7 +619,7 @@ function useSeededSend(
     if (!hasFiles) prepareImages(NO_FILES);
     else if (supply !== null) {
       done = trackSeedUpload(identity);
-      void supply(content).then((outcome) => {
+      void supply(content, hostOwner).then((outcome) => {
         done?.();
         if (cancelled || outcome.kind === "ended") return;
         if (outcome.kind === "supplied") prepareImages(outcome.files);
@@ -633,6 +639,7 @@ function useSeededSend(
     getDraftBlobBridgeSupported,
     hasFiles,
     hostId,
+    hostOwner,
     identity,
     nodeId,
     signIn,
@@ -942,17 +949,13 @@ function returnFollowUpsForNewOwner(
   handoff: InitialChatHandoff,
   unsent: readonly TaskFollowUp[],
 ): readonly TaskFollowUp[] | null {
-  const { draftAddress } = input;
   const { hostId, chatId, messageId } = handoff;
-  if (
-    draftAddress === null ||
-    hostId === null ||
-    chatId === null ||
-    messageId === null
-  )
-    return null;
+  if (hostId === null || chatId === null || messageId === null) return null;
   const changed = followUpsForLastOwner(unsent, handoff);
-  const inBox = composerTakesRun(input, handoff, changed[0]);
+  const draftAddress = composerTakesRun(input, handoff, changed[0])
+    ? input.draftAddress
+    : null;
+  const inBox = draftAddress !== null;
   // Its own claim: the opening's other follow-ups can still go back later.
   const claim = inBox
     ? input.state.draftRestoreClaim("handoff-follow-ups", changed[0].messageId)

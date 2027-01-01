@@ -4,6 +4,7 @@ import {
   pressedHost,
   pressedHostOwner,
   type PressedHost,
+  type HostOwnerRead,
 } from "@/lib/host/host-owner";
 import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
 import {
@@ -2245,8 +2246,9 @@ function draftFilesToSupply(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly press: WritePress;
+  readonly hostOwner: HostOwnerRead | null;
 }): SupplyFilesInput {
-  const { current, written, hostClient, epicId, press } = input;
+  const { current, written, hostClient, epicId, press, hostOwner } = input;
   const { submission } = current;
   const attached = submission?.files ?? current.files;
   return {
@@ -2259,6 +2261,7 @@ function draftFilesToSupply(input: {
             client: hostClient,
             epicId,
             chatId: submission === null ? null : current.chatId,
+            hostOwner,
           },
     press,
     signal: null,
@@ -2758,10 +2761,17 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
-      const supplied = await supplyMessageFiles(
-        draftFilesToSupply({ current, written, hostClient, epicId, press }),
-      );
       const hostOwner = pressedHostOwner(pressedFor, submitHostId);
+      const supplied = await supplyMessageFiles(
+        draftFilesToSupply({
+          current,
+          written,
+          hostClient,
+          epicId,
+          press,
+          hostOwner,
+        }),
+      );
       if (hostOwnerChanged(hostOwner, submitHostId)) {
         setProblem(heldBackProblem(current));
         return;

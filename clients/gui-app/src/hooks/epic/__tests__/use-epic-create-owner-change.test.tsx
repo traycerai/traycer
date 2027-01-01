@@ -157,30 +157,34 @@ type Create = (
   hostOwner: HostOwnerRead | null,
 ) => () => Promise<unknown>;
 
+const TASK = {
+  epic: {
+    id: "epic-1",
+    title: "Epic",
+    initialUserPrompt: "hi",
+    ticketCount: 0,
+    specCount: 0,
+    storyCount: 0,
+    reviewCount: 0,
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    createdBy: "user-a",
+    version: "1",
+  },
+  repoIdentifiers: [],
+  workspaces: [],
+  owner: null,
+};
+
 const createTask: Create = (host, hash, hostOwner) => {
   const view = renderHook(() => useEpicCreateForClient(host.client), {
     wrapper: wrapperFor(host),
   });
   return () =>
     view.result.current.mutateAsync({
+      ...TASK,
       hostOwner,
-      epic: {
-        id: "epic-1",
-        title: "Epic",
-        initialUserPrompt: "hi",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "active",
-        createdAt: 1,
-        updatedAt: 1,
-        createdBy: "user-a",
-        version: "1",
-      },
-      repoIdentifiers: [],
-      workspaces: [],
-      owner: null,
       chat: {
         chatId: "chat-1",
         hostId: host.hostId,
@@ -270,7 +274,9 @@ async function askedForItsImage(
     release.resolve();
     await outcome.settled;
   });
-  return host.sent().filter((sent) => sent.method === method).length;
+  const sent = (name: string) =>
+    host.sent().filter((request) => request.method === name).length;
+  return { creates: sent(method), uploads: sent("drafts.putBlob") };
 }
 
 describe.each([
@@ -285,7 +291,7 @@ describe.each([
         await askedForItsImage(method, create, OWN, [
           sandboxHostEntry(host, TEAM),
         ]),
-      ).toBe(1);
+      ).toEqual({ creates: 1, uploads: 0 });
     });
 
     it.each([
@@ -309,11 +315,39 @@ describe.each([
           await askedForItsImage(method, create, hostOwner, [
             row(mockLocalHostEntry.hostId, team),
           ]),
-        ).toBe(2);
+        ).toEqual({ creates: 2, uploads: 1 });
       },
     );
   },
 );
+
+describe("epic.create with a message's text and no chat", () => {
+  it.each([
+    { owner: "another", hostOwner: OWN, team: TEAM, creates: 0 },
+    { owner: "the same", hostOwner: OWN, team: null, creates: 1 },
+    { owner: "one not saved", hostOwner: null, team: TEAM, creates: 1 },
+  ])(
+    "is sent $creates times to $owner owner",
+    async ({ hostOwner, team, creates }) => {
+      const host = createAccountHost({
+        "epic.create": () => ({ roomInfo: null, task: null }),
+      });
+      host.signIn("user-a");
+      installHostDirectoryRows([sandboxHostEntry(host.hostId, team)]);
+      const view = renderHook(() => useEpicCreateForClient(host.client), {
+        wrapper: wrapperFor(host),
+      });
+      await act(() =>
+        view.result.current
+          .mutateAsync({ ...TASK, hostOwner })
+          .catch(() => undefined),
+      );
+      expect(
+        host.sent().filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(creates);
+    },
+  );
+});
 
 /** One chat create the computer holds until the task's file is ready. */
 async function heldForTheTaskFile(

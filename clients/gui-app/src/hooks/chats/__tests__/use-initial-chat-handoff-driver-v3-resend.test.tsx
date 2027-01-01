@@ -51,6 +51,7 @@ import {
   emitOpeningTurn,
 } from "@/stores/chats/__tests__/chat-session-test-support";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import {
   buildAttachmentsFromJSONContent,
   extractPlainTextFromComposerJSONContent,
@@ -433,12 +434,23 @@ function mountDriver(
   handle: ChatSessionStoreHandle,
   isQueueEditOpen: () => boolean,
 ): void {
+  mountDriverOn(
+    handle,
+    plainRestoreTarget(handle.epicId, CHAT_ID),
+    isQueueEditOpen,
+  );
+}
+
+function mountDriverOn(
+  handle: ChatSessionStoreHandle,
+  draftTarget: ChatRestoreDraftTarget,
+  isQueueEditOpen: () => boolean,
+): void {
   // Match the tile's stable getter and read the store at resend time.
   // A fresh identity retriggers the useSeededSend effect, whose setResolved
   // can loop until the worker dies without reporting a test failure.
   const getDraftBlobBridgeSupported = (): boolean =>
     handle.store.getState().draftBlobBridgeSupported;
-  const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
   renderHook(() =>
     useInitialChatHandoffDriver({
       handle,
@@ -2991,8 +3003,8 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       return upload.promise;
     });
     const supplied = Promise.withResolvers<void>();
-    const supply: ChatFilesSupply = (prompt, press) =>
-      computer.supply(prompt, press).finally(supplied.resolve);
+    const supply: ChatFilesSupply = (prompt, press, hostOwner) =>
+      computer.supply(prompt, press, hostOwner).finally(supplied.resolve);
     registerWaitingHandoff(content, true);
     if (withQueue) {
       attachTwoFollowUps();
@@ -3678,6 +3690,14 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
       followUps: readonly FollowUp[],
       queueEditOpen: boolean,
     ): ChatSessionStoreHandle {
+      const handle = queuedBehindOpening(followUps);
+      mountDriver(handle, () => queueEditOpen);
+      return handle;
+    }
+
+    function queuedBehindOpening(
+      followUps: readonly FollowUp[],
+    ): ChatSessionStoreHandle {
       registerWaitingChatHandoff(textDoc("first message"));
       const store = useInitialChatHandoffStore.getState();
       store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
@@ -3692,10 +3712,31 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
           ...rest,
         })),
       );
-      const handle = actable();
-      mountDriver(handle, () => queueEditOpen);
-      return handle;
+      return actable();
     }
+
+    it("stay in the chat as not sent when it has no box to go to", async () => {
+      const handle = queuedBehindOpening([
+        { id: "one", hostOwner: TYPED_BEFORE },
+      ]);
+      mountDriverOn(
+        handle,
+        {
+          ...plainRestoreTarget(handle.epicId, CHAT_ID),
+          resolve: () => null,
+        },
+        () => false,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(notSent()).toEqual([
+          { messageId: "one", settings: SETTINGS, reason: LINE },
+        ]);
+      });
+      expect(sentIds(handle)).toEqual([]);
+    });
 
     it("go back to the box together, and say why once", async () => {
       const handle = waitingBehindOpening(

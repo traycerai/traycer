@@ -106,6 +106,7 @@ import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import {
@@ -621,7 +622,13 @@ function useCreateChatForClient<TVariables>(
       try {
         await putDraftBlobs(
           hostId,
-          blobClientOnPress(press, client),
+          blobClientOnPress(
+            press,
+            guardedBlobClient(
+              client,
+              () => input.issueCurrent?.(client) ?? true,
+            ),
+          ),
           hashes,
           currentDraftBlobOwnerId(),
         );

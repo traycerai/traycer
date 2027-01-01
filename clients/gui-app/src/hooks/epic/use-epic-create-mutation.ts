@@ -87,6 +87,7 @@ import {
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
   putDraftBlobsWithProgress,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { draftMirrorWriteIsCurrent } from "@/lib/drafts/draft-mirror-write-lifetime";
 import {
@@ -122,7 +123,7 @@ type CreateEpicVariables = SendableEpicCreate & {
   readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
   readonly restoreBindingSeed?: () => void;
-  /** Who owned the chat's computer when its message was pressed. */
+  /** Who owned the computer when the message was pressed. */
   readonly hostOwner?: HostOwnerRead | null;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
@@ -136,12 +137,17 @@ function createIssueCurrent(
   client: HostClient<HostRpcRegistry> | null,
 ): boolean {
   return (
-    !createOwnerChanged(variables) && (variables.issueCurrent?.(client) ?? true)
+    !createOwnerChanged(variables, client) &&
+    (variables.issueCurrent?.(client) ?? true)
   );
 }
 
-function createOwnerChanged({ chat, hostOwner }: CreateEpicVariables): boolean {
-  return chat ? hostOwnerChanged(hostOwner, chat.hostId) : false;
+function createOwnerChanged(
+  { hostOwner }: CreateEpicVariables,
+  client: HostClient<HostRpcRegistry> | null,
+): boolean {
+  const hostId = client?.getActiveHostId() ?? null;
+  return hostId !== null && hostOwnerChanged(hostOwner, hostId);
 }
 
 function createAborted(): HostRequestAbortedError {
@@ -252,17 +258,16 @@ async function reuploadRefusedImages(input: {
   checkCreateDeadline(variables.deadline);
   // Only the requester that issued the create writes its bytes.
   const issuing = (): boolean => {
-    if (createOwnerChanged(variables)) throw createNotCurrent();
+    if (createOwnerChanged(variables, client)) throw createNotCurrent();
     return createIssueCurrent(variables, client);
   };
   if (!issuing()) return false;
+  const images = blobClientOnPress(
+    press,
+    guardedBlobClient(client, () => createIssueCurrent(variables, client)),
+  );
   if (variables.deadline === undefined) {
-    await putDraftBlobs(
-      hostId,
-      blobClientOnPress(press, client),
-      hashes,
-      currentDraftBlobOwnerId(),
-    );
+    await putDraftBlobs(hostId, images, hashes, currentDraftBlobOwnerId());
     return issuing();
   }
   const writeSignal = variables.repairSignal;
@@ -270,7 +275,7 @@ async function reuploadRefusedImages(input: {
     throw createAborted();
   await putDraftBlobsWithProgress({
     hostId,
-    client: blobClientOnPress(press, client),
+    client: images,
     hashes,
     ownerUserId: currentDraftBlobOwnerId(),
     writeSignal,
@@ -485,8 +490,8 @@ export function useEpicCreateForClient(
           return;
         // The Start page returns the message, and says why.
         if (
-          variables.chat &&
-          heldBackForNewOwner(error, variables.hostOwner, variables.chat.hostId)
+          ctx?.hostId &&
+          heldBackForNewOwner(error, variables.hostOwner, ctx.hostId)
         )
           return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {

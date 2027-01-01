@@ -1,3 +1,4 @@
+import type { PendingTask } from "@/stores/home/pending-task";
 import { heldBackAnswer } from "@/lib/chats/held-back-message";
 import {
   hostOwnerAtPress,
@@ -243,6 +244,7 @@ import {
   currentDraftBlobOwnerId,
   DRAFT_BLOB_UPLOAD_CONCURRENCY,
   type DraftBlobClient,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import {
   blobClientOnPress,
@@ -457,6 +459,8 @@ export interface LandingStagedSandboxTaskArgs {
   readonly owner: LandingOwnerTeam | null;
   /** The message, as the task's first prompt. */
   readonly text: string;
+  /** The computer Send was pressed for, which creates the task. */
+  readonly pressedHost?: () => PressedHost | undefined;
   /**
    * Desktop hands the original draft to a guarded placement. Browser callers
    * hand the message to the new task before it opens. They `confirm` once the
@@ -1705,16 +1709,9 @@ export function useLandingComposerActions(
         attempt,
         args.accountContext,
       );
-      /** Says what a Send held back for a new owner is; whether nothing of it left. */
       const heldBackUnsent = (): boolean => {
-        const answer = heldBackAnswer({
-          hasWords: true,
-          mayHaveArrived: runtime.pendingTask.repeatsUnanswered(attempt),
-        });
         args.said?.();
-        if (answer === "return") tellHostOwnerChanged();
-        else runtime.pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
-        return answer === "return";
+        return tellHeldBackSend(runtime.pendingTask, attempt);
       };
       // The folded chat is bound to a device for life. `activeHostId` is the
       // composer's re-validated placement host (see the input's `hostId`), so
@@ -2983,7 +2980,14 @@ export function useLandingComposerActions(
         if (source === undefined) return Promise.resolve();
         return target === null
           ? Promise.reject(new Error("Could not load setup."))
-          : prepareFixFile(source, resolvedContent, target, stillCurrent);
+          : prepareFixFile(
+              source,
+              resolvedContent,
+              target,
+              () =>
+                stillCurrent() &&
+                !hostOwnerChanged(input.args.hostOwner, hostId),
+            );
       };
       const supplyThenFinalize = async (): Promise<void> => {
         const outcome = stillCurrent()
@@ -2992,7 +2996,12 @@ export function useLandingComposerActions(
               target:
                 target === null
                   ? null
-                  : { ...target, epicId: null, chatId: null },
+                  : {
+                      ...target,
+                      epicId: null,
+                      chatId: null,
+                      hostOwner: input.args.hostOwner,
+                    },
               press,
               signal: attempt.abortController.signal,
               readKept: null,
@@ -3006,11 +3015,17 @@ export function useLandingComposerActions(
           flushThenFinalize({ ...input, files: outcome.files });
           return;
         }
-        draftRuntimeRegistry
-          .getOrHydrate(attempt.draftId)
-          ?.pendingTask.filesStopped(attempt, messageFilesRefusalText(outcome));
+        const runtime = draftRuntimeRegistry.getOrHydrate(attempt.draftId);
         input.args.said?.();
-        showMessageFilesRefusal(outcome, "message");
+        if (outcome.kind === "new-owner") {
+          if (runtime) tellHeldBackSend(runtime.pendingTask, attempt);
+        } else {
+          runtime?.pendingTask.filesStopped(
+            attempt,
+            messageFilesRefusalText(outcome),
+          );
+          showMessageFilesRefusal(outcome, "message");
+        }
         draftRuntimeRegistry.complete(attempt);
       };
       setSupplyingAttemptId(attempt.id);
@@ -3025,16 +3040,20 @@ export function useLandingComposerActions(
             return;
           }
           input.args.said?.();
-          reportableErrorToast(
-            "Could not load setup.",
-            {},
-            {
-              title: "Could not load setup.",
-              message: null,
-              code: null,
-              source: "Sandbox setup",
-            },
-          );
+          const runtime = draftRuntimeRegistry.getOrHydrate(attempt.draftId);
+          if (runtime && hostOwnerChanged(input.args.hostOwner, hostId))
+            tellHeldBackSend(runtime.pendingTask, attempt);
+          else
+            reportableErrorToast(
+              "Could not load setup.",
+              {},
+              {
+                title: "Could not load setup.",
+                message: null,
+                code: null,
+                source: "Sandbox setup",
+              },
+            );
           draftRuntimeRegistry.complete(attempt);
         })
         .finally(() =>
@@ -3122,7 +3141,13 @@ export function useLandingComposerActions(
       }
       submissionInFlightRef.current = attempt.id;
       setPreparing({ retryActionId: null });
-      const pressClient = blobClientOnPress(press, input.client);
+      const pressClient = blobClientOnPress(
+        press,
+        guardedBlobClient(
+          input.client,
+          () => !hostOwnerChanged(input.args.hostOwner, hostId),
+        ),
+      );
       const checkStagedUpload = (): void => {
         if (stagedSubmissionCurrent(input.args)) return;
         attempt.abortController.abort();
@@ -3582,6 +3607,7 @@ export function useLandingComposerActions(
       const refusal = refuseTaskStart(args, placement.hostId);
       if (refusal !== null) return refusal;
       const hostId = placement.hostId;
+      const hostOwner = stagedPressOwner(args, hostId);
       const epicId = uuidv4();
       const desktopAtPress = args.stagedDesktop === true;
       const desktopNow = (): boolean =>
@@ -3986,8 +4012,8 @@ export function useLandingComposerActions(
         await createLandingEpic({
           epicId,
           hostId,
-          // This create carries no message: the sandbox send keeps its own.
-          hostOwner: null,
+          // It carries the message's text, for the task's title.
+          hostOwner,
           title: epicTitle,
           issueCurrent: desktop === undefined ? undefined : currentDesktopIssue,
           initialUserPrompt: args.text,
@@ -4018,6 +4044,8 @@ export function useLandingComposerActions(
             await settleCreated();
           },
           async (error: unknown) => {
+            if (heldBackForNewOwner(error, hostOwner, hostId))
+              tellHostOwnerChanged();
             if (desktop === undefined) {
               refused();
               return;
@@ -4102,6 +4130,7 @@ export function useLandingComposerActions(
                   client: submitClient,
                   epicId: row.epicId,
                   chatId: row.chatId,
+                  hostOwner,
                 },
           press,
           signal: null,
@@ -4109,6 +4138,8 @@ export function useLandingComposerActions(
         });
         // Another window may have sent it since.
         if (!current()) return null;
+        // Its first try may have made the task.
+        if (outcome.kind === "new-owner") throw new Error(CREATE_UNCONFIRMED);
         const files = suppliedOrTold(outcome, "message");
         return files === null ? null : sendableOrTold(content, files);
       };
@@ -4132,8 +4163,7 @@ export function useLandingComposerActions(
             );
         })
         .catch(() => {
-          if (current())
-            toast.error("Couldn’t confirm task creation. Retry to check.");
+          if (current()) toast.error(CREATE_UNCONFIRMED);
         })
         .finally(() => {
           if (submissionInFlightRef.current === clientActionId) {
@@ -5000,6 +5030,28 @@ function unresolvedOpeningRefusal(
   return opening === null
     ? null
     : { message: "Retry the previous task before sending another message." };
+}
+
+/** Says what a Send held back for a new owner is; whether nothing of it left. */
+function tellHeldBackSend(
+  pendingTask: PendingTask,
+  attempt: DraftSubmissionAttempt,
+): boolean {
+  const answer = heldBackAnswer({
+    hasWords: true,
+    mayHaveArrived: pendingTask.repeatsUnanswered(attempt),
+  });
+  if (answer === "return") tellHostOwnerChanged();
+  else pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
+  return answer === "return";
+}
+
+/** Who owned the task's computer when its staged send was pressed. */
+function stagedPressOwner(
+  { pressedHost }: LandingStagedSandboxTaskArgs,
+  hostId: string,
+): HostOwnerRead | null {
+  return pressedHostOwner(pressedHost?.(), hostId);
 }
 
 function refuseTaskStart(
