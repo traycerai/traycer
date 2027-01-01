@@ -7,10 +7,11 @@ import {
   useEpicUpdateChatRunSettings,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
-import { moveOwnWaitingMessages } from "@/lib/chats/waiting-messages-account";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  leavesAccount,
+  namedTraycerAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   useKeptPicksStore,
@@ -24,9 +25,9 @@ export interface ChatSettingsWrites {
   /**
    * Mirrors the box's settings onto the chat's record, so a turn nobody sends
    * from here runs on them. An old host refuses the method, and the next send
-   * carries them instead.
+   * carries them instead. Resolves once the host answered, whatever it said.
    */
-  readonly persist: (settings: ChatRunSettings) => void;
+  readonly persist: (settings: ChatRunSettings) => Promise<void>;
   /**
    * {@link persist} for another Traycer account to pay. Resolves with whether
    * that account pays now. One the host refuses leaves the box on the account
@@ -88,8 +89,8 @@ export function useChatSettingsWrites(input: {
   );
 
   const persist = useCallback(
-    (settings: ChatRunSettings): void => {
-      void write(settings);
+    async (settings: ChatRunSettings): Promise<void> => {
+      await write(settings);
     },
     [write],
   );
@@ -135,7 +136,7 @@ export function useChatSettingsWrites(input: {
 
 /**
  * Puts an open chat on the account `target` names, for an action the computer
- * takes only on the account the chat is on. The box and the person's waiting
+ * takes only on the account the chat is on. The box and the chat's waiting
  * messages follow. `null` where that account pays already, else resolves with
  * why it was refused, or `null` once it pays.
  */
@@ -177,23 +178,15 @@ function followAccount(
 ): void {
   const { profileId } = paid;
   noteTaken(store, paid);
-  const { currentComposerSettings: shown, setCurrentComposerSettings } =
-    store.getState();
-  if (shown?.harnessId === "traycer")
-    setCurrentComposerSettings({ ...shown, profileId });
-  moveOwnWaitingMessages(store, {
-    viewerUserId: useAuthStore.getState().profile?.userId ?? null,
-    profileId,
-    exceptQueueItemId: null,
-  });
-}
-
-function leavesAccount(held: ChatRunSettings, next: ChatRunSettings): boolean {
-  return (
-    namedTraycerAccount(held) !== null &&
-    namedTraycerAccount(next) !== null &&
-    held.profileId !== next.profileId
-  );
+  const {
+    currentComposerSettings: shown,
+    setCurrentComposerSettings,
+    restampQueuedItemSettings,
+  } = store.getState();
+  if (shown !== null && shown.harnessId !== "traycer") return;
+  const settings = shown === null ? paid : { ...shown, profileId };
+  if (shown !== null) setCurrentComposerSettings(settings);
+  restampQueuedItemSettings(settings, null);
 }
 
 /**

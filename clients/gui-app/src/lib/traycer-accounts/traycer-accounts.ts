@@ -197,6 +197,25 @@ export function settingsOnChatAccount(
     : settings;
 }
 
+/** Whether a message on `settings` is paid by the account `chat` is on, or by none. */
+export function chatPaysFor(
+  chat: ChatRunSettings | null,
+  settings: ChatRunSettings,
+): boolean {
+  return (
+    namedTraycerAccount(settings) === null ||
+    (chat?.harnessId === "traycer" && chat.profileId === settings.profileId)
+  );
+}
+
+/** Whether `next` takes a chat on `held` off the account that pays for it. */
+export function leavesAccount(
+  held: ChatRunSettings | null,
+  next: ChatRunSettings,
+): boolean {
+  return namedTraycerAccount(held) !== null && !chatPaysFor(held, next);
+}
+
 /** `accounts` where a chat cannot leave the one `settings` name. */
 export function onlyNamedAccount(
   accounts: TraycerAccounts,

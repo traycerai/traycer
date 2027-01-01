@@ -185,11 +185,10 @@ export async function mountQueueActions(renderer: Renderer) {
       dispatchUi: () => undefined,
       setEpicRunSettings: () => undefined,
       settingsWrites: {
-        persist: () => undefined,
+        persist: () => Promise.resolve(),
         changeAccount: () => Promise.resolve(true),
         accountChangeRefusal: () => null,
       },
-      viewerUserId: null,
       onEditedRowLeftQueue: () => undefined,
       personWriteRefusal: () => null,
       sendWaitsRefusal: () => null,

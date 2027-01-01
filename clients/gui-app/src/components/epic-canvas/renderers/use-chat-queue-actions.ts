@@ -26,7 +26,6 @@ import {
   type SteerRestartRefusal,
 } from "@/stores/chats/chat-session-store";
 import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
-import { moveOwnWaitingMessages } from "@/lib/chats/waiting-messages-account";
 import {
   decideSteerSettings,
   type AgentSwitch,
@@ -34,6 +33,10 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { ChatSettingsWrites } from "@/hooks/chats/use-chat-settings-writes";
+import {
+  chatPaysFor,
+  leavesAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import {
   endDraftAside,
   setDraftAside,
@@ -418,7 +421,6 @@ export interface ChatQueueActionsInput {
     timestamp: number,
   ) => void;
   readonly settingsWrites: ChatSettingsWrites;
-  readonly viewerUserId: string | null;
   /**
    * The row under an open edit has left the queue, begun or removed. Called
    * before the edit ends, so the tile's folder dialog for that edit closes
@@ -497,7 +499,6 @@ export function useChatQueueActions(
     dispatchUi,
     setEpicRunSettings,
     settingsWrites,
-    viewerUserId,
     onEditedRowLeftQueue,
     personWriteRefusal,
     sendWaitsRefusal,
@@ -1228,35 +1229,37 @@ export function useChatQueueActions(
         settings.profileId !== currentComposerSettings.profileId &&
         settings.harnessId === currentComposerSettings.harnessId;
       setEpicRunSettings(currentEpicId, settingsForHistory, Date.now());
-      handle.store.getState().setCurrentComposerSettings(settings);
-      const accountChanged = profileChanged && settings.harnessId === "traycer";
+      const { chat, setCurrentComposerSettings } = handle.store.getState();
+      const held = chat?.settings ?? null;
+      setCurrentComposerSettings(settings);
+      const accountChanged =
+        settings.harnessId === "traycer" &&
+        (profileChanged || leavesAccount(held, settings));
       // Live-mirror: pending queued prompts always resolve the latest toolbar
-      // settings. Exclude the item open for editing (it commits on submit); the
+      // settings, and the account with them. Exclude the item open for editing,
+      // which commits on submit, except from a change of account: cancelling
+      // that edit must not leave it on the account the chat left. The
       // store also skips no-op updates and when there are no pending items.
-      const mirrorToQueue = (latest: ChatRunSettings): void =>
-        chatActions.restampQueuedItemSettings(latest, activeEditingQueueItemId);
+      const mirrorToQueue = (): void => {
+        const { currentComposerSettings: shown } = handle.store.getState();
+        // A later change of account that is still on its way does this itself.
+        if (accountChangeRefusal() !== null || shown === null) return;
+        chatActions.restampQueuedItemSettings(
+          shown,
+          accountChanged ? null : activeEditingQueueItemId,
+        );
+      };
       // Durable sync: the host's per-chat settings must not lag the composer,
       // or a headless agent-to-agent turn runs on the previously sent profile.
-      if (accountChanged) {
-        const { profileId } = settings;
-        void changeAccount(settings, currentComposerSettings.profileId).then(
-          (pays) => {
-            if (!pays) return;
-            moveOwnWaitingMessages(handle.store, {
-              viewerUserId,
-              profileId,
-              exceptQueueItemId: activeEditingQueueItemId,
-            });
-            mirrorToQueue(
-              handle.store.getState().currentComposerSettings ?? settings,
-            );
-          },
-        );
-      } else {
-        persistChatRunSettings(settings);
-        // The queue follows once the account it would name pays.
-        if (accountChangeRefusal() === null) mirrorToQueue(settings);
-      }
+      const answered = accountChanged
+        ? changeAccount(
+            settings,
+            profileChanged ? currentComposerSettings.profileId : null,
+          )
+        : persistChatRunSettings(settings);
+      // The queue follows once the account it would name pays.
+      if (!accountChanged && chatPaysFor(held, settings)) mirrorToQueue();
+      else void answered.then(mirrorToQueue);
       // Both live-turn forwards below read store state at call time (see
       // steerQueuedItemNow): closing over per-snapshot objects would
       // re-create this callback every streamed token → lowerComposer →
@@ -1298,7 +1301,6 @@ export function useChatQueueActions(
       handle.store,
       persistChatRunSettings,
       setEpicRunSettings,
-      viewerUserId,
     ],
   );
 

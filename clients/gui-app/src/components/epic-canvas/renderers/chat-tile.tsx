@@ -9523,7 +9523,6 @@ function useChatTileSessionViewModel(
     dispatchUi,
     setEpicRunSettings,
     settingsWrites,
-    viewerUserId: currentUserId,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
     sendWaitsRefusal: sendNowRefusal,
