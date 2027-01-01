@@ -773,7 +773,14 @@ export function createEpicReplicaRuntime(
   let poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null = null;
-  const queuedDeleteExpiries = new Map<string, RuntimeTimer>();
+  const queuedDeleteExpiries = new Map<
+    string,
+    {
+      readonly timer: RuntimeTimer;
+      readonly attempts: number;
+      readonly wallDeadlineMs: number | null;
+    }
+  >();
   // View scope is local to this queue and never follows an adopted command.
   const queuedDeleteViews = new Map<string, string>();
   const commandQueue: CommandQueue<EpicWriteCommandIntent> =
@@ -812,13 +819,13 @@ export function createEpicReplicaRuntime(
           ? captureQueuedWriteProof(command.intent)
           : null;
         if (!records.stampWriteCommand(command)) return false;
-        const view = recordsSink.read().artifactDeleteView;
         if (
-          view !== null &&
           command.intent.kind === "delete-artifact" &&
           !isGuardedArtifactDelete(command.intent)
         ) {
-          queuedDeleteViews.set(command.commandId, view.id);
+          const view = recordsSink.read().artifactDeleteView?.id;
+          if (view !== undefined)
+            queuedDeleteViews.set(command.commandId, view);
         }
         if (onPool) {
           unsentPoolCommands.add(command.commandId);
@@ -832,7 +839,11 @@ export function createEpicReplicaRuntime(
         const { commandId, intent } = command;
         abandonDependentsOf(commandId);
         if (intent.kind === "delete-artifact") {
-          armQueuedDeleteExpiry(command);
+          armQueuedDeleteExpiry(
+            command,
+            ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+            null,
+          );
         }
         records.overlay.markUnknownOutcome(commandId);
       },
@@ -892,38 +903,39 @@ export function createEpicReplicaRuntime(
     });
 
   function cancelQueuedDeleteExpiry(commandId: string): void {
-    queuedDeleteExpiries.get(commandId)?.cancel();
+    queuedDeleteExpiries.get(commandId)?.timer.cancel();
     queuedDeleteExpiries.delete(commandId);
   }
 
-  function armQueuedDeleteExpiry({
-    commandId,
-    attempts,
-  }: CommandRecord<EpicWriteCommandIntent>): void {
+  function expireUnknownDelete(commandId: string, attempts: number): void {
+    const current = commandQueue
+      .pending()
+      .find((command) => command.commandId === commandId);
+    if (
+      current?.delivery !== "unknown-outcome" ||
+      current.attempts !== attempts
+    )
+      return;
+    commandQueue.resolve(commandId, {
+      kind: "superseded",
+      observedAtMs: environment.clock.now(),
+      via: UNCONFIRMED_WRITE_EXPIRY,
+    });
+  }
+
+  function armQueuedDeleteExpiry(
+    { commandId, attempts }: CommandRecord<EpicWriteCommandIntent>,
+    remainingMs: number,
+    wallDeadlineMs: number | null,
+  ): void {
     if (queuedDeleteExpiries.has(commandId)) return;
-    // The overlay can retain a landed stamp for later entries on the same
-    // artifact. Those entries cannot send until this unknown attempt ends.
-    const timer = environment.scheduler.schedule(
-      ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
-      () => {
-        if (queuedDeleteExpiries.get(commandId) !== timer) return;
-        queuedDeleteExpiries.delete(commandId);
-        const current = commandQueue
-          .pending()
-          .find((command) => command.commandId === commandId);
-        if (
-          current?.delivery !== "unknown-outcome" ||
-          current.attempts !== attempts
-        )
-          return;
-        commandQueue.resolve(commandId, {
-          kind: "superseded",
-          observedAtMs: environment.clock.now(),
-          via: UNCONFIRMED_WRITE_EXPIRY,
-        });
-      },
-    );
-    queuedDeleteExpiries.set(commandId, timer);
+    // The queue holds later entries until this unknown attempt ends.
+    const timer = environment.scheduler.schedule(remainingMs, () => {
+      if (queuedDeleteExpiries.get(commandId)?.timer !== timer) return;
+      queuedDeleteExpiries.delete(commandId);
+      expireUnknownDelete(commandId, attempts);
+    });
+    queuedDeleteExpiries.set(commandId, { timer, attempts, wallDeadlineMs });
   }
 
   function writableCommandHostId(): string | null {
@@ -1080,6 +1092,17 @@ export function createEpicReplicaRuntime(
         {
           fieldValues: laneOutcomes.fieldValues(command),
           deleteViewId: queuedDeleteViews.get(command.commandId),
+          onDeleteExpiry: ({ wallDeadlineMs, remainingMs }) => {
+            if (intent.kind !== "delete-artifact") return;
+            armQueuedDeleteExpiry(
+              command,
+              Math.max(
+                0,
+                Math.min(remainingMs, wallDeadlineMs - environment.clock.now()),
+              ),
+              wallDeadlineMs,
+            );
+          },
         },
       );
       // Before the queue publishes the commit this returns.
@@ -1711,7 +1734,14 @@ export function createEpicReplicaRuntime(
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) return;
     if (installedArm === "lanes" && !control.facts.isWritableRole()) return;
     tier.flushAllPending();
-    if (canSendWithArtifactRecords()) commandQueue.retryPending();
+    if (!canSendWithArtifactRecords()) return;
+    // A suspended worker can still be waiting on its relative timer.
+    const now = environment.clock.now();
+    for (const [commandId, expiry] of queuedDeleteExpiries) {
+      if (expiry.wallDeadlineMs !== null && expiry.wallDeadlineMs <= now)
+        expireUnknownDelete(commandId, expiry.attempts);
+    }
+    commandQueue.retryPending();
   }
 
   function hasCurrentArtifactRecords(): boolean {
@@ -1890,6 +1920,13 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
+    onArtifactDeleteViewRetired: onPool
+      ? undefined
+      : () => {
+          const state = recordsSink.read();
+          if (state.artifactDeleteView !== null)
+            recordsSink.publish({ ...state, artifactDeleteView: null });
+        },
     onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
@@ -1903,20 +1940,18 @@ export function createEpicReplicaRuntime(
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
         if (!wholeList) failArtifactMembership();
-        if (!resumed) {
-          const deleteViewId = laneArm.artifactDeleteViewId();
-          const previous = recordsSink.read();
-          if (deleteViewId !== null || previous.artifactDeleteView !== null) {
-            recordsSink.publish({
-              ...previous,
-              artifactDeleteView:
-                deleteViewId === null
-                  ? null
-                  : { id: deleteViewId, pendingCommandIds: [] },
-            });
-          }
-          records.publishLaneSnapshotLoaded();
+        const deleteViewId = laneArm.artifactDeleteViewId();
+        const previous = recordsSink.read();
+        if (deleteViewId !== (previous.artifactDeleteView?.id ?? null)) {
+          recordsSink.publish({
+            ...previous,
+            artifactDeleteView:
+              deleteViewId === null
+                ? null
+                : { id: deleteViewId, pendingCommandIds: [] },
+          });
         }
+        if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
           legacyRecordsAuthority = authorityEpoch;
@@ -2261,6 +2296,7 @@ export function createEpicReplicaRuntime(
         });
     }
     delivery.batch(() => {
+      laneArm.retireArtifactDeleteView();
       publishArtifactRecordMode(null);
       records.overlay.interruptWriteSend();
       if (outcome !== "replace") abandonUnsentAdoptions();
@@ -2609,6 +2645,7 @@ export function createEpicReplicaRuntime(
     awaitingFreshLaneSupport = !servesConnectionLanes();
     delivery.batch(() => {
       // Subscribers may act on the index before the deferred close runs.
+      laneArm.retireArtifactDeleteView();
       publishArtifactRecordMode(null);
       applyLaneTransportStatus({
         kind: "transport-status",
@@ -2843,21 +2880,20 @@ export function createEpicReplicaRuntime(
         intent.kind === "delete-artifact" &&
         !isGuardedArtifactDelete(intent)
       ) {
-        const view = recordsSink.read().artifactDeleteView?.id;
+        const view = recordsSink.read().artifactDeleteView?.id ?? null;
         const { artifactDeleteView: pressedView, ...deleteIntent } = intent;
-        if (pressedView !== undefined && pressedView !== view) return null;
+        // The queue can draw retained rows while awaiting a replacement.
+        // No unconfirmed computer press may adopt the next view.
+        if (view === null || pressedView !== view) return null;
         // Share an outcome only within the snapshot that showed the row.
-        const pending =
-          view === undefined
-            ? undefined
-            : commandQueue
-                .pending()
-                .find(
-                  ({ commandId, intent: queued }) =>
-                    queued.kind === "delete-artifact" &&
-                    queued.artifactId === deleteIntent.artifactId &&
-                    queuedDeleteViews.get(commandId) === view,
-                );
+        const pending = commandQueue
+          .pending()
+          .find(
+            ({ commandId, intent: queued }) =>
+              queued.kind === "delete-artifact" &&
+              queued.artifactId === deleteIntent.artifactId &&
+              queuedDeleteViews.get(commandId) === view,
+          );
         if (pending !== undefined) return pending;
         return commandQueue.enqueue({
           intent: deleteIntent,
@@ -3251,7 +3287,7 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
       laneOutcomes.dispose();
-      for (const timer of queuedDeleteExpiries.values()) timer.cancel();
+      for (const { timer } of queuedDeleteExpiries.values()) timer.cancel();
       queuedDeleteExpiries.clear();
       queuedDeleteViews.clear();
       commandQueue.dispose();

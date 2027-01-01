@@ -157,10 +157,7 @@ function LoginFlowHarness(props: {
   readonly cancelLoginImpl: (
     request: CancelLoginRequest,
   ) => void | Promise<CancelLoginResponse>;
-  /** Defaults to a promise that never settles (matches every other test's
-   *  assumption that `awaitLogin` is inert). A test that presses `start`
-   *  again after reaching `waiting` needs this to actually settle first -
-   *  `start()` itself gates a fresh attempt on `!awaitLogin.isPending`. */
+  /** Defaults to a wait that never settles. */
   readonly awaitLoginImpl?: (
     variables: AwaitLoginVariables,
   ) => Promise<AwaitLoginResponse>;
@@ -1000,15 +997,6 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
         throw new Error("cancel rpc failed");
       })
       .mockImplementation(() => undefined);
-    // `awaitLogin` is dispatched the moment the flow reaches `waiting`
-    // (`beginLogin`'s `awaitOnce`) and normally never settles in this
-    // harness - but `start()` gates a fresh attempt on
-    // `!awaitLogin.isPending`, so this attempt's own copy is rejected
-    // (deliberately AFTER cancelling, not eagerly, since a too-early
-    // settle would resolve the attempt as failed before the cancel ever
-    // runs) to unblock the second press below. `attemptAbandoned()`/
-    // `cancelRequestedRef` make that rejection a no-op for the flow's own
-    // state by the time it lands.
     const awaitLoginAbandoned = deferred<AwaitLoginResponse>();
     render(
       <LoginFlowHarness
@@ -1057,18 +1045,8 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       expect.objectContaining({ holderId, profileId: "p-new" }),
     );
 
-    // Now release `awaitLogin` so the next press is admitted.
-    await act(async () => {
-      awaitLoginAbandoned.reject(new Error("await abandoned"));
-      await Promise.resolve();
-    });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
-    await waitFor(() => {
-      expect(screen.getByTestId("flow-busy").textContent).toBe("false");
-    });
+    // The old wait is still draining. It cannot block a new attempt.
+    expect(screen.getByTestId("flow-busy").textContent).toBe("false");
 
     // Retry the first holder's failed release before starting a new login.
     await act(async () => {
@@ -1085,6 +1063,12 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       .holderId;
     expect(typeof secondHolderId).toBe("string");
     expect(secondHolderId).not.toBe(holderId);
+
+    await act(async () => {
+      awaitLoginAbandoned.reject(new Error("await abandoned"));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("flow-state").textContent).toBe("starting");
   });
 
   it("with ownership: a cancel from waiting that succeeded owes nothing to the next press", async () => {
@@ -1130,16 +1114,11 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
     });
     expect(cancelLoginImpl).toHaveBeenCalledTimes(1);
 
-    // Let the now-abandoned `awaitLogin` mutation settle before the next
-    // press - `start()` gates a fresh attempt on `!awaitLogin.isPending`.
+    // Here the abandoned wait finishes before the next press.
     await act(async () => {
       awaitLoginAbandoned.reject(new Error("await abandoned"));
       await Promise.resolve();
     });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });
@@ -1208,16 +1187,11 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       expect.objectContaining({ holderId: null, profileId: "p-1" }),
     );
 
-    // Let the now-abandoned `awaitLogin` mutation settle before the next
-    // press - `start()` gates a fresh attempt on `!awaitLogin.isPending`.
+    // Here the abandoned wait finishes before the next press.
     await act(async () => {
       awaitLoginAbandoned.reject(new Error("await abandoned"));
       await Promise.resolve();
     });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });

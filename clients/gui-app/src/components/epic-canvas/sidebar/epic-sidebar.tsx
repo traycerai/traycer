@@ -2993,7 +2993,10 @@ function SidebarBulkDeleteButton(props: {
         );
       }
       const live = handle.store.getState().artifacts.byId;
-      applyDeleted(deleted.filter((id) => !Object.hasOwn(live, id)));
+      applyDeleted(
+        deleted.filter((id) => !Object.hasOwn(live, id)),
+        null,
+      );
       selection.clearSelectedIds(deleted);
     } finally {
       busy.current = false;

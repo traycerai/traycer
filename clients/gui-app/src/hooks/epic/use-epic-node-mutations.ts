@@ -382,7 +382,7 @@ function useEpicDeleteArtifactCommand(
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
-    readonly artifactDeleteView?: string | null;
+    readonly artifactDeleteView: string | null;
   }
   interface Response {
     readonly deleted: boolean;
@@ -397,9 +397,7 @@ function useEpicDeleteArtifactCommand(
           ...(failurePresentation === "aggregate"
             ? { fromSelection: true }
             : {}),
-          ...(variables.artifactDeleteView !== undefined
-            ? { artifactDeleteView: variables.artifactDeleteView }
-            : {}),
+          artifactDeleteView: variables.artifactDeleteView,
         },
         "epic.deleteArtifact",
       );

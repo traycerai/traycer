@@ -31,7 +31,10 @@ import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
 } from "@traycer-clients/shared/draft-take-operations";
+import { pendingSandboxSendMessageId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { endSentCanvas, noteSentCanvas } from "./sent-canvas";
 import {
   forgetStoredLandingDraftRetirement,
   readStoredLandingDraftRetirement,
@@ -602,7 +605,9 @@ export function trackDesktopChatDraftSend(
   submission: {
     readonly clientActionId: string;
     readonly content: JsonContent;
-    readonly browserAnnotations?: readonly unknown[] | undefined;
+    readonly browserAnnotations?:
+      | readonly BrowserAnnotationRecord[]
+      | undefined;
     readonly settings: unknown;
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
@@ -619,7 +624,7 @@ export function trackDesktopChatDraftSend(
     worktreeIntent: submission.worktreeIntent ?? null,
     accountContext: submission.accountContext,
   };
-  return trackChatDraft(scope, messageId, drafts, {
+  const tracked = trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
     ...(submission.retriesActionId === undefined
       ? {}
@@ -637,6 +642,9 @@ export function trackDesktopChatDraftSend(
           }),
         }),
   });
+  if (tracked && scope !== null)
+    noteSentCanvas(messageId, fingerprintInput.browserAnnotations);
+  return tracked;
 }
 
 export function reserveDesktopSandboxDraft(
@@ -692,6 +700,7 @@ export function prepareDesktopSandboxDraftReturn(
     accountId,
     address: stampedAddress,
   });
+  endSentCanvas([pendingSandboxSendMessageId(sandboxSendId)], false);
   heard(answer);
   if (answer.kind !== "chat-draft-send-settled")
     return { outcome: "held", draftId: undefined };
@@ -800,10 +809,14 @@ export function returnDesktopDraftTake(
       queueEdit: evidence.queueEdit,
       clientActionId: evidence.clientActionId,
     });
+  const returned =
+    answer.kind === "chat-draft-send-settled"
+      ? (answer.returned ?? "unknown")
+      : "unknown";
+  // "saved": its text went on without the draft, and its comments with it.
+  endSentCanvas([messageId], returned === "saved");
   heard(answer);
-  return answer.kind === "chat-draft-send-settled"
-    ? (answer.returned ?? "unknown")
-    : "unknown";
+  return returned;
 }
 
 export function prepareDesktopChatImageRetry(
@@ -990,6 +1003,7 @@ export function observeDesktopChatDraftSends(
       messageIds,
     }),
   );
+  endSentCanvas(messageIds, true);
 }
 
 export function observeDesktopTakenDraftOnHost(

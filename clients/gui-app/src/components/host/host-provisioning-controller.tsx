@@ -422,7 +422,13 @@ function useHostProvisioning(args: {
     void queryClient.cancelQueries({ queryKey: removalKey });
     queryClient.setQueryData(removalKey, { removedByUser: false });
     void management.clearRemoval().then(
-      () => run(false, "reinstall", "reinstall"),
+      () => {
+        queryClient.setQueryData(
+          runnerQueryKeys.traycerRemoved(management),
+          null,
+        );
+        run(false, "reinstall", "reinstall");
+      },
       (error: unknown) => {
         // The sentinel couldn't be cleared, so convergeReady would just
         // short-circuit back to the removed outcome. Restore the removed
@@ -561,6 +567,18 @@ export function HostProvisioningController(props: {
     isReady: props.isReady,
   });
   const localHostState = localHostLifecycleState(state);
+  const queryClient = useQueryClient();
+  const { hostManagement } = runnerHost;
+  useEffect(() => {
+    // A host that runs here again, also one a terminal installed, ends what
+    // the last removal left.
+    if (localHostState === "ready" && hostManagement !== null) {
+      queryClient.setQueryData(
+        runnerQueryKeys.traycerRemoved(hostManagement),
+        null,
+      );
+    }
+  }, [hostManagement, localHostState, queryClient]);
   // Memoized for the same reason as `provisioning` above: the readiness
   // controller memoizes on this object, so a fresh literal per render made
   // that memo - and the context value built from it - recompute every time.

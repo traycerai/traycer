@@ -197,6 +197,7 @@ function buildFakeBridge(
       Promise.resolve({ kind: "unauthorized" as const }),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
@@ -1388,6 +1389,33 @@ describe("DesktopRunnerHost list read attribution", () => {
       "bearer",
       "desktop-window:user-action",
     );
+  });
+});
+
+describe("DesktopRunnerHost.a2aReviewRequest", () => {
+  it("forwards the signed-in bearer, route and protocol-versioned body through preload", async () => {
+    const answer = {
+      kind: "answered" as const,
+      status: 200,
+      text: '{"reviews":[]}',
+    };
+    const a2aReviewRequest = vi.fn<DesktopPreloadBridge["a2aReviewRequest"]>(
+      async () => answer,
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, a2aReviewRequest },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const body = {
+      protocolVersion: 1,
+      environmentId: "env-acme",
+      reviewIds: ["review-1"],
+    };
+
+    await expect(host.a2aReviewRequest("bearer", "decide", body)).resolves.toBe(
+      answer,
+    );
+    expect(a2aReviewRequest).toHaveBeenCalledWith("bearer", "decide", body);
   });
 });
 

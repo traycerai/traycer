@@ -237,12 +237,17 @@ function collectOpenEpicChats(
   return { agentTitles, agentAppearances, agentHosts };
 }
 
+export interface TaskMoveProgressContext extends TaskMoveSurroundings {
+  readonly loadingTeams: boolean;
+  readonly loadingPeople: boolean;
+}
+
 export function useTaskMoveSurroundings(
   taskId: string,
   move: TaskMove | null,
   started: StartedTaskMove | null,
   sessionActive: boolean,
-): TaskMoveSurroundings {
+): TaskMoveProgressContext {
   const viewerId = useCloudChatViewerId();
   const contextHandle = useMaybeOpenEpicHandle();
   const peekedHandle = usePeekedOpenEpicHandle(
@@ -271,18 +276,20 @@ export function useTaskMoveSurroundings(
     sessionActive ? taskId : null,
   );
   const directory = useHostDirectoryList().data ?? NO_ENTRIES;
-  const environments = useEnvironmentListQuery(move !== null).data
-    ?.environments;
+  const { data: directoryData, isLoading: loadingTeams } =
+    useEnvironmentListQuery(move !== null);
+  const environments = directoryData?.environments;
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
   const client = useOptionalHostClient();
-  const collaborators = useEpicCollaboratorsQuery(taskId, {
-    client,
-    enabled: cloudAuthorized && move !== null && sessionActive,
-    poll: false,
-    staleTime: undefined,
-  }).data;
+  const { data: collaborators, isLoading: loadingPeople } =
+    useEpicCollaboratorsQuery(taskId, {
+      client,
+      enabled: cloudAuthorized && move !== null && sessionActive,
+      poll: false,
+      staleTime: undefined,
+    });
   return useMemo(() => {
     const names = namesOf(collaborators, environments ?? []);
     const { agentTitles, agentAppearances, agentHosts } = collectOpenEpicChats(
@@ -290,6 +297,8 @@ export function useTaskMoveSurroundings(
       fallbackHostId,
     );
     return {
+      loadingTeams,
+      loadingPeople,
       toName: toNameOf(move, names, started?.teamName ?? null, viewerId),
       agentTitles,
       agentAppearances,
@@ -314,6 +323,8 @@ export function useTaskMoveSurroundings(
     };
   }, [
     collaborators,
+    loadingTeams,
+    loadingPeople,
     directory,
     environments,
     fallbackHostId,

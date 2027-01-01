@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import type {
@@ -9,6 +15,7 @@ import type {
   LocalHostSnapshot,
   MutationOutcome,
   MutationProgress,
+  TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -17,6 +24,7 @@ import {
   LOCAL_HOST_SLOW_START_THRESHOLD_MS,
   type HostProvisioningLifecycle,
 } from "@/components/host/host-provisioning-controller";
+import { useRunnerUninstallTraycer } from "@/hooks/runner/use-runner-uninstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
@@ -307,6 +315,112 @@ describe("HostProvisioningController - staged wait and localHostState derivation
       expect(readLifecycle()?.localHostState).toBe("ready");
     });
   });
+
+  it("ends what the last removal left once a host runs here again", async () => {
+    const management = makeHostManagement(() =>
+      Promise.reject(new Error("must not run in this test")),
+    );
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient } = mountProvisioningLifecycle(host);
+    const key = runnerQueryKeys.traycerRemoved(management);
+    queryClient.setQueryData(key, { kind: "removed" });
+
+    await act(() => Promise.resolve());
+    expect(queryClient.getQueryData(key)).toEqual({ kind: "removed" });
+
+    act(() => {
+      host.setLocalHost(validSnapshot);
+    });
+    expect(queryClient.getQueryData(key)).toBeNull();
+  });
+
+  it.each([
+    {
+      meanwhile: "a host came up and still runs",
+      snapshots: [validSnapshot],
+      saved: { removedByUser: true },
+      kept: false,
+    },
+    {
+      meanwhile: "the removal stopped a host that had just come up",
+      snapshots: [validSnapshot, null],
+      saved: { removedByUser: true },
+      kept: true,
+    },
+    {
+      meanwhile: "another window's Reinstall cleared it",
+      snapshots: [],
+      saved: { removedByUser: false },
+      kept: false,
+    },
+  ])(
+    "keeps a removal's late result ($kept) when $meanwhile",
+    async ({ snapshots, saved, kept }) => {
+      const removed: TraycerUninstallResult = {
+        kind: "removed",
+        removedHost: true,
+        deregisteredService: true,
+        removedLoginItem: true,
+        serviceRegistrationRetained: null,
+        serviceWarning: null,
+      };
+      let answer: () => void = () => undefined;
+      const management: IHostManagement = {
+        ...makeHostManagement(() =>
+          Promise.reject(new Error("must not run in this test")),
+        ),
+        getRemovalState: () => Promise.resolve(saved),
+        uninstallTraycer: () =>
+          new Promise((resolve) => {
+            answer = () => resolve(removed);
+          }),
+      };
+      const host = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+        hostManagement: management,
+      });
+      const { queryClient } = mountProvisioningLifecycle(host);
+      // An earlier attempt's result, which the one in flight replaces or ends.
+      queryClient.setQueryData(runnerQueryKeys.traycerRemoved(management), {
+        ...removed,
+        kind: "incomplete",
+      });
+      const { result } = renderHook(() => useRunnerUninstallTraycer(), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            <RunnerHostProvider runnerHost={host}>
+              {children}
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        ),
+      });
+
+      const removal = result.current.mutateAsync();
+      await act(() => Promise.resolve());
+      for (const snapshot of snapshots) act(() => host.setLocalHost(snapshot));
+      answer();
+      await act(() => removal);
+
+      expect(
+        queryClient.getQueryData(runnerQueryKeys.traycerRemoved(management)),
+      ).toEqual(kept ? removed : null);
+    },
+  );
 
   it("derives ready immediately when the initial snapshot has both URLs", async () => {
     const { readLifecycle } = mountProvisioningLifecycle(

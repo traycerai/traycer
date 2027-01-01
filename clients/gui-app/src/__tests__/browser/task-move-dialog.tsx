@@ -5,7 +5,6 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   TaskMoveHiddenBarView,
   TaskMoveMovingView,
-  TaskMoveSurfaceLayer,
 } from "@/components/task-move/task-move-moving";
 import {
   TaskMoveRequestBarView,
@@ -15,10 +14,13 @@ import {
 } from "@/components/task-move/task-move-request";
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
 import {
-  TaskMoveDialogContent,
   TaskMoveOverviewView,
   TaskMoveSetupDetailsView,
 } from "@/components/task-move/task-move-views";
+import {
+  TaskMoveDialogContent,
+  type TaskMoveRoute,
+} from "@/components/task-move/task-move-frame";
 import { Dialog } from "@/components/ui/dialog";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -61,6 +63,15 @@ if (THEME === "dark" || THEME === "light") {
 }
 const STATE = params.get("state") ?? "choices";
 
+if (STATE.startsWith("layout-")) {
+  document.documentElement.style.fontSize = "20px";
+  if (STATE === "layout-people" || STATE === "layout-overview")
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-bottom",
+      "28px",
+    );
+}
+
 const BLOCKING_CHATS: Partial<
   Record<string, NonNullable<MoveInputs["preview"]>["blockingChats"]>
 > = {
@@ -71,6 +82,9 @@ const NOW = Date.now();
 const REQUEST_EXPIRES_AT = NOW + 6 * 24 * 60 * 60 * 1000;
 
 const INPUTS: MoveInputs = {
+  collaborators: undefined,
+  targetTeamId: null,
+  sourceEnvironmentId: null,
   direction: "personal-to-team",
   teamName: "Acme Platform",
   environmentId: "env-acme",
@@ -497,7 +511,7 @@ function SampleTask(props: {
 }): ReactElement {
   return (
     <div className="flex h-dvh w-full bg-background text-foreground">
-      <aside className="w-1/4 max-w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
+      <aside className="hidden w-1/4 max-w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground sm:block">
         <p className="mb-2 text-ui-xs uppercase">Personal</p>
         <p className="rounded-md bg-foreground/8 px-2 py-1.5 text-foreground">
           Checkout Flow Redesign
@@ -526,8 +540,27 @@ function SampleTask(props: {
   );
 }
 
+function movingRoute(): TaskMoveRoute {
+  if (STATE === "layout-people") {
+    return {
+      from: { kind: "person", name: "Alexandria Extremely Long Familyname" },
+      to: { kind: "person", name: "Jordan Theodore Verylongname" },
+    };
+  }
+  if (STATE === "layout-loading") {
+    return { from: { kind: "loading" }, to: { kind: "loading" } };
+  }
+  return {
+    from:
+      STATE === "layout-unknown"
+        ? null
+        : { kind: "personal", name: "Personal" },
+    to: { kind: "team", name: "Acme Platform" },
+  };
+}
+
 function MovingFixture(): ReactElement {
-  const move = MOVES.get(STATE);
+  const move = MOVES.get(STATE.startsWith("layout-") ? "moving" : STATE);
   useEffect(() => {
     if (STATE === "cancelled" && move !== undefined) {
       toast(taskMoveEndedLine(move, SURROUNDINGS.toName));
@@ -627,23 +660,27 @@ function MovingFixture(): ReactElement {
   }
   return (
     <SampleTask top={null} composer={MOVING_COMPOSER}>
-      <TaskMoveSurfaceLayer>
-        <TaskMoveMovingView
-          taskId="task-1"
-          model={model}
-          slowLines={taskMoveSlowLines(move, SURROUNDINGS, {
-            waitingChatIds:
-              STATE === "stuck"
-                ? new Set(AGENTS.map((chat) => chat.chatId))
-                : new Set(),
-            undoingLong: STATE === "undo-long",
-            finishingLong: STATE === "finish-long",
-          })}
-          cancelling={false}
-          stoppingChatId={null}
-          actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
-        />
-      </TaskMoveSurfaceLayer>
+      <TaskMoveMovingView
+        taskTitle={
+          STATE === "layout-people"
+            ? "Checkout Flow Redesign and the storefront payment service"
+            : "Checkout Flow Redesign"
+        }
+        route={movingRoute()}
+        taskId="task-1"
+        model={model}
+        slowLines={taskMoveSlowLines(move, SURROUNDINGS, {
+          waitingChatIds:
+            STATE === "stuck"
+              ? new Set(AGENTS.map((chat) => chat.chatId))
+              : new Set(),
+          undoingLong: STATE === "undo-long",
+          finishingLong: STATE === "finish-long",
+        })}
+        cancelling={false}
+        stoppingChatId={null}
+        actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
+      />
     </SampleTask>
   );
 }
@@ -675,21 +712,17 @@ function WalkFixture(): ReactElement {
     return (
       <SampleTask top={null} composer={OPEN_COMPOSER}>
         <Dialog open>
-          <TaskMoveDialogContent
-            closeDisabled={false}
-            onCloseAutoFocus={undefined}
-          >
+          <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveOverviewView
               taskTitle="Checkout Flow Redesign"
               mode={{
                 kind: "direct",
                 teamName: CLEAN_INPUTS.teamName,
-                teamSource: false,
+                source: { kind: "personal", name: "Personal" },
               }}
               overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
               rechecking={false}
               starting={false}
-              focusDetails={false}
               actions={{
                 onPickTarget: NO_OP,
                 onOfflineAnswer: NO_OP,
@@ -714,16 +747,19 @@ function WalkFixture(): ReactElement {
       {done ? (
         <Toaster />
       ) : (
-        <TaskMoveSurfaceLayer>
-          <TaskMoveMovingView
-            taskId="task-1"
-            model={buildTaskMoveMovingModel(move, surroundings)}
-            slowLines={[]}
-            cancelling={false}
-            stoppingChatId={null}
-            actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
-          />
-        </TaskMoveSurfaceLayer>
+        <TaskMoveMovingView
+          taskTitle="Checkout Flow Redesign"
+          route={{
+            from: { kind: "personal", name: "Personal" },
+            to: { kind: "team", name: "Acme Platform" },
+          }}
+          taskId="task-1"
+          model={buildTaskMoveMovingModel(move, surroundings)}
+          slowLines={[]}
+          cancelling={false}
+          stoppingChatId={null}
+          actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
+        />
       )}
     </SampleTask>
   );
@@ -779,12 +815,24 @@ function RequestFixture(): ReactElement {
     );
   }
   let dialogContent: ReactElement;
-  if (STATE === "person") {
+  if (STATE === "person" || STATE === "layout-strip") {
     dialogContent = (
       <TaskMoveRequestPickerView
         taskTitle="Checkout Flow Redesign"
         teamName="Acme Platform"
-        members={MEMBERS}
+        members={
+          STATE === "layout-strip"
+            ? MEMBERS.map((member) =>
+                member.userId === "user-alex"
+                  ? {
+                      ...member,
+                      label:
+                        "Alexandria Rivera Montserrat Celeste Anastasia Solana da Costa Hernandez Fernandes Villanueva Alexander van der Westhuizen",
+                    }
+                  : member,
+              )
+            : MEMBERS
+        }
         onRetryMembers={null}
         picked={picked}
         sending={false}
@@ -796,6 +844,8 @@ function RequestFixture(): ReactElement {
   } else if (STATE === "request-ended") {
     dialogContent = (
       <TaskMoveRequestClosedView
+        taskTitle="Checkout Flow Redesign"
+        teamName="Acme Platform"
         closedLine={taskMoveRequestRefusalSentence(
           "MOVE_ENDED",
           "Acme Platform",
@@ -813,7 +863,7 @@ function RequestFixture(): ReactElement {
           destinationLabel="Personal"
           setup={acceptOverview.setup}
           rechecking={false}
-          focusCrumb={false}
+          taskTitle="Checkout Flow Redesign"
           onBack={() => setAcceptScreen("overview")}
           onCheckAgain={NO_OP}
           onOpenConnectors={NO_OP}
@@ -833,7 +883,6 @@ function RequestFixture(): ReactElement {
           overview={acceptOverview}
           rechecking={false}
           starting={false}
-          focusDetails={false}
           actions={{
             onPickTarget: (hostId) =>
               setAcceptChoices((current) => ({
@@ -857,10 +906,7 @@ function RequestFixture(): ReactElement {
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>
       <Dialog open>
-        <TaskMoveDialogContent
-          closeDisabled={false}
-          onCloseAutoFocus={undefined}
-        >
+        <TaskMoveDialogContent closeDisabled={false}>
           {dialogContent}
         </TaskMoveDialogContent>
       </Dialog>
@@ -880,17 +926,20 @@ function OverviewFixture(): ReactElement {
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );
   const [screen, setScreen] = useState<"overview" | "details">(
-    STATE === "details" ? "details" : "overview",
+    STATE === "details" || STATE === "layout-crumb" ? "details" : "overview",
   );
-  const inputs = OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+  const inputs =
+    STATE === "layout-crumb" || STATE === "layout-overview"
+      ? {
+          ...INPUTS,
+          teamName: "Northwind Platform Infrastructure and Reliability Group",
+        }
+      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
   const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>
       <Dialog open>
-        <TaskMoveDialogContent
-          closeDisabled={false}
-          onCloseAutoFocus={undefined}
-        >
+        <TaskMoveDialogContent closeDisabled={false}>
           {screen === "details" ? (
             <TaskMoveSetupDetailsView
               taskId="task-1"
@@ -898,7 +947,7 @@ function OverviewFixture(): ReactElement {
               destinationLabel={inputs.teamName}
               setup={overview.setup}
               rechecking={false}
-              focusCrumb={false}
+              taskTitle="Checkout Flow Redesign"
               onBack={() => setScreen("overview")}
               onCheckAgain={NO_OP}
               onOpenConnectors={NO_OP}
@@ -920,13 +969,15 @@ function OverviewFixture(): ReactElement {
                   : {
                       kind: "direct",
                       teamName: inputs.teamName,
-                      teamSource: inputs.direction === "team-to-team",
+                      source:
+                        inputs.direction === "team-to-team"
+                          ? { kind: "team", name: "Acme Platform" }
+                          : { kind: "personal", name: "Personal" },
                     }
               }
               overview={STATE === "checking" ? null : overview}
               rechecking={false}
               starting={false}
-              focusDetails={false}
               actions={{
                 onPickTarget: (hostId) =>
                   setChoices((current) => ({
@@ -959,6 +1010,7 @@ function OverviewFixture(): ReactElement {
 
 export function Fixture(): ReactElement {
   if (
+    STATE === "layout-strip" ||
     STATE === "person" ||
     STATE === "waiting" ||
     STATE === "accept" ||
@@ -977,7 +1029,10 @@ export function Fixture(): ReactElement {
       </TooltipProvider>
     );
   }
-  if (MOVES.has(STATE)) {
+  if (
+    MOVES.has(STATE) ||
+    ["layout-people", "layout-unknown", "layout-loading"].includes(STATE)
+  ) {
     return (
       <TooltipProvider>
         <MovingFixture />

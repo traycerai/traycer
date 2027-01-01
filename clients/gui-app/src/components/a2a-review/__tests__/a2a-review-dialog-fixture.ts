@@ -139,7 +139,14 @@ export function freshQueue(rows: A2aReviewSummary[]): Queue {
 }
 
 export function installHost(handlers: Queue): void {
-  const { client } = buildEnvironmentClient({
+  installHostWithVersion(handlers, null);
+}
+
+export function installHostWithVersion(
+  handlers: Queue,
+  version: string | null,
+): void {
+  const { client, hosts } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
       "a2aReview.list": (request) => {
@@ -181,6 +188,11 @@ export function installHost(handlers: Queue): void {
       },
     },
   });
+  if (version !== null) {
+    const entry = hosts.get(HOST_ID);
+    if (entry === undefined) throw new Error("Missing fixture host");
+    hosts.set(HOST_ID, { ...entry, version });
+  }
   hostClient.current = client;
 }
 

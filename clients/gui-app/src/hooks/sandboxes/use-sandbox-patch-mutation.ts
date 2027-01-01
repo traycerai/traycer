@@ -129,7 +129,10 @@ export function useSandboxPatch(
       ),
     onSettled: (_data, _error, request, context) => {
       if (!settledForStartingAccount(context)) return;
-      if (request.hideDiskWarningForStopId !== undefined) {
+      if (
+        request.hideDiskWarningForStopId !== undefined ||
+        request.renewRestingMinutes !== undefined
+      ) {
         void invalidateListAfterMutation(queryClient, {
           queryKey: sandboxQueryKeys.listAll(),
         });

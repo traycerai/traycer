@@ -1,0 +1,45 @@
+@supports (animation-timeline: scroll()) and (timeline-scope: --move-content) {
+  [data-slot="task-move-frame"] {
+    timeline-scope: --move-content;
+  }
+
+  [data-slot="task-move-middle"] {
+    scroll-timeline: --move-content block;
+  }
+
+  [data-slot="task-move-middle"] + svg {
+    animation: move-more-below linear both;
+    animation-timeline: --move-content;
+  }
+
+  [data-slot="task-move-strip"] > div,
+  [data-slot="task-move-frame"]:not(
+      :has([data-slot="task-move-strip"] > div:not(:empty))
+    )
+    > [data-slot="dialog-footer"] {
+    animation: move-scroll-edge linear both;
+    animation-timeline: --move-content;
+  }
+}
+
+@keyframes move-more-below {
+  0%,
+  95% {
+    visibility: visible;
+    opacity: 1;
+  }
+  100% {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+
+@keyframes move-scroll-edge {
+  0%,
+  95% {
+    border-top-color: var(--muted-foreground);
+  }
+  100% {
+    border-top-color: var(--border);
+  }
+}

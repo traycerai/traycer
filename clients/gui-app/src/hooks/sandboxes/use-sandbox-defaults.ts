@@ -1,4 +1,7 @@
-import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import {
+  STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES,
+  type SandboxConfigurationDefaults,
+} from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { readConfigurationItemKind } from "@traycer-clients/shared/environment/configuration-settings";
 import {
@@ -19,6 +22,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { MAX_SANDBOX_PERIOD_MINUTES } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
   configurationRoleOf,
@@ -226,4 +230,27 @@ export function useSandboxDefaultsLookup(
     },
     [environments, reads],
   );
+}
+
+/** Read the viewer's Personal setting only while renewal is offered, even on a team row. */
+export function usePersonalRestingPeriod(enabled: boolean): number | undefined {
+  const directory = useEnvironmentListQuery(
+    enabled ? "personal-on-mount" : false,
+  );
+  const id = enabled
+    ? directory.data?.environments[0]?.environmentId
+    : undefined;
+  const reads = useSandboxDefaults(id === undefined ? [] : [id]);
+  if (!enabled || !directory.isSuccess) return undefined;
+  if (id === undefined) return STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES;
+  const item = reads.get(id);
+  if (item?.kind !== "ready") return undefined;
+  const { defaults, revision } = item.value;
+  if (defaults === null)
+    return revision === null
+      ? STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES
+      : undefined;
+  // The settings item accepts larger integers than a sandbox can store.
+  const minutes = defaults.restingMinutes ?? 0;
+  return minutes <= MAX_SANDBOX_PERIOD_MINUTES ? minutes : undefined;
 }

@@ -215,7 +215,7 @@ describe("useSystemBack", () => {
       const view = render(
         <>
           {kind === "move" ? (
-            <TaskMoveSurfaceLayer>{content}</TaskMoveSurfaceLayer>
+            <TaskMoveSurfaceLayer onHide={null}>{content}</TaskMoveSurfaceLayer>
           ) : (
             <TaskWindowFrame
               tabId="task"

@@ -22,6 +22,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "../host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "../host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
@@ -636,6 +640,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -1709,10 +1718,18 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
+export interface FileSaveViewer {
+  readonly userId: string | null;
+  /** Checks the viewer generation captured when the export started. */
+  readonly isCurrent: () => boolean;
+}
+
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
   readonly bytes: ArrayBuffer;
+  /** Bind the pending desktop save to the viewer who started it. */
+  readonly viewer?: FileSaveViewer;
 }
 
 /** A URL to download, and the name and type to suggest for it. */
@@ -1739,7 +1756,7 @@ export interface SavedFileLocation {
  * share sheet. See {@link SavedFileLocation} for path availability.
  */
 export interface IFileSaveHost {
-  /** `null` when the user dismissed the dialog or sheet without saving. */
+  /** `null` when the picker ends without saving. */
   saveFile(request: FileSaveRequest): Promise<SavedFileLocation | null>;
   /**
    * Re-opens a file this shell saved, by the `path` it reported, with the OS

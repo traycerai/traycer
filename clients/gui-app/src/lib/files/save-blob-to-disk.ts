@@ -1,5 +1,6 @@
 import type {
   IFileSaveHost,
+  FileSaveViewer,
   SavedFileLocation,
 } from "@traycer-clients/shared/platform/runner-host";
 
@@ -191,6 +192,7 @@ export function saveBlobToDisk(
 export interface SaveAdmission {
   readonly signal: AbortSignal;
   readonly check: () => void;
+  readonly viewer?: FileSaveViewer;
 }
 
 async function writePickedFile(
@@ -232,6 +234,7 @@ export async function saveBlobToDiskWithAdmission(
       name: suggestedName,
       type: blob.type,
       bytes,
+      ...(admission?.viewer !== undefined && { viewer: admission.viewer }),
     });
   }
 

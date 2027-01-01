@@ -78,6 +78,9 @@ export function makeServer(input: {
 }
 
 export const INPUTS: MoveInputs = {
+  collaborators: undefined,
+  targetTeamId: null,
+  sourceEnvironmentId: null,
   direction: "personal-to-team",
   teamName: "Acme Platform",
   environmentId: "env-acme",
@@ -188,7 +191,7 @@ export const INPUTS: MoveInputs = {
       sandboxState: null,
     },
   ],
-  viewerUserId: "user-recipient",
+  viewerUserId: "user-me",
   notInPersonal: [],
   preview: {
     refusals: [],

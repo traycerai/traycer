@@ -6,10 +6,14 @@ import {
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  FileSaveViewer,
+  IFileSaveHost,
+} from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   captureArtifactExportPeer,
+  captureArtifactExportViewer,
   readArtifactExportWithRetry,
   waitForArtifactExportEdits,
   waitForArtifactExportStructure,
@@ -73,6 +77,8 @@ export interface EpicExportArtifactsInput {
   readonly includeNested: boolean;
 }
 
+const exportViewers = new WeakMap<EpicExportArtifactsInput, FileSaveViewer>();
+
 interface EpicExportArtifactsOutcome {
   readonly saved: SavedFile | null;
   /** Artifacts written, nested ones included. */
@@ -96,6 +102,7 @@ function leftOutSentence(titles: readonly string[]): string {
 async function underWholeListAuthority(
   { store }: OpenEpicStoreHandle,
   includeNested: boolean,
+  viewer: FileSaveViewer,
   run: (admission: SaveAdmission) => Promise<EpicExportArtifactsOutcome>,
 ): Promise<EpicExportArtifactsOutcome> {
   const initial = store.getState();
@@ -136,6 +143,7 @@ async function underWholeListAuthority(
     }
     return await run({
       signal: controller.signal,
+      viewer,
       check: () => controller.signal.throwIfAborted(),
     });
   } finally {
@@ -147,6 +155,7 @@ interface HostExport {
   readonly handle: OpenEpicStoreHandle;
   readonly requester: HostClient<HostRpcRegistry> | null;
   readonly input: EpicExportArtifactsInput;
+  readonly viewer: FileSaveViewer;
   readonly fileSave: IFileSaveHost | null;
 }
 
@@ -154,6 +163,7 @@ async function exportLatestFromHost({
   handle,
   requester,
   input,
+  viewer,
   fileSave,
 }: HostExport): Promise<EpicExportArtifactsOutcome> {
   if (input.artifacts.length === 0)
@@ -262,6 +272,7 @@ async function exportLatestFromHost({
         fileSave,
         {
           signal: abort.signal,
+          viewer,
           check: () => {
             check();
             abort.signal.throwIfAborted();
@@ -291,23 +302,27 @@ function useWholeListExport(source: "host" | "recovery") {
   const fileSave = useFileSaveHost();
   const openSaved = useOpenSavedFile();
 
-  return useMutation<
+  const mutation = useMutation<
     EpicExportArtifactsOutcome,
     Error,
     EpicExportArtifactsInput
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
-    mutationFn: (input) =>
-      source === "host"
+    mutationFn: (input) => {
+      const viewer = exportViewers.get(input);
+      if (!viewer?.isCurrent()) throw new Error("The export was interrupted.");
+      return source === "host"
         ? exportLatestFromHost({
             handle: epicHandle,
             requester,
             input,
+            viewer,
             fileSave,
           })
         : underWholeListAuthority(
             epicHandle,
             input.includeNested,
+            viewer,
             async (admission) => {
               const { check: checkAuthority } = admission;
               checkAuthority();
@@ -430,8 +445,10 @@ function useWholeListExport(source: "host" | "recovery") {
                 leftOut: leftOut.map((artifact) => artifact.title),
               };
             },
-          ),
+          );
+    },
     onSuccess: ({ saved, artifactCount, skipped, leftOut }, input) => {
+      if (!exportViewers.get(input)?.isCurrent()) return;
       if (saved !== null) {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
           format: input.format,
@@ -463,6 +480,7 @@ function useWholeListExport(source: "host" | "recovery") {
       }
     },
     onError: (error, input) => {
+      if (!exportViewers.get(input)?.isCurrent()) return;
       appLogger.errorSummary(
         "[artifact-export] export failed",
         { artifactCount: input.artifacts.length, format: input.format },
@@ -471,4 +489,19 @@ function useWholeListExport(source: "host" | "recovery") {
       toastFromRunnerError(error, "Failed to export artifacts");
     },
   });
+
+  // Capture on submission, before TanStack Query can yield. Each call owns
+  // its own viewer even when callers reuse the same selection object.
+  const submissionOf = (
+    input: EpicExportArtifactsInput,
+  ): EpicExportArtifactsInput => {
+    const submission = { ...input };
+    exportViewers.set(submission, captureArtifactExportViewer());
+    return submission;
+  };
+  const mutate: typeof mutation.mutate = (input, perCall) =>
+    mutation.mutate(submissionOf(input), perCall);
+  const mutateAsync: typeof mutation.mutateAsync = (input, perCall) =>
+    mutation.mutateAsync(submissionOf(input), perCall);
+  return { ...mutation, mutate, mutateAsync };
 }

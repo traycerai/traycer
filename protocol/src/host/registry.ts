@@ -912,6 +912,7 @@ import {
   chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
   chatLocateRowV11,
+  chatPreviewUndoV10,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -1323,6 +1324,7 @@ import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscri
 import {
   epicIndexExportSelectionV10,
   epicIndexExportSelectionV11,
+  epicIndexExportSelectionV12,
 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
@@ -1706,6 +1708,7 @@ import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
   sandboxSetupSubscribeV11,
+  sandboxSetupSubscribeV12,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -9251,6 +9254,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatReadAccumulatedFileChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.previewUndo": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatPreviewUndoV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17804,10 +17820,11 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
         1: { contract: sandboxSetupSubscribeV11 },
+        2: { contract: sandboxSetupSubscribeV12 },
       },
     },
   },
@@ -17980,10 +17997,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // that serves `epic.index.subscribe`.
   "epic.index.exportSelection": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: epicIndexExportSelectionV10 },
         1: { contract: epicIndexExportSelectionV11 },
+        2: { contract: epicIndexExportSelectionV12 },
       },
     },
   },

@@ -1,3 +1,4 @@
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import {
@@ -124,6 +125,7 @@ const IPC_EVENT = {} as IpcMainInvokeEvent;
 function installPlatformHandlers(): Map<string, InvokeHandler> {
   const handlers = new Map<string, InvokeHandler>();
   registerPlatformIpc({
+    authSession: new DesktopAuthSession(),
     handleInvoke: (channel, handler) => {
       handlers.set(channel, handler);
     },
