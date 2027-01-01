@@ -247,8 +247,10 @@ export function stagedSend(
   return runStagedSend(scenario, signal, null);
 }
 
+type CreatingCase = AdmissionChange | "firstWithFailure" | "thirdBusy";
+
 export function sendWhileCreating(
-  during: AdmissionChange,
+  during: CreatingCase,
   signal: AbortSignal,
 ): Promise<void> {
   return runStagedSend("accepted", signal, during);
@@ -331,17 +333,31 @@ const RETAINED_KEY = new Set<AdmissionChange | null>([
 
 function pressCounts(
   outcome: keyof typeof CREATE_ANSWERS,
-  during: AdmissionChange | null,
+  during: CreatingCase | null,
 ) {
-  if (during === "thirdHost") return { presses: 3, launches: 0 };
+  if (during === "firstWithFailure") return PRESSES[outcome];
+  if (during === "thirdHost" || during === "thirdBusy")
+    return { presses: 3, launches: 0 };
   return PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
+}
+
+// Reuse the edit sequences, including all their draft and delivery checks.
+function admissionChange(
+  testCase: CreatingCase | null,
+): AdmissionChange | null {
+  if (testCase === "firstWithFailure") return "differentText";
+  if (testCase === "thirdBusy") return "cancelThenSendEdited";
+  return testCase;
 }
 
 const runStagedSend = async (
   scenario: Placement,
   signal: AbortSignal,
-  during: AdmissionChange | null,
+  testCase: CreatingCase | null,
 ): Promise<void> => {
+  const firstWithFailure = testCase === "firstWithFailure";
+  const thirdBusy = testCase === "thirdBusy";
+  const during = admissionChange(testCase);
   const outcome = typeof scenario === "string" ? scenario : "accepted";
   // Each case loads its own bridges, stores and harness.
   vi.resetModules();
@@ -1036,7 +1052,7 @@ const runStagedSend = async (
       null;
     let submitCalls = 0;
     let checkingAnotherPress = false;
-    const { presses, launches } = pressCounts(outcome, during);
+    const { presses, launches } = pressCounts(outcome, testCase);
     let submittedPromise: Promise<unknown> | null = null;
     type SubmitTerminal =
       | { readonly kind: "resolved"; readonly value: unknown }
@@ -1081,7 +1097,8 @@ const runStagedSend = async (
     const releaseOwner = Promise.withResolvers<void>();
     const admissionHeld = Promise.withResolvers<void>();
     const releaseAdmission = Promise.withResolvers<void>();
-    const acrossBalance = new Set<AdmissionChange | null>([
+    const acrossBalance = new Set<CreatingCase | null>([
+      "firstWithFailure",
       "settings",
       "account",
       "model",
@@ -1093,7 +1110,7 @@ const runStagedSend = async (
       "heldAccount",
       "provider",
       "caret",
-    ]).has(during);
+    ]).has(testCase);
     const keepsKey = RETAINED_KEY.has(during);
     let ownerReadsForCreate = 0;
     let admissions = 0;
@@ -1374,7 +1391,7 @@ const runStagedSend = async (
     const composerReady = () => (during ? earlyStartReady() : idleReady());
     await wait(composerReady());
     const leaveEarlierFailure = async () => {
-      if (during !== "previousFailure") return;
+      if (during !== "previousFailure" && !firstWithFailure) return;
       const { sendingAttempt, sendingBeginInput } = await load(
         import("@/stores/home/__tests__/sending-draft-fixture"),
       );
@@ -1996,6 +2013,21 @@ const runStagedSend = async (
       await read.promise;
       return answer;
     };
+    const finishEditedPress = async () => {
+      const answer = await holdSecondBalance();
+      act(() => harness.editComposerContent(edited));
+      if (thirdBusy) {
+        const stage = readStagedSandbox(SURFACE);
+        clickSend();
+        expect(await pressResults[2]).toBe(false);
+        expect(readStagedSandbox(SURFACE)).toBe(stage);
+      }
+      releaseOwner.resolve();
+      expect(await pressResults[0]).toBe(false);
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+      answer.resolve();
+      expect(await pressResults[1]).toBe(false);
+    };
     const finishAdmission = async () => {
       if (during === "newer") {
         clickSend();
@@ -2037,16 +2069,7 @@ const runStagedSend = async (
         expect(await pressResults[1]).toBe(false);
         return;
       }
-      if (during === "cancelThenSendEdited") {
-        const answer = await holdSecondBalance();
-        act(() => harness.editComposerContent(edited));
-        releaseOwner.resolve();
-        expect(await pressResults[0]).toBe(false);
-        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-        answer.resolve();
-        expect(await pressResults[1]).toBe(false);
-        return;
-      }
+      if (during === "cancelThenSendEdited") return finishEditedPress();
       if (acrossBalance) releaseBalance.resolve();
       else releaseOwner.resolve();
       if (during === "heldAccount") releaseAdmission.resolve();
@@ -2210,6 +2233,14 @@ const runStagedSend = async (
         expect(screen.queryByTestId("composer-host-notice")).toBeNull();
         return true;
       };
+      const expectSingleRefusal = () => {
+        if (!firstWithFailure && !thirdBusy) return;
+        expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+        expect(
+          screen.queryAllByText("Message not sent. Try again."),
+        ).toHaveLength(1);
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+      };
       const refused = (): boolean => {
         if (!during) return false;
         if (
@@ -2285,6 +2316,7 @@ const runStagedSend = async (
             .filter(({ method }) => method === "epic.create"),
         ).toHaveLength(0);
         const notice = screen.queryByTestId("composer-host-notice");
+        expectSingleRefusal();
         expect(
           notice?.textContent,
           "Send returned false with the draft intact and no pending record. Expected a visible refusal",

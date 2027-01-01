@@ -78,7 +78,7 @@ function messageStillGoing(
   );
 }
 
-interface TakeOverAnswerInput {
+interface CreatingSendAnswerInput {
   readonly answeringRef: RefObject<PressAnswer | null>;
   readonly surfaceKey: string;
   readonly ownerId: string | null;
@@ -95,8 +95,8 @@ interface TakeOverAnswerInput {
   readonly showChecking: (draftId: string) => void;
 }
 
-/** Only the press that replaced an earlier check can answer in its place. */
-export function useTakeOverAnswer(input: TakeOverAnswerInput) {
+/** The first creating Send or the press that took over its check owns the answer. */
+export function useCreatingSendAnswer(input: CreatingSendAnswerInput) {
   const {
     answeringRef,
     surfaceKey,
