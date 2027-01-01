@@ -2814,19 +2814,20 @@ describe("passage-box", () => {
       },
       scrollIntoView: {
         value(this: HTMLElement, options: ScrollIntoViewOptions) {
-          // What the frame's own `scrollIntoView` brings into view: the box and
-          // its scroll margins, both on screen, whatever the element's zoom.
+          // What `scrollIntoView` brings into view: the box on screen and its
+          // scroll margins, which count in the element's own pixels.
           const { style } = this;
           const element = rect(around);
+          const margin = (value: string) => parseFloat(value) * (zoom ?? 1);
           broughtIntoView.push({
             tag: this.localName,
             block: options.block,
             inline: options.inline,
             box: {
-              top: element.top - parseFloat(style.scrollMarginTop),
-              right: element.right + parseFloat(style.scrollMarginRight),
-              bottom: element.bottom + parseFloat(style.scrollMarginBottom),
-              left: element.left - parseFloat(style.scrollMarginLeft),
+              top: element.top - margin(style.scrollMarginTop),
+              right: element.right + margin(style.scrollMarginRight),
+              bottom: element.bottom + margin(style.scrollMarginBottom),
+              left: element.left - margin(style.scrollMarginLeft),
             },
           });
         },

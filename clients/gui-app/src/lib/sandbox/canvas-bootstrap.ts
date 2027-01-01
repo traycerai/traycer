@@ -592,8 +592,8 @@ export function canvasBootstrap(
       behavior: "instant",
     });
     // Only an element can be brought into view, and one longer than the view
-    // can be in it without the range: its margins cut it down to the range. The
-    // frame's own `scrollIntoView` counts those on screen too.
+    // can be in it without the range: its margins cut it down to the range.
+    // They count in the element's pixels as well.
     const box = range.getBoundingClientRect();
     const { cssText } = element.style;
     element.style.scrollMargin = [
@@ -602,7 +602,7 @@ export function canvasBootstrap(
       box.bottom - around.bottom,
       around.left - box.left,
     ]
-      .map((margin) => `${String(margin)}px`)
+      .map((margin) => `${String(margin / zoom)}px`)
       .join(" ");
     element.scrollIntoView({
       block: box.height > window.innerHeight ? "start" : "center",
