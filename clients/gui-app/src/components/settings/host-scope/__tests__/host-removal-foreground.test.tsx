@@ -40,6 +40,7 @@ import type {
   HostLifecycleRunAdmission,
   HostLifecycleSetResult,
   HostLifecycleView,
+  HostRemovalState,
   IHostLifecycleHost,
   IHostManagement,
   LocalHostCapability,
@@ -479,10 +480,12 @@ describe("What a removal left, after leaving the page and coming back", () => {
   it.each([
     {
       title: "Traycer removal unverified",
+      kind: "removed" as const,
       left: { serviceRegistrationRetained: null, serviceWarning: null },
     },
     {
       title: "Traycer removed",
+      kind: "removed" as const,
       left: {
         serviceRegistrationRetained: true,
         serviceWarning: "Another Windows user's task was left in place.",
@@ -490,22 +493,30 @@ describe("What a removal left, after leaving the page and coming back", () => {
     },
     {
       title: "Traycer removal incomplete",
+      kind: "incomplete" as const,
       left: { serviceRegistrationRetained: true, serviceWarning: null },
     },
-  ])("keeps $title until Reinstall", async ({ title, left }) => {
+  ])("keeps $title until Reinstall", async ({ title, kind, left }) => {
+    let saved: HostRemovalState = { removedByUser: false };
     const { leaveAndReturn } = renderDangerZone({
       admittedAs: null,
       management: {
-        ...buildManagement(() =>
-          Promise.resolve({
-            kind: "removed",
+        ...buildManagement(() => {
+          saved =
+            kind === "incomplete"
+              ? { removedByUser: true, removalIncomplete: true }
+              : { removedByUser: true };
+          return Promise.resolve({
+            kind,
             removedHost: true,
             deregisteredService: false,
             removedLoginItem: true,
             ...left,
-          }),
-        ),
-        convergeReady: () => Promise.reject(new Error("No network.")),
+          });
+        }),
+        getRemovalState: () => Promise.resolve(saved),
+        // Still installing: what the removal left is over before this ends.
+        convergeReady: () => new Promise(() => undefined),
       },
     });
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
@@ -522,5 +533,6 @@ describe("What a removal left, after leaving the page and coming back", () => {
     await waitFor(() => {
       expect(screen.queryByText(title)).toBeNull();
     });
+    expect(screen.queryByTestId("settings-retry-uninstall")).toBeNull();
   });
 });

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import type {
@@ -9,6 +15,7 @@ import type {
   LocalHostSnapshot,
   MutationOutcome,
   MutationProgress,
+  TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -17,6 +24,7 @@ import {
   LOCAL_HOST_SLOW_START_THRESHOLD_MS,
   type HostProvisioningLifecycle,
 } from "@/components/host/host-provisioning-controller";
+import { useRunnerUninstallTraycer } from "@/hooks/runner/use-runner-uninstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
@@ -327,6 +335,62 @@ describe("HostProvisioningController - staged wait and localHostState derivation
       host.setLocalHost(validSnapshot);
     });
     expect(queryClient.getQueryData(key)).toBeNull();
+  });
+
+  it("drops a removal's late result when a host came up before it", async () => {
+    let answer: (result: TraycerUninstallResult) => void = () => undefined;
+    const management: IHostManagement = {
+      ...makeHostManagement(() =>
+        Promise.reject(new Error("must not run in this test")),
+      ),
+      uninstallTraycer: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    };
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient } = mountProvisioningLifecycle(host);
+    const { result } = renderHook(() => useRunnerUninstallTraycer(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={host}>{children}</RunnerHostProvider>
+        </QueryClientProvider>
+      ),
+    });
+    const removed: TraycerUninstallResult = {
+      kind: "removed",
+      removedHost: true,
+      deregisteredService: true,
+      removedLoginItem: true,
+      serviceRegistrationRetained: null,
+      serviceWarning: null,
+    };
+    const key = runnerQueryKeys.traycerRemoved(management);
+
+    const late = result.current.mutateAsync();
+    await act(() => Promise.resolve());
+    act(() => {
+      host.setLocalHost(validSnapshot);
+    });
+    answer(removed);
+    await act(() => late);
+    expect(queryClient.getQueryData(key)).toBeNull();
+
+    // The same snapshot still standing is no newer start.
+    const next = result.current.mutateAsync();
+    await act(() => Promise.resolve());
+    answer(removed);
+    await act(() => next);
+    expect(queryClient.getQueryData(key)).toEqual(removed);
   });
 
   it("derives ready immediately when the initial snapshot has both URLs", async () => {
