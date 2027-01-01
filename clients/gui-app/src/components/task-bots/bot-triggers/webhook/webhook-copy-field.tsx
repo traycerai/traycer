@@ -49,7 +49,9 @@ export function WebhookCopyButton(props: {
     onSuccess: onCopied,
     onError: null,
   });
-  const slot = useWriteSlot<"copy">();
+  const word = copied ? "Copied" : label;
+  // Holds the word drawn at the press, so the button keeps its width.
+  const slot = useWriteSlot<typeof word>();
   const asking = typeof text !== "string" && slot.holder !== null;
   const done = copied && !asking;
   const name = label === "Copy" ? `Copy ${part}` : label;
@@ -64,7 +66,7 @@ export function WebhookCopyButton(props: {
         aria-label={done ? undefined : name}
         aria-disabled={asking ? true : undefined}
         onClick={() => {
-          const release = slot.take("copy");
+          const release = slot.take(word);
           if (release === null) return;
           copyWith(async () => {
             const asked =
@@ -93,9 +95,8 @@ export function WebhookCopyButton(props: {
             tone="inherit"
           />
         ) : null}
-        {/* What was drawn keeps its place under the dots, so no button beside it moves. */}
         <span className={asking ? "opacity-0" : undefined}>
-          {copied ? "Copied" : label}
+          {slot.holder ?? word}
         </span>
       </Button>
       <span role="status" className="sr-only">

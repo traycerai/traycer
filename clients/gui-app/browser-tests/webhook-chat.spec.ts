@@ -325,6 +325,8 @@ for (const form of [
               }),
             ),
           );
+        const widthOf = async (button: Locator): Promise<number> =>
+          (await boxOf(button)).width;
         /** Holds the page's time once nothing in it moves any more. */
         const pauseAtRest = async (): Promise<void> => {
           await expect
@@ -342,11 +344,16 @@ for (const form of [
           status: Locator,
         ): Promise<void> => {
           const before = await places();
+          const width = await widthOf(button);
           await button.click();
           await expect(status).toHaveText("Copying key");
           await expect(button.locator("[aria-hidden]")).toBeVisible();
           expect(await places()).toBe(before);
-          await page.clock.runFor(2_800);
+          // Past the end of an earlier "Copied", and then to the answer.
+          await page.clock.runFor(2_500);
+          await expect(status).toHaveText("Copying key");
+          expect(await widthOf(button)).toBe(width);
+          await page.clock.runFor(300);
           await expect(status).toHaveText("Key copied");
         };
 
