@@ -333,7 +333,7 @@ export function CallController(): ReactNode {
         text,
         delegationId: null,
         // Late filler is worse than none: the hold line is said once or not.
-        retry: kind !== "hold" && kind !== "send-refused",
+        retry: kind !== "hold",
         confirmWords: confirmationWords({
           botTitle: null,
           threadTitle: null,

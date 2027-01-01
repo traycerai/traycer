@@ -119,6 +119,7 @@ export function createCallConversation(
   /** Every message sent from the call. */
   const sent = new Set<string>();
   let unansweredSends: ReadonlyArray<WatchedSend> = [];
+  let lastSendRefused = false;
   /** Sent, and not in the conversation yet: on its way, or queued. */
   const waitingToStart = new Set<string>();
   /**
@@ -225,13 +226,17 @@ export function createCallConversation(
     let lostSend = false;
     unansweredSends = unansweredSends.filter((send) => {
       if (Object.hasOwn(state.acceptedActions, send.clientActionId)) {
+        lastSendRefused = false;
         return false;
       }
       if (Object.hasOwn(state.pendingActions, send.clientActionId)) return true;
       if (send.store !== from && !(showsNow(state) && holdsNewestRows(state))) {
         return true;
       }
-      if (holdsMessage(state, send.messageId)) return false;
+      if (holdsMessage(state, send.messageId)) {
+        lastSendRefused = false;
+        return false;
+      }
       waitingToStart.delete(send.messageId);
       // The rejection path saves the reason before removing the pending
       // action. A lost delivery can leave a copy too, without a refusal.
@@ -241,7 +246,9 @@ export function createCallConversation(
         kept !== null &&
         kept.reason !== null
       ) {
-        refused = true;
+        if (lastSendRefused) lostSend = true;
+        else refused = true;
+        lastSendRefused = true;
       } else {
         lostSend = true;
       }

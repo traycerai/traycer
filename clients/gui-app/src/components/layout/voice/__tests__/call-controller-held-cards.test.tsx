@@ -17,7 +17,10 @@ import {
   openChat,
   phase,
   publish,
+  readingMs,
+  refuseLastLine,
   rejectSend,
+  remoteSpeaking,
   runningTurn,
   say,
   sentMessages,
@@ -26,6 +29,7 @@ import {
   startTurn,
   tearDownCall,
   track,
+  voiceSays,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -37,12 +41,23 @@ import {
   bot,
   hear,
   question,
+  questionReading,
   quiet,
+  soon,
   toolCall,
 } from "./call-controller-cards-support";
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { CALL_HOLD_DELAY_MS, CALL_HOLD_LINE } from "@/lib/voice/call";
+import { READING_PAUSE_MS } from "@/lib/voice/scheduler";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { LEFT_FOR_LATER_LINE } from "@/lib/voice/spoken-card";
+import {
+  chatFileEditApprovalStateSchema,
+  type ChatRequest,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 
 const WORDS = "run the tests";
 const LEAD = `${BOT_NAME} can't hear you until this is answered.`;
@@ -80,6 +95,26 @@ async function allow(readBack: string): Promise<void> {
   answerCardAction(bot(), "accepted");
 }
 
+function storedRequests(): ReadonlyArray<ChatRequest> {
+  const session = getChatSessionRegistry().peek(
+    CALL.epicId,
+    CALL.chatId,
+    CALL.hostId,
+  );
+  if (session === null) throw new Error("Expected chat session");
+  return session.store.getState().pendingRequests;
+}
+
+/** "later" to the card being read; returns what the voice says to it. */
+async function later(): Promise<string> {
+  await answer("later", { outcome: "skip" });
+  return hear();
+}
+
+function timesSaid(line: string): number {
+  return appendedTexts().filter((said) => said === line).length;
+}
+
 function unsentContents(): ReadonlyArray<string> {
   return Object.values(useUnsentMessageStore.getState().messages).map(
     ({ content }) => JSON.stringify(content),
@@ -92,19 +127,23 @@ it.each([
     arrange: () => {
       bot().pendingApprovals = [MIGRATION];
     },
+    requests: 0,
   },
   {
     card: "an async request on a running turn",
     arrange: () => {
+      bot().focused = true;
       runningBeforeTheCall();
       bot().pendingRequests = [question("r1")];
     },
+    requests: 1,
   },
 ])(
   "says the ordinary hold line on a slow reply beside $card",
-  async ({ arrange }) => {
+  async ({ arrange, requests }) => {
     arrange();
     await goLive();
+    expect(storedRequests()).toHaveLength(requests);
 
     await say(WORDS);
     const [frame] = sentMessages(bot());
@@ -305,3 +344,258 @@ it("takes nothing up on a stream older than chat.subscribe@1.54", async () => {
   expect(sentTexts(bot())).toEqual([WORDS]);
   expect(appendedTexts()).toEqual([]);
 });
+
+const READ_WITH_LEAD = `${LEAD} ${MIGRATION_READING}`;
+
+/** A live call with `WORDS` kept behind an approval, which is being read. */
+async function keptBehindApproval(): Promise<void> {
+  runningBeforeTheCall();
+  bot().pendingApprovals = [MIGRATION];
+  await goLive();
+  await say(WORDS);
+}
+
+it.each([
+  {
+    which: "first reading",
+    line: READ_WITH_LEAD,
+    arrange: () => keptBehindApproval(),
+  },
+  {
+    which: "on-screen",
+    line: ON_SCREEN,
+    arrange: async () => {
+      runningBeforeTheCall();
+      bot().pendingApprovals = [WORDLESS_APPROVAL];
+      await goLive();
+      await say(WORDS);
+    },
+  },
+  {
+    which: "skip",
+    line: WILL_HEAR,
+    arrange: async () => {
+      await keptBehindApproval();
+      await hear();
+      await answer("later", { outcome: "skip" });
+    },
+  },
+  {
+    which: "refused send",
+    line: REFUSED,
+    arrange: async () => {
+      await goLive();
+      await say(WORDS);
+      rejectSend(bot(), sentMessages(bot())[0]);
+    },
+  },
+])(
+  "gives the $which line again after the voice refuses it",
+  async ({ arrange, line }) => {
+    await arrange();
+    await soon();
+    expect(appendedTexts().at(-1)).toBe(line);
+
+    refuseLastLine();
+
+    expect(await hear()).toBe(line);
+    expect(timesSaid(line)).toBe(2);
+  },
+);
+
+it("reads the holding card again when its first reading is cut short, and takes the answer", async () => {
+  await keptBehindApproval();
+  await soon();
+  remoteSpeaking(true);
+  voiceSays(`${BOT_NAME} can't hear you`);
+  await advance(readingMs(BOT_NAME));
+  remoteSpeaking(false);
+  // Only to the retry's append: a longer wait would use up its attempts unread.
+  await advance(READING_PAUSE_MS);
+  expect(timesSaid(READ_WITH_LEAD)).toBe(2);
+
+  expect(await hear()).toBe(READ_WITH_LEAD);
+  expect(timesSaid(ON_SCREEN)).toBe(0);
+  await allow(MIGRATION_READ_BACK);
+  expect(cardActions(bot())).toMatchObject([{ approvalId: "approval-1" }]);
+});
+
+it.each([
+  {
+    which: "first reading",
+    line: READ_WITH_LEAD,
+    arrange: () => keptBehindApproval(),
+  },
+  {
+    which: "on-screen",
+    line: ON_SCREEN,
+    arrange: async () => {
+      runningBeforeTheCall();
+      bot().pendingApprovals = [WORDLESS_APPROVAL];
+      await goLive();
+      await say(WORDS);
+    },
+  },
+  {
+    which: "skip",
+    line: WILL_HEAR,
+    arrange: async () => {
+      await keptBehindApproval();
+      await hear();
+      await answer("later", { outcome: "skip" });
+    },
+  },
+  {
+    which: "refused send",
+    line: REFUSED,
+    arrange: async () => {
+      await goLive();
+      await say(WORDS);
+      rejectSend(bot(), sentMessages(bot())[0]);
+    },
+  },
+])("captions the $which line as it is spoken", async ({ arrange, line }) => {
+  await arrange();
+  act(() => useVoiceSessionStore.getState().setCaptions(true));
+
+  expect(await hear()).toBe(line);
+
+  expect(useVoiceSessionStore.getState().captionLines).toMatchObject([
+    { direction: "output", text: line },
+  ]);
+});
+
+it("reads a card left for later again, with its lead, once words are kept for it", async () => {
+  runningBeforeTheCall();
+  bot().pendingApprovals = [MIGRATION];
+  await goLive();
+  await say("what's waiting");
+  await hear();
+  expect(await later()).toBe(LEFT_FOR_LATER_LINE);
+
+  await say(WORDS);
+
+  expect(await hear()).toBe(READ_WITH_LEAD);
+  expect(sentTexts(bot())).toEqual([]);
+});
+
+it("takes the card up again for each later utterance, and says the skip line once", async () => {
+  await keptBehindApproval();
+  await hear();
+  expect(await later()).toBe(WILL_HEAR);
+
+  await say("and the docs");
+  expect(await hear()).toBe(READ_WITH_LEAD);
+  await answer("later", { outcome: "skip" });
+  await quiet();
+  await say("and the tests");
+  expect(await hear()).toBe(READ_WITH_LEAD);
+
+  expect(timesSaid(WILL_HEAR)).toBe(1);
+  expect(cardActions(bot())).toEqual([]);
+  expect(sentTexts(bot())).toEqual([]);
+  settledOnHost();
+  await quiet();
+  expect(sentTexts(bot())).toEqual([WORDS, "and the docs", "and the tests"]);
+});
+
+it("reads a card raised and left during the call once the person speaks to the bot", async () => {
+  runningBeforeTheCall();
+  await goLive();
+  bot().pendingApprovals = [MIGRATION];
+  publish(bot());
+  expect(await hear()).toBe(MIGRATION_READING);
+  expect(await later()).toBe(LEFT_FOR_LATER_LINE);
+
+  await say(WORDS);
+  expect(await hear()).toBe(READ_WITH_LEAD);
+  expect(await later()).toBe(WILL_HEAR);
+  await say("and the docs");
+  expect(await hear()).toBe(READ_WITH_LEAD);
+
+  expect(sentTexts(bot())).toEqual([]);
+  settledOnHost();
+  await quiet();
+  expect(sentTexts(bot())).toEqual([WORDS, "and the docs"]);
+});
+
+it("leaves a live blocking question unsettled on later, and reads it for words once its turn is gone", async () => {
+  runningBeforeTheCall();
+  await goLive();
+  askInterview([{ question: "Where to?", options: ["Staging", "Production"] }]);
+  publish(bot());
+  expect(await hear()).toBe(INTERVIEW_READING);
+
+  await later();
+  expect(cardActions(bot())).toEqual([]);
+
+  bot().activeTurn = null;
+  publish(bot());
+  await say(WORDS);
+
+  expect(await hear()).toBe(`${LEAD} ${INTERVIEW_READING}`);
+  expect(sentMessages(bot())).toEqual([]);
+});
+
+it.each([
+  {
+    kind: "an approval",
+    arrange: () => {
+      bot().pendingApprovals = [MIGRATION];
+    },
+  },
+  {
+    kind: "a file edit",
+    arrange: () => {
+      bot().pendingFileEditApprovals = [
+        chatFileEditApprovalStateSchema.parse({
+          approvalId: "edit-1",
+          toolName: "Edit",
+          description: "Update the config",
+          paths: ["a.ts"],
+          operation: "edit",
+          input: null,
+          requestedAt: 1,
+        }),
+      ];
+    },
+  },
+])(
+  "sends the words when the turn ends, though $kind stays open",
+  async ({ arrange }) => {
+    runningBeforeTheCall();
+    arrange();
+    await goLive();
+    await say(WORDS);
+    await hear();
+    expect(sentTexts(bot())).toEqual([]);
+
+    bot().activeTurn = null;
+    publish(bot());
+    await quiet();
+
+    expect(sentTexts(bot())).toEqual([WORDS]);
+  },
+);
+
+it.each([{ left: true }, { left: false }])(
+  "never keeps a request to hear what is waiting (card left: $left)",
+  async ({ left }) => {
+    bot().focused = true;
+    runningBeforeTheCall();
+    bot().pendingApprovals = [MIGRATION];
+    bot().pendingRequests = [question("r1")];
+    await goLive();
+    await say(WORDS);
+    await hear();
+    if (left) await later();
+
+    await say("what's waiting");
+
+    expect(await hear()).toContain(MIGRATION_READING);
+    await allow(MIGRATION_READ_BACK);
+    settledOnHost();
+    expect(await hear()).toContain(questionReading("r1"));
+    expect(sentTexts(bot())).toEqual([WORDS]);
+  },
+);

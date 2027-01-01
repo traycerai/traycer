@@ -154,8 +154,8 @@ export interface HoldingCard {
   readonly answering: boolean;
 }
 
-/** Published human gates, in the order the host raised them. Keep an already
- * observed gate until the host drops its key, even if its turn stops running. */
+/** Published human gates, in the order the host raised them. An approval
+ * already holding the turn can go back to review while the turn still runs. */
 export function holdingCards(
   state: CardState & Pick<ChatSessionState, "activeTurn">,
   kept: ReadonlySet<string>,
@@ -170,8 +170,9 @@ export function holdingCards(
     ...state.pendingApprovals.flatMap((approval) => {
       const key = `approval:${approval.approvalId}`;
       if (
-        !kept.has(key) &&
-        !(running && approval.kind !== "plan" && approval.reviewing === null)
+        !running ||
+        approval.kind === "plan" ||
+        (approval.reviewing !== null && !kept.has(key))
       )
         return [];
       return [
@@ -185,7 +186,7 @@ export function holdingCards(
     }),
     ...state.pendingFileEditApprovals.flatMap((approval) => {
       const key = `fileEdit:${approval.approvalId}`;
-      if (!kept.has(key) && !running) return [];
+      if (!running) return [];
       return [
         {
           key,

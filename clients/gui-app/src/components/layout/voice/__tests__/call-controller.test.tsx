@@ -80,6 +80,7 @@ import {
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { fakeGptLivePeer } from "@/lib/voice/__tests__/gpt-live-peer-fixture";
+import { hear } from "./call-controller-cards-support";
 
 const UNREACHABLE = callUnreachableLine(BOT_NAME);
 const FAILURE = callFailureLine(BOT_NAME);
@@ -355,6 +356,41 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
       expect(sentTexts(chat(CALL.chatId)).at(-1)).toBe("and then this");
     },
   );
+
+  const REFUSED = "That didn't go through. Please say it again.";
+
+  it("ends unreachable on a second refusal with no send accepted between", async () => {
+    await refusedByHost();
+    hearVoiceWithLevelDetection();
+    expect(await hear()).toBe(REFUSED);
+    await say("and then this");
+    const server = chat(CALL.chatId);
+
+    rejectSend(server, sentMessages(server)[1]);
+
+    expect(track.enabled).toBe(false);
+    expect(await hear()).toBe(UNREACHABLE);
+    await untilQuiet();
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+    expect(appendedTexts().filter((line) => line === REFUSED)).toHaveLength(1);
+  });
+
+  it("asks again, and stays live, for a refusal after a send the host accepted", async () => {
+    await refusedByHost();
+    hearVoiceWithLevelDetection();
+    expect(await hear()).toBe(REFUSED);
+    const server = chat(CALL.chatId);
+    await say("and then this");
+    acceptSend(server, sentMessages(server)[1]);
+    await say("one more");
+
+    rejectSend(server, sentMessages(server)[2]);
+
+    expect(await hear()).toBe(REFUSED);
+    expect(track.enabled).toBe(true);
+    expect(phase()).toBe("live");
+  });
 
   async function chatLost(): Promise<void> {
     await dialLive(CALL);
