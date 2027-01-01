@@ -74,6 +74,13 @@ const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const FAILED_READ_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
+interface DiscoverySnapshot {
+  readonly observed: boolean;
+  readonly concluded: boolean;
+  readonly identity: string | null;
+  readonly failed: boolean;
+}
+
 /** What one listing commit asks of the fleet; see `fleetStepFor`. */
 type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
@@ -229,6 +236,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * only before the first emit.
    */
   private lastEmittedSnapshot: readonly HostDirectoryEntry[] | null = null;
+  private lastEmittedDiscovery: DiscoverySnapshot | null = null;
   /**
    * An empty directory means zero hosts only after an actual listing.
    * `signed-out` clears both rows and this flag. A missing bearer while auth
@@ -586,7 +594,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    * nothing yet: a shell with no local host whose registry has not answered.
    */
   awaitsFirstListing(): boolean {
-    if (this.view) return !this.hasSettledFleet();
+    // A partial list can report individual computers even when the
+    // directory cannot count the fleet.
+    if (this.view) return this.lastCommitIdentity !== this.authContextId();
     return !this.hasLocalHost && !this.hasObservedRemoteListing;
   }
 
@@ -695,10 +705,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     )
       this.emit();
     const inFlight = this.refreshInFlight;
-    // Ordered demands must reach main independently. A legacy refresh
-    // can join only a read under the very same credential.
     if (
-      !this.runnerHost.nativeHostListings?.directoryFor &&
       inFlight !== null &&
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
@@ -1341,7 +1348,7 @@ export class HostDirectoryService implements IHostDirectoryService {
         !this.isCurrentEra(era)
       )
         return;
-      this.releaseCommittedOutcome("hosts-in-fleet", staged);
+      this.releaseCommittedOutcome("hosts-in-fleet", staged.before);
     };
   }
 
@@ -1449,9 +1456,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     view: DirectoryView | null,
   ): {
     readonly fleetStep: FleetStep;
-    readonly observedBefore: boolean;
-    readonly concludedBefore: boolean;
-    readonly failedBefore: boolean;
+    readonly before: DiscoverySnapshot | null;
   } {
     this.cancelFailedReadRetry();
     this.failedReads = 0;
@@ -1469,12 +1474,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       era.identity,
       startedAt,
     );
-    // Track both directions. `signed-out` clears rows without a listing, so
-    // keeping the flag would report zero hosts when the count is unknown.
-    const observedBefore = this.hasObservedRemoteListing;
-    // Captured THROUGH the scoping, like the failed arm's: an identity switch
-    // re-arms the answer without any outcome committing, so the raw flag can
-    // sit at `true` across a transition this commit is the conclusion of.
+    // A push can replace a staged read during fleet work or local seeding.
+    // Compare with what listeners saw before staging, even if the pending
+    // read has already set the flags for a confirmed empty list.
+    const before = this.lastEmittedDiscovery;
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
     this.replaceView(view);
@@ -1499,36 +1502,22 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.concludedAsFailure =
       this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
     if (fleetStep === "held") this.settleFleetOnListing();
-    return {
-      fleetStep,
-      observedBefore,
-      concludedBefore,
-      failedBefore,
-    };
+    return { fleetStep, before };
   }
 
   private releaseCommittedOutcome(
     outcomeKind: RemoteHostFetchOutcome["kind"],
-    staged: {
-      readonly observedBefore: boolean;
-      readonly concludedBefore: boolean;
-      readonly failedBefore: boolean;
-    },
+    before: DiscoverySnapshot | null,
   ): void {
-    // An account switch can change discovery flags even when the rows match.
-    const observedChanged =
-      staged.observedBefore !== this.hasObservedRemoteListing;
-    const concludedChanged =
-      staged.concludedBefore !== this.hasConcludedDiscovery();
-    const failedChanged = staged.failedBefore !== this.hasFailedDiscovery();
-    if (observedChanged || concludedChanged || failedChanged) {
-      // Crossing between "unknown" and "zero" changes `getCardinality()`'s
-      // answer while an EMPTY directory stays byte-for-byte identical either
-      // way - so the snapshot compare below would swallow the one emit that
-      // redraws the readiness gate.
+    if (
+      !before ||
+      before.observed !== this.hasObservedRemoteListing ||
+      before.concluded !== this.hasConcludedDiscovery() ||
+      before.identity !== this.concludedUnderIdentity ||
+      before.failed !== this.hasFailedDiscovery()
+    ) {
       this.emit();
     } else {
-      // Avoid app-wide rerenders and refetches on unchanged 60 s polls.
       this.emitIfSnapshotChanged();
     }
     appLogger.debug("[host-directory] refresh complete", {
@@ -1555,7 +1544,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (this.hasLocalHost) await this.reseedLocalHostIdIfUnknown();
     if (era.identity !== this.authContextId()) return [];
     if (!view || this.view === view)
-      this.releaseCommittedOutcome(outcome.kind, staged);
+      this.releaseCommittedOutcome(outcome.kind, staged.before);
     if (!view) return this.snapshot();
     // A push or withdrawal can arrive during fleet work or local seeding.
     return this.started && this.isCurrentEra(era)
@@ -2057,6 +2046,12 @@ export class HostDirectoryService implements IHostDirectoryService {
   private emit(): void {
     const snapshot = this.snapshot();
     this.lastEmittedSnapshot = snapshot;
+    this.lastEmittedDiscovery = {
+      observed: this.hasObservedRemoteListing,
+      concluded: this.hasConcludedDiscovery(),
+      identity: this.concludedUnderIdentity,
+      failed: this.hasFailedDiscovery(),
+    };
     for (const listener of this.listeners) {
       listener(snapshot, this.getLocalEntry());
     }

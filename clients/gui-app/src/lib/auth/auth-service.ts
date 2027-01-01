@@ -4772,11 +4772,10 @@ export class AuthService
     if (bearer === null) {
       return null;
     }
-    // Main orders scoped demands at issue. Joining here would erase a
-    // caller before it reaches main. Legacy reads share only the same bearer.
+    // Main orders reads by document. Two overlapping sends from this
+    // window would supersede one another, including on picker refresh.
     const inFlight = this.registeredHostsInFlight;
     if (
-      !this.runnerHost.nativeHostListings?.directoryFor &&
       inFlight !== null &&
       inFlight.bearer === bearer &&
       inFlight.era.identity === era.identity &&

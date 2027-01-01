@@ -14,6 +14,19 @@
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
+import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { DesktopListings } from "../../../../../desktop/src/renderer-shell/desktop-listings";
+import {
+  readDesktopDirectory,
+  registeredHostList,
+} from "../../../../../desktop/src/electron-main/host/registered-host-list";
+vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
+  log: { info: vi.fn() },
+}));
+vi.mock("../../../../../desktop/src/config", () => ({
+  config: { environment: "staging" },
+}));
 import {
   afterEach,
   beforeEach,
@@ -556,6 +569,9 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     };
     const composition = compose(runner, seed, tick);
     await startSignedInAs(composition, TOKEN_A, authority.userId);
+    await vi.waitFor(() =>
+      expect(composition.directory.isRefreshing()).toBe(false),
+    );
     read.mockClear();
     const wait = () => {
       const pending = Promise.withResolvers<HostListResponse>();
@@ -722,10 +738,11 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   });
 
   it("returns the direct answer while a newer partial push stays in the directory", async () => {
-    const { directory, answer, wait, publish, lifetime } =
+    const { directory, answer, wait, publish, lifetime, read } =
       await orderedWindow("remote");
     const resolve = wait();
     const direct = directory.refresh();
+    expect(read).toHaveBeenCalledTimes(1);
     const original = await answer("Direct");
     publish(await answer("Fleet"));
     resolve(original);
@@ -736,44 +753,193 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     expect(await directory.list()).toEqual([]);
   });
 
-  it("dispatches independent Settings and directory requests under the same credential", async () => {
-    const { auth, directory, answer, read, wait, publish } =
-      await orderedWindow("remote");
-    const finishSettings = wait();
-    const finishFirst = wait();
-    const finishLast = wait();
-    const settings = auth.fetchRegisteredHosts(
-      auth.currentAuthEra(),
-      undefined,
+  async function desktopWindow(local: boolean, initial: HostListItem[]) {
+    restoreFetch = installFetch(hostsEndpoint().handler);
+    onTestFinished(clearHostKeyPinStore);
+    const signal = new AbortController().signal;
+    const login = {
+      authority: {
+        userId: "user-a",
+        coverage: "coherent" as const,
+        signal,
+        canAccess: () => true,
+      },
+      credential: () => ({ bearer: TOKEN_A, signal }),
+    };
+    const caller = {};
+    const listings = new DesktopListings(AUTHN_BASE_URL);
+    const runner = Object.assign(makeRunner(local), {
+      nativeHostListings: listings,
+    });
+    let rows = initial;
+    const transport = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        response: { hosts: rows },
+      }),
     );
-    const first = directory.refresh();
-    const last = directory.refresh();
-    const own = await answer("Settings");
-    const prior = await answer("First");
-    const recent = await answer("Last");
-    publish(await answer("Fleet"));
-    finishLast(recent);
-    finishFirst(prior);
-    finishSettings(own);
-    const rows = await Promise.all([first, last]);
-    expect(read).toHaveBeenCalledTimes(3);
-    expect(await settings).toBe(own);
-    expect(rows).toMatchObject([[{ label: "First" }], [{ label: "Last" }]]);
-    expect(await directory.list()).toMatchObject([{ label: "Fleet" }]);
+    const outcomes: string[] = [];
+    const read = async (document: object) => {
+      const blocked: BlockedHost[] = [];
+      const result = await readDesktopDirectory({
+        service: AUTHN_BASE_URL,
+        login,
+        caller: document,
+        read: "registry-directory:user-action",
+        check: undefined,
+        transport,
+        current: () => true,
+        changed: null,
+        blocked,
+        rawIds: new Set(),
+      });
+      outcomes.push(result.kind);
+      return result.kind === "complete" || result.kind === "partial"
+        ? structuredClone(registeredHostList(result, blocked))
+        : null;
+    };
+    vi.spyOn(runner, "listRegisteredHosts").mockImplementation(
+      async (bearer) => {
+        const started = listings.begin(bearer);
+        const delivery = await read(caller);
+        if (!delivery) return { kind: "network-error" };
+        const { response, directory } = delivery;
+        listings.attach(response, directory, started);
+        return { kind: "ok", response };
+      },
+    );
+    const seed = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
+    const session = compose(runner, seed, null);
+    await startSignedInAs(session, TOKEN_A, login.authority.userId);
+    await vi.waitFor(() =>
+      expect(session.directory.isRefreshing()).toBe(false),
+    );
+    transport.mockClear();
+    outcomes.length = 0;
+    return {
+      ...session,
+      seed,
+      transport,
+      outcomes,
+      listings,
+      read,
+      answer: (next: HostListItem[]) => {
+        rows = next;
+      },
+    };
+  }
+
+  const office = {
+    ...registeredHost,
+    owner: { kind: "user" as const, id: "user-a" },
+    pqPublicKey: null,
+    displayName: "Old",
+  };
+
+  it.each(["directory", "Settings"])(
+    "shares one desktop picker read with %s first",
+    async (first) => {
+      const { directory, auth, transport, outcomes, answer, listings } =
+        await desktopWindow(false, [office]);
+      answer([{ ...office, displayName: "New" }]);
+      const settingsRead = () =>
+        auth.fetchRegisteredHosts(
+          auth.currentAuthEra(),
+          "registry-query:user-action",
+        );
+      const earlier =
+        first === "directory" ? directory.refresh() : settingsRead();
+      const later =
+        first === "directory" ? settingsRead() : directory.refresh();
+      const results = await Promise.allSettled([earlier, later]);
+      expect(outcomes).toEqual(["complete"]);
+      expect(transport).toHaveBeenCalledTimes(1);
+      const response = results[first === "directory" ? 1 : 0];
+      if (
+        response.status !== "fulfilled" ||
+        !response.value ||
+        !("hosts" in response.value)
+      )
+        throw new Error("Settings did not receive the picker response");
+      expect(
+        listings.directoryFor(response.value)?.lookup(office.hostId),
+      ).toMatchObject({ kind: "present", row: { displayName: "New" } });
+      expect(results[first === "directory" ? 0 : 1]).toMatchObject({
+        status: "fulfilled",
+        value: [{ label: "New" }],
+      });
+      expect(directory.snapshot()).toMatchObject([{ label: "New" }]);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+    },
+  );
+
+  it("ends desktop discovery on a partial answer without assuming complete coverage", async () => {
+    const offline: HostListItem = {
+      ...office,
+      hostId: "offline-pc",
+      status: {
+        ...office.status,
+        connectivity: "offline",
+        lastSeenAt: "2026-01-01T00:00:00Z",
+      },
+    };
+    const { directory, answer, outcomes } = await desktopWindow(false, [
+      office,
+      offline,
+    ]);
+    answer([{ ...office, publicKey: "bb".repeat(32) }, offline]);
+    for (let n = 0; n < 3; n++) {
+      await directory.refresh();
+      expect(outcomes[n]).toBe("partial");
+      expect(directory.getCardinality()).toBe("unknown");
+      expect(directory.hasSettledFleet()).toBe(false);
+      expect(directory.awaitsFirstListing()).toBe(false);
+      const verdict = (hostId: string) =>
+        hostDirectoryVerdict({
+          hostId,
+          directory: directory.snapshot(),
+          directoryLoading: false,
+          hasReadySession: false,
+          poolRestartExpected: false,
+          listingUnsettled: directory.awaitsFirstListing(),
+        }).status;
+      expect([
+        verdict(offline.hostId),
+        verdict("removed"),
+        verdict(office.hostId),
+      ]).toEqual(["unreachable", "unreachable", "checking"]);
+    }
   });
 
-  it("returns the older caller's own answer without replacing a later directory commit", async () => {
-    const { directory, answer, wait } = await orderedWindow("remote");
-    const finishFirst = wait();
-    const finishLast = wait();
-    const first = directory.refresh();
-    const last = directory.refresh();
-    const prior = await answer("Earlier");
-    finishLast(await answer("Later"));
-    finishFirst(prior);
-    expect(await last).toMatchObject([{ label: "Later" }]);
-    expect(await first).toMatchObject([{ label: "Earlier" }]);
-    expect(directory.snapshot()).toMatchObject([{ label: "Later" }]);
+  it("announces desktop zero when a fleet push takes over during local seeding", async () => {
+    const { directory, listings, seed, read, answer } = await desktopWindow(
+      true,
+      [],
+    );
+    expect(directory.getCardinality()).toBe("zero");
+    const counts: string[] = [];
+    directory.onChange(() => counts.push(directory.getCardinality()));
+    answer([office]);
+    const other = await read({});
+    if (!other) throw new Error("missing independent answer");
+    listings.attach(other.response, other.directory, listings.begin(TOKEN_A));
+    answer([]);
+    await vi.waitFor(() => expect(counts).toEqual(["unknown"]));
+    const entered = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      entered.resolve();
+      return done.promise;
+    });
+    const direct = directory.refresh();
+    await entered.promise;
+    const fleet = await read({});
+    if (!fleet) throw new Error("missing fleet listing");
+    listings.publish({ identityKey: "user-a", ...fleet });
+    done.resolve(null);
+    await direct;
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    expect(counts).toEqual(["unknown", "zero"]);
   });
 
   it("drops a direct answer that loses access during local identity seeding", async () => {
