@@ -87,6 +87,7 @@ const PENDING: SweepFlowPhase = { kind: "pending" };
 const SURFACE: SweepFlowPhase = { kind: "surface" };
 
 interface SweepWorktreesFlowProps {
+  readonly historyLocalHomes?: ReadonlyMap<string, string>;
   /**
    * The Tasks being swept, exactly as `SweepWorktreesDialog` takes them.
    * `null` (or empty) keeps the whole flow closed.
@@ -129,9 +130,15 @@ interface SweepWorktreesFlowProps {
  * the new host is proven from scratch.
  */
 export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
-  if (!props.epicIds?.length) return null;
-  const key = JSON.stringify([...new Set(props.epicIds)].sort());
-  return <OpenSweep key={key} {...props} epicIds={props.epicIds} />;
+  // Keep the dialog's parked review and selection through the closed gap.
+  const [lastKey, setLastKey] = useState<string | null>(null);
+  const key = props.epicIds?.length
+    ? JSON.stringify([...new Set(props.epicIds)].sort())
+    : lastKey;
+  if (key !== lastKey) setLastKey(key);
+  return key === null ? null : (
+    <SweepSession key={key} {...props} epicIds={props.epicIds ?? []} />
+  );
 }
 
 function sweepSurfaceAllowed(
@@ -143,8 +150,12 @@ function sweepSurfaceAllowed(
   return id !== null && scope.hostIds.has(id);
 }
 
+type SweepSessionProps = SweepWorktreesFlowProps & {
+  readonly epicIds: readonly string[];
+};
+
 function useSweepOpening(
-  props: SweepWorktreesFlowProps,
+  props: SweepSessionProps,
   scope: SweepHostScope,
   phase: SweepFlowPhase,
   setPhase: (phase: SweepFlowPhase) => void,
@@ -152,6 +163,10 @@ function useSweepOpening(
   const surfaceAllowed = sweepSurfaceAllowed(props, scope);
   const surfaceHostId = surfaceAllowed ? props.surfaceHostId : null;
   const fleet = useConnectableHostIds();
+  if (props.epicIds.length === 0) {
+    if (phase !== PENDING) setPhase(PENDING);
+    return { surfaceAllowed: false, surfaceHostId: null };
+  }
   if (
     (phase.kind === "pending" && fleet.resolved && !scope.loading) ||
     (phase.kind === "surface" && !surfaceAllowed)
@@ -178,11 +193,13 @@ function useSweepOpening(
   return { surfaceAllowed, surfaceHostId };
 }
 
-function OpenSweep(
-  props: SweepWorktreesFlowProps & { readonly epicIds: readonly string[] },
-): ReactNode {
+function SweepSession(props: SweepSessionProps): ReactNode {
   const { epicIds } = props;
-  const scope = useSweepHostScope(epicIds);
+  const scope = useSweepHostScope(
+    epicIds,
+    props.surfaceHostId,
+    props.historyLocalHomes,
+  );
   const [phase, setPhase] = useState<SweepFlowPhase>(PENDING);
   // The host a person asked for and the app could not build a client to. It is
   // the chip's inline error, and it is deliberately NOT a phase arm: the flow
@@ -191,6 +208,8 @@ function OpenSweep(
     null,
   );
 
+  if (epicIds.length === 0 && unavailableHostId !== null)
+    setUnavailableHostId(null);
   const { surfaceAllowed, surfaceHostId } = useSweepOpening(
     props,
     scope,

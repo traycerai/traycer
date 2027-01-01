@@ -49,6 +49,8 @@ const state = vi.hoisted(() => ({
   unresolvableHostIds: [] as readonly string[],
   hosts: [] as readonly HostScopeOption[],
   environment: "personal",
+  localHomes: new Map<string, string>(),
+  contextHost: null as string | null,
   hostReadCount: 0,
   requesterHostIds: {} as Record<string, string | null>,
   namedRequesterCalls: [] as string[],
@@ -88,9 +90,21 @@ const captured = vi.hoisted<{
 
 let intersect: IntersectSweepRow;
 
+vi.mock(import("@/lib/registries/epic-session-registry"), async (original) => ({
+  ...(await original()),
+  useLocalHomedOpenEpicHostIds: () => state.localHomes,
+}));
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
-    tasksById: new Map([["epic-1", { ownerEnvironmentId: state.environment }]]),
+  useEpicGetTaskContexts: (
+    ids: readonly string[],
+    _viewer: string | null,
+    options: { hostId?: string },
+  ) => ({
+    tasksById:
+      !ids.includes("epic-1") ||
+      (state.contextHost !== null && state.contextHost !== options.hostId)
+        ? new Map()
+        : new Map([["epic-1", { ownerEnvironmentId: state.environment }]]),
     localHomedTaskIds: new Set(),
   }),
 }));
@@ -417,6 +431,8 @@ describe("Sweep host chip", () => {
     vi.mocked(wakeSandboxOnPick).mockClear();
     state.connectableHostIds = ["host-a", "host-b"];
     state.unresolvableHostIds = [];
+    state.localHomes.clear();
+    state.contextHost = null;
     state.environment = "personal";
     state.hosts = BASE_HOSTS;
     state.hostReadCount = 0;
@@ -478,6 +494,32 @@ describe("Sweep host chip", () => {
         "settings-host-switcher-option-host-a",
       ),
     ).toBeNull();
+  });
+
+  it("keeps a local task on its session computer without a cloud context", () => {
+    state.localHomes.set("epic-1", "host-b");
+    renderSweep();
+    expect(lastCensusHostId()).toBeNull();
+    const menu = openHostPopover();
+    expect(menu.textContent).not.toContain("Laptop");
+    fireEvent.click(within(menu).getByText("Studio"));
+    expect(lastCensusHostId()).toBe("host-b");
+  });
+
+  it("asks the surface computer for a task only it can resolve", () => {
+    state.contextHost = "host-b";
+    render(sweep({ hostId: "host-b", client: clientAddressing("host-b") }));
+    expect(lastCensusHostId()).toBe("host-b");
+  });
+
+  it("resumes the staged selection after closing and reopening on the same host", () => {
+    const view = renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    view.rerender(closedSweep());
+    view.rerender(sweep(SURFACE_ON_A));
+    expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
+      "0 of 1",
+    );
   });
 
   it("renders no host control at all on a single-host fleet", () => {

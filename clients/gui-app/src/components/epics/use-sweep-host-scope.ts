@@ -1,3 +1,4 @@
+import { useLocalHomedOpenEpicHostIds } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
   resolveCloudEnvironmentPlacement,
@@ -65,18 +66,36 @@ function selectedEnvironments(
 
 /** A personal computer may be bound to a team. Membership comes from
  * environment.host.list, independently of who owns the computer. */
-export function useSweepHostScope(epicIds: readonly string[]): SweepHostScope {
+export function useSweepHostScope(
+  epicIds: readonly string[],
+  surfaceHostId: string | null,
+  historyLocalHomes: ReadonlyMap<string, string> | undefined,
+): SweepHostScope {
+  const liveHomes = useLocalHomedOpenEpicHostIds(epicIds);
+  const localHosts = new Set<string>();
+  const remaining = epicIds.filter((id) => {
+    const host = liveHomes.get(id) ?? historyLocalHomes?.get(id);
+    if (host === undefined) return true;
+    localHosts.add(host);
+    return false;
+  });
   const viewer = useAuthStore(signedInUserId);
   const enabled =
-    useAuthStore((s) => authorizesCloudCapability(s.status)) && viewer !== null;
-  const contexts = useEpicGetTaskContexts(epicIds, viewer, { enabled });
+    useAuthStore((s) => authorizesCloudCapability(s.status)) &&
+    viewer !== null &&
+    remaining.length > 0;
+  const contexts = useEpicGetTaskContexts(remaining, viewer, {
+    enabled,
+    hostId: surfaceHostId ?? undefined,
+  });
   const directory = useEnvironmentListQuery(enabled);
   const { ids, hostIds, missing } = selectedEnvironments(
-    epicIds,
+    remaining,
     contexts,
     directory.data?.environments,
     viewer,
   );
+  for (const host of localHosts) hostIds.add(host);
   const lists = useEnvironmentHostLists([...ids], enabled, "listed");
   for (const id of ids) {
     for (const host of lists.hostsByEnvironmentId.get(id) ?? [])
