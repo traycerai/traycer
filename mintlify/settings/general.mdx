@@ -3,7 +3,7 @@ title: "General"
 description: "Set composer behavior, what happens to the host when you quit, the worktree branch prefix, and reset this device's app state."
 ---
 
-These settings apply to the app on this device, whichever host you are looking at. In the desktop app, the top of the page shows its version and **Check for updates**.
+Most of these settings apply to the app on this device, whichever host you are looking at. In the desktop app, the top of the page shows its version and **Check for updates**.
 
 <a id="chat-composer" />
 <a id="chat--composer" />
@@ -13,28 +13,29 @@ These settings apply to the app on this device, whichever host you are looking a
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Default chat view** | Focused view | How bot chats and threads open until you switch one yourself: **Focused view** or **Detailed view**. |
-| **Voice input** | Off | Dictate prompts with the mic button or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> (the same keys on macOS). The microphone opens only while you dictate. Audio stays on this computer unless the app is using a [remote host](/bots/chat#voice-input). |
+| **Voice input** | Off | Dictate prompts with the mic button or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> (the same keys on macOS). The microphone opens only while you dictate. In the desktop app, your audio is [transcribed on the host the app is using](/bots/chat#voice-input): normally this computer, sometimes another of your own computers, never a sandbox. In the mobile app, it is transcribed on the phone. |
 | **Voice for calls** | Traycer's default voice | The voice you hear when you [call a bot](/bots/calls). A change applies to your next call. |
 | **Quote reply on text selection** | On | Selecting text in a reply shows a button that quotes it in the composer. |
-| **Steer with ⌘+Enter** (**Ctrl+Enter** on Windows and Linux) | On | Sends your message into the running turn, ahead of the queue, on coding agents that support it. Plain <kbd>Enter</kbd> queues, except in a bot's or thread's chat outside Detailed view, where it steers too. See [Message queue](/bots/message-queue). |
-| **Ask before ending a turn to send a message** | On | Asks before a message ends the current turn. |
+| **Steer with ⌘+Enter** (**Ctrl+Enter** on Windows and Linux) | On | Sends your message into the running turn, ahead of the queue. If the coding agent can't take it mid-turn, the turn ends after its current step and your message starts the next one. Plain <kbd>Enter</kbd> queues, except in a bot's or thread's chat outside Detailed view, where it steers too. See [Message queue](/bots/message-queue). |
+| **Ask before ending a turn to send a message** | On | Asks before a message ends the current turn, in [some cases](/bots/message-queue#steering-after-changing-settings). When off, Traycer never asks. |
 
-To hide the mic button but keep the shortcut, use [Appearance](/settings/appearance#composer) › **Layout** instead of turning voice input off.
+On desktop, the mic button works once a one-time download finishes after you turn voice input on. To hide the button but keep the shortcut, use [Appearance](/settings/appearance#composer) › **Layout** instead of turning voice input off.
 
 ## Agents
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Prevent sleep while running** | Off | Keeps the computer awake while an agent is running. Desktop only. |
+| **Prevent sleep while running** | Off | Keeps this computer awake while an agent runs on it in a chat you have open. Desktop only. |
 | **When you quit Traycer** | Keep the host running in the background | See [below](#when-you-quit-traycer). |
 | **Worktree branch prefix** | `traycer/` | See [below](#worktree-branch-prefix). |
-| **Let agents draft feedback for you to review** | | Lets agents draft problems and suggestions about Traycer. Nothing is sent until you review a draft and press Send. |
+| **Let agents draft feedback for you to review** | On | Lets agents draft problems and suggestions about Traycer. Nothing is sent until you review a draft and press Send. Desktop only. |
 | **Ask before archiving a bot** | On | When off, one press archives the bot and removes its triggers and channels. |
 | **Ask before deleting a bot** | On | When off, one press deletes the bot for good and removes its triggers and channels. |
+| **Close the migration window when done** | Off | When off, an old Task you open stays on [**What changed in this task**](/sandboxes-and-cloud/updating-from-1-x#your-chats) until you press **Continue**. This choice follows your account. Shown only if you have a Task converted from 1.x. |
 
 ### When you quit Traycer
 
-This controls the host on this computer.
+This controls the host on this computer. Desktop only.
 
 | Choice | What happens |
 | --- | --- |
@@ -42,7 +43,7 @@ This controls the host on this computer.
 | **Ask me each time** | The host starts with Traycer. When you quit, you choose whether to keep work running. |
 | **Stop the host if nothing is running, otherwise ask** | The host starts with Traycer. When you quit, it stops if idle, and asks if work is running. |
 | **Stop the host with the app** | The host starts with Traycer and stops when you quit, ending its work. |
-| **Don't run a host on this Mac** (**PC** or **computer** elsewhere) | Traycer uses your other hosts only. |
+| **Don't run a host on this Mac** (**PC** or **computer** elsewhere) | Stops this computer's host as soon as you confirm, which **ends any work running on it**. Traycer then uses your other hosts only. You need to be signed in to choose this. |
 
 A host you started in a terminal keeps running. You can also change this from the [CLI](/cli/commands#host-lifecycle).
 

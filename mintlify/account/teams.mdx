@@ -8,7 +8,7 @@ A team shares Tasks, a pool of credits, and an [environment](/sandboxes-and-clou
 
 ## Create a team
 
-In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**. Enter a name, add the email addresses of people to invite if you like, and click **Create Team**. The team's **Billing** page opens, where you can subscribe to Sync.
+In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**. Enter a name, add the email addresses of people to invite if you like, and click **Create Team**. You become its admin. To subscribe to Sync, pick the team in the team switcher and open **Billing**.
 
 ## Members
 
@@ -16,7 +16,7 @@ Invite people from **Members** in the dashboard with **Invite Members**, or in T
 
 | Role | Can do |
 |---|---|
-| **Viewer** | See the team's settings. |
+| **Viewer** | See the team's settings, use the team's bots, and delete [Tasks the team owns](/panels/sharing). |
 | **Editor** | Also change them. |
 | **Admin** | Also invite and remove people, change roles, subscribe and buy credits. |
 
@@ -30,26 +30,43 @@ Ask an admin to remove you on the **Members** page. Admins can use **Remove** on
 
 ## Seats and billing
 
-To subscribe or change the plan, open **Billing** with the team selected. You pay per seat, and the number of seats is the number of members, including pending invites.
+To subscribe or change the plan, open **Billing** with the team selected. You pay per seat. Every member has one, and so does every pending invite.
 
-- A seat is billed as soon as you send the invite, prorated for the current period.
-- A removed seat drops off at the end of the billing cycle.
+- If you have no free seat, sending an invite adds one. It is charged right away, prorated for the rest of the billing period.
+- When you remove someone or revoke an invite, you stop paying for the seat at the end of the billing period. Until then, a new invite can use it for free.
+- When a member deletes their Traycer account, their seat stays on your bill. The next person you invite takes it.
 
 ## Team credits
 
-The team's pool pays for its sandboxes and for models used through Traycer Inference. An admin can buy credits with **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
+The team's pool pays for its sandboxes and for models used through Traycer Inference.
 
-To limit what one member can spend each month, open **Members** in the dashboard on a computer, edit the member's **Bundle Allocation** and click **Save Changes**. [Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come straight from the pool and don't count toward this limit.
+<Steps>
+  <Step title="Buy credits">
+    An admin clicks **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
+  </Step>
+  <Step title="Set each member's limit">
+    Once the first purchase is paid, **Configure Bundle Limits** usually opens with the credits split evenly. Change the amounts if you like, then click **Confirm**. **Skip** leaves the limits as they are.
+
+    To set limits later, open **Members** in the dashboard on a computer, enter the number of credits under **Bundle Allocation** and click **Save Changes**.
+  </Step>
+  <Step title="Choose the team as payer">
+    Each member opens **Usage limits › Traycer Inference** in Traycer and clicks the team. Until then, their own account pays.
+  </Step>
+</Steps>
+
+The limit is how many of the team's bought credits a member can spend on models each month from their own computers. It starts at 0, for admins and for people who join later. Someone who rejoins the team gets their old limit back.
+
+Models used on the team's computers and sandboxes are paid straight from the pool, even if a member's limit is 0. So are [sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits).
 
 ## Share Tasks with a team
 
-In the [Sharing](/panels/sharing) panel, find the team under **Teams** and click **Share**. Everyone on the team becomes an Editor on the Task. Only the Task's owner can do this, and the team must be on Sync.
+In the [Sharing](/panels/sharing) panel, find the team under **Teams** and click **Share**. Everyone on the team becomes an Editor on the Task. Only the Task's owner can do this, and the team needs [Sync or an earlier paid plan](/account/pricing#plans).
 
 Sharing with individual people works on every plan. Tasks already shared with a team stay shared if it later moves to Free.
 
 ## Delete a team
 
-Open **Settings** with the team selected and click **Delete team**. This deletes the team's data and cancels its subscription immediately, with no refund. It can't be undone.
+An admin can delete the team. First, have a member take back each of the team's computers with [`traycer host claim`](/cli/commands#add-a-team-computer), and destroy the team's sandboxes in **Settings › Sandboxes** in Traycer. Then open **Settings** in the dashboard with the team selected and click **Delete team**. This deletes the team's data and cancels its subscription immediately, with no refund. It can't be undone.
 
 ## Frequently asked questions
 
@@ -65,6 +82,6 @@ Open **Settings** with the team selected and click **Delete team**. This deletes
   <Accordion title="How is my team's privacy protected?">
     Traycer saves your Tasks, conversations and artifacts in the cloud, so they reach your devices and the people you share them with. A conversation can include code an agent read or wrote. Files in your checkout and uncommitted changes [aren't synced](/concepts/sync-and-offline).
 
-    To keep a bot and its threads to yourself, [make it private](/concepts/sync-and-offline#private-and-shared-agents). Usage records don't keep the text of your prompts. See the [Privacy Policy](https://traycer.ai/legal/privacy-policy).
+    To keep a bot and its threads to yourself, run it on your own computer and [make it private](/concepts/sync-and-offline#private-and-shared-agents). Everyone on the team can read bots on the team's computers and sandboxes. Usage records don't keep the text of your prompts. See the [Privacy Policy](https://traycer.ai/legal/privacy-policy).
   </Accordion>
 </AccordionGroup>

@@ -7,18 +7,19 @@ description: "Check a computer's or sandbox's health, update it, and manage its 
 
 To add a computer, click **Add a host**. See [Remote hosts](/concepts/hosts/remote-hosts).
 
-The header shows the host's name, which you can edit, and its status, such as **Online**, **Offline** or **Restarting…**. See [Host status](/reference/troubleshooting#host-status). The **⋯** menu holds **Restart host**, **Run doctor**, **Copy host ID** and the option to [remove the host](#remove-a-host).
+The header shows the host's name, which you can edit, and its status, such as **Online**, **Offline** or **Restarting…**. See [Host status](/reference/troubleshooting#host-status). The **⋯** menu holds **Restart host**, **Run doctor**, **Reset name to default**, **Copy host ID**, **Copy diagnostics** and the option to [remove the host](#remove-a-host). A host that's offline can't be restarted, checked or renamed from here.
 
-While an update is in progress, a card above the tabs shows it. **Force update…**, **Force restart…** and **Apply now** end the agents and terminals running on the host. Each asks you to confirm.
+While an update is in progress, a card at the top of every tab shows it. **Force update…**, **Force restart…** and **Apply now** end the agents and terminals running on the host. Each asks you to confirm.
 
 ## Overview
+
+**Needs attention** appears first if the computer needs you to sign in again, or its background service isn't registered.
 
 | Row | What it does |
 |---|---|
 | **Environment** | The environment this host runs, and a button to move a computer to another one. |
-| **Auto-update** | Installs new host versions for you, within about 10 minutes and only when no sessions are running. |
-| **Stays on** | How long the host keeps running. For this computer, **Change** opens [When you quit Traycer](/settings/general#when-you-quit-traycer). |
-| **Settings for** the host | Its own [Providers](/settings/providers) and [Variables & shells](/settings/shell) settings, and its [Worktrees](/settings/worktrees). |
+| **Stays on** | How long this computer's host, or a sandbox, keeps running. For this computer, **Change** opens [When you quit Traycer](/settings/general#when-you-quit-traycer). |
+| **Settings for** the host | Its [Worktrees](/settings/worktrees). In Personal or a team, also the [Providers](/settings/providers) and [Variables & shells](/settings/shell) settings that differ on this host. |
 | **Host details** | The host ID, how it was installed, and its background service. |
 
 A sandbox also shows what it costs. See [Sandboxes](/sandboxes-and-cloud/sandboxes).
@@ -27,7 +28,7 @@ A sandbox also shows what it costs. See [Sandboxes](/sandboxes-and-cloud/sandbox
 
 The background service starts the host when you log in. On macOS, Traycer Desktop manages it for you. Where you manage it yourself, **Host details** offers:
 
-- **Re-register**: registers the service again.
+- **Re-register**: registers the service again. This restarts the host and interrupts any work running on it.
 - **Deregister**: stops the host and removes the service. No data is deleted. To bring it back, run `traycer host service install` on that machine.
 
 ## Running
@@ -36,19 +37,23 @@ The **Running** tab lists the agents and terminals open on the host. Check it be
 
 ## Updates
 
+**Update automatically** installs new host versions for you, within about 10 minutes and only when no sessions are running. It is off by default on computers and on for sandboxes.
+
 When there is something to do, a card leads the tab:
 
 | Card | What to do |
 |---|---|
-| **Update available** | Click the update button. |
+| **Update available** | Click **Update to** the new version, or **Update now**, beside the host's name. |
 | **Needs newer CLI tools** | Follow the steps on the card, then update. |
 | **Restart to finish** | Restart the host to use the installed update. |
 | **Release candidate on another release line** | Pick it from the versions below if you want to move to it. |
 | **Update unavailable for this host** | A newer version exists, but this host can't install it. |
-| **Update check failed** | The card says why. Click **Check now** to try again. |
-| **Updates aren't managed here** | This host is updated outside this page. |
+| **Update check failed** | The card says why. Click **Check now**, above the list of versions, to try again. |
+| **Updates aren't managed here** | You can't update this host from this page. The card says why. |
 
-**Install a different version** lists earlier versions too. Check **Include release candidates** to see those. **Install anyway** marks a version too old to open some of this device's agents, which stay unavailable until you update again.
+**Install a different version** lists earlier versions too. Check **Include release candidates** to add release candidates to the list. **Install anyway** marks a version too old to open some of this device's agents or local tasks, which stay unavailable until you update again.
+
+To update several hosts at once, click **Update N hosts** at the top of the page. It appears when you can update two or more hosts from this page.
 
 The desktop app updates separately. See [Updates](/install#updates).
 
@@ -61,7 +66,7 @@ See [Port forwarding](/concepts/hosts/port-forwarding).
 
 ## Simulators
 
-Turn on **Use mobile simulators** to run this host's simulators in Traycer and let agents use them. This downloads the simulator tools once, under 60 MB. **Platforms** shows what is missing. See [Mobile simulators](/panels/simulators).
+Turn on **Use mobile simulators** to run this host's simulators in Traycer and let agents use them. This downloads the simulator tools once, under 60 MB. **Platforms** shows what is missing. **Power off when idle** sets how many minutes a simulator Traycer started stays on unused. The default is 15. See [Mobile simulators](/panels/simulators).
 
 ## Data
 
@@ -82,7 +87,9 @@ On Windows, you can move the data folder with the [CLI](/cli/commands#data-folde
 
 Both default to **Info** and apply to every Traycer host on that computer. To capture a problem for support, set the level to **Debug**, reproduce the problem, copy the logs, then click **Reset all to Info**.
 
-**Recent logs** shows the last 100 lines of the host's and CLI's logs. **Copy** copies the lines, and **Copy path** copies the file's location.
+**Recent logs** shows the last 100 lines of the host's and CLI's logs. Open a log to see its lines. **Copy** copies them, and **Copy path** copies the file's location.
+
+In Personal or a team, this tab also says which of the environment's secrets a computer doesn't have. For a sandbox, it shows its secrets and recent activity.
 
 The app's own logs are in [Diagnostics](/settings/diagnostics) under Application.
 
@@ -94,9 +101,11 @@ The app's own logs are in [Diagnostics](/settings/diagnostics) under Application
 
 ## Remove a host
 
-Removal is in the host's **⋯** menu.
+Removal is in the host's **⋯** menu. What it offers depends on the host:
 
-- **Remove Traycer from this computer** stops the host and asks to remove its files and services. The dialog shows what is running, and removal is off until work is finished and terminals are closed. Your agents, history and credentials stay, and the host won't reinstall itself. To finish, see [Uninstall](/install#uninstall).
-- **Remove from account** takes another machine off your host list. Nothing on that machine is deleted, and signing in there again adds it back.
+- **This computer:** **Remove Traycer from** its name stops the host and asks to remove its files and services. The dialog shows what is running, and removal is off until work is finished and terminals are closed. Your agents, history and credentials stay, and the host won't reinstall itself. To finish, see [Uninstall](/install#uninstall).
+- **Another computer of yours:** **Remove from account** takes it off your host list. Nothing on that computer is deleted, and signing in there again adds it back.
+- **A sandbox:** **Destroy** deletes it. See [Sandboxes](/sandboxes-and-cloud/sandboxes).
+- **A team's computer**, other than this one: the menu has no removal.
 
 For **Traycer removal incomplete**, **Traycer removal unverified** or a missing host row, see [Removal help](/install#removal-help).

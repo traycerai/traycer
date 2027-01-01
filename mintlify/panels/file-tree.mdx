@@ -1,19 +1,27 @@
 ---
 title: "File Tree"
-description: "Browse the files in a folder or worktree and open them in Traycer or your editor."
+description: "Browse the files in a folder or worktree, and open or edit them."
 ---
 
-The **File Tree** panel shows the files in a folder on a host. It is read-only: you can't create, rename, move or delete files from it.
+The **File Tree** panel shows the files in a folder on a host. You can open and edit files, but not create, rename, move or delete them.
 
-The panel starts hidden. To show it, right-click the sidebar rail and check **File Tree**.
+The panel is hidden in a new install. To show it, right-click a panel's icon in the sidebar and check **File Tree**.
 
 ## Open and use files
 
 - Pick a folder or worktree at the top of the panel.
-- Type in "Filter files by name…" to find a file.
+- Type in "Filter files by name…" to find a file. The filter skips hidden files, such as `.env`, and files git ignores. Browse to those in the tree.
 - Click a file to preview it. Double-click to keep it open.
 - Drag a file or folder into a composer to mention it. The file must be on the same host as the composer.
 - Drag a file onto the canvas to open it there.
+
+## Edit a file
+
+Click inside an open text file and type. Changes save on their own. A file too large to show in full can't be edited.
+
+If the file also changed on disk, it shows **Conflict**. Choose **Use disk** to take the file on disk, or **Keep mine** to keep your edit.
+
+## Open files elsewhere
 
 Right-click a file or folder for **Copy Path** and **Copy Relative Path**. When the folder is on this computer, you can also open the item in an installed editor (VS Code, Cursor, Windsurf, Zed, VSCodium or Code - OSS) or, on macOS, in **Finder**.
 

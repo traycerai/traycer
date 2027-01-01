@@ -6,7 +6,7 @@ keywords: ["message box", "mentions", "attachments", "slash commands", "drafts",
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-The composer is the message box. Press **Enter** to send and **Shift+Enter** for a new line. If the bot is already working, see [Message queue](/bots/message-queue).
+The composer is the message box. Press **Enter** to send and **Shift+Enter** for a new line. On a phone, **Enter** adds a new line and the send button sends. If the bot is already working, see [Message queue](/bots/message-queue).
 
 ## Mention context
 
@@ -14,23 +14,24 @@ Type `@`, then browse a category or type to search. The mention goes into your s
 
 | Category | When it appears |
 | --- | --- |
-| **Bots**, **Threads**, **Workers**, **Terminals** | In a Task that has one to mention. |
+| **Bots**, **Threads**, **Workers** | In a Task that has one to mention. |
+| **Terminals** | In any Task. |
 | **Team members** | In a team's Task. |
 | **Files**, **Folders**, **Worktrees**, **Git** | The Task has a workspace folder. Git covers branches, commits, and diffs. |
-| **Pull requests**, **Issues** | The Task has a workspace folder and the GitHub CLI is signed in (`gh auth login`). |
-| **Browser** | A tab is open in the in-app browser. |
+| **Pull requests**, **Issues** | The Task has a workspace folder. To list them, install the GitHub CLI and sign in (`gh auth login`). |
+| **Browser** | The Task has a tab open in the in-app browser. |
 | **Hosts** | You have a host to mention. |
 | **Task**, **Artifacts** | Always. They cover the Tasks you can open. |
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/mention-pickers.mp4" label="Mention a file, agent, and artifact" />
 
-You can also drag a file or folder from the [File Tree](/panels/file-tree) into the composer to mention it.
+You can also drag a file or folder from the [File Tree](/panels/file-tree) into the composer to mention it. Bots, threads, workers, and artifacts can be dragged in the same way.
 
 ## Attach files
 
-Click **Attach**, or paste or drop an image. A message can carry up to 20 files besides images, each up to 64 MiB. If the selected model can't read images, remove them or switch models.
+Click **Attach**, or paste or drop files. A message can carry up to 20 files besides images, each up to 64 MiB. An image can be up to 50 MB, and large ones are scaled down. If the selected model can't read images, remove them or switch models.
 
-In the desktop app, pasting or dropping a file from your computer inserts its path when Traycer can find one. Otherwise the file is attached.
+In the desktop app, if the bot runs on the computer you're using, pasting or dropping a file other than an image inserts its path instead. The bot then reads the file where it is.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/dnd-file-to-composer.mp4" label="Drag a File Tree item into the composer" />
 
@@ -38,13 +39,13 @@ To dictate instead of typing, see [Voice input](/bots/chat#voice-input).
 
 ## Slash commands and skills
 
-Type `/` or `$` to list the selected coding agent's commands and skills. A coding agent's own commands work only at the start of a message.
+Type `/` or `$` at the start of a message to list the selected coding agent's commands and skills. Later in a message, they list only skills.
 
 <a id="side-chats" />
 
 ### Side conversations
 
-Type `/btw` or `/side` and a question to ask it without interrupting the bot. In a bot's or thread's chat, this starts a new [thread](/bots/threads-and-workers) with a copy of the conversation so far.
+Type `/btw` or `/side` and a question to ask it without interrupting the bot. In a bot's or thread's chat, this starts a new [thread](/bots/threads-and-workers) with a copy of the conversation so far. It isn't available in [Tracy's](/bots/tracy) chat.
 
 ## Model and thinking effort
 
@@ -52,8 +53,8 @@ Click the model name in the composer, or press ⌃⌥M / Alt+Shift+M, to choose 
 
 | Option | What it does |
 | --- | --- |
-| **Thinking effort** | Sets how much the model reasons. |
-| Fast mode | Uses the provider's faster service tier, which can cost more. The button has the tier's name, such as **Fast**. |
+| Thinking effort | Sets how much the model reasons. |
+| Fast mode | Uses the provider's faster service tier, which can cost more. The button has the tier's name, such as **Fast**. If there are several tiers, it opens a menu. |
 | **Ultracode** | Requests Claude Code's multi-agent mode, which uses more of your Claude limits. It needs Claude Code 2.1.284 or later and a model that offers it. |
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/thinking-effort-fast-mode.mp4" label="Raise the thinking effort and turn on fast mode" />
@@ -76,7 +77,7 @@ To turn this off, clear **Quote reply on text selection** in [General settings](
 
 ## Context usage
 
-When the coding agent reports it, a ring by the composer shows how much of the context window is left. Click it for the breakdown. **Pin breakdown** keeps a summary on screen.
+When the coding agent reports it, a ring by the composer shows how much of the context window is left. Click it for the breakdown, if the coding agent gives one. **Pin breakdown** keeps a summary on screen.
 
 To free space, type the coding agent's compact command, such as `/compact`.
 

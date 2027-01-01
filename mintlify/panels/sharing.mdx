@@ -6,6 +6,12 @@ keywords: ['share', 'sharing', 'invite', 'collaborate', 'team', 'editor', 'owner
 
 Open the **Sharing** panel in the Task's sidebar to see who has access and to add people. You need to be signed in.
 
+<Warning>
+As soon as you invite someone, they can read and clone the bots you already have in the Task, with their full history.
+
+To keep your bots to yourself, turn off [Share my agents](#share-my-agents) first, and click **Make all private** if it's shown. If you don't see the switch, connect one of your computers.
+</Warning>
+
 ## Invite people
 
 <Steps>
@@ -13,11 +19,11 @@ Open the **Sharing** panel in the Task's sidebar to see who has access and to ad
     Type an email address or GitHub handle and click **Add**. Repeat for more people.
   </Step>
   <Step title="Send">
-    Click **Invite 1 person**, or **Invite N people** for several.
+    Click **Invite 1 person**, or **Invite N people** for several. They get access right away.
   </Step>
 </Steps>
 
-People you invite by GitHub handle may not get an email, so tell them yourself. Inviting people works on every plan.
+You can only invite someone who already has a Traycer account. People you invite by GitHub handle may not get an email, so tell them yourself. Inviting people works on every plan.
 
 If the Task was just created and the invite fails, wait for it to [sync](/concepts/sync-and-offline) and try again.
 
@@ -29,20 +35,32 @@ If the Task was just created and the invite fails, wait for it to [sync](/concep
 | Invite people | Yes | Yes |
 | Remove people | Yes | No |
 | Share with a team | Yes | No |
+| Delete the Task | Yes | No |
 
 Everyone you invite is an **Editor**. Removing someone ends that access immediately. If they're also in a team the Task is shared with, they keep access through the team. A Task's last Owner can't be removed.
 
 ## Teams
 
-Under **Teams**, find the team and click **Share**. Everyone in the team becomes an Editor. The team must be on the [Sync plan](/account/pricing).
+Under **Teams**, find the team and click **Share**. Everyone in the team becomes an Editor, whatever their seat. The team needs [Sync or an earlier paid plan](/account/pricing#plans).
+
+If you remove the team later, its members lose access unless you also invited them or shared the Task with another of their teams.
 
 To make the team own and pay for the Task instead, click **Move here**. See [Move a Task](/account/move-a-task).
 
+### A Task a team owns
+
+Everyone in the team already has access, and can read and work in its bots. You can't invite people from outside the team or share the Task with another team, and there are no private bots. Anyone in the team can delete the Task, Viewers included.
+
 ## Share my agents
 
-**Share my agents** controls whether other people in the Task can see your bots and threads. They can view and clone them, but never act in them.
+**Share my agents** controls whether other people in the Task can see your bots. It's on by default, and covers only your own bots in this Task.
 
-- Turning it on can also share the bots you already have. The dialog says how many.
-- Turning it off makes your bots in this Task private, including their threads, their workers and future bots.
+| Your bot is | Other people in the Task |
+|---|---|
+| Shared | Can read and clone its conversation and its shared threads and workers. They can't send it messages or act in it. |
+| Private | Can't see it, its threads or its workers. They keep any copies they already cloned. |
 
-To make an exception, use the menu of a single bot or thread.
+- Turning it off makes all your bots in this Task private, future ones included.
+- Turning it on shares all your bots in this Task, future ones included. The dialog says how many private bots, threads and workers become visible.
+
+To make an exception, open the menu of a single bot or thread and choose **Make private** or **Share with task**. A private bot's threads can't be shared on their own. To bring the exceptions back in line, click **Share all** or **Make all private** under the switch.

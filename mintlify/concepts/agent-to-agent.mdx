@@ -17,35 +17,37 @@ They can reach your other agents in the same Task, in your other Tasks, and on y
 - List agents and Tasks, and read another agent's transcript.
 - Rename, stop, archive, fork, or reconfigure an agent.
 
-Only a bot can create another bot. Each worker has its own conversation, model, and history. It belongs to the bot or thread that started it, but other agents in the Task can still message it.
+Within a Task, only a bot can create another bot. Asked to start work in another of your Tasks, any agent adds a bot there. Each worker has its own conversation, model, and history. It belongs to the bot or thread that started it, but other agents in the Task can still message it.
 
-In a terminal or script, use [`traycer agent`](/cli/commands). There, a worker is called a child agent.
+Agents can also use the [`traycer agent`](/cli/commands#agent-commands) commands. There, a worker is called a child agent.
 
-To choose which coding agent and model workers use, write instructions in **Settings › Agents**. See [Agents](/settings/agents).
+To choose which coding agent and model workers use, edit the guide in **Settings › Agents**. See [Agents](/settings/agents).
 
 ## Who can reach whom
 
-| | Your agents | Another person's agents |
-| --- | --- | --- |
-| **Mention** in a message | Yes | Yes, in a shared Task |
-| **Read the transcript** | Yes, on any of your computers | Only while they share it, read-only |
-| **Send a message** | Yes, on any of your computers | No |
+| | Your agents | A teammate's own agents | A team's bots |
+| --- | --- | --- | --- |
+| **Mention** in a message | Yes | No | Yes, in a Task you share |
+| **Read the transcript** | Yes, on any of your computers | Only while they share it | Yes, in a Task you share |
+| **Send a message** | Yes, on any of your computers | No | Yes, from the team's own agents, or from yours in Personal after a review |
 
-Reaching an agent in another Task needs edit access to that Task.
+In another Task, reading needs access to the Task, and sending a message or starting work needs edit access.
 
 A transcript from another person is their last published copy, so it can lag the live conversation.
+
+A message from your agent in Personal to your team's bot goes through the team's [message review](/settings#message-review) first. It can hold up to 64 KB of text, with no attachments, and can't ask for a reply. The sending agent is told what the team decided. The bot has to be shared with its Task. A team's agents can't message another team's bots.
 
 Plain [terminals](/panels/terminals) are not agents and can't receive messages, though an agent can read their output.
 
 ## Messages to another computer
 
-If the receiving computer is offline, the message waits for it. After 24 hours it expires, and the sender's card reads **Not delivered**. Send it again if it still matters.
+If the receiving computer is offline, the message waits for it. After 24 hours it expires, and the sender's card says it was not delivered. Send it again if it still matters.
 
-A message can be up to 16 MB.
+A message can hold up to about 8 MB of text. For more, the agent can write a file and send its path.
 
 ## Office
 
-The **Office** shows a Task's agents and the messages between them, across your computers. To open it, press ⌘T / Ctrl+T in the Task and choose **Office**.
+The **Office** shows a Task's agents and the messages between them, across your computers. To open it, click **…** in the **Bots** panel and choose **Office**.
 
 - **Office** draws each agent as a person at a desk, and messages as envelopes. Change the layout with **Office view**. The info button explains what the signals mean.
 - **Graph** draws agents as nodes and messages as lines between them. Agents from another Task are marked **Other task**.

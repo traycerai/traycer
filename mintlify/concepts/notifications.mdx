@@ -10,7 +10,7 @@ Traycer notifies you when a bot needs you, when something fails, and when work f
 |---|---|
 | **Needs action** | Approvals, questions, task invitations, and browser steps only you can complete. |
 | **Failure** | Errors, stalls, crashes and rate limits. |
-| **Done** | Completed or stopped turns. |
+| **Done** | Bots' replies to you, and completed or stopped turns. |
 | **Info** | Everything else, such as comment mentions. |
 
 ## Choose what interrupts you
@@ -21,13 +21,25 @@ A kind you turn off still appears in the notification center.
 
 ### Mute a Task
 
-Click **More** (…) beside the Task's title, open **Notifications**, and choose **Automatic**, **Watch**, **Mentions only** or **Mute**.
+Click **More** (…) beside the Task's title, open **Notifications**, and choose what you hear about replies, mentions and changes in the Task:
+
+| Choice | You're told about |
+|---|---|
+| **Automatic** | Mentions of you and replies in threads you started or wrote in. In a Task you created, also new threads and changes to the Task. |
+| **Watch** | The same, plus new threads and changes in a Task someone else created. |
+| **Mentions only** | Mentions of you. |
+| **Mute** | None of these. |
+
+A bot or thread has the same choices in its own menu. Any choice there except **Automatic** overrides the Task's, and **Watch** also covers every reply. The Task's choice covers only the computer you're connected to.
+
+These notifications are **Info**. Even with **Mute**, you still get bots' replies to you, comments that mention you, and alerts when a bot needs you, fails or finishes. To stop being interrupted by those, turn off the kind in [Settings › Alerts](/settings/alerts).
 
 ## Notification center
 
-Click the bell, or press **⌘⇧B / Ctrl+Shift+B**. The bell shows a number when something needs you or failed, and a dot when you have other unread notifications.
+Click the bell, or press **⌘⇧B / Ctrl+Shift+B**. The bell shows a number when something needs you or failed, and a dot when you have other unread notifications. Kinds you turned off in Alerts don't count.
 
-- **Needs attention** lists what is waiting for you, and failures you haven't read.
+- **Needs you** lists bots and threads waiting for an answer or approval.
+- **Needs attention** lists other things to act on, such as invitations, and failures you haven't read.
 - **Recent activity** lists the rest.
 
 Click a notification to open what it's about. To answer an approval or a question, open it. Dismissing the notification or marking it as read doesn't answer it.
@@ -36,22 +48,23 @@ Use the buttons at the top to filter the list, mark everything as read, or clear
 
 ## Status on Tasks and bots
 
-A Task and its bots also show an icon in lists and tabs:
+A Task and its bots also show an icon or a dot in lists and tabs. Hover it to see what it says:
 
-| Icon says | Means |
-|---|---|
-| **Task waiting for you** | A bot needs an approval. |
-| **Task waiting for your interview response** | A bot asked a question. |
-| **Browser needs you** | A browser tab needs you to finish a step, such as a sign-in. |
-| **Task needs attention** | Something failed. |
-| **Task completed** | Work finished and you haven't looked at it yet. |
+| Icon | Dot | Means |
+|---|---|---|
+| **Task waiting for you** | **Needs you** | A bot needs an approval. |
+| **Task waiting for your interview response** | **Needs you** | A bot asked a question. |
+| **Task needs attention** | **Failed** | Something failed. |
+| **Task completed** | **Unread** | Work finished and you haven't looked at it yet. |
+
+A browser tab says **Browser needs you** when you have to finish a step in it, such as a sign-in.
 
 ## Desktop notifications
 
-You get a system notification only when no Traycer window has focus. While you're in Traycer, the notification appears inside the app instead.
+You get a system notification only when no Traycer window has focus. While you're in Traycer, the notification appears inside the app instead, unless you're already looking at that conversation.
 
-To change banners and badges, open [Settings › Alerts](/settings/alerts) and click **Open Settings** next to **OS notifications**.
+To change banners and badges on macOS or Windows, open [Settings › Alerts](/settings/alerts) and click **Open Settings** next to **OS notifications**.
 
 ## Push notifications on your phone
 
-In the [mobile app](/account/mobile-app), open **Settings › Alerts** and tap **Enable** next to **Push notifications**. Then choose which kinds reach this phone.
+In the [mobile app](/account/mobile-app), open **Settings › Alerts** and tap **Enable** next to **Push notifications**, or **Open Settings** if you turned them down before. Then choose which kinds reach this phone.

@@ -6,16 +6,16 @@ keywords: ['troubleshooting', 'error', 'offline', 'host', 'doctor', 'logs', 'rep
 
 ## Host status
 
-You see these words in the computer picker and in [Settings › Hosts](/settings/host).
+You see these words in the computer picker and in [Settings › Hosts](/settings/host). With a local computer picked in Settings, that page is called **Host**.
 
 | Status | What it means and what to do |
 | --- | --- |
 | **Online** | The host is running. "Connection is unstable." means the connection keeps dropping. |
 | **Restarting…** | A planned restart. The app reconnects by itself. |
 | **Offline** | The host can't be reached. Check that the computer is on and connected. |
-| **Stopped** | The host is installed but not running. Restart it or [run Doctor](#doctor). |
+| **Stopped** | The host is installed but not running. Traycer normally starts it again by itself. If it stays stopped, [run Doctor](#doctor) and choose **Start host**. |
 | **Not installed** | No host is installed on this computer. |
-| **Update required** | The host is too old for this app. Click **Update host**. |
+| **Update required** | The host is too old for this app. Click **Update now**. |
 | **App update required** | This app is too old for the host. [Update Traycer](/install#updates). |
 | **Removed** | The host was removed from your account. |
 | **Reported reachable** | Your account heard from the host, but this device hasn't confirmed it. |
@@ -24,21 +24,24 @@ You see these words in the computer picker and in [Settings › Hosts](/settings
 
 ## Starting Traycer
 
-If startup needs your attention, a card explains why. **Report issue** appears once something has failed.
+If startup needs your attention, a card explains why.
 
 | Card | What to do |
 | --- | --- |
 | **Traycer Host didn't start** | Click **Retry**. If it keeps failing, open settings and check your shell in [Variables & shells](/settings/shell). |
-| **Traycer Host is stopped** | Click **Start host**, or **Update host** if that is offered. |
+| **Traycer Host is stopped** | macOS: click **Start host**, or **Update now** if that is offered. |
+| **Allow Traycer to run in the background** | macOS: in **System Settings › General › Login Items & Extensions**, turn on Traycer under **Allow in the Background**. Then click **Try again**. |
+| **Traycer Host couldn't start** | macOS: click **Try again**, or **Enable and start host** if that is offered. |
 | **No host is available** | Check that a computer with a host is on and connected. Traycer reconnects by itself. |
 | **Couldn't load your hosts** | Check your connection. Traycer tries again every minute, or you can retry now. |
 | **Update Traycer to continue** | [Update the app](/install#updates). |
-| Host update required | Click **Update host**. For another computer, update Traycer there. |
+| **Your app is too old** | [Update the app](/install#updates). |
+| **Update Traycer on** a computer, or **Host update needed** | Click **Update now**. This also works for another computer: it updates the next time it checks in, after its running work finishes. |
 | **Traycer was removed** | You removed Traycer's background components. Choose **Reinstall**, or **Quit Traycer** to finish uninstalling. |
 
 ### Windows blocks the host start script
 
-If startup reports `EPERM` or `EACCES` for `host-start-hidden.vbs`, security software may be blocking it.
+If startup says "Windows denied permission to create Traycer's start script", your security software may be blocking it.
 
 1. Add Traycer's data folder to your security software's exclusions. The default is `%USERPROFILE%\.traycer`. In Microsoft Defender, open **Windows Security › Virus & threat protection › Manage settings › Exclusions**.
 2. Restart Traycer.
@@ -53,10 +56,11 @@ Security software may be stopping the window. This has been reported with Kasper
 
 | Message | What to do |
 | --- | --- |
-| "Update waits for … to finish" | The host updates when its agents and terminals finish. To end them now, force the update. |
-| "Update waits for Traycer's command-line tools…" | Update the command-line tools first. The installation help shows the command. |
+| "Update waits for … to finish" | When its agents and terminals are done, the host updates at its next automatic check, or when you click **Update now**. To end them and update right away, click **Force update…**. |
+| "Update waits for Traycer's command-line tools…" | Update the command-line tools first. Click **Show installation help** for the command. |
 | "Update installed — restart host to finish" | Restart the host. |
-| **Host is busy** | Choose **Defer** to wait, or force it to end the work that is still running. |
+| **Host is busy** | Choose **Defer** to wait. **Force update** or **Force restart** ends the work that is still running. |
+| **Couldn't update Traycer** | Linux `.deb` or `.rpm`: choose **File › Quit**, reopen Traycer and update again. If that fails too, click **View instructions**, or **Report an issue** if there are none. |
 | **Finish updating Traycer** | Linux: run the command shown, then restart Traycer. |
 
 For the last update's result, run `traycer host status` on that computer.
@@ -104,11 +108,12 @@ Terminals, files and diffs stay on the host where you opened them. See [Tabs and
 
 | Message | What to do |
 | --- | --- |
+| "… is unreachable, so this terminal is unavailable until that host is back." | Wait for the host, or close the tab and open a terminal on another one. |
 | "… is unreachable. This terminal is permanently closed." | Close the tab and open a new terminal. |
 | "Continue this agent on another computer while … is offline." | Click **Change host**, or wait for the host to come back. |
 | "… is no longer available. Continue this agent on another computer." | The host was removed. Click **Change host**. |
 | "This agent is not running on … right now, and it can only be started on that computer." | Open Traycer on that computer. |
-| "… history isn't available here." | Click **Clone**, if offered, to make your own copy. |
+| "This agent's history isn't available on …" or "… is no longer on this host" | Click **Clone**, if offered, to carry on with a copy. |
 | "This agent is no longer shared with you." | Ask the owner for access. |
 | "… currently unreachable." on a file or diff | It loads when the host is back. |
 | "Waiting for the host to start…" | Wait. The tab continues by itself. |
@@ -119,15 +124,17 @@ An agent in a new worktree shows a setup card. See [Setup and teardown scripts](
 
 | Card | What to do |
 | --- | --- |
-| **Setup failed** | Fix the script, then click **Retry setup**. The agent still runs. |
-| **Setup cancelled** | Setup was stopped, or printed nothing for 5 minutes. Click **Retry setup**. |
+| **Setup failed** | Fix the script in the worktree's own `.traycer/environment.json`, then click **Retry setup**. The agent still runs. |
+| **Setup cancelled** | Setup was stopped, its terminal was closed, or it printed nothing for 5 minutes. Click **Retry setup**. |
 | **Worktree creation failed** | Git couldn't create the worktree. Click **Retry creation**. |
-| **Worktree setup incomplete** | An earlier setup never finished, for example because the host stopped. It can't be retried. |
+| **Worktree setup incomplete** | An earlier setup never finished. It can't be retried from this card. |
 
 ## Providers and models
 
 | What you see | What to do |
 | --- | --- |
+| No coding agent is installed or signed in | In [Providers](/settings/providers), pick one, turn it on and sign in. See [Coding agents](/agents-and-models/coding-agents) for the ones you install yourself. |
+| "… CLI not found" in the model picker | Click **Set up CLI**, then download the CLI or choose your own copy. See [CLI binary](/settings/providers#cli-binary). |
 | A provider is missing from the model picker | Turn it on in [Providers](/settings/providers#turn-a-provider-on-or-off). |
 | **Not authenticated** | Sign in or add an API key. See [Sign in again](/settings/providers#sign-in-again). |
 | **Account status unavailable** | Traycer couldn't check the account. Refresh the provider. |
@@ -142,14 +149,14 @@ Your antivirus or company proxy may be replacing secure certificates with its ow
 2. In [Variables & shells](/settings/shell), add `NODE_EXTRA_CA_CERTS` with the file's full path on the host's computer.
 3. Restart that host in [Settings › Hosts](/settings/host).
 
-Traycer and its agents then trust every site that certificate vouches for.
+Traycer then trusts every site that certificate vouches for.
 
 ## Other messages
 
 | Message | What to do |
 | --- | --- |
-| **System clock is incorrect** | Set your clock to update automatically. If it is ahead, Traycer can't connect. |
-| **Rebind local store** | The host's local data isn't available. Make sure no other Traycer host uses the data folder, then confirm. |
+| "Your system clock appears to be …" or **System clock is incorrect** | Set your clock to update automatically. If it is ahead, Traycer can't connect. |
+| **Rebind local store** | The host's local data isn't available. Stop any other Traycer host that uses the data folder, then confirm. |
 | **File not found** in a preview | The file was moved, renamed or deleted. Open it from its new place. |
 | A simulator platform is still missing after you install its tools | In **Settings › Hosts**, open that computer's **Simulators** tab and click **Check again**. |
 

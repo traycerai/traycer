@@ -17,11 +17,11 @@ These settings are for Traycer's [in-app browser](/panels/browsers).
 
 | Option | Where it opens |
 | --- | --- |
-| **In a new split** | Beside the current pane. This is the default. |
+| **In a new split** | In an empty pane, or with your other browser tabs, if there is one. Otherwise in a new pane on the right. This is the default. |
 | **In this pane** | As a tab in the current pane. |
 | **Picture in picture** | In a small floating window over the canvas. |
 
-Narrow windows always use the current pane.
+If you change this while [**Open new tiles**](/settings/opening-behavior#tile-placement) isn't **Per tile type**, it switches to **Per tile type** and your other tiles keep opening where they did. Narrow windows always use the current pane.
 
 ## Agents
 
@@ -34,27 +34,37 @@ To stop agents using the in-app browser, turn off **Let agents use the in-app br
 | **Leave in the sidebar** | It runs in the background and is listed in the Browsers panel. This is the default. |
 | **Like any browser tile** | It opens on the canvas, using the **Open browser tabs** placement. |
 
-Tabs a web page opens, including links you click in it, always open as browser tiles.
+**Leave in the sidebar** doesn't apply to tabs a web page opens, including links you click in it.
 
-**Detected dev origins** lists local sites you opened from a terminal link. Click **Remove** to forget one.
+**Detected dev origins** lists sites on this computer, or with a port number, that you opened from a terminal link. Click **Remove** to forget one.
 
 ## Website sessions
 
+These settings are in the desktop app only.
+
 Traycer's browser can keep you signed in to sites. **Save website sessions on this computer** is on by default. If you turn it off, tabs on this desktop may reload signed out, and existing sessions stay saved.
 
-**Saved website sessions** lists the sites. They are shared with your personal computers and sandboxes, so removing a site may sign you out there too.
+**Saved website sessions** lists the sites. It isn't shown while this computer belongs to a team environment. Click **Remove** beside one, or open the full list and click **Remove all…**. Sessions are shared with your personal computers and sandboxes, so removing a site may sign you out there too.
 
 ### Bring in sign-ins from another browser
 
+| System | Browsers you can import from |
+| --- | --- |
+| macOS | Chrome, Chromium, Edge, Brave, Arc, Vivaldi, Opera, Aside, Helium, Firefox, Safari |
+| Windows | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Firefox |
+| Linux | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Firefox |
+
+**Save website sessions on this computer** must be on.
+
 <Steps>
   <Step title="Choose a source">
-    Next to **Bring in existing sessions**, click **Choose source…** and pick a browser profile. To use an exported cookie file, click **Import from a file…**.
+    Next to **Bring in existing sessions**, click **Choose source…** and pick a browser profile. To use an exported cookie file, click **Import from a file…**. It takes `cookies.txt`, Cookie-Editor JSON and Playwright storage state files.
   </Step>
   <Step title="Choose sites">
     Keep the sites you want. A site already signed in inside Traycer is replaced by the imported sign-in.
   </Step>
   <Step title="Import">
-    Import the selected sites. macOS asks whether "security" may read the browser's key from your keychain; allow it. On Linux, your keyring may ask to be unlocked.
+    Import the selected sites. macOS may ask whether "security" may read the browser's key from your keychain: click **Allow**, not **Always Allow**. For Safari, Traycer needs **Full Disk Access** in System Settings instead. On Linux, your keyring may ask to be unlocked. Reload open tabs to use the imported sign-ins.
   </Step>
 </Steps>
 

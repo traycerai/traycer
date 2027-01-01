@@ -37,16 +37,16 @@ Traycer supports 22 coding agents.
 | **Command Code** | No | No | Sign in from a terminal |
 
 - **Profiles** let you add more than one account. See [Managed profiles](/settings/providers#managed-profiles).
-- **Steer mid-turn** means a message can go into the running turn. For the others, it waits for the next turn. See [Message Queue](/bots/message-queue).
+- **Steer mid-turn** means a message can go into the running turn. For the others, steering ends the turn after its current step, then starts a new turn with your message. See [Message queue](/bots/message-queue).
 - **Permission modes.** Cursor, Amp and Hermes Agent run in **Full access** only. The others also run in [Auto](/bots/chat#permissions).
-- **Turned on.** Claude Code, Codex and Antigravity start enabled. The rest are in [Settings › Providers](/settings/providers#turn-a-provider-on-or-off).
-- **CLI.** Traycer downloads and updates the CLIs, except two you install yourself: Hermes Agent, and Command Code (`npm i -g command-code`). Cursor needs no CLI to chat. On Macs, Antigravity needs macOS 14 or later.
+- **Turned on.** Claude Code, Codex and Antigravity start enabled, and so do others Traycer finds you already signed in to. Turn on the rest in [Settings › Providers](/settings/providers#turn-a-provider-on-or-off). **Traycer Inference** stays off until you turn it on.
+- **CLI.** Traycer downloads and updates the CLIs, except for Hermes Agent, Command Code and Cursor. Install Hermes Agent and Command Code (`npm i -g command-code`, with Node.js 22 or later) yourself. Cursor needs no CLI to chat. On Macs, Antigravity needs macOS 14 or later.
 
 ## Models
 
 The model list comes from the coding agent and your account, so it changes with your CLI version and plan.
 
-Open the model picker in the composer with **⌃⌥M** / **Alt+Shift+M**. Choose a coding agent on the left, then a model.
+Open the model picker in the composer with **⌃⌥M** / **Alt+Shift+M**. Choose a coding agent on the left, then a model. Traycer remembers the last model you used with each coding agent on each computer.
 
 | Shortcut | What it does |
 | --- | --- |

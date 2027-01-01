@@ -3,7 +3,9 @@ title: "Setup and teardown scripts"
 description: "Run commands when Traycer creates or removes a worktree, and choose how new worktree branches are named."
 ---
 
-A **setup script** runs in each new [worktree](/concepts/worktrees), for example to install dependencies. A **teardown script** runs before a worktree is removed, for example to stop services. Each repository has its own.
+A **setup script** runs when a bot starts in a **New worktree**, for example to install dependencies. A **teardown script** runs before a [worktree](/concepts/worktrees) is removed, for example to stop services. Each repository has its own.
+
+Setup doesn't run for an **Existing worktree**, or for one made with `traycer worktree create`. An agent that creates a worktree with its own worktree tool also has to set it up itself.
 
 ## Edit scripts
 
@@ -12,7 +14,7 @@ A **setup script** runs in each new [worktree](/concepts/worktrees), for example
     In the folder picker, click the gear on the folder's row.
   </Step>
   <Step title="Enter the scripts">
-    Fill in **Setup script** and **Teardown script**. **Default** covers every operating system. Use the **macOS**, **Linux** and **Windows** tabs only where a platform needs something different. The host's operating system decides which one runs.
+    Fill in **Setup script** and **Teardown script**. **Default** covers every operating system. Use the **macOS**, **Linux** and **Windows** tabs only where a platform needs something different. The host's operating system decides which one runs. A Windows host whose default shell is WSL runs the **Linux** one.
   </Step>
   <Step title="Save">
     Click **Save**.
@@ -31,6 +33,25 @@ What you save applies to the run location chosen for that folder:
   A new worktree reads the file from the branch it starts from. Uncommitted script changes reach it only when its source is **Working tree**.
 </Note>
 
+### Copy ignored files
+
+New worktrees don't include files that git ignores. On macOS and Linux, this line copies `.env` from your main folder:
+
+```bash
+cp "$(git rev-parse --path-format=absolute --git-common-dir)/../.env" .env
+```
+
+If the repository has submodules, also add `git submodule update --init --recursive`.
+
+### Which shell runs them
+
+On macOS, Linux and WSL, scripts run with `/bin/sh`, not your usual shell. On Windows without WSL as the default shell, they run in Command Prompt:
+
+- **Setup** lines are joined into one, so an `if` or `for` block that spans several lines doesn't work.
+- **Teardown** should be a single line. Put `&` between commands.
+
+An error doesn't stop the commands after it. The last command decides whether setup counts as failed.
+
 ## How setup runs
 
 Setup runs from the root of the new worktree, in a terminal named `Setup: <folder> <branch>`. The agent's first message waits for it. If setup fails or is cancelled, the message runs anyway.
@@ -41,8 +62,8 @@ A card in the conversation shows progress, ending in **Worktree ready**. If some
 
 | Card | What to do |
 |---|---|
-| **Setup failed** or **Setup cancelled** | **Open terminal** shows the output. **Retry setup** runs the script again. |
-| **Worktree creation failed** | Read the error on the card, then **Retry creation**. |
+| **Setup failed** or **Setup cancelled** | **Open terminal** shows the output while the setup terminal is still open. **Retry setup** runs the script in the worktree's own `.traycer/environment.json` again, so correct it there first. |
+| **Worktree creation failed** | Your message isn't sent. Read the error on the card, click **Retry creation**, then send the message again. |
 
 For a setup that keeps failing, see [Troubleshooting](/reference/troubleshooting).
 
@@ -50,7 +71,7 @@ For a setup that keeps failing, see [Troubleshooting](/reference/troubleshooting
 
 Teardown runs in the worktree's folder, in the background, whichever way the worktree is removed. It uses the script in the worktree's own file.
 
-It has 60 seconds. If it fails or takes longer, Traycer removes the worktree anyway, so don't rely on it to save work.
+It has 60 seconds. If it fails or takes longer, Traycer removes the worktree anyway, so don't rely on it to save work. Only [automatic cleanup](/settings/worktrees#automatic-cleanup) checks again after teardown, and keeps a worktree that is no longer safe to delete.
 
 ## Branch prefix
 

@@ -14,31 +14,35 @@ description: "Add a bot to a Task, choose where it works, and give it a name and
     Describe the job. For a review bot, try this.
 
     > Review the changes in this folder against the main branch. Look for behavior changes that lack a test. Give me a short list with file names and line numbers. Leave the files unchanged.
+
+    The bot starts when you send this, and gets a name from it. You can [change the name](#edit-the-profile).
   </Step>
 </Steps>
 
 <Warning>
-  New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** in the message box to be asked about risky commands. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
+  In **Full access**, the bot runs commands and edits files without asking, with [a few exceptions](/bots/chat#what-full-access-still-asks). That is the default until you choose something else. To be asked about risky commands, choose **Auto** in the message box. A new bot starts in the mode you last used in this Task, or else on that computer, so check it before you send.
 </Warning>
 
 ## Where the bot runs
 
 - **Your computer.** Use the one with the files and tools you need. To add another, [connect it as a host](/concepts/hosts/remote-hosts).
-- **A sandbox.** Use an existing [sandbox](/sandboxes-and-cloud/sandboxes) or start a new one. Check its hourly rate and whose credits it uses. Keeping its files can cost credits after it stops.
+- **A sandbox.** With **Add a bot** you can choose a [sandbox](/sandboxes-and-cloud/sandboxes) you already have. To start a new one, create a Task, or choose **New bot** in the command palette. Check its hourly rate and whose credits it uses. Keeping its files can cost credits after it stops.
 
-If you chose **Always start when I type**, typing a message for a new Task can start a sandbox and use credits.
+With a new sandbox selected, Traycer offers to start it while you type. If you choose **Always start when I type**, typing starts a sandbox and uses credits from then on. To undo that, choose **Turn off automatic startup** below the message box.
 
 ## Edit the profile
 
-Open the bot's **…** menu in **Bots** and choose **Edit bot**. Change what you need, then click **Save**.
+Open the bot's **…** menu in **Bots** and choose **Edit bot**. On the **Profile** tab, change what you need, then click **Save**.
 
 | Field | What to set |
 | --- | --- |
 | **Name** | A name no other bot in this Task uses, such as **Review**. |
-| **Description** | What the bot is for. The bot reads it, and other agents see it when they pick a bot. |
+| **Description** | What the bot is for, in up to 500 characters. The bot reads it, and other agents see it when they pick a bot. |
 | **Mascot** | A color, or **Customize** to change its look. |
-| **Privacy** | **Make private** limits the bot and its threads to you. **Share with task** lets collaborators view and clone the bot. |
+| **Privacy** | **Make private** limits the bot, its threads, and its workers to you. Collaborators keep copies they already cloned. **Share with task** lets collaborators view and clone the bot. |
 
 Write a description that holds for every conversation, such as "Check pull requests for changes in behavior and missing tests. Explain the risk and suggest a test for each finding." Put one pull request's details in a [thread](/bots/threads-and-workers).
+
+Only the bot's owner can change its description, mascot, and privacy.
 
 From the same window you can browse the bot's [skills](/bots/skills) and set up its [channels and triggers](/bots/triggers-and-schedules).

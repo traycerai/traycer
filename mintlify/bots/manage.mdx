@@ -17,14 +17,14 @@ Pausing doesn't interrupt work already running. To do that, open the conversatio
 ## Archive a bot
 
 <Warning>
-  Archiving removes the bot's channels and triggers for good. Bringing the bot back doesn't restore them.
+  Archiving removes the bot's channels and triggers for good. Bringing the bot back doesn't restore them. A Telegram bot stays in your Telegram until you delete it there.
 </Warning>
 
 1. Open the bot's **…** menu and choose **Archive**.
 2. Check **Archived with it** and **Removed for good**.
 3. Choose **Archive**, or **Stop & archive** if work is running.
 
-To bring the bot back, turn on **Show archived** in the **Bots** filter, open its **…** menu and choose **Unarchive**. Its threads and workers stay archived until you unarchive them too.
+To bring the bot back, turn on **Show archived** in the **Bots** filter, open its **…** menu and choose **Unarchive**. Its threads stay archived until you unarchive them too. A worker comes back when the bot sends it a message.
 
 ## Delete a bot
 
@@ -32,10 +32,10 @@ To bring the bot back, turn on **Show archived** in the **Bots** filter, open it
   Deleting a bot permanently removes its threads, workers, channels and triggers. You can't undo it.
 </Warning>
 
-Stop any running work first. Then open the bot's **…** menu, choose **Delete**, check **Deleted with it**, and confirm.
+Stop any running work first, and unarchive the bot if it's archived. Then open the bot's **…** menu, choose **Delete**, check **Deleted with it**, and confirm.
 
 ## Skip or restore the confirmation
 
 **Don't ask again** makes the next press archive or delete at once. To be asked again, open **Settings › General** and turn on **Ask before archiving a bot** or **Ask before deleting a bot**.
 
-You can archive or delete only bots you own, in Tasks you can edit. [Tracy](/bots/tracy) can't be archived or deleted.
+You can archive or delete your own bots and your team's, in Tasks you can edit. To delete a team's bot, you also need to be an **Admin** or **Editor** in that team. [Tracy](/bots/tracy) can't be archived or deleted.

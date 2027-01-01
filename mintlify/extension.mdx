@@ -45,7 +45,7 @@ Traycer Desktop is a workspace for working with coding agents. You organize work
 
 **Planning.** Agents now create plan documents as artifacts inside your Task. For larger features, use the [planning skills](/concepts/artifact-workflow#built-in-skills), such as `traycer-epic-brief`, `traycer-tech-plan`, and `traycer-ticket-breakdown`. Pick a skill with `$` in the composer, or type `/` and the skill name.
 
-**Phase breakdown.** You no longer need to break work into phases by hand. Traycer automatically splits the work into multiple steps, or starts [workers](/bots/threads-and-workers) that take on parts of it in parallel. You can also ask it to create a phase-by-phase artifact directly, which agents always refer to as they work.
+**Phase breakdown.** You no longer need to break work into phases by hand. Your bot can split the work into steps, or start [workers](/bots/threads-and-workers) that take on parts of it in parallel. You can also ask it to write a phase-by-phase artifact, and tell your agents to follow it.
 
 **Review.** Ask an agent to review your changes with the `traycer-review` skill, and inspect every change yourself in the [Git Diff](/panels/git-diff) panel.
 
@@ -74,9 +74,9 @@ Traycer Desktop is a workspace for working with coding agents. You organize work
 
 **If you're on a free plan**, nothing to pay for. Traycer Desktop is free to use with your existing AI subscriptions, such as Claude Code, Codex, or Cursor, because you connect them directly. Otherwise, you can use Traycer credits.
 
-**If you're on a paid plan**, it continues on Desktop, but it works differently. Instead of rate-limited artifacts, you receive **monthly inference credits** to run models through Traycer Inference.
+**If you're on a paid plan**, it continues on Desktop. If it limited how often you could create artifacts, it now gives you **monthly inference credits** instead, to run models through Traycer Inference.
 
-As a thank-you to early users, your current plan includes **50% extra credits every month, forever**. For example, a \$20/month plan gives you **\$30 in inference credits each month**. These credits expire at the end of each month and do not roll over.
+As a thank-you to early users, your current plan includes **50% extra credits every month, forever**. For example, a \$25/month plan gives you **37.5 credits each month**. One credit is worth \$1. Credits renew with each monthly billing cycle and don't roll over.
 
 Using your own coding agents, such as Claude Code, Codex, OpenCode, or Cursor, does not consume Traycer credits. See [Pricing](/account/pricing) for how credits and plans work on Desktop.
 
@@ -107,9 +107,8 @@ Using your own coding agents, such as Claude Code, Codex, OpenCode, or Cursor, d
     [Pricing](/account/pricing).
   </Accordion>
   <Accordion title="What happens to my paid plan?">
-    It continues on Desktop with monthly inference credits instead of
-    rate-limited artifacts, plus 50% extra credits every month as an early
-    user. See [What changes for your plan](#what-changes-for-your-plan).
+    It continues on Desktop, with monthly inference credits worth 50% more than
+    you pay. See [What changes for your plan](#what-changes-for-your-plan).
   </Accordion>
   <Accordion title="Which platforms does Desktop run on?">
     macOS (Apple Silicon and Intel), Windows, and Linux, including Windows via
@@ -117,7 +116,7 @@ Using your own coding agents, such as Claude Code, Codex, OpenCode, or Cursor, d
   </Accordion>
   <Accordion title="Can my team use Traycer Desktop?">
     Yes. Cloud sync and sharing Tasks with individual people work on every
-    plan. To share a Task with your whole team, the team needs the Sync plan.
+    plan. To share a Task with your whole team, the team needs Sync or an earlier paid plan.
     See [Pricing](/account/pricing) and [Teams](/account/teams).
   </Accordion>
   <Accordion title="Something isn't working in Desktop. Where do I look?">

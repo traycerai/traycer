@@ -9,8 +9,8 @@ Moving a Task changes who owns and pays for it. Its bots, conversations, artifac
 Before you move:
 
 - You can't undo a move. Once a team owns the Task, only its Admins can move it out.
-- Everyone in the team can read the chats that move.
-- People outside the team lose access.
+- Everyone in the team, Viewers included, can read the chats that move, send messages to the bots and delete the Task.
+- People outside the team lose access, even if you invited them or shared the Task with their team.
 - Local folders stay on the computer they're on. Commit and push work you need elsewhere.
 
 ## Who can move a Task
@@ -21,7 +21,7 @@ Before you move:
 | A team's Task to another team | An Admin of the team that owns it, with an Admin or Editor seat in the other team. |
 | A team's Task to a member | An Admin of the team that owns it. [The member has to accept](#move-a-task-out-of-a-team). |
 
-The team needs a [paid plan](/account/pricing).
+A team that receives a Task needs a [paid plan](/account/pricing).
 
 ## Move a Task to a team
 
@@ -35,12 +35,12 @@ The team needs a [paid plan](/account/pricing).
     - **Computer**: where the bots run after the move. It can be offline or a stopped sandbox. The bots arrive when it's next on.
     - **Access**: who loses access.
     - **Local Git**: uncommitted or unpushed work that will stay behind.
-    - **Bots**: for a bot on an offline computer, choose **Move last synced copy** or **Leave with me**.
+    - **Bots**: for a bot on an offline computer, choose **Move last synced copy** or **Leave with me**. When a team's Task moves, the last synced copy is used. Commands on the offline computer can keep running after a synced copy moves.
     - **Private**: your private bots stay with you. Click **Share some** to move them too. Other people's private bots stay with them. A private thread or worker under a shared bot moves with that bot, and the team can see it.
     - **Setup**: secrets, connectors and triggers the bots use that the team doesn't have yet. Click **Details** to see them. You can set them up after the move.
   </Step>
   <Step title="Confirm">
-    Click **Move to** followed by the team's name. The Task is read-only until the move finishes. A bot in the middle of a turn finishes it first, unless you click **Stop now**. Click **Hide** to keep working in other Tasks.
+    Click **Move to** followed by the team's name. The Task is read-only until the move finishes. A bot in the middle of a turn finishes it first, unless you click **Stop now**. Commands still running in the background are stopped. Click **Hide** to read the Task while it moves. You can keep working in your other Tasks.
   </Step>
 </Steps>
 
@@ -51,7 +51,9 @@ You can click **Cancel move** until the dialog says **Finishing the move**.
 1. An Admin right-clicks the Task in History, chooses **Move to…**, then **A person…**, picks a member and clicks **Send request**.
 2. The member gets a notification, reviews the move, and clicks **Accept and move** or **Decline**. The request expires after 7 days.
 
-The Task stays editable while the request waits. If you pick yourself, there is no request and the review opens right away.
+The Task stays editable while the request waits, and an Admin can click **Cancel request** at the top of it. Once the move finishes, the member owns and pays for the Task, and the rest of the team can't open it.
+
+If you pick yourself, there is no request and the review opens right away.
 
 ## After the move
 
@@ -65,10 +67,11 @@ The Task stays editable while the request waits. If you pick yourself, there is 
 |---|---|
 | A co-owner isn't in the team | Add them to the team, or remove them as owner. |
 | The Task isn't in the cloud yet | Open it once, then move it. |
-| The Task has more than 1,000 chats | It can't be moved yet. |
-| A bot's history is too large | The bot's owner has to delete it, or make it private so it stays with them. If it's a private thread or worker under a shared bot, delete it or make the shared bot private. |
+| The Task has more than 1,000 chats | Only chats that would move count. Make bots you can leave behind private, or delete chats you don't need. |
+| A bot's history is too large | The bot's owner has to delete it, or make the whole bot private so it stays with them. In a team's Task, an Admin or Editor has to delete it. |
 | A bot hasn't finished syncing | Keep its computer on, then try again. |
 | A bot already runs on the computer you picked | Pick another computer. |
+| There is no computer to move to | For a team, add a computer or sandbox to it first. For yourself, open **Settings › Getting started** on one of your computers and choose **Move this computer to Personal**. |
 | Another move or request is in progress | Cancel it, or wait for it to end. |
 | A bot hasn't arrived after the move | Turn on its new computer. If it's a sandbox, send the bot a message. |
 | The move cancelled itself | It made no progress for 24 hours. Start it again when the computers are on. |

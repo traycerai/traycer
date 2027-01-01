@@ -4,7 +4,7 @@ description: "What the sync indicator in a Task means, what happens to your chan
 keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private agent', 'change host', 'clone agent', 'cloud', 'saving changes']
 ---
 
-Each Task is held by a [host](/concepts/hosts) and synced to the cloud, so it reaches your other devices and the people you share it with. Files in your checkout and uncommitted changes aren't synced.
+Each Task is held by a [host](/concepts/hosts) and synced to the cloud, so it reaches your other devices and the people you share it with. Conversations and artifacts sync. Files in your checkout, uncommitted changes and terminals don't.
 
 To share provider accounts and settings between computers, see [Profile sync](/sandboxes-and-cloud/profile-sync).
 
@@ -15,42 +15,43 @@ Traycer keeps a published copy of each conversation in the cloud. When an agent'
 - You can read the last published copy. You can't send until the computer is back.
 - Click **Change host** to continue the same agent on another computer that runs Personal, or a team's agent on another of the team's hosts. Files and uncommitted changes stay on the offline computer. An agent with no published messages can't move.
 
-If the agent runs in a suspended [sandbox](/sandboxes-and-cloud/sandboxes), sending a message wakes it, and awake charges start again.
+If the agent runs in a suspended or stopped [sandbox](/sandboxes-and-cloud/sandboxes), sending a message wakes it, and awake charges start again.
 
-Someone else's agent opens as a published copy too, because it runs on their computer. Click **Clone** to continue from it in an agent of your own.
+Another person's agent opens as a published copy too, because it runs on their computer. Click **Clone** to continue from it in an agent of your own.
 
 ## The sync indicator
 
-The indicator is at the top right of an open Task. It isn't shown on phones. When all is well it is a small dot; hover it to read it:
+Click **More** (…) beside the Task's title. The first line of the menu shows the sync status. When all is well, it is one of these:
 
-| Tooltip | Meaning |
+| Status | Meaning |
 |---|---|
 | "All changes synced" | Everything has reached the cloud. |
 | "Saving changes" | Changes are on their way. This is normal while agents work. |
 | "Saved. Not synced yet." | The Task is saved on its host but not in the cloud yet. |
 
-When something needs attention, it shows a label:
+When something needs attention, a colored dot appears on **More**. On a computer, hover it to read the status:
 
-| Label | What to do |
+| Status | What to do |
 |---|---|
 | **Connecting…** or **Reconnecting…** | Keep the window open. It retries by itself, and unsent changes are only in this window. |
 | **Offline** | The window lost its host. Keep it open until it reconnects. |
 | **Offline — saving changes…** | Keep the window open until saving finishes. |
-| **Offline — changes pending** | The host has your changes. Keep that host running; they sync when the connection is back. |
+| **Offline — changes saved** | Nothing. Your changes sync when the connection is back. |
+| **Offline — changes pending** | The host is still working through your changes. Keep that host running. |
 | **Offline — new edits not backed up** | New edits exist only in this window. Reconnect, or copy anything you can't lose. |
 | **Change not saved** | A change was refused. Make it again. |
 | **Change replaced** | A newer change from another device won. Make yours again if you still want it. |
-| **Change may not be saved** | The result isn't known yet. It settles by itself. |
+| **Change may not be saved** | The result isn't known. Check whether the change is there, and make it again if it isn't. |
 | **Agent status may be stale** | An agent's status may be out of date until it reconnects. |
 | **Remote agent status unavailable** | Agents on your other devices may show as idle. Agents on this one are live. |
 
-If you close or reload the window while it holds changes its host hasn't received, Traycer says "You have unsynced changes." Choose **Keep open** to let them sync. Closing or reloading anyway discards them.
+If you close or reload the window while it holds changes its host hasn't received, Traycer says "You have unsynced changes." Choose **Keep open** to let them sync. Closing or reloading anyway discards them. If you quit the app, choose **Wait** to let them finish.
 
 ## Private and shared agents
 
-In a shared Task, collaborators can view and clone the agents you share. They can't act in them. A private agent is visible only to you, but on a team sandbox other members can still read files on the same machine.
+In a shared Task, collaborators can view and clone the agents you share, but can't act in them. Your agents are shared by default. To change that for all your agents in the Task, including future ones, use **Share my agents** in the [Sharing](/panels/sharing) panel. It isn't shown in a Task a team owns. A private agent is visible only to you.
 
-**Share my agents** in the [Sharing](/panels/sharing) panel covers every agent you have in the Task, including future ones.
+Agents on a team's computer or sandbox belong to the team. Every member can read, stop, rename and archive them, and message the bots and threads. They can't be made private.
 
 ## Working offline
 

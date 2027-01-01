@@ -6,7 +6,7 @@ keywords: ['panels', 'sidebar', 'rail', 'tabs', 'split view', 'layout', 'pane op
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-In the default layout, your open Tasks are listed on the left, the Task's tabs are in the middle, and the Task's sidebar is on the right. If you used an earlier version, your layout stays as you had it. Change it in [Settings › Appearance](/settings/appearance#layout).
+In the default layout, your open Tasks are listed on the left, the Task's tabs are in the middle, and the Task's sidebar is on the right. If you used an earlier version, the tabs and sidebar stay where you had them. Change it in [Settings › Appearance](/settings/appearance#layout).
 
 ## Sidebar panels
 
@@ -18,9 +18,9 @@ Click an icon at the top of the sidebar to open its panel.
 | [Artifacts](/panels/artifacts) | Documents, HTML pages, canvases and files. |
 | [Terminals](/panels/terminals) | Shell sessions. |
 | [Browsers](/panels/browsers) | Browser tabs. |
-| [Mobile simulators](/panels/simulators) | iOS simulators and Android emulators. Appears when this computer can run one or the Task has one open. |
+| [Mobile simulators](/panels/simulators) | iOS simulators and Android emulators. Appears when this computer can run one or the Task has a simulator session. |
 | [Git Diff](/panels/git-diff) | Changed files. |
-| [Pull Requests](/panels/pull-requests) | Pull requests from the Task. Appears once there is one. |
+| [Pull Requests](/panels/pull-requests) | Pull requests for the branches the Task's bots worked on. If it's missing, [show it](#show-and-hide-panels). It then stays in every Task. |
 | [File Tree](/panels/file-tree) | Project files. Hidden in a new install. |
 | [Sharing](/panels/sharing) | Who can open the Task. |
 | [Comments](/panels/comments) | Comments on the open artifact. Appears when the artifact has an open thread, or when you start one. |
@@ -33,7 +33,7 @@ Right-click a panel's icon, then check or uncheck panels. **Bots** is always sho
 
 ### Rearrange panels
 
-Drag a panel by its icon or header to reorder it. Drop it onto another panel to stack the two, so they share the sidebar. To separate them, right-click the icon and choose **Unstack**.
+Drag a panel by its icon or header to reorder it. Drop it onto another panel to stack the two, so they share the sidebar. To separate them, right-click the icon and choose the **Unstack** item that names the panel you want to take out.
 
 These panels are stacked by default: **Bots** with **Artifacts**, **Browsers** with **Mobile simulators**, and **Git Diff** with **Pull Requests**.
 
@@ -48,11 +48,12 @@ Click **More** (…) beside the Task's title:
 | **Notifications** | Sets [which notifications this Task sends](/concepts/notifications#mute-a-task). |
 | **Dashboard** | Shows [the work the Task's bots did and what it cost](/bots/work-items). |
 | **Usage** | Shows the Task's usage. You see it only if there's no **Dashboard**, which has its own **Usage** tab. |
+| **Bots, threads and workers** | Turns a worker into a bot or a thread, or a thread into a bot. You see it only if there is one you can change. |
 | **Clean up worktrees** | Opens [Sweep](/concepts/sweep) for this Task. |
 
 Pin **Dashboard** or **Clean up worktrees** to keep it as a button beside the title.
 
-In the **Bots** panel, open **…** and choose **Workers in 3D** or [**Office**](/concepts/agent-to-agent#office).
+To sort the **Bots** panel, open its filter and choose **Ordering**. **Custom** is your own order, and dragging a bot switches to it. To see the Task's workers or messages, open **…** and choose **Workers in 3D** or [**Office**](/concepts/agent-to-agent#office).
 
 ## Work side by side
 
@@ -60,7 +61,7 @@ Click **Split group right** in the tab strip to add a second group of tabs. Shif
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/tile-drag.mp4" label="Drag tabs to split a group and to join another group" />
 
-Right-click a tab to close it or its neighbors, rename it, split it, or choose **Reveal in Sidebar**. A bot's tab also has **Usage** and [**On a usage limit or error**](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account).
+Right-click a tab to close it or its neighbors, rename it, split it, or choose **Reveal in Sidebar**. A conversation's tab also has **Usage** and [**On a usage limit or error**](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account).
 
 ### Pane opener
 
@@ -80,13 +81,13 @@ Find doesn't work in a browser tab [streamed from another computer](/panels/brow
 
 ## The Task list
 
-The list groups your open tabs. Click **View options** to group it by **Task / Factory**, **Ownership** or **Environment**. Right-click a Task for its labels, **Edit Title**, **Pin**, **Duplicate Tab**, **Open in New Window** and the close commands.
+The list groups your open tabs. With the list on the left or right, click **View options** to group it by **Task / Factory**, **Ownership** or **Environment**. Right-click a Task for its labels, **Edit Title**, **Pin**, **Duplicate Tab**, **Open in New Window** and the close commands.
 
 To move the list, right-click a tab and choose **Tabs Placement**: **Top**, **Left** or **Right**.
 
 ### Window split view
 
-Show two Tasks at once, or a Task beside History or Settings:
+Show two Tasks at once, or a Task beside History or Settings. For History or Settings, first open it as a tab with the arrow button in its title bar.
 
 1. Right-click another tab in the task list.
 2. Choose **New split view with current tab**.
@@ -103,6 +104,8 @@ The start page, where you begin a Task, has its own panel for terminals and brow
 | New terminal | ⌘⇧J | Ctrl+Shift+J |
 | New browser tab | ⌘⌥B | Ctrl+Alt+B |
 | Maximize the panel | ⌘⌥J | Ctrl+Alt+J |
+
+On Windows and Linux, a terminal with focus takes **Ctrl+J** and **Ctrl+Alt+J** itself. Click outside it first.
 
 ## On a phone
 

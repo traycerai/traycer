@@ -6,7 +6,7 @@ keywords: ['host', 'hosts', 'computer', 'host picker', 'computer picker', 'chang
 
 A **host** is the Traycer process on one computer. It runs the agents and terminals there, and reads that computer's folders and git state. The app is a window onto your hosts.
 
-Every computer you use runs its own host. A [sandbox](/sandboxes-and-cloud/sandboxes) is a cloud computer with a host of its own.
+Each computer that runs your agents has its own host. Your phone doesn't run one; it connects to the others. A [sandbox](/sandboxes-and-cloud/sandboxes) is a cloud computer with a host of its own.
 
 ## What stays on a host
 
@@ -23,17 +23,18 @@ See [Sync and offline](/concepts/sync-and-offline) for what is saved where.
 
 Your laptop and a workstation can both be hosts, each with its own folders and tools. To add one, see [Remote hosts](/concepts/hosts/remote-hosts).
 
-You pick a host wherever the work is about to start or the data lives on one computer:
+You pick a host wherever the work is about to start or the data lives on one computer. Some menus call the computer picker **Host**.
 
 | Place | What the computer picker does |
 |---|---|
 | New Task composer | Chooses where the Task's first bot runs. |
 | New bot | Chooses where that bot runs. |
 | **New terminal** | Chooses the computer and folder the terminal opens in. |
+| Message box of an existing bot | Moves the bot to that computer, after you confirm. |
 | Forking an agent | Chooses where the fork runs. |
 | **Settings › Worktrees** | Chooses whose worktrees you see. |
 
-Traycer uses the host on this computer when it can, then another of your online hosts. If none is online, it uses [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), so you can still open your Tasks.
+Traycer uses the host on this computer when it can, then another of your online hosts. It never picks a sandbox for you this way. If none is online, the desktop app uses [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), so you can still open your Tasks.
 
 <Note>
 Traycer on native Windows and Traycer inside WSL are separate hosts, each with its own folders, tools and agents.
@@ -49,7 +50,7 @@ A tab belongs to the host it was opened on, even while you work with another one
 | **Terminal** | Wait for the computer to reconnect. If the terminal has closed for good, start a new one. |
 | **File preview** and **Git diff** | They load again when the host is back. |
 
-Moving an agent takes its conversation. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
+Moving an agent takes its conversation and stops the commands it is running. If the old computer doesn't respond, only saved messages move and its commands may keep running. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
 
 Agents can also work with agents on your other hosts. See [Agent-to-agent](/concepts/agent-to-agent).
 

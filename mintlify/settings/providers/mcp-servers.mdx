@@ -1,7 +1,7 @@
 ---
 title: "MCP servers"
 description: "Add MCP servers to one provider on a Local computer, or share them with every agent in Personal or a team as connectors."
-keywords: ['mcp', 'mcp servers', 'model context protocol', 'tools', 'stdio', 'connectors', 'local', 'add to personal']
+keywords: ['mcp', 'mcp servers', 'model context protocol', 'tools', 'stdio', 'connectors', 'local']
 ---
 
 MCP servers give agents tools. Where you add one depends on the [environment](/sandboxes-and-cloud/environments):
@@ -13,9 +13,15 @@ MCP servers give agents tools. Where you add one depends on the [environment](/s
 
 ## Personal and teams
 
-A provider's **MCP** tab lists the environment's connectors. Turn one off there to keep it from that provider only.
+To change what one provider gets on one host:
 
-Servers the provider already had in its own configuration appear under **On** _host_ **only · not shared**. Click **Add to Personal**, or **Add to** your team, to share one. You can only share a server from the provider's global settings, and not one that works only on that computer.
+1. Open **Settings › Providers** and pick the provider.
+2. Click **Choose host** and pick the computer or sandbox.
+3. Open the **Connectors** tab.
+
+The tab lists the environment's connectors, each with a switch. Turning one off keeps it from that provider on that host only. The link that starts with **Use** goes back to the environment's setting.
+
+**Add connector** adds a server for that provider on that host. Give it a name, and a command or an address. Servers that came from the provider's own configuration are listed too, marked **From** and the provider's name. To share one with every host, add it in **Settings › Connectors**.
 
 ## Local computers
 
@@ -23,14 +29,16 @@ Each provider keeps its own servers, in its own configuration files. Some provid
 
 ### Add a server
 
-1. In the picker at the top, choose **Every folder on this host** or one folder.
+1. In the picker at the top, choose **Global** for every folder on this computer, or pick one folder. Codex, Copilot, Droid and Antigravity add servers for every folder only.
 2. Click **Add MCP server**.
 3. Choose **Remote** or **Local (stdio)**, then fill in the details:
-   - **Remote:** a name, the **Server URL**, **HTTP** or **SSE**, and how to sign in: nothing, custom headers, a variable that holds the token, or OAuth.
+   - **Remote:** a name, the **Server URL**, **HTTP** or **SSE**, and the sign-in: **None**, **Header**, **Env var** (a variable that holds the token) or **OAuth**.
    - **Local (stdio):** a name, the **Command**, its **Args**, and any **Env vars**.
 4. Click **Add server** and check its status.
 
-The options depend on the provider. Saved secrets aren't shown again, so enter them again when you edit a server.
+The options depend on the provider. You can't edit a server after adding it. To change one, delete it and add it again. If it has no delete button, edit it in the provider's or project's own configuration.
+
+To sign in to a server that needs it, click **Sign in** on its row. Claude Code, Codex, Cursor, OpenCode, Traycer Inference, OpenRouter, Hugging Face, Kilo Code (1.0 or later) and Amp have this button. If it's missing, sign in from the provider itself.
 
 ### Server status
 
@@ -39,15 +47,16 @@ The options depend on the provider. Saved secrets aren't shown again, so enter t
 | **Connected** | The provider is connected to the server. |
 | **Reachable** | Traycer reached the server itself. A running agent may not have connected yet. |
 | **Connecting…** | Traycer is still checking. |
-| **Needs auth** | Sign in to the server. |
+| **Needs auth** | The server needs you to sign in. |
 | **Error** | The connection failed. |
 | **Disconnected** | The server isn't connected. |
 | **Not checked** | The server is in the provider's configuration, but Traycer hasn't connected to it. |
 | **Disabled** | The server is turned off. |
+| **Unknown** | Traycer couldn't tell. |
 
 ### Turn servers and tools off
 
 Expand a server to see its tools. If it needs a sign-in, sign in first.
 
-- **One server:** use its switch. Claude Code, Codex, Copilot, Qwen Code and Amp have no server switch, so remove the server instead. Cursor has one for project servers only.
+- **One server:** use its switch. Claude Code, Codex, Copilot, Qwen Code and Amp have no server switch, so delete the server instead. Cursor has one for project servers only.
 - **One tool:** Claude Code, Codex, OpenCode, Traycer Inference, OpenRouter, Hugging Face, Kiro, Droid, Copilot, Kilo Code, Qwen Code and Amp have a switch for each tool. For Codex and Amp, it applies only to agents Traycer runs.

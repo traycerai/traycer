@@ -6,17 +6,16 @@ keywords: ['history', 'find a task', 'search tasks', 'filter', 'labels', 'pin', 
 
 History lists every Task you can open, including shared ones. Press **⌘Y / Ctrl+Y** to open it, and click a Task to open it.
 
-To keep History open beside your Tasks, click **Open History as a tab** in its title bar.
+To keep History open beside your Tasks, click the arrow button (**Open History as a tab**) in its title bar.
 
 ## Search
 
 Type in the search box. Tasks match on:
 
 - title or repository
-- branch
-- pull request number, such as `84`, `#84` or `PR #84`
+- branch or pull request number, such as `84`, `#84` or `PR #84`, if the Task has a worktree on the computer you're connected to
 
-From 2 characters, matching messages appear below the Tasks, under **Messages on** and your computer's name. Only that computer's messages are searched. **Refine in messages search** continues in [Search agents](/concepts/search-and-navigation#search-agents), where you can filter by date and writer.
+From 2 characters, matching messages appear below the Tasks, under **Messages on** and the name of the computer you're connected to. Only that computer's messages are searched. **Refine in messages search** continues in [Search agents](/concepts/search-and-navigation#search-agents), where you can filter by date and writer.
 
 ## Filter and sort
 
@@ -27,7 +26,7 @@ Choose **All**, **Tasks** or **[Factories](/bots/factories)**, then narrow the l
 | **Labels** | Tasks with a label. |
 | **Owner** | **Mine** or **Shared with me**. |
 | **Environments** | Tasks in Personal or a team. |
-| **Computers** | Tasks with chats on a computer or sandbox. |
+| **Computers** | Tasks with your own chats on a computer or sandbox. |
 | **Repositories** | Tasks linked to a repository. |
 | **Folders** | Tasks linked to a workspace folder. |
 
@@ -44,8 +43,9 @@ Hover a Task to pin it, change its labels or delete it. Right-click it for every
 | **Rename** | Changes the title. |
 | **Select** | Starts a selection, so you can sweep or delete several Tasks at once. |
 | **Pin** | Keeps the Task at the top. |
-| **Move to…** | [Gives the Task to a team or a person](/account/move-a-task). |
+| **Move to…** | [Gives the Task to a team, or from a team to one of its members](/account/move-a-task). You see it only if you can move the Task. |
 | **Labels** | Adds or removes [labels](#labels). |
+| **Type** | Makes the Task a [factory](/bots/factories), or a normal Task again. |
 | **Open in Background** | Opens the Task in a tab without switching to it. |
 | **Open in New Window** | Opens the Task in its own window. |
 | **Sweep Worktrees…** | [Removes worktrees](/concepts/sweep) you no longer need. |
@@ -55,12 +55,14 @@ Hover a Task to pin it, change its labels or delete it. Right-click it for every
 
 Right-click a Task and choose **Labels**. Click a label to add or remove it, or **New label** to create one.
 
-- Everyone with access to the Task can see its labels.
+- Your labels are yours: people you share a Task with don't see them. A Task a team owns uses the team's labels, which everyone in the team sees and can change.
 - To rename, recolor or delete a label everywhere, open the **More** (…) menu in History and choose **Manage labels**.
 - Traycer adds some labels itself, such as **Imported**. You can't change those.
 
 ## Delete Tasks
 
-Deleting a Task can't be undone. If the Task has worktrees on this computer that no other Task uses, the dialog asks **Remove local worktrees too?** Check the ones to remove, and look for uncommitted changes first.
+Deleting a Task deletes it for everyone and can't be undone. Only its Owner can delete it. If a team owns the Task, anyone in the team can.
+
+If the Task has worktrees on this computer that no other Task uses, the dialog asks **Remove local worktrees too?** The ones that are safe to remove are already checked. Uncheck any you want to keep, and look for uncommitted changes before you check others.
 
 Worktrees you leave unchecked stay on disk. Find them later in [Settings › Worktrees](/settings/worktrees).

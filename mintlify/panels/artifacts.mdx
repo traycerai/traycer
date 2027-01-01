@@ -21,11 +21,13 @@ Artifacts are the documents, pages, boards, and files saved in a Task. They stay
 
 Specs, tickets, stories, and reviews are Markdown documents you can edit in the app. See [Editing artifacts](/panels/artifacts/editing).
 
+You rarely have to pick one of these four yourself. Agents mostly use them to split up work and pass context to each other. To look at a design or a report, ask for a canvas or an HTML page.
+
 ## Create an artifact
 
 Ask an agent, or click **Add artifact** (+) in the panel header and choose **New spec**, **New ticket**, **New story**, **New review**, or **New canvas**. HTML and file artifacts come from an agent.
 
-To nest a new artifact, hover a row and click **Add child artifact** (+). Drag a row onto another to move it there.
+To nest a new artifact, hover a row and click **Add child artifact** (+). Drag a row onto another to move it there. An artifact saved as a single file, not a folder, can't have others nested under it.
 
 <a id="reference-an-artifact-in-chat" />
 
@@ -48,7 +50,9 @@ Tickets and stories are **Todo**, **In Progress**, or **Done**. New ones start a
 | Rename, copy ID, or delete | Open the row's **⋯** menu, or right-click the row.                                                      |
 | Export or delete several | Choose **Select artifacts** in the panel's **⋯** menu, or ⌘-click / Ctrl-click rows. See [Export artifacts](/panels/artifacts/files-and-export#export-artifacts). |
 
-Deleting an artifact also deletes everything nested under it. To bring one back, see [Restore a deleted artifact](/panels/artifacts/version-history#restore-a-deleted-artifact).
+Sorting and selecting several artifacts are off while you search or filter by type.
+
+Deleting an artifact also deletes everything nested under it. There is no confirmation. To bring one back, see [Restore a deleted artifact](/panels/artifacts/version-history#restore-a-deleted-artifact).
 
 ## Artifacts on disk
 
@@ -74,7 +78,7 @@ Agents read and write artifacts as ordinary files:
 | Canvas                         | A folder with `canvas.json`, a page per board, and their files. |
 | File                           | The file itself.                                              |
 
-A new folder with an `index.md` becomes a new artifact. The folder syncs with the Task, so keep scratch files out of it. `status.txt` lists each artifact's sync state and any file that couldn't sync, with the reason.
+A new folder becomes a new artifact when its `index.md` starts with frontmatter that has a `kind`. A single `.md` or `.html` file becomes a document or HTML artifact too. The folder syncs with the Task, so keep scratch files out of it. `status.txt` lists each artifact's sync state and any file that couldn't sync, with the reason.
 
 A computer keeps its copy current only while the Task is open there or one of its agents is working in it.
 

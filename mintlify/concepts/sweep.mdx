@@ -3,38 +3,45 @@ title: "Sweep"
 description: "Remove the worktrees of a Task you're done with, and keep the Task itself."
 ---
 
-**Sweep** removes the [worktrees](/concepts/worktrees) of one or more Tasks to free disk space. The Tasks, their conversations and their artifacts stay.
+**Sweep** removes the [worktrees](/concepts/worktrees) of one or more Tasks to free disk space. The Tasks, their conversations and their artifacts stay. So do the local branches and the commits on them.
 
 <Warning>
-  Removing a worktree can't be undone. Uncommitted and ignored files in it are lost. See [What removal deletes](/concepts/worktrees#what-removal-deletes).
+  Removing a worktree can't be undone. Uncommitted and ignored files in it are lost, and in two cases commits are too. See [What removal deletes](/concepts/worktrees#what-removal-deletes).
 </Warning>
 
 ## Open Sweep
 
 | From | How |
 |---|---|
-| An open Task | Open **More** (**…**) by the Task's title and choose **Clean up worktrees**. |
-| The Task list or **History** | Right-click the Task and choose **Sweep Worktrees…**. |
+| An open Task | Open **More** (**…**) by the Task's title and choose **Clean up worktrees**. If it's dimmed, try **History**. |
+| **History** | Right-click the Task and choose **Sweep Worktrees…**. |
 | Several Tasks | In **History**, select the Tasks, then click **Sweep worktrees**. |
 
 ## Remove worktrees
 
 <Steps>
   <Step title="Check the selection">
-    Sweep starts with the safe worktrees checked: **Landed** or **At base commit**, idle, and not used by a Task outside this sweep. See [what each status means](/settings/worktrees#worktree-rows).
+    Sweep preselects worktrees that are **Landed** or **At base commit**, have no agent working in them, and aren't used by a Task outside this sweep. See [what each status means](/settings/worktrees#worktree-rows).
   </Step>
   <Step title="Add others if you want">
     You can check the rest yourself. **Select all** also includes worktrees with work that may be lost, so read their rows first.
   </Step>
+  <Step title="Check for work Sweep can miss">
+    Do this for preselected worktrees too. Sweep may remove these without a warning:
+
+    - **Commits inside a submodule.** Push them first.
+    - **Traycer terminals open in the worktree.** They are closed, even if a command is running.
+    - **Files you are still editing.** Stop first. Sweep can miss new edits to a file that already had changes.
+  </Step>
   <Step title="Click Remove">
-    A safe selection is removed in the background.
+    Preselected worktrees are removed in the background, without another question.
   </Step>
   <Step title="Review the consequences">
-    If the selection includes unproven work, a worktree in use, or one shared with another Task, Sweep first lists what would be lost, stopped or affected. Click **Confirm and remove**, or **Back** to change the selection.
+    If the selection includes unproven work, a worktree in use, or one shared with another Task, Sweep first shows the risks it found. Click **Confirm and remove**, or **Back** to change the selection.
   </Step>
 </Steps>
 
-After you confirm, Sweep checks the selection once more. If a worktree changed in a way the review didn't cover, such as a safe one that gained uncommitted changes, nothing is removed. A "Sweep needs your confirmation." notification offers **Review sweep**. Changes made after that check aren't noticed, so don't work in a worktree while Sweep is removing it.
+After you confirm, Sweep checks the selection once more. If a worktree changed in a way the review didn't cover, such as a preselected one that gained uncommitted changes, nothing is removed. A "Sweep needs your confirmation." notification offers **Review sweep**. Changes made after that check aren't noticed, so don't work in a worktree while Sweep is removing it.
 
 <Warning>
   If you confirmed removing a worktree that is in use and has work that may be lost, that also covers new work on the same branch. Sweep removes it without asking again.

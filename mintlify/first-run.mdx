@@ -8,47 +8,47 @@ keywords: ["first run", "onboarding", "getting started", "import", "import your 
 
 <Steps>
   <Step title="Sign in">
-    On **Welcome to Traycer**, click **Sign in** and approve it in your browser. If the browser doesn't open, expand **Use code instead**. See [Sign in](/account/sign-in).
+    On **Welcome to Traycer**, click **Sign in** and approve it in your browser. If the browser doesn't open, use the address and code under **Use code instead**. See [Sign in](/account/sign-in).
   </Step>
   <Step title="Choose who works here">
-    Turn on the coding agents you want, such as Claude Code or Codex. For one you're signed out of, use **Sign in & enable**. At least one has to stay on. You can change this later in [Settings › Providers](/settings/providers).
+    Click **Come in**, then choose your coding agents. Claude Code, Codex and Antigravity are already on. If you're signed out of one, click **Sign in**, or **Sign in & enable** for one that's off. Some have no sign-in button: turn them on, and finish their setup when you first pick them for a bot. [Two need installing first](/agents-and-models/coding-agents#supported-coding-agents). At least one agent has to stay on. You can change this later in [Settings › Providers](/settings/providers).
   </Step>
   <Step title="Bring your work along">
-    Choose earlier sessions to [import](#import-your-work), or click **Skip this**. You only see this step if Traycer finds sessions on this computer.
+    Choose earlier sessions to [import](#import-your-work), or click **Skip this**. Traycer looks for sessions from the last 7 days, and usually skips this step if there are none. You can import older ones later.
   </Step>
 </Steps>
 
 <Warning>
-  New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** in the message box to be asked about risky commands. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
+  New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** in the message box to be asked about risky commands. Some coding agents, such as Cursor, only run in **Full access**. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
 </Warning>
 
-A short tour of bots, calls, connectors, factories, environments and sandboxes follows. Press <kbd>Esc</kbd> or click **Start working** to leave it. To see it again, choose **Help › What's New**.
+A short tour of bots, calls, connectors, factories, environments and sandboxes follows. At the end, pick a look for your first bot and click **Give it a task**. Press <kbd>Esc</kbd> to leave at any point. During setup, that skips the remaining setup steps too. To see the tour again, choose **Help › What's New**.
 
 If setup doesn't finish, see [Troubleshooting](/reference/troubleshooting#starting-traycer).
 
 ## Import your work
 
-Import sessions from Claude Code, Codex, OpenCode or Antigravity to continue them in Traycer. Each session becomes its own Task with the whole conversation.
+Import sessions from Claude Code, Codex, OpenCode or Antigravity to continue them in Traycer. Each session becomes its own Task.
 
-You can import at any time. Open **Settings › Hosts**, select the computer that has the sessions, open its **Data** tab and click **Import** next to **Import your work**.
+You can import at any time. On a new computer, open **Settings › Host**, then the **Data** tab, and click **Import** next to **Import your work**. Once the computer is in Personal or a team, the page is called **Hosts**: select the computer there first.
 
 1. Choose how far back to look. The default is **Last 7 days**; **All work** shows everything. Search, or switch to **By project** to group sessions by folder.
-2. Check the sessions you want, or a folder to take all of its sessions.
+2. Every session you can import starts checked. Clear the ones you don't want, or a folder to leave out all of its sessions. Turn on **Show imported** to see sessions you already brought in.
 3. Click **Import**. You can keep working while it runs.
 
-To continue a session, open its Task from [History](/concepts/history) and send a message. Turn on **Show imported** in the list to see sessions you already brought in.
+To continue a session, open its Task from [History](/concepts/history) and send a message.
 
 Sessions marked **Unreadable** can't be imported. If others fail, Traycer lists them with the reason when the import ends.
 
 ## Setup checklist
 
-**Settings › Getting started** keeps the remaining steps. You see the ones that apply to you:
+**Settings › Getting started** lists the first things to do and marks the ones you've finished. You see the steps that apply to you:
 
 | Step | Why |
 | --- | --- |
 | **Add a key or sign in to a coding agent** | So a bot can run. |
 | **Start a task** | Begin your first piece of work. |
-| **Add a secret if agents need one** | A deploy key or a login. See [Secrets](/sandboxes-and-cloud/environments#secrets). |
+| **Add a secret if agents need one** | A deploy key or a login. Shown once this computer is in Personal or a team. See [Secrets](/sandboxes-and-cloud/environments#secrets). |
 | **Move this computer to Personal** | Share accounts, connectors and skills with your other computers. See [Profile sync](/sandboxes-and-cloud/profile-sync). |
 | **Install Traycer on another computer** | Use the same settings there. |
 | **Add credits** | Shown while you're setting up a [sandbox](/sandboxes-and-cloud/sandboxes). |

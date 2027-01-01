@@ -7,12 +7,12 @@ Use this when a bot has finished work and you want to check it before you commit
 
 <Steps>
   <Step title="See what changed">
-    A turn that changed files or artifacts ends with a **Changes** card, such as "Changes · 3 files · 1 artifact".
+    Click the file count (**Files changed**) above the message box to list everything the bot has changed, then **Review all** to open it. **Review all** is hidden while a turn is running.
 
-    To see everything the bot has changed, open the changed files list above the composer and click **Review all**. The button is hidden while a turn is running.
+    To see what one turn changed, switch to [Detailed view](/bots/chat#focused-and-detailed-view) with the eye at the top right of the conversation. A turn that changed files or artifacts ends there with a **Changes** card, such as "Changes · 3 files · 1 artifact".
   </Step>
-  <Step title="Check the whole branch">
-    Open **Git Diff** and pick the folder or worktree. Click a file to see its diff. For a small fix, click into an unstaged file's diff and edit it there. See [Git Diff](/panels/git-diff).
+  <Step title="Check all uncommitted changes">
+    Open **Git Diff** and pick the folder or worktree. Click a file to see its diff. For a small fix, click into an unstaged file's diff and edit it there. For work that is already committed, use the **Files** tab of its [pull request](/panels/pull-requests). See [Git Diff](/panels/git-diff).
   </Step>
   <Step title="Get a second opinion">
     Start a new bot on the same folder or worktree and run:
@@ -27,14 +27,14 @@ Use this when a bot has finished work and you want to check it before you commit
     In the review artifact, select a finding and click **Send to**. Use its arrow if it doesn't name the bot that made the change. Add your instructions and send. See [Send to a bot](/panels/artifacts/editing#send-to-a-bot).
   </Step>
   <Step title="Undo what you don't want">
-    - **One file:** hover it in the changed files list and click its undo icon. It doesn't ask first.
-    - **One turn:** click **Undo** on its **Changes** card, then **Restore**. Later changes to the same files are undone too.
-    - **Everything:** click **Undo all** in the changed files list, then confirm.
+    - **One file:** hover it in the **Files changed** list and click its undo icon. It doesn't ask first.
+    - **One turn:** in Detailed view, click **Undo** on its **Changes** card, then **Restore**. Later changes to the same files are undone too.
+    - **Everything:** click **Undo all** in the **Files changed** list, then confirm.
 
-    For a turn or everything, artifacts are undone too unless you clear **Also revert N artifacts**. The conversation stays as it is. Only the bot's owner can undo, on the computer the bot ran on, while no turn is running. See [Undo a turn](/bots/undo-a-turn).
+    For a turn or everything, artifacts are undone too unless you clear **Also revert N artifacts**. The conversation stays as it is. Only the bot's owner can undo, while no turn is running and the bot is still on the computer where it made the changes. See [Undo a turn](/bots/undo-a-turn).
   </Step>
   <Step title="Follow the pull request">
-    When the bot opens a pull request, it appears in the **Pull Requests** panel. Check **Overview** for what blocks the merge. Use **Send to** on a failing check or review comment to put it in a bot's draft. See [Pull Requests](/panels/pull-requests).
+    When the bot opens a pull request, it appears in the **Pull Requests** panel. To keep it up to date, install the GitHub CLI on the bot's computer and run `gh auth login` there. Check **Overview** for what blocks the merge. Use **Send to** there on a failing check or a review that asks for changes, to put it in a bot's draft. See [Pull Requests](/panels/pull-requests).
   </Step>
 </Steps>
 

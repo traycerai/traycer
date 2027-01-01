@@ -18,7 +18,9 @@ Shortcuts are stored on this device.
 
 **Reset all to defaults** restores every shortcut, including Summon.
 
-A shortcut isn't saved if another action or Summon already uses it. Traycer warns you, but saves it, if it overrides a common system shortcut or won't work while a browser tile has focus. On macOS, **Voice input**, **Toggle model picker** and **Collapse the task list** need <kbd>Control</kbd> without <kbd>Cmd</kbd> when you rebind them.
+A shortcut isn't saved if another action or Summon already uses it. Traycer warns you, but saves it, if it overrides a common system shortcut or is one a browser tile keeps for itself.
+
+On macOS, new shortcuts for **Voice input**, **Toggle model picker** and **Collapse the task list** can't include <kbd>Cmd</kbd>. If you change **Collapse the task list** on macOS, or **Open Resource Monitor** anywhere, only **Reset all to defaults** brings the default back.
 
 ## Default shortcuts
 
@@ -43,7 +45,7 @@ A shortcut isn't saved if another action or Summon already uses it. Traycer warn
 
 | Command | macOS | Windows / Linux | What it does |
 |---|---|---|---|
-| New tab | <kbd>Cmd</kbd> + <kbd>T</kbd> | <kbd>Ctrl</kbd> + <kbd>T</kbd> | Open a blank tab in the active group. On the start page, open a terminal tab. |
+| New tab | <kbd>Cmd</kbd> + <kbd>T</kbd> | <kbd>Ctrl</kbd> + <kbd>T</kbd> | Open a blank tab in the active group. On the start page, choose what to open in the panel. |
 | Close tab | <kbd>Cmd</kbd> + <kbd>W</kbd> | <kbd>Ctrl</kbd> + <kbd>W</kbd> | Close the active tab. |
 | Close other tabs | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>W</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>W</kbd> |  |
 | Close tabs to the right | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Opt</kbd> + <kbd>]</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>]</kbd> |  |
@@ -84,7 +86,7 @@ See [Window split view](/panels#window-split-view).
 
 | Command | macOS | Windows / Linux | What it does |
 |---|---|---|---|
-| Open command palette | <kbd>Cmd</kbd> + <kbd>K</kbd>, or <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | <kbd>Ctrl</kbd> + <kbd>K</kbd>, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | Search commands and places. The second shortcut is fixed. |
+| Open command palette | <kbd>Cmd</kbd> + <kbd>K</kbd>, or <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | <kbd>Ctrl</kbd> + <kbd>K</kbd>, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | Search commands and places. You can't change the second shortcut. It stops working if you unbind this command or give its keys to another one. |
 | Search agents | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | Search agent titles and messages. |
 | Go back | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>,</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>,</kbd> |  |
 | Go forward | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>.</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>.</kbd> |  |
@@ -138,14 +140,14 @@ Hold the modifier and press a digit. These can't be changed.
 | Switch tab by number | <kbd>Cmd</kbd> + 1–9 | <kbd>Ctrl</kbd> + 1–9 | Jump to that tab in the active group. |
 | Switch settings section by number | <kbd>Opt</kbd> + digit | <kbd>Alt</kbd> + digit | In Settings, jump to that section. 0 is the tenth. |
 | Switch model provider by number | <kbd>Cmd</kbd> + digit | <kbd>Ctrl</kbd> + digit | While the model picker is open. |
-| Change model settings by number | <kbd>Opt</kbd> + digit | <kbd>Alt</kbd> + digit | While the model picker is open: 1–9 set thinking effort, and 0 turns **Fast** on or off. |
-| Switch profile by number | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + digit | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + digit | While the model picker is open and the provider has two or more profiles. |
+| Change model settings by number | <kbd>Opt</kbd> + digit | <kbd>Alt</kbd> + digit | While the model picker is open: 1–9 set thinking effort, and 0 switches **Fast** when the model has it. |
+| Switch profile by number | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + digit | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + digit | While the model picker is open and shows profiles. |
 
 ## Global shortcut
 
 **Summon Traycer** shows and focuses Traycer from any app. The default is <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> on macOS and <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> on Windows and Linux.
 
-Change it or turn it off under **Global shortcuts** in **Settings › Keybindings**. If the row says "In use by another application.", pick another shortcut.
+Change it or turn it off under **Global shortcuts** in **Settings › Keybindings**. Here <kbd>Backspace</kbd> restores the default. If the row says "In use by another application.", pick another shortcut.
 
 ## Menu shortcuts
 
@@ -156,7 +158,7 @@ These belong to the app menu and can't be changed.
 | **File › New Window** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> |
 | **File › Open task in New Window...** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>O</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>O</kbd> |
 | **Edit › Find Previous** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> |
-| **View › Reload** | <kbd>Cmd</kbd> + <kbd>R</kbd> | <kbd>Ctrl</kbd> + <kbd>R</kbd> |
+| **View › Reload** | <kbd>Cmd</kbd> + <kbd>R</kbd> | <kbd>Ctrl</kbd> + <kbd>R</kbd>, only in a focused browser tab |
 | **View › Force Reload** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> |
 | **Window › Minimize** | <kbd>Cmd</kbd> + <kbd>M</kbd> | None |
 
@@ -165,6 +167,10 @@ These belong to the app menu and can't be changed.
 On Windows and Linux, a focused terminal keeps most default <kbd>Ctrl</kbd> + letter shortcuts for the shell, such as <kbd>Ctrl</kbd> + <kbd>N</kbd>, <kbd>Ctrl</kbd> + <kbd>W</kbd> and <kbd>Ctrl</kbd> + <kbd>K</kbd>. Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> to open the command palette from there. A shortcut you set yourself always goes to Traycer.
 
 On macOS, <kbd>Cmd</kbd> shortcuts always go to Traycer.
+
+## In a focused browser tab
+
+While a browser tab has focus, most shortcuts go to the web page. These still reach Traycer: the command palette, find, switching or closing task tabs, switching tabs, **Reopen closed tab**, and the shortcuts for items that need attention. In a tab [streamed from another machine](/panels/browsers#tabs-on-another-machine), find goes to the page. For the browser's own shortcuts, see [Browsers](/panels/browsers#shortcuts).
 
 ## List navigation on macOS
 

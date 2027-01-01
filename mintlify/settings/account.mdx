@@ -4,16 +4,16 @@ description: "Review and sign out sessions, link the mobile app, and see your ac
 keywords: ['account', 'sessions', 'sign out', 'sign out everywhere', 'verification code', 'link mobile app', 'qr code', 'usage', 'tokens', 'cost', 'credits', 'manage subscription', 'web dashboard']
 ---
 
-The **Account** group in Settings holds **Sessions**, **Link mobile app**, **Usage** and **Credits**. Billing and teams are in the [web dashboard](https://traycer.ai/settings); see [Where to manage your account](#where-to-manage-your-account).
+The **Account** group in Settings holds **Sessions**, **Link mobile app**, **Usage** and **Credits**. The mobile app has **Delete account** instead of **Link mobile app**. Billing is in the [web dashboard](https://traycer.ai/settings); see [Where to manage your account](#where-to-manage-your-account).
 
 ## Sessions
 
 **Sessions** lists where your account is signed in. The current one is marked **This session**.
 
-- **Sign out** ends one session. Signing out a sandbox stops it; a sandbox in use stays awake.
-- **Sign out everywhere** signs out all your devices, including this one. It also tries to stop sandboxes signed in to your account, which ends work running there. Save your work first.
+- **Sign out** ends one session. Signing out a sandbox stops it. A sandbox in use stays awake and signed in.
+- **Sign out everywhere** signs out all your devices and computers, including this one, so you need to sign in again on each. It also tries to stop sandboxes signed in to your account, which ends work running there. Save your work first.
 
-Both ask for a 6-digit code that Traycer emails you.
+**Sign out everywhere** asks for a 6-digit code that Traycer emails you. **Sign out** asks for one too, unless you signed in or entered a code a short while ago.
 
 If you are warned that sandboxes are still running, sign in again, pick **Personal** in Settings and check **Sandboxes**.
 
@@ -30,7 +30,7 @@ If you are warned that sandboxes are still running, sign in again, pick **Person
   </Step>
 </Steps>
 
-Each code signs in one phone and changes about once a minute. If it stops working, click **Show a new code here**.
+Each code signs in one phone and changes about once a minute. If you see that the code is no longer active, or the request expired or was rejected, click **Show a new code here**.
 
 You can also run `traycer link-phone` in a terminal. See [Link from a terminal](/account/mobile-app#link-from-a-terminal).
 
@@ -40,19 +40,21 @@ You can also run `traycer link-phone` in a terminal. See [Link from a terminal](
 
 ### Models
 
-Token counts and estimated cost, by coding agent, model and day. Pick a computer to narrow it down from **All computers**. You can export the dashboard as an image.
+Token counts and estimated cost, by coding agent, model and day. Pick a computer to narrow it down from **All computers**. To share the dashboard, copy or download it as an image, or tap **Share image** in the mobile app. The **Activity** calendar covers the past year, whichever period you pick.
 
 Costs are estimated at the providers' published API prices, so they can differ from what you are billed.
 
 ### Sandboxes
 
-What your sandboxes were charged in the period: the total, cost per day, and the sandboxes with the highest charges. Click a sandbox's name to see its own cost per day and its CPU, memory and disk charts.
+What your sandboxes were charged in the period: the total, cost per day, and the sandboxes with the highest charges. Click a sandbox's name to see its own cost per day. The desktop app also shows its CPU, memory and disk charts.
 
-**Awake with nothing running** counts sandboxes you may want to suspend.
+**Awake with nothing running** counts sandboxes you may want to suspend. Click **Review** to see them.
 
 ## Credits
 
-**Credits** shows the credits you have left and any offers. Click **Add credits** to buy more. See [Pricing](/account/pricing) for what uses credits.
+**Credits** shows the credits left in the account it names: yours, or a team's if the team is paying. If there is a credit offer for you, click **Claim** to take it. Offer credits are separate: they work only for the models in the offer, and what you don't use expires when it ends.
+
+Click **Add credits** to buy more on the web dashboard. If you can't buy for the team, you see **View team billing** instead. The mobile app has neither button. See [Pricing](/account/pricing) for what uses credits.
 
 ## Where to manage your account
 
@@ -60,7 +62,7 @@ What your sandboxes were charged in the period: the total, cost per day, and the
 | --- | --- |
 | Sign out | Avatar menu › **Sign out**, or **Settings › Sessions** |
 | Link the mobile app | **Settings › Link mobile app** |
-| Manage your subscription | Avatar menu › **Manage subscription** |
+| Manage your subscription | Avatar menu › **Manage subscription** (not in the mobile app), or web dashboard › **Billing** |
 | Buy credits, see credit usage, get a referral link | Web dashboard › **Billing**, **Usage**, **Referrals** |
 | Manage a team | Web dashboard › pick the team › **Members**, **Billing**, **Settings** |
 | Delete your account | Mobile app › **Settings › Delete account**. See [Delete your account](/account/mobile-app#delete-your-account). |

@@ -14,21 +14,27 @@ You need [Traycer installed](/install) and a coding agent you can use, such as C
     On a new Task, click **Add folder** and choose your project. If it's a git repository, choose where the bot works: **Local** for the folder itself, or **New worktree** for a [separate copy on its own branch](/concepts/worktrees). This **Local** is only about the folder. It isn't the **Local** [environment](/sandboxes-and-cloud/environments) in Settings.
   </Step>
   <Step title="Choose a model and what the bot may do">
-    Pick a coding agent and model below the message box.
+    Pick a coding agent and model at the bottom of the message box.
 
     <Warning>
-      New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** to be asked about risky commands. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
+      New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** to be asked about risky commands. Some coding agents, such as Cursor, only run in **Full access**. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
     </Warning>
   </Step>
   <Step title="Give it a task">
-    Describe a small, concrete change and press **Enter**.
+    Describe something small and concrete, and press **Enter**.
 
     > Find the slowest test in this project and explain why it's slow. Don't change anything yet.
 
     This creates the Task and its first bot, and the bot starts working. You can send more messages while it works.
+
+    When you've read the answer, ask for the change:
+
+    > Make it faster, then run it again to check that it still passes.
   </Step>
   <Step title="Review the result">
-    Open [Git Diff](/panels/git-diff) in the sidebar to see what changed. If you don't like it, [undo the turn](/bots/undo-a-turn).
+    Click the file count (**Files changed**) above the message box to see each file the bot changed. **Review all** opens the changes, and **Undo all** takes them back. See [Undo a turn](/bots/undo-a-turn).
+
+    To check everything uncommitted in the folder or worktree, open [Git Diff](/panels/git-diff) in the sidebar.
   </Step>
 </Steps>
 

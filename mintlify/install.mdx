@@ -8,11 +8,13 @@ Download the Traycer Desktop app for your operating system. Links always point t
 
 | Platform                  | Download                                                                                                                  | Notes                                            |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-arm64.dmg)            | For M-series Macs (M1/M2/M3/M4).                 |
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-arm64.dmg)            | For Macs with an M-series chip.                  |
 | **macOS** (Intel)         | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-x64.dmg)              | For Intel-based Macs.                            |
-| **Linux** (AppImage)      | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; `chmod +x` then run.                   |
-| **Linux** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
-| **Linux** (Fedora/RHEL)   | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
+| **Linux x64** (AppImage)  | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; needs [FUSE 2](#linux-appimage).       |
+| **Linux x64** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
+| **Linux x64** (Fedora/RHEL) | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
+| **Linux ARM64** (AppImage) | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-arm64.AppImage) | Portable; needs [FUSE 2](#linux-appimage). |
+| **Linux ARM64** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-arm64.deb) | `sudo apt install ./traycer-desktop-linux-arm64.deb` |
 | **Windows** (x64)         | [Download .exe](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.exe)            | Native installer for 64-bit Windows.             |
 | **Windows** (x64, MSI)    | [Download .msi](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.msi)            | Windows Installer package.                       |
 | **Windows** (via WSL)     | [Install via WSL](#windows-via-wsl)                                                                                       | Run the Linux desktop app through WSL with WSLg. |
@@ -22,7 +24,17 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 ## Requirements
 
 - **macOS:** macOS 13 or newer, on Apple Silicon or Intel.
-- **Windows and Linux:** 64-bit x86 only. There are no ARM64 builds for Windows or Linux.
+- **Windows:** 64-bit x86. There is no ARM64 build.
+- **Linux:** 64-bit x86 or ARM64. The `.rpm` is x86 only. The host runs as a systemd user service, so the distribution has to use systemd.
+
+### Linux AppImage
+
+The AppImage needs FUSE 2, which recent Ubuntu versions don't include. Install it with `sudo apt install libfuse2t64` on Ubuntu 24.04 or newer, or `sudo apt install libfuse2` on 22.04. Then make the file you downloaded executable and run it. For x64:
+
+```bash
+chmod +x traycer-desktop-linux-x86_64.AppImage
+./traycer-desktop-linux-x86_64.AppImage
+```
 
 ## Mobile app
 
@@ -30,8 +42,8 @@ The Traycer mobile app lets you follow and steer your Tasks from your phone. It 
 
 | Platform            | Download                                                                                      | Notes               |
 | ------------------- | --------------------------------------------------------------------------------------------- | ------------------- |
-| **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | Phones and tablets. |
-| **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Phones and tablets. |
+| **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | iOS or iPadOS 17.4 or newer. |
+| **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Android 8 or newer, phones and tablets. |
 
 On a tablet, the app works in portrait and landscape, and the sidebar can stay open beside the conversation.
 
@@ -59,7 +71,7 @@ Before installing Traycer in WSL:
   Then run `wsl --shutdown` from Windows and open the distribution again.
 - Set a default browser inside WSL so Traycer can open its sign-in page. If no browser opens, use **Use code instead** and approve the sign-in from a browser on Windows. See [Sign in](/account/sign-in#if-the-browser-does-not-open).
 
-Then install the package that matches your WSL distribution:
+Then install the package that matches your WSL distribution. These commands are for x64; on ARM64, use the ARM64 `.deb` or `.AppImage` from the table above.
 
 **Debian / Ubuntu (`.deb`)**
 
@@ -75,7 +87,7 @@ wget https://github.com/traycerai/traycer/releases/latest/download/traycer-deskt
 sudo dnf install ./traycer-desktop-linux-x86_64.rpm
 ```
 
-**Other distros (portable `.AppImage`)**
+**Other distros (portable `.AppImage`, needs [FUSE 2](#linux-appimage))**
 
 ```bash
 wget https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage
@@ -99,7 +111,7 @@ On macOS you can also install the desktop app with [Homebrew](https://brew.sh):
 brew install --cask traycerai/traycer/traycer-desktop
 ```
 
-On Linux (x86_64), the same cask installs the AppImage.
+On Linux (x86_64), the same cask installs the AppImage. It needs Homebrew 5.1.12 or newer, and [FUSE 2](#linux-appimage).
 
 ## Install with Scoop on Windows
 
@@ -142,21 +154,23 @@ Open Traycer and sign in. [First run](/first-run) covers setting up your coding 
 
 ### The app
 
-Traycer checks for new versions in the background, but doesn't download them on its own.
+Traycer checks for new versions when it starts and when your computer wakes, but doesn't download them on its own.
 
 To check yourself, choose **Help › Check for Updates**, or **Check for Updates** in the tray menu.
 
 Traycer installs stable releases. It offers a release candidate only when a host you use needs one, and asks you first.
 
 - **macOS:** Traycer has to run from your Applications folder to update. If you open it from somewhere else, such as the disk image, it offers **Move to Applications Folder**.
-- **Windows:** once an update is downloaded, restart Traycer from the update button to install it.
+- **Windows:** once an update is downloaded, restart Traycer from the update button to install it. If you installed with Scoop, run `scoop update traycer-desktop` instead.
 - **Linux `.deb` and `.rpm`:** installing an update asks for your administrator password. In WSL, or when the package manager doesn't own the install, the button reads **Finish update** instead. It opens **Finish updating Traycer**, which gives you a `sudo dpkg -i` or `sudo rpm -U` command to run in a terminal; restart Traycer when it finishes.
 
 ### Hosts
 
-Each host updates separately from the app. Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, turn **Auto-update** on or off, or pick a specific version. See [Hosts](/settings/host#updates).
+Each host has its own version. When you open Traycer, it updates the host on this computer only if [**Update automatically**](/settings/host) is on and nothing is running there. It's off by default. To update the host yourself, choose **Update now** in the host's settings.
 
-Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
+Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, pick a specific version, or turn automatic updates on. They are off by default on computers. A computer that isn't in Personal or a team is under **Settings › Host**. See [Hosts](/settings/host#updates).
+
+Host updates wait for running work. With automatic updates on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
 
 ### The CLI
 
@@ -172,7 +186,7 @@ Some host updates need a newer CLI first. The host's **Updates** tab then shows 
 
 ## Uninstall
 
-Before removing the app or CLI, run `traycer data status` and record the data-folder location if you may want to delete your local data afterward.
+On Windows, if you moved the [data folder](#choose-a-data-folder-on-windows) and may want to delete it afterward, run `traycer data status` first and note where it is.
 
 <Steps>
   <Step title="Remove Traycer's background host">
@@ -184,15 +198,15 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
-    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
-    - **Linux:** remove the package with `apt` or `dnf`, or delete the AppImage.
+    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**, or run `scoop uninstall traycer-desktop` if you installed it with Scoop. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
+    - **Linux:** run `sudo apt remove traycer` or `sudo dnf remove Traycer`, or delete the AppImage.
   </Step>
   <Step title="Remove the CLI, if you installed it">
     Run `npm uninstall -g @traycerai/cli` or `brew uninstall traycer`.
   </Step>
 </Steps>
 
-Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
+Your local data stays in `~/.traycer` (`%USERPROFILE%\.traycer` on Windows, unless you moved it). If you already removed the CLI, `%USERPROFILE%\.traycer-bootstrap\location.json` says where a folder you moved is. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
 <a id="removal-help" />
 

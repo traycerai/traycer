@@ -4,26 +4,39 @@ description: "Update every device to Traycer 2.0, see what happens to your chats
 keywords: ['update', 'upgrade', 'migration', '2.0', '1.x', 'terminal agents', 'agents panel', 'downgrade', 'linux update', 'macos 13']
 ---
 
-Your Tasks, chats and history come with you. Update every device you use, because a 1.x app can't open what 2.0 has converted.
+Your Tasks, chats and history come with you. The first time anyone opens an old Task in 2.0, Traycer converts it for everyone in it.
 
 <Warning>
-  You can't go back. Once a chat is on 2.0, 1.x can't open it, and reinstalling the old app doesn't convert it back.
+  You can't go back. On 1.x, you and your teammates can still read a converted Task, but not work in it. Reinstalling the old app doesn't convert it back.
 </Warning>
+
+## Your chats
+
+Converting usually takes under a minute, and you can work in other Tasks meanwhile. Your chats stay on the same computers.
+
+| In 1.x | In 2.0 |
+|---|---|
+| A chat you started | A [bot](/bots/chat), with its own row in the sidebar. |
+| A chat another agent started | A worker, listed under the bot it works for. |
+| A terminal agent | A chat in **Full access**. It keeps its history if Traycer can still read the saved session on that computer. New terminal agents can't be created. Your coding agent's terminal interface still runs in a normal [terminal](/panels/terminals). |
+
+When **What changed in this task** opens after converting, use **Change to…** on a worker's row to make it a bot of its own. For an example of what changes, open **What changed in old tasks** in **Settings › Getting started**.
 
 ## Before you update
 
 - **Finish running work.** Save your files and let agents and commands finish.
 - **Check macOS.** Traycer Desktop needs macOS 13 or later. On macOS 12, upgrade macOS first.
-- **Plan for all your computers.** Update remote computers and WSL along with this one.
+- **Plan for all your computers.** Update remote computers and WSL along with this one. The 2.0 app can't connect to a computer that still runs 1.x.
+- **Tell your teammates.** Agree when to update, so nobody on 1.x is stopped from working in a shared Task.
 
 ## Update every device
 
 <Steps>
   <Step title="Update the desktop app">
-    Choose **Check for Updates** on each computer. On Linux, see [Update on Linux](#update-on-linux).
+    Choose **Check for Updates** on each computer. On Linux, see [Update on Linux](#update-on-linux). If you installed with Scoop, run `scoop update traycer-desktop`.
   </Step>
   <Step title="Update each host">
-    Open **Settings › Hosts**, select each computer and check its **Updates** tab. Include remote computers and hosts in WSL. A computer that isn't in Personal or a team is under **Settings › Host**, with that computer picked.
+    Open **Settings › Hosts**, select each computer and check its **Updates** tab. Include remote computers and hosts in WSL. A computer that isn't in Personal or a team is under **Settings › Host**, with that computer picked. If one says **Update required**, click **Update now**.
   </Step>
   <Step title="Update your phone and tablet">
     Get the new version from the [App Store or Google Play](/account/mobile-app#get-the-app).
@@ -35,29 +48,21 @@ Your Tasks, chats and history come with you. Update every device you use, becaus
 
 ### Update on Linux
 
-If you installed 1.5.4 from the `.deb` or `.rpm` on x86-64, install 2.0 yourself instead of updating in the app. Quit Traycer, download the package from [Install](/install), then run:
+If you installed 1.x from the `.deb` or `.rpm`, install 2.0 yourself, because updating in the app can fail. Quit Traycer, download the package from [Install](/install), then run the command for it in the download folder:
 
 <CodeGroup>
 ```bash Debian / Ubuntu
 sudo apt install ./traycer-desktop-linux-amd64.deb
 ```
 
+```bash Debian / Ubuntu (ARM64)
+sudo apt install ./traycer-desktop-linux-arm64.deb
+```
+
 ```bash Fedora / RHEL
 sudo dnf install ./traycer-desktop-linux-x86_64.rpm
 ```
 </CodeGroup>
-
-## Your chats
-
-The first time you open an old Task, Traycer converts it. This usually takes under a minute, and you can work in other Tasks meanwhile. Your chats keep their history and stay on the same computers.
-
-| In 1.x | In 2.0 |
-|---|---|
-| A chat you started | A [bot](/bots/chat), with its own row in the sidebar. |
-| A chat another agent started | A worker, listed under the bot it works for. |
-| A terminal agent | A chat with its history. New ones can't be created. Your coding agent's terminal interface still runs in a normal [terminal](/panels/terminals). |
-
-To see how your own Task was converted, read **What changed in this task**, which opens after it. If you want a worker as a bot of its own, use **Change to…** on its row there.
 
 ## Where things moved
 
@@ -67,16 +72,19 @@ To see how your own Task was converted, read **What changed in this task**, whic
 | **Supervised** and **Auto-accept edits** | **Auto**. See [Permissions](/settings/permissions). |
 | MCP servers | **Settings › Connectors**. On a **Local** computer, still in each provider's [MCP tab](/settings/providers/mcp-servers). |
 | A provider's **Skills** tab | [**Settings › Skills**](/bots/skills) |
+| **Agent selection** settings | [**Settings › Agents**](/settings/agents) |
+| **Shell** settings | [**Settings › Variables & shells**](/settings/shell) |
 | Layout settings | **Settings › Appearance** |
 | Notification and sound settings | **Settings › Alerts** |
 | **Home** tab | The start page |
 | The setting that archived idle agents | Removed |
 | **Host** group in Settings | **Environment** group. Pick **Personal**, a team, or a **Local** computer at the top. |
-| **Settings › Diagnostics** for a host | The **Diagnostics** tab of each host in **Settings › Hosts** |
+| **Settings › Diagnostics** for a host | The **Diagnostics** tab in **Settings › Hosts**, or **Settings › Host** for a **Local** computer |
 | `traycer agent create --surface` | Removed. `traycer agent create` always creates a chat. |
-| `traycer agent inbox` | Removed. Messages arrive in the agent's chat. |
+| `traycer agent inbox` and `traycer monitor` | Removed. Messages arrive in the agent's chat. |
+| **Agent roles** in **Settings › General**, and `traycer agent role` | Removed |
 
-If your scripts use the last two, remove them. See the [CLI reference](/cli/commands#agent-commands).
+If your scripts use any of these commands, update them. See the [CLI reference](/cli/commands#agent-commands).
 
 ## Set up what's new
 
@@ -84,4 +92,4 @@ Nothing here is required. Each computer keeps its own settings until you change 
 
 - **Share one setup.** [Move each computer to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal) to use the same accounts, connectors and skills everywhere.
 - **Work in the cloud.** Start a Task, or only its tests, in a [sandbox](/sandboxes-and-cloud/sandboxes).
-- **Take the tour again.** Open **Settings › Getting started**.
+- **Take the tour again.** Open **Settings › Getting started** and click **Open the tour**.

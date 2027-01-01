@@ -41,13 +41,19 @@ description: "Pick and create themes, and set fonts, layout, the start page, the
 
 ## Layout
 
-Click **Customize layout** to change the layout by pointing at it in a sample workspace, or use the areas below. They change the same settings.
+In the desktop app, click **Customize layout** to change the layout by pointing at it in a sample workspace (this needs a wide window), or use the areas below. They change the same settings.
 
 <a id="presets" />
 
 ### Layout presets
 
-**Default**, **Compact** and **Detailed** change how much detail shows. Applying one keeps your panels where they are.
+| Preset | What it shows |
+| --- | --- |
+| **Default** | Rows above the message box as chips, and short readings. |
+| **Compact** | Fewer readings. Hides thinking and the mic button. |
+| **Detailed** | Full rows, every reading, and tool activity and thinking opened. |
+
+Applying a preset replaces your choices about what shows and how. Your panels stay where they are.
 
 **Reset layout** restores the layout Traycer shipped with. Themes and fonts stay.
 
@@ -56,23 +62,28 @@ Click **Customize layout** to change the layout by pointing at it in a sample wo
 ### Task tabs
 
 - **Placement**: **Top**, **Left** (new installs) or **Right**. You can also right-click a task tab and choose **Tabs Placement**.
-- **Tab overflow**, for tabs at the top: **Scroll** or **Shrink to fit**.
-- **Side tab view**, for tabs at the side: **Tabs only**, or **Tabs, bots and threads** to list each open task's active bots and threads under its tab.
+- **Tab overflow**, for tabs at the top: **Scroll** (the default) or **Shrink to fit**.
+- **Side tab view**, for tabs at the side: **Tabs only** (the default), or **Tabs, bots and threads** to list each open task's active bots and threads under its tab.
 
 ### Sidebar
 
 - **Side**: right on new installs.
-- **Collapsed in new tasks**: new task tabs open with the sidebar collapsed to its icons.
-- **Buttons by the task title**: show **Dashboard** and **Clean up worktrees** next to the **…** menu.
-- **Readings on agent rows**: show resource use on each row.
-- Reorder, show or hide the [panels](/panels).
+- **Collapsed in new tasks**: new task tabs open with the sidebar collapsed to its icons. Off by default.
+- **Buttons by the task title**: show **Dashboard** and **Clean up worktrees** next to the **…** menu. None show by default.
+- **Readings on agent rows**: show resource use on each row. Off by default.
+- Reorder, show or hide the [panels](/panels). **File Tree** is hidden on new installs. **Mobile simulators**, **Pull Requests** and **Comments** start on **Auto**, which shows them when they apply.
 
 <a id="chat" />
 
 ### Conversation
 
-- **Reading width**: **Comfortable** (the default) or **Wide**, for messages and artifacts.
-- Show or hide the minimap, context usage, thinking and timestamps, and choose how much tool activity shows.
+- **Reading width**: **Comfortable** (the default) or **Wide**, for messages and artifacts. With **Wide**, set **Wide column width** from 1024 to 3000 px.
+- **Tool activity**: **Closed** (the default) or **Open**.
+- **Thinking**: **Closed** (the default), **Open** or **Hidden**.
+- **Message buttons**: whether the buttons you see when you point at a message in Focused view sit **Above** it (the default), **Beside** it or **Below** it.
+- **Minimap**: show or hide it, on the right (the default) or the left.
+- **Context usage**: show or hide it, choose its style, or turn on **Pin breakdown** to keep the details open.
+- **Timestamps**: show or hide the time on your messages.
 
 ### Agent
 
@@ -80,11 +91,18 @@ Click **Customize layout** to change the layout by pointing at it in a sample wo
 
 ### Composer
 
-Choose the **Toolbar style**, which buttons show, and whether rows such as changed files, workers and background tasks appear as full rows or chips. Hiding the mic button keeps the dictation shortcut.
+- **Toolbar style**: **Flat** (the default) or **Bordered**.
+- **Message queue**: **Chip** (the default) or **Full row**. It can't be hidden.
+- **Todo**, **Goal**, **Changed files**, **Workers**, **Background tasks** and **Sandboxes**: **Chip** (the default), **Full row** or **Hidden**. Drag them to change their order.
+- **Attach**, **Microphone** and **Call**: show or hide the button. Hiding the microphone keeps the dictation shortcut.
+- **Access**: **Icon only** (the default) or **Icon and label**.
+- **Model**: how the model button shows thinking effort, and whether you set the effort with a slider or a list.
 
 ### Usage and resources
 
-Show or hide **Usage limits** and the **Resource monitor**, place them in the tab strip or the status bar, and choose what each one shows.
+Show or hide **Usage limits** and the **Resource monitor**, place them in the tab strip or the status bar, and choose what each one shows. Both start in the status bar: usage limits on the left, the resource monitor on the right.
+
+On a phone they are icons in the header. Turn on **Status bar on small screens** to show them in a status bar instead.
 
 ## Start page & tools
 
@@ -93,7 +111,8 @@ Show or hide **Usage limits** and the **Resource monitor**, place them in the ta
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Wallpaper** | None | Your own image, or one from **Traycer team curated wallpapers**. |
-| **Wallpaper effect** | | **Photo**, **Dot pattern** or **Film grain**. Shown once a wallpaper is set, with **Effect strength**. |
+| **Wallpaper effect** | Dot pattern | **Photo**, **Dot pattern** or **Film grain**. Shown once a wallpaper is set, with **Effect strength**. |
+| **Tint wallpaper with theme accent color** | On | Colors the dots with your theme's accent. Shown for **Dot pattern**. |
 | **Show greeting** | On | Shows a greeting. |
 | **Show tasks on the start page** | On | Lists your tasks. |
 
@@ -109,12 +128,14 @@ Show or hide **Usage limits** and the **Resource monitor**, place them in the ta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Diff layout** | Split | Side by side, or in one column. File edits in messages always use one column. |
+| **Diff layout** | Split | **Split** shows old and new side by side, **Unified** in one column. File edits in messages always use one column. |
 | **Line numbers** | On | Shows line numbers. |
 | **Backgrounds** | On | Tints added and removed lines. |
-| **Gutter marks** | Bars | How each changed line is marked at its edge. |
+| **Gutter marks** | Bars | Marks changed lines with **Bars** or **Plus / minus**, or **Hidden** for no marks. |
 | **Word wrap** | Off | Wraps long lines. |
 | **Ignore whitespace** | Off | Skips changes that only touch spaces and indentation. |
+
+Line numbers, backgrounds and gutter marks also apply to file edits in messages.
 
 ### Office
 

@@ -33,10 +33,10 @@ You need a Task with your repository added as a workspace folder. See [Quickstar
     Run `$traycer-artifact-critique` on the plan. The bot replies with gaps, contradictions, and risks. Ask it to fold in the ones you agree with.
   </Step>
   <Step title="Break the plan into tickets">
-    Run `$traycer-ticket-breakdown`. You get one **ticket** per piece of work, in a `tickets` folder. Read them and ask for changes.
+    Run `$traycer-ticket-breakdown`. You get one **ticket** per piece of work, in a `tickets` folder. Read them, and ask for changes before anything is built.
   </Step>
   <Step title="Build from the tickets">
-    Run `$traycer-execute`. The bot starts a worker for each ticket, in batches, and reviews each batch against the plan. Tickets that pass are marked **Done** in the **Artifacts** panel.
+    When you're happy with the tickets, run `$traycer-execute`. The bot starts a worker for each ticket, in batches, and reviews each batch against the plan. It stops to ask you if the plan can't work as written. Tickets that pass are marked **Done** in the **Artifacts** panel.
   </Step>
 </Steps>
 

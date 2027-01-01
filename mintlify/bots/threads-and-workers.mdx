@@ -8,11 +8,13 @@ Click a bot's name in **Bots** to open its main chat. Use a thread for a questio
 ## Start a thread
 
 - **From scratch.** Open the bot's **…** menu and choose **New thread**. Type the first message and send it.
-- **From a message.** In [Focused view](/bots/chat), hover over the message and click **Create thread**. If one already starts there, the button is **Open thread**.
+- **From a message.** In [Focused view](/bots/chat), hover over the message and click **Create thread**. If you already have one from that message in the bot's main chat, the button is **Open thread**. Inside a thread, **Create thread** on one of the bot's replies starts a new thread that copies the conversation up to there.
 
-The thread gets the bot's description and the message it starts from. Include any other context it needs.
+The thread gets the bot's description. It doesn't see the rest of the bot's main chat, so include any context it needs in your first message.
 
-**Bots** lists threads under their bot. In the filter, choose **All threads** to include threads teammates have shared, or turn on **Show archived** to find older conversations.
+**Bots** lists threads under their bot, starting with your own and any that need your attention. In the filter, choose **All threads** to include threads teammates have shared, or turn on **Show archived** to include archived ones.
+
+To rename, share, archive or delete a thread, open its **…** menu.
 
 [Tracy](/bots/tracy) has one chat and can't have threads.
 
@@ -22,13 +24,23 @@ A worker is an agent that a bot or thread starts for part of a job. Ask for one 
 
 > While you review the code, ask a worker to run the checkout tests and report any failures. Include its results in your review.
 
-The worker has its own conversation. Its questions and approvals appear in the bot or thread that sent the work. See [Approvals and questions](/bots/approvals-and-questions).
+The worker has its own conversation, which you can read but not write in. To change what it does, tell the bot or thread that started it. Its questions and approvals appear in the bot or thread that sent the work. See [Approvals and questions](/bots/approvals-and-questions).
 
 To follow workers:
 
-- **In one chat.** Click the worker count above the message box and pick a worker.
+- **In one chat.** While workers are working, click their count above the message box and pick one.
 - **Across the Task.** Turn on **Show workers** in the **Bots** filter. For a 3D view, open **…** in the **Bots** panel, choose **Workers in 3D** and select a bot or thread. **Search by name** finds one in a long list.
 
 See [Agent-to-agent](/concepts/agent-to-agent) for how agents exchange messages across Tasks and computers.
 
-A worker that has been idle for an hour is archived automatically. To find it again, filter by **Archived** in **Workers**.
+A worker that has been idle for an hour is archived automatically, unless it's still waiting for an answer or running something in the background. To find it again, turn on **Show workers** and **Show archived** in the **Bots** filter. It comes back when its bot sends it another message.
+
+## Turn a worker or thread into a bot
+
+A worker can become a thread or a bot, and a thread can become a bot. Do this when you want to keep working with it directly.
+
+1. Open **More** (…) beside the Task title and choose **Bots, threads and workers**. You see it only if there is one you can change.
+2. Point at the worker or thread and click **Change to…**. On a phone, tap its row.
+3. Choose **Make thread…** or **Make bot…**, then confirm.
+
+It keeps its conversation, and the workers and threads under it stay with it. You can't turn it back.

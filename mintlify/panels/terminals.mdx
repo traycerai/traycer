@@ -25,9 +25,17 @@ Click a row to open the terminal, or drag it onto the canvas. Right-click it for
   **Close** ends the shell without asking. Closing the terminal's tab doesn't: the shell keeps running and stays in the panel.
 </Warning>
 
+If the host restarts, whatever was running in its terminals ends. The terminals stay in the panel, and opening one starts a new shell in the folder it was first opened in, or in your home folder if that one is gone. A terminal whose shell exits is removed from the panel.
+
 Unless you rename it, a terminal is named after its current folder and the program running in it.
 
 To search a terminal, including its scrollback, use [find in a tile](/panels#find-in-a-tile).
+
+## Send output to a bot
+
+Select text in a terminal and click **Send to**. The text goes into that bot's composer, and nothing is sent until you send the message. Use the button's arrow to pick another bot.
+
+To paste a file's path, drop the file onto the terminal.
 
 ## Select and copy on a phone
 

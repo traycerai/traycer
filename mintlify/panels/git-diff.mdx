@@ -7,12 +7,12 @@ The **Git Diff** panel shows the changed files in a folder or [worktree](/concep
 
 ## Find a change
 
-1. Pick a folder, worktree or submodule at the top of the panel. You can search by branch, folder or path.
-2. Click a changed file to open its diff.
+1. Pick a folder or worktree at the top of the panel. You can search by branch, folder or path.
+2. Click a changed file to preview its diff, or double-click to keep it open. To narrow a long list, type in the filter box.
 
-Files are grouped as **Merge Changes** (conflicts), **Staged**, and **Changes** (unstaged and untracked). To see a whole group in one diff, click the diff icon on its heading.
+Changes in submodules are listed under each submodule's name. Files are grouped as **Merge Changes** (conflicts), **Staged**, and **Changes** (unstaged and untracked). To see a whole group in one diff, click the diff icon on its heading.
 
-**More Git Diff actions** (**⋯**) switches between list and tree view and refreshes the panel. The buttons beside the picker open the folder in your editor.
+**More Git Diff actions** (**⋯**) switches between list and tree view and refreshes the panel. The buttons beside the picker open the folder in your editor, when the folder is on this computer.
 
 The panel can't stage, unstage, discard or commit. Use a terminal, your editor, or ask a bot.
 
@@ -32,8 +32,9 @@ To search a diff, use [find in a tile](/panels#find-in-a-tile).
 
 | You see | What to do |
 |---|---|
-| **Add a folder to see changes** | The Task has no git repository. Click **Add folder**. |
-| **Git folders unavailable** | The folders were moved or deleted. Restore them, then retry. |
-| **Can't reach this host** | Retry, or choose **Use default host**. |
-| **Periodic refresh** | Live updates stopped. Changes still appear, more slowly. |
+| **Add a folder to see changes** | The Task has no folder. Click **Add folder**. |
+| **No Git repository in this task's folders** | None of the Task's folders is a git repository. Click **Add folder** to add one that is. |
+| **Git folders unavailable** | Check that the folders still exist and that git is installed on the host, then click **Retry**. |
+| **Can't reach** and the host's name | Click **Retry**, or pick a folder on another host. |
+| **Periodic refresh** | Changes still appear, up to about 30 seconds late. Hover the notice to see how to get live updates back. |
 | **Diff truncated** | Click **Load Full**. |

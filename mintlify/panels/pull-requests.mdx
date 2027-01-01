@@ -1,22 +1,22 @@
 ---
 title: "Pull Requests"
-description: "See the pull requests your Task's agents opened, check their CI and reviews, and send feedback back to a bot."
-keywords: ['pull requests', 'pr', 'github', 'gh', 'checks', 'review required', 'fix in messages', 'quote']
+description: "See the pull requests for your Task's branches, check their CI and reviews, and send feedback to a bot."
+keywords: ['pull requests', 'pr', 'github', 'gh', 'checks', 'review required', 'quote']
 ---
 
-The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's agents worked on, with their checks and reviews.
+The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's folders and worktrees are on, or were on earlier, with their checks and reviews. It doesn't matter who opened the pull request.
 
 <Note>
   The panel needs the GitHub CLI on the host. Install `gh` there and run `gh auth login`. Without it, the panel shows "GitHub CLI unavailable" and what it lists may be out of date.
 </Note>
 
-The panel appears once Traycer finds a pull request for the Task. To show it earlier, right-click the sidebar rail and check **Pull Requests**.
+If you don't see the panel, right-click a panel's icon in the sidebar and check **Pull Requests**.
 
 ## Find a pull request
 
 The panel shows **Open** pull requests. Use the filter in its header to see **Merged**, **Closed** or **All**, or search the list. Stacked pull requests are shown together.
 
-Each row shows its number, checks, review decision, branches, and the agents it came from. Click the number to open it on GitHub, or an agent to open its conversation.
+Each row shows its number, checks, review decision, branches, and any agents it came from. Click the number to open it on GitHub, or an agent to open its conversation. The panel updates about once a minute while it is open, or click **Refresh pull requests**.
 
 **Not live** marks a pull request Traycer can't refresh, such as one on GitHub Enterprise. Its row shows the last data Traycer found.
 
@@ -26,11 +26,13 @@ Click a row to open it.
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | What blocks the merge, such as failing checks or requested changes, and the description. |
-| **Feedback** | Reviews, comments and inline threads. |
-| **Checks** | Every check and its result. |
-| **Files** | The changed files. Diffs open when the computer the pull request is shown from has a worktree for it. |
-| **Commits** | The commits. |
+| **Overview** | Failing checks, requested changes and missing reviews, and the description. It doesn't show merge conflicts. |
+| **Commits** | The latest 30 commits. |
+| **Feedback** | The latest 20 reviews and comments together, and the latest 20 inline threads with their first 10 comments. |
+| **Checks** | Up to 50 checks and their results. |
+| **Files** | The first 100 changed files. **Open diff** works when the computer the pull request is shown from has a folder or worktree of this Task with both the branch and its base branch. |
+
+You can't merge, approve or comment from Traycer. Open the pull request on GitHub, or ask a bot.
 
 ## Send feedback to a bot
 

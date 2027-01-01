@@ -3,15 +3,15 @@ title: "Port forwarding"
 description: "Open a dev server running on one of your computers from another, through a port an agent forwards."
 ---
 
-A port forward makes a localhost port on one of your computers reachable as a localhost port on another. Use it to open a dev server that runs on a workstation or [sandbox](/sandboxes-and-cloud/sandboxes) in the browser on your laptop.
+A port forward makes a localhost port on one of your computers reachable as a localhost port on another. Use it to open a dev server that runs on a workstation or Personal [sandbox](/sandboxes-and-cloud/sandboxes) in the browser on your laptop.
 
-Both ends listen on localhost only, so nothing is opened to your network.
+The new port opens on localhost only, so nothing is exposed to your network. Web servers, databases and other TCP services work; UDP doesn't.
 
 ## Start a forward
 
 Ask a bot, for example "forward the dev server to my laptop". You can't start one from the app yourself.
 
-- One end is always the computer the agent runs on. The other is another of your hosts.
+- One end is always the computer the agent runs on. The other is another of your hosts. A team's sandbox or computer can't forward a port to your own computer.
 - Traycer tries the same port number first, so `localhost:5173` stays `localhost:5173`. If that port is taken, it uses another and tells the agent the address.
 - A port below 1024 needs a current version of Traycer on both computers.
 
@@ -23,18 +23,24 @@ An agent's forwards appear in its **Background** panel, above the message box.
 
 | State | What you can do |
 |---|---|
-| **Forwarding** | Click **Open localhost:&lt;port&gt; in the browser** if the port opens on this computer, or **Stop**. |
+| **Forwarding** | Click **Open localhost:&lt;port&gt; in the browser** if the port opens on this computer, or **Stop**. The mobile app shows which computer the address works on, with **Copy address**. |
 | **Interrupted** | **Clear** removes the record. |
 
 **Stop all** in the Background panel doesn't stop forwards. Each has its own **Stop**.
 
 ## When a forward ends
 
-A forward lasts until you or the agent stops it, the agent is stopped, either host restarts, or someone cuts it on the other computer.
+A forward lasts until you or the agent stops it, the agent is stopped or deleted, either host restarts, or someone cuts it on the other computer.
 
 If it ends any other way than being stopped, it becomes **Interrupted** and the agent is told once. It doesn't come back by itself; ask the agent to forward the port again.
 
-An agent with an open forward can't be archived.
+An agent with an open forward can't be archived. Stop the forward first.
+
+## Forwards and sandboxes
+
+Forwarding a port on a suspended or stopped [sandbox](/sandboxes-and-cloud/sandboxes) wakes it, and so can opening the forwarded address later. Awake charges then start again.
+
+A forward keeps a sandbox awake while enough data moves through it, even if that is a page refreshing itself. An idle page doesn't.
 
 ## In Settings
 
@@ -49,8 +55,7 @@ Open **Settings › Hosts**, select a host and open its **Ports** tab.
 | **Forwarding** | **Stop** |
 | **Starting** (nothing is listening yet) | **Stop** |
 | **Interrupted** | **Clear** |
-| **Stopped** | **Clear** |
 
-### Ports on the other machine
+### Ports other hosts hold here
 
-**Ports other hosts hold here** lists ports on this host that agents on your other computers use. **Cut** closes the port and its open connections, after you confirm. The forward becomes **Interrupted** and its agent is told.
+This lists ports on this host that agents on your other computers use. **Cut** closes the port and its open connections, after you confirm. The forward becomes **Interrupted** and its agent is told.

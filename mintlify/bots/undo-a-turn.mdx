@@ -1,12 +1,18 @@
 ---
 title: "Undo a turn"
-description: "Restore the files and artifacts a turn changed, or undo everything a bot changed."
+description: "Restore the files and artifacts a turn changed, or all the files changed in a conversation."
 keywords: ["undo", "restore", "revert", "checkpoint", "files changed"]
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-In [Detailed view](/bots/chat#focused-and-detailed-view), a turn that changed files or artifacts ends with a **Changes** card.
+In [Detailed view](/bots/chat#focused-and-detailed-view), a turn that edited files or artifacts ends with a **Changes** card.
+
+<Warning>
+  Undo puts back the saved copy of each file. Anything written to that file since is lost, including your own edits, and there is no redo. A file the bot created is deleted. Commit or copy what you want to keep first.
+</Warning>
+
+Undo covers edits the bot made with its editing tools. It doesn't restore binary files, such as images, or files changed by a command, such as a script or a formatter. Use Git for those.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/restore-checkpoint.mp4" label="Restore the files changed by an assistant turn" />
 
@@ -15,27 +21,29 @@ In [Detailed view](/bots/chat#focused-and-detailed-view), a turn that changed fi
 3. To keep artifact changes, clear **Also revert N artifacts**.
 4. Click **Restore**.
 
-Files go back to how they were at the start of that turn, so changes that later turns made to the same files are lost too. The conversation doesn't change.
+Files go back to how they were at the start of that turn, so changes that later turns made to the same files are lost too. The conversation doesn't change. A message then says how many files were restored, skipped, or failed.
 
 Check [Git Diff](/panels/git-diff) afterward, since a skipped or failed file may still need attention. To go back and send something different, [edit the earlier message](/bots/chat#edit-an-earlier-message).
 
 <a id="undo-all-of-an-agents-changes" />
 
+<a id="undo-all-of-a-bots-changes" />
+
 ## Undo all of a bot's changes
 
-Click the **Files changed** chip above the message box to see every file the bot has changed.
+Click the **Files changed** chip above the message box to see the files changed in this conversation. Each thread and worker has a list of its own.
 
 | Control | What it does |
 | --- | --- |
-| **Review all** | Opens every changed file in one diff view. |
-| **Undo all** | After you confirm, reverts every file to how it was before this agent first edited it. Artifacts are included unless you clear the checkbox. |
+| **Review all** | Opens the changed files in one diff view, except binary and very large ones. |
+| **Undo all** | After you confirm, puts each file back to its earliest saved copy in this conversation, and deletes files the bot created. Files without a saved copy are skipped. Artifacts are included unless you clear the checkbox. |
 | Undo icon on a file | Reverts that file without asking. |
 
 ## When undo is unavailable
 
 Hover the button to see the reason. Undo works only when:
 
-- you own the bot
-- you're using the computer where the changes were made
+- you own the conversation, or it belongs to a team's bot, and it isn't a worker's
+- the conversation still runs on the computer where the changes were made
 - no turn is running
-- there is something left to restore
+- the saved copies are still there. **Clear snapshots…** in [Host settings](/settings/host) deletes them.

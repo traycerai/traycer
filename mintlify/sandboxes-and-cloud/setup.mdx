@@ -11,10 +11,10 @@ If every sandbox needs the same tools, put the install steps in a setup script. 
     In **Settings**, pick **Personal** or your team and open **Sandboxes › Setup**. Choose **Linux** or **Windows**. Each has its own script.
   </Step>
   <Step title="Prepare the script">
-    Write it yourself, or choose **Set up with an agent** and review what it proposes. Keep credentials in [Secrets](/sandboxes-and-cloud/environments#secrets), not in the script.
+    The first time, choose **Set up with an agent**, send the Task it opens, and review the script the agent proposes. After that you can edit the script here yourself. Don't put credentials in it. The build can't use your [Secrets](/sandboxes-and-cloud/environments#secrets) either, so leave out steps that need one.
   </Step>
   <Step title="Save and wait for the image">
-    **On save** says what happens to new and running sandboxes. Building the image uses credits. Wait for **Image ready** before you start a sandbox that needs the tools.
+    On an agent's proposal, **On save** says what happens to new and running sandboxes. Building the image uses credits; keeping it is free. Wait for **Image ready** before you start a sandbox that needs the tools.
   </Step>
 </Steps>
 
@@ -22,12 +22,12 @@ In a team, Admins and Editors can change the setup.
 
 ## Add a repository
 
-Once you've saved a script, click **Add repository** and select a GitHub repository. If the list is empty, link your GitHub account.
+Once you've saved a script, click **Add repository** and select a GitHub repository. The list shows repositories that the environment's [GitHub connector](/connectors/github) and your own linked GitHub account can both reach. If one is missing, click **Manage GitHub access**.
 
 Selecting a repository adds it to each system in this environment, Linux or Windows, that has a saved setup. A system without one doesn't get the repository. Changes you haven't pushed from another computer aren't included.
 
 ## Check a build
 
-If you see **Build failed**, open the log to find the failing step. **History** lists earlier versions, and **In use** marks the one new sandboxes get.
+If you see **Build failed**, open the log to find the failing step, or choose **Fix with an agent** when it's offered. New sandboxes keep using the last image that worked. The script has an hour to finish. **History** lists earlier versions, and **In use** marks the one new sandboxes get.
 
 **Rebuild image** runs the script again and costs credits. **Use this version** goes back to an earlier version, which may also need a new build.

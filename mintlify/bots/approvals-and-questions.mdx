@@ -4,9 +4,13 @@ description: "Find a bot waiting for you, review what it wants to do, and answer
 keywords: ["approve", "deny", "permission request", "Needs you", "agent questions"]
 ---
 
-In the **Bots** filter, choose **Needs you** when it appears, then open the conversation. When a chat has open requests, a line above the message box says how many need you. Click it to go to them.
+In the **Bots** filter, choose **Needs you** when it appears, then open the conversation. When a chat has open requests, a line above the message box says how many need you. Click it for the list, or use the arrows beside it to go from one to the next.
 
-If a [worker](/bots/threads-and-workers) needs a decision, look in the bot or thread that gave it the work.
+If a [worker](/bots/threads-and-workers) needs permission, the request appears in the bot or thread that gave it the work. A worker's questions go to that bot or thread, not to you.
+
+Only the owner of the conversation can approve a request. In a team's bot, any member can. A request stays open until someone answers it or the bot no longer needs it.
+
+With most coding agents, the bot skips the step that needs you and carries on with other work. It hears about your decision when you make it. If the card says **This turn is paused until you answer**, the bot does nothing more until then.
 
 ## Review a permission request
 
@@ -15,15 +19,22 @@ Read the action and its target before you decide. For a comment on a pull reques
 | Choice | When to use it |
 | --- | --- |
 | **Allow once** | Let the bot do this one thing. |
-| **Allow in this chat** | Let it do the same thing again in this chat without asking. Agents working with it may not be asked either. |
-| **Always allow** | Make a lasting rule. Check the scope on the card first. |
+| **Allow in this chat** | Let it do the same thing again in this chat without asking. For an edit, that covers any later change to the same files. Agents working with it may not be asked either. |
+| **Always allow** | Let agents do this exact thing in this repository from now on, in every conversation. It takes effect as soon as you click, and [can reach further than this computer](#how-far-always-allow-reaches). |
 | **Deny…** | Stop the action. You can tell the bot why. |
 
-A card shows only the choices that fit the action. For a post to a connected service, the button names the action. A [trigger proposal](/bots/triggers-and-schedules) can offer **Allow** and **Not now**.
+A card shows only the choices that fit the action. **Allow in this chat** and **Always allow** appear only for requests [Auto](/bots/chat#auto-mode) sent to you, and **Always allow** only for lower-risk ones. For a post to a connected service, the button names the action. A [trigger proposal](/bots/triggers-and-schedules) can offer **Allow** and **Not now**.
 
 Some requests appear above the message box as **Approval needed** or **File edit approval**, with **Approve** and **Deny**. Expand **Full command** or **Full input** to read all of it. When several are waiting, **Approve all** can leave out the ones that need a closer look.
 
 To see or remove what you allowed, or to change when agents ask, go to [Permissions](/settings/permissions).
+
+### How far Always allow reaches
+
+- **Your own conversations:** the rule usually applies on all your computers. It stays on this computer if the repository has no remote, such as one on GitHub, or if the action names a path on this computer.
+- **A team's bots:** the rule applies to the whole team's conversations with those bots on that computer. Any member can save one.
+
+In a personal conversation, only the person who started it can choose **Always allow**. To see how far each rule reaches, or to remove one, open [Settings › Permissions › Allowed](/settings/permissions#allowed).
 
 ## Answer a question
 
@@ -33,6 +44,6 @@ A question appears as a card in the conversation, or in place of the message box
 2. Use **Next** to move through several questions. Picking a single option can move on, or send your answer, by itself.
 3. Click **Send answer**, **Send answers**, or **Submit**, whichever the card shows.
 
-To leave it unanswered, choose **Skip** or **Skip all**.
+To leave it unanswered, choose **Skip** or **Skip all**. When the card is in place of the message box, **Esc** also skips it.
 
 If a bot asks whether to help someone who wrote through a connected service, check who wrote and where. Answer on the card so the bot can remember your decision.

@@ -6,14 +6,14 @@ keywords: ['usage limits', 'rate limits', 'quota', 'status bar', 'switch profile
 
 ## Check your usage
 
-The status bar at the bottom of the window shows a reading for each provider that reports a limit. Click it, or press **⌘⇧U / Ctrl+Shift+U**, to open **Usage limits**.
+The status bar at the bottom of the window shows how much of each provider's limits you have used. OpenRouter, Kilo Code and Hugging Face report a balance or spend instead, which you see in **Usage limits**. Click the status bar, or press **⌘⇧U / Ctrl+Shift+U**, to open **Usage limits**.
 
 - **Overview** shows every provider's main limits. Each provider's own tab has the detail and when each limit resets.
 - **Refresh all** reads every provider again.
 - The eye button shows or hides an account in the status bar.
 - **Manage provider** opens that provider in [Providers](/settings/providers).
 - With more than one host, pick the host at the top. Usage is read on the host, so an offline host shows none.
-- The **Traycer** tab shows your Traycer plan and credits when **Traycer Inference** is on and you have a paid plan or credits.
+- The **Traycer Inference** tab shows your Traycer plan and credits when that provider is on and you have a paid plan or credits. If you're in a team, click **Personal** or the team to choose who pays for models on your own computers. The one in use is marked **Active**.
 
 Choose what the status bar shows in [Appearance](/settings/appearance#layout).
 
@@ -32,11 +32,11 @@ Choose what the status bar shows in [Appearance](/settings/appearance#layout).
 
 **Current session** is a 5-hour window.
 
-If a provider shows **Usage limits unavailable**, sign in to that account on that host, then refresh.
+If a provider shows **Usage limits unavailable**, the text after it says why. Often the account is signed out or the provider's CLI isn't installed on that host: fix that, then refresh.
 
 ## When an account runs low
 
-A banner above the composer tells you when the account is running low or has reached its limit.
+A banner above the composer tells you when the account is running low or has reached its limit. Running low means 80% of a limit that covers 24 hours or less, or 95% of a longer one.
 
 | Control | What it does |
 | --- | --- |
@@ -67,6 +67,8 @@ When a rate limit or another provider problem stops a turn, Traycer tries these 
 2. The next model in the tier.
 3. Waiting for the limit to reset, if the provider says when.
 4. Notifying you.
+
+It skips steps that [can't fix the problem](/settings/model-routing#when-to-switch). For example, waiting only helps with a rate limit.
 
 It is on by default. A switch uses the plan or credits of the account it moves to. It starts a new session from the chat's history, retries the message there, and takes queued messages with it. Change the steps, or turn it off, in [Model Routing](/settings/model-routing).
 
@@ -100,7 +102,7 @@ When the first account's limit resets, the card asks whether to **Switch back** 
 
 ### When a turn fails
 
-If nothing could be tried automatically, the error in the chat offers:
+If nothing could be tried automatically, the error in the chat offers the choices that fit the problem:
 
 - **Retry** on the same account and model.
 - **Switch to…** another account or model.
