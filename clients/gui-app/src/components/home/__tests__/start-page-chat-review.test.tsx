@@ -183,6 +183,11 @@ const WITH_DRAFT_MIRROR: StartPageHost = {
   beside: <LandingDraftMirrorMount />,
 };
 
+const ANSWERED_CODEX_LISTS: StartPageHost["codexLists"] = {
+  full: Promise.resolve(),
+  scoped: () => undefined,
+};
+
 function disabledSignIn(): ProviderCliState["profiles"][number] {
   return {
     profileId: "ambient",
@@ -301,6 +306,7 @@ async function startOnDisabledSignIn(): Promise<{
   let profiles: ProviderCliState["profiles"] = [];
   const page = await mountStartPage({
     ...ACCEPTING_HOST,
+    codexLists: ANSWERED_CODEX_LISTS,
     traycerProfiles: () => profiles,
   });
   await pressSend();
@@ -361,6 +367,7 @@ describe("a disabled sign-in while the chat is shown", () => {
     const page = await mountStartPage({
       ...ACCEPTING_HOST,
       epicCreate: () => "hang",
+      codexLists: ANSWERED_CODEX_LISTS,
       traycerProfiles: () => profiles,
     });
     await pressSend();
