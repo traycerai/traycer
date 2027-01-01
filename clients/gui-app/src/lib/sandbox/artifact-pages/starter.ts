@@ -82,8 +82,21 @@ function runStarter(): void {
         if (worker.state === "redundant") void start();
       });
       tellApp({ kind: "starter-ready" });
-    } catch {
-      tellApp({ kind: "starter-failed", reason: "failed" });
+    } catch (error) {
+      // With third-party cookies blocked a browser has the API and refuses to
+      // register, every time: Chrome with `NotSupportedError`, Firefox with
+      // `SecurityError`. A script served as the wrong type is a `SecurityError`
+      // too, and no retry fixes that; the deploy check is what catches it.
+      // Anything else may pass on a retry.
+      const denied =
+        error instanceof DOMException &&
+        (error.name === "NotSupportedError" || error.name === "SecurityError");
+      // The app hears only the kind, so the name stays here for whoever looks.
+      console.warn("[artifact-pages] the worker did not start", error);
+      tellApp({
+        kind: "starter-failed",
+        reason: denied ? "unsupported" : "failed",
+      });
     } finally {
       starting = false;
     }
