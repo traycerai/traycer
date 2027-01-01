@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { postDeskPresenceViaHttp } from "@traycer-clients/shared/host-client/desk-presence";
+import type {
+  DesktopStateChange,
+  DesktopStateRecordValue,
+} from "../../../ipc-contracts/desktop-state-types";
 import { registryRig } from "../../windows/__tests__/registry-fake-window";
 import { installDesktopDeskPresence } from "../desktop-desk-presence";
 
@@ -94,10 +98,16 @@ const disposers: Array<() => void> = [];
 
 function desk() {
   const { registry, created } = registryRig([]);
+  let settings: DesktopStateRecordValue | null = null;
+  let revision = 0;
+  const settingsListeners = new Set<(change: DesktopStateChange) => void>();
   const adapter = installDesktopDeskPresence(
     {
-      deviceRecordValues: () => [null],
-      onChange: () => () => undefined,
+      deviceRecordValues: () => [settings],
+      onChange: (listener) => {
+        settingsListeners.add(listener);
+        return () => settingsListeners.delete(listener);
+      },
     },
     registry,
   );
@@ -135,7 +145,21 @@ function desk() {
     return (await takeReports()).map((report) => report.state);
   }
 
-  return { registry, openWindow, takeReports, takeStates };
+  /** Saves the Alerts page's Notify switches, as the settings store does. */
+  function saveNotify(notificationNotify: Record<string, boolean>): void {
+    settings = { state: { notificationNotify } };
+    revision += 1;
+    for (const listener of settingsListeners) {
+      listener({
+        kind: "record",
+        requestId: null,
+        id: { key: "traycer-gui-app:settings", accountId: null },
+        record: { value: settings, revision },
+      });
+    }
+  }
+
+  return { registry, openWindow, takeReports, takeStates, saveNotify };
 }
 
 beforeEach(() => {
@@ -293,6 +317,30 @@ describe("installDesktopDeskPresence", () => {
 
     expect(await d.takeReports()).toMatchObject([
       { state: "here", idleMs: 2_000 },
+    ]);
+  });
+
+  it("reports the kinds the saved Notify switches leave on, as they change", async () => {
+    const d = desk();
+    d.openWindow("only").page.finishLoad();
+    expect((await d.takeReports()).at(-1)).toMatchObject({
+      state: "here",
+      alertSeverities: ["needs_action", "failure", "done"],
+    });
+
+    d.saveNotify({ done: false, info: true });
+    expect(await d.takeReports()).toMatchObject([
+      { state: "here", alertSeverities: ["needs_action", "failure", "info"] },
+    ]);
+
+    d.saveNotify({
+      needs_action: false,
+      failure: false,
+      done: false,
+      info: false,
+    });
+    expect(await d.takeReports()).toMatchObject([
+      { state: "here", alertSeverities: [] },
     ]);
   });
 });
