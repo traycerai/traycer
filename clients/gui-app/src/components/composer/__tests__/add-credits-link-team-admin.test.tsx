@@ -60,8 +60,10 @@ describe("<AddCreditsLink /> for a team's Admin", () => {
     fireEvent.click(await screen.findByTestId("add-credits"));
 
     expect(mocks.openLink).toHaveBeenCalledTimes(1);
-    expect(mocks.openLink.mock.calls[0]?.[0]).toMatch(
-      /\/dashboard\/team\/pool-e2e-fixture\/billing\?from=app$/u,
+    // The app's address has no `/dashboard`: only the website on its own
+    // address does. The site forwards this one to the page either way.
+    expect(mocks.openLink.mock.calls[0]?.[0]).toBe(
+      "https://auth.traycer.invalid/team/pool-e2e-fixture/billing?from=app",
     );
     expect(mocks.openLink.mock.calls[0]?.[1]).toBe("account");
   });

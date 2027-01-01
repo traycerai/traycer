@@ -203,7 +203,12 @@ describe("connecting GitLab from a bot's settings", () => {
       await waitFor(() => expect(runtime.opened).toHaveLength(1));
       expect(wire.starts().map(({ body }) => body.forBot)).toEqual([BOT]);
       expect(
-        await screen.findByText("Finish connecting in your browser"),
+        await screen.findByText(
+          // The website names the service; the apps say where to finish.
+          app === "website"
+            ? "Waiting for GitLab"
+            : "Finish connecting in your browser",
+        ),
       ).toBeTruthy();
       expect(
         screen.queryAllByRole("textbox", { name: "Return code" }),
