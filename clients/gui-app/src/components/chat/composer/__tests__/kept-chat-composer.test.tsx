@@ -396,6 +396,18 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
       "agent.gui.listCommands /second",
       "agent.gui.listModels codex",
     ]);
+    // A list nobody reads in a folder would stay in the cache for good.
+    const foldersOfCodex = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: queryKeys.hostScope(KEPT_CHATS_HOST_ID) })
+      .map(({ queryKey }) => JSON.stringify(queryKey))
+      .filter(
+        (key) =>
+          key.includes("agent.gui.listModels") &&
+          key.includes('"harnessId":"codex"') &&
+          !key.includes('"workingDirectory":null'),
+      );
+    expect(foldersOfCodex).toEqual([]);
   });
 
   it("does not start the provider it is moved to as it leaves", async () => {

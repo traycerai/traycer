@@ -155,7 +155,7 @@ function useAskForRunFolderModels(input: {
   useGuiHarnessModelsQueryForClient(
     input.client,
     selection.harnessId,
-    folder ?? null,
+    asks ? folder : null,
     {
       profileId: selection.profileId,
       rereadsWhenDue: true,
