@@ -42,7 +42,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   getNativeKeyboardState,
@@ -1512,13 +1512,11 @@ function measuredViewportHeight(input: {
       input.height +
       (getNativeKeyboardState().open ? readNativeKeyboardHeight() : 0)
     );
+  const covered = readVirtualKeyboardInset();
+  // The website's shell gives the covered strip up, so the tile lost it.
+  if (covered > 0) return input.height + (isWebApp() ? covered : 0);
   const keyboard = readWebVirtualKeyboard();
-  if (
-    keyboard === null ||
-    keyboard.overlaysContent ||
-    readVirtualKeyboardInset() > 0
-  )
-    return input.height;
+  if (keyboard === null || keyboard.overlaysContent) return input.height;
   return input.height + keyboard.height;
 }
 

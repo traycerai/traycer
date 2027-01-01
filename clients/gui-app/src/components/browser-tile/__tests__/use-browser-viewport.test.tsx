@@ -26,7 +26,7 @@ import {
   type Mock,
 } from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { readVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
@@ -1463,98 +1463,108 @@ describe("useBrowserViewport", () => {
     expect(reportViewport).toHaveBeenCalledTimes(2);
   });
 
-  it("coalesces a phone web rotation and keyboard height stagger into its settled shape", async () => {
-    vi.useFakeTimers();
-    pointerSnapshot.coarse = true;
-    setMobileApp(false);
-    let width = 390;
-    let height = 800;
-    const virtualKeyboard = new TestVirtualKeyboard();
-    const visualViewport = new TestVisualViewport();
-    Object.defineProperty(navigator, "virtualKeyboard", {
-      configurable: true,
-      value: virtualKeyboard,
-    });
-    Object.defineProperty(window, "visualViewport", {
-      configurable: true,
-      value: visualViewport,
-    });
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
-      () => width,
-    );
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
-      function (this: HTMLElement) {
-        return this === document.documentElement ? 800 : height;
-      },
-    );
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    render(
-      measuredViewportTree(
-        new QueryClient(),
-        sessionsState(
-          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
-          { ...viewportState(), touch: true },
-          reportViewport,
-          true,
-        ),
-        {
-          activity: { visible: true, focused: false },
-          probe: {
-            instanceId: "web-width-keyboard-stagger",
-            pageZoom: 1,
-            registrationId: null,
-            visible: true,
-          },
+  // The website's shell gives the covered strip up, so there the remote page
+  // keeps the height the keyboard took from the tile.
+  it.each([
+    { web: false, settledHeight: 390 },
+    { web: true, settledHeight: 800 },
+  ])(
+    "coalesces a phone web rotation and keyboard height stagger into its settled shape (website: $web)",
+    async ({ web, settledHeight }) => {
+      setWebApp(web);
+      onTestFinished(() => setWebApp(false));
+      vi.useFakeTimers();
+      pointerSnapshot.coarse = true;
+      setMobileApp(false);
+      let width = 390;
+      let height = 800;
+      const virtualKeyboard = new TestVirtualKeyboard();
+      const visualViewport = new TestVisualViewport();
+      Object.defineProperty(navigator, "virtualKeyboard", {
+        configurable: true,
+        value: virtualKeyboard,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: visualViewport,
+      });
+      vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+        () => width,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+        function (this: HTMLElement) {
+          return this === document.documentElement ? 800 : height;
         },
-      ),
-    );
+      );
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      render(
+        measuredViewportTree(
+          new QueryClient(),
+          sessionsState(
+            vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+            { ...viewportState(), touch: true },
+            reportViewport,
+            true,
+          ),
+          {
+            activity: { visible: true, focused: false },
+            probe: {
+              instanceId: "web-width-keyboard-stagger",
+              pageZoom: 1,
+              registrationId: null,
+              visible: true,
+            },
+          },
+        ),
+      );
 
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(1);
-    expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
-      width: 390,
-      height: 800,
-    });
-    const editableField = screen.getByRole("textbox", {
-      name: "Editable browser field",
-    });
-    act(() => editableField.focus());
-    expect(document.activeElement).toBe(editableField);
-    virtualKeyboard.boundingRect = { height: 410 };
-    width = 800;
-    rotatePhone();
-    act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(1);
+      expect(reportViewport).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(350);
+      });
+      expect(reportViewport).toHaveBeenCalledTimes(1);
+      expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
+        width: 390,
+        height: 800,
+      });
+      const editableField = screen.getByRole("textbox", {
+        name: "Editable browser field",
+      });
+      act(() => editableField.focus());
+      expect(document.activeElement).toBe(editableField);
+      virtualKeyboard.boundingRect = { height: 410 };
+      width = 800;
+      rotatePhone();
+      act(() => triggerLastViewportResize());
+      expect(reportViewport).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120);
+      });
+      expect(reportViewport).toHaveBeenCalledTimes(1);
 
-    height = 390;
-    visualViewport.height = 390;
-    expect(screen.getByTestId("viewport-measurement").clientHeight).toBe(390);
-    expect(document.documentElement.clientHeight).toBe(800);
-    expect(readVirtualKeyboardInset()).toBe(410);
-    act(() => triggerLastViewportResize());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
-      width: 800,
-      height: 390,
-      touch: true,
-    });
-    act(() => editableField.blur());
-  });
+      height = 390;
+      visualViewport.height = 390;
+      expect(screen.getByTestId("viewport-measurement").clientHeight).toBe(390);
+      expect(document.documentElement.clientHeight).toBe(800);
+      expect(readVirtualKeyboardInset()).toBe(410);
+      act(() => triggerLastViewportResize());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(349);
+      });
+      expect(reportViewport).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(reportViewport).toHaveBeenCalledTimes(2);
+      expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+        width: 800,
+        height: settledHeight,
+        touch: true,
+      });
+      act(() => editableField.blur());
+    },
+  );
 
   it("settles the first phone-web subscription after an initial height stagger", async () => {
     vi.useFakeTimers();

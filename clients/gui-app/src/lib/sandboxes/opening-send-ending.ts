@@ -56,6 +56,7 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   draftHasWorkInFlight,
   flushLandingDraftProjection,
+  landingDraftIsSaved,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -393,6 +394,7 @@ function addToStartPageDraft(
     // An editor that has the draft open does not follow the store.
     draftRuntimeRegistry.applyHostDocument(id, content, null, true);
   }
+  if (!landingDraftIsSaved(id)) return true;
   void flushLandingDraftProjection().then(
     () => dropTypedCopy(opening),
     () => undefined,

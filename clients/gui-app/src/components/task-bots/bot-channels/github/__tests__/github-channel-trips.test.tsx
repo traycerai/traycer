@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { CONNECTOR_APPS, setConnectorApp } from "@/__tests__/connector-user";
 import {
   WIRE_PHASE_ID,
   wireEnvelope,
@@ -266,6 +267,12 @@ describe("coming back from GitHub", () => {
   });
 });
 
+/** The website names the service; the apps say where to finish. */
+const waitingRow = (app: (typeof CONNECTOR_APPS)[number]): string =>
+  app === "website"
+    ? "Waiting for GitHub"
+    : "Finish connecting in your browser";
+
 describe("connecting in the row", () => {
   it("shows Finish connecting in your browser with Having trouble? and Cancel, enters a return code, and adds the bot", async () => {
     world.state.accounts = [];
@@ -322,22 +329,187 @@ describe("connecting in the row", () => {
     );
   });
 
-  it("cancels the browser trip on the server and brings back Add to GitHub", async () => {
+  it.each(["copied", "refused"])(
+    "clears a verified website code when Copy link is %s",
+    async (outcome) => {
+      setConnectorApp("website");
+      world.state.accounts = [];
+      const server = githubServer([], { githubRemoved: true });
+      const user = userEvent.setup();
+      const { wire } = await world.mountConnect(
+        server,
+        {},
+        {
+          attempt: (call, operation) => {
+            if (operation === "relaunch" && outcome === "refused")
+              return wireRefusal(409, "revision_conflict", null);
+            if (
+              operation === "preview" &&
+              typeof call.body.phaseId === "string"
+            )
+              return wireEnvelope(
+                call,
+                {
+                  kind: "preview",
+                  workspaceLabel:
+                    call.body.code === "ABCD1234" ? "original" : "fresh",
+                },
+                call.body.phaseId,
+              );
+            return null;
+          },
+        },
+      );
+
+      await user.click(await addPress());
+      const row = within(await rowSaying("Waiting for GitHub"));
+      const field = () => row.getByRole("textbox", { name: "Return code" });
+      const connect = () => row.getByRole("button", { name: "Connect" });
+      await user.type(field(), "ABCD1234");
+      await row.findByText("GitHub · original");
+      expect(connect()).toHaveProperty("disabled", false);
+
+      await user.click(row.getByRole("button", { name: "Having trouble?" }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+      await row.findByText(
+        outcome === "refused"
+          ? "Return to the approval page. If it shows a code, enter it here."
+          : "Waiting for GitHub · Link copied",
+      );
+      expect(field()).toHaveProperty("value", "");
+      expect(field().getAttribute("aria-invalid")).toBeNull();
+      expect(connect()).toHaveProperty("disabled", true);
+      expect(row.queryByText("GitHub · original")).toBeNull();
+
+      await user.type(field(), "WXYZ5678");
+      await row.findByText("GitHub · fresh");
+      await user.click(connect());
+      await world.writesSettled();
+      expect(
+        wire
+          .attemptCalls()
+          .filter(({ operation }) => operation === "redeem")
+          .map(({ body }) => body.proof),
+      ).toEqual([expect.objectContaining({ kind: "code", code: "WXYZ5678" })]);
+    },
+  );
+
+  it.each(CONNECTOR_APPS)(
+    "keeps the empty field valid after Copy link and flags only a wrong code in %s",
+    async (app) => {
+      setConnectorApp(app);
+      world.state.phone = app === "phone";
+      world.state.accounts = [];
+      const user = userEvent.setup();
+      await world.mountConnect(
+        githubServer([], { githubRemoved: true }),
+        {},
+        {
+          attempt: (_call, operation) => {
+            if (operation === "relaunch")
+              return wireRefusal(409, "revision_conflict", null);
+            if (operation === "preview")
+              return wireRefusal(400, "connector_return_invalid", "wrong_code");
+            return null;
+          },
+        },
+      );
+      await user.click(await addPress());
+      const row = within(await rowSaying(waitingRow(app)));
+      const trouble = () =>
+        row.getByRole("button", { name: "Having trouble?" });
+      await user.click(trouble());
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+      if (app === "website") {
+        const line = await row.findByText(
+          "Return to the approval page. If it shows a code, enter it here.",
+        );
+        expect(line.closest('[role="status"]')).not.toBeNull();
+        expect(line.closest(".text-destructive")).toBeNull();
+      } else {
+        expect((await row.findByRole("alert")).textContent).toBe(
+          "Finish connecting in the browser where you started.",
+        );
+        expect(row.queryByRole("textbox")).toBeNull();
+        await user.click(trouble());
+        await user.click(
+          await screen.findByRole("menuitem", { name: "Enter return code" }),
+        );
+      }
+      const field = row.getByRole("textbox", { name: "Return code" });
+      expect(field.getAttribute("aria-invalid")).toBeNull();
+      await user.type(field, "ABCD1234");
+      const error = await row.findByText(
+        "This code doesn’t match this connection. Check the code in your browser.",
+      );
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(error.closest(".text-destructive")).not.toBeNull();
+      const warning = row.queryByText("Don't enter a code someone sent you.");
+      if (app === "website") {
+        expect(warning?.compareDocumentPosition(error)).toBe(
+          Node.DOCUMENT_POSITION_PRECEDING,
+        );
+      } else {
+        expect(warning).toBeNull();
+      }
+    },
+  );
+
+  it("keeps the website's safety warning below a preview error without blaming the code", async () => {
+    setConnectorApp("website");
     world.state.accounts = [];
-    const server = githubServer([], { githubRemoved: true });
     const user = userEvent.setup();
-    const { wire } = await world.mountConnect(server, {}, {});
-
-    await user.click(await addPress());
-    const row = await rowSaying("Finish connecting in your browser");
-
-    await user.click(within(row).getByRole("button", { name: "Cancel" }));
-
-    await addPress();
-    expect(wire.attemptCalls().map(({ operation }) => operation)).toContain(
-      "cancel",
+    await world.mountConnect(
+      githubServer([], { githubRemoved: true }),
+      {},
+      {
+        attempt: (_call, operation) =>
+          operation === "preview"
+            ? wireRefusal(503, "connector_return_unavailable", "temporary")
+            : null,
+      },
     );
+    await user.click(await addPress());
+    const row = within(await rowSaying("Waiting for GitHub"));
+    const field = row.getByRole("textbox", { name: "Return code" });
+    await user.type(field, "ABCD1234");
+    const error = await row.findByText(/temporarily unavailable/);
+    const warning = row.getByText("Don't enter a code someone sent you.");
+    expect(error.compareDocumentPosition(warning)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(field.getAttribute("aria-invalid")).toBeNull();
   });
+
+  it.each(CONNECTOR_APPS)(
+    "cancels the trip on the server and brings back Add to GitHub in %s",
+    async (app) => {
+      setConnectorApp(app);
+      world.state.phone = app === "phone";
+      world.state.accounts = [];
+      const server = githubServer([], { githubRemoved: true });
+      const user = userEvent.setup();
+      const { wire } = await world.mountConnect(server, {}, {});
+
+      await user.click(await addPress());
+      const row = await rowSaying(waitingRow(app));
+      within(row).getByRole("button", { name: "Having trouble?" });
+      expect(
+        within(row).queryAllByRole("textbox", { name: "Return code" }),
+      ).toHaveLength(app === "website" ? 1 : 0);
+
+      await user.click(within(row).getByRole("button", { name: "Cancel" }));
+
+      await addPress();
+      expect(wire.attemptCalls().map(({ operation }) => operation)).toContain(
+        "cancel",
+      );
+    },
+  );
 
   it("holds an open trip's ways on and its Cancel while the window saves", async () => {
     world.state.accounts = [];

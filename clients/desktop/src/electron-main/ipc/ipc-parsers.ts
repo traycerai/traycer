@@ -1,5 +1,6 @@
 import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
 
+import { taskAddressPath } from "@traycer-clients/shared/task-address";
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
@@ -327,8 +328,7 @@ export function buildEpicInitialRoute(
   epicId: string,
   tabId: string | null,
 ): string {
-  const epicPath = `/epics/${encodeURIComponent(epicId)}`;
-  return `${epicPath}/${encodeURIComponent(tabId ?? epicId)}`;
+  return taskAddressPath(epicId, tabId ?? epicId);
 }
 
 /** Mirrors the renderer's `draftPathname` (`/draft/{draftId}`). */

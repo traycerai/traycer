@@ -228,6 +228,9 @@ vi.mock("@/providers/use-runner-host", () => ({
     fileDrops: {},
   }),
 }));
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
 }));

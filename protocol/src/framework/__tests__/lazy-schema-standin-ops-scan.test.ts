@@ -45,6 +45,7 @@ const SCAN_PREFIXES = [
   "clients/traycer-cli/src/",
   "clients/desktop/src/",
   "clients/mobile",
+  "clients/web/",
 ] as const;
 
 const SKIP_DIR_NAMES = new Set([

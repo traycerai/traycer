@@ -1,6 +1,6 @@
-import type { ShippedMobileEnvironment } from "./shipped-config";
+import type { ShippedEnvironment } from "../../gui-app/vite/shipped-backends";
 
-export type MobileEnvironment = "dev" | ShippedMobileEnvironment;
+export type MobileEnvironment = "dev" | ShippedEnvironment;
 
 /**
  * The build's environment from `TRAYCER_MOBILE_ENV`: `dev` when unset. Read by

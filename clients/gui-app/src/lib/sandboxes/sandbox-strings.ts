@@ -807,6 +807,8 @@ export const CHOOSE_ANOTHER_HOST = "Choose another host";
 export function stageFallbackHostLine(hostName: string | null): string {
   return hostName === null ? "Use another host" : `Use ${hostName}`;
 }
+/** Beside `Add credits`, for a person with no computer to fall back to. */
+export const USE_YOUR_OWN_COMPUTER_FREE = "Use your own computer, free";
 export const CHOOSE_A_SMALLER_SHAPE = "Choose a smaller shape";
 export const CHANGE_SHAPE_OR_REGION = "Change shape or region";
 export const OPEN_TERMINAL_INSTEAD = "Open terminal instead";

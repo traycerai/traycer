@@ -74,7 +74,7 @@ export interface RetentionProfile {
   readonly diffWorkerPoolIdleMs: number;
 }
 
-/** Electron desktop and the browser: the numbers the app has always run. */
+/** Electron desktop and a computer's browser. */
 export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 160 * 1024 * 1024,
   maxLiveEpics: EPIC_REPLICAS_MAX_LIVE,
@@ -88,7 +88,7 @@ export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   diffWorkerPoolIdleMs: 5 * 60_000,
 });
 
-/** The installed Capacitor app: a 2 GB process ceiling, one visible tab. */
+/** The installed Capacitor app and a phone's browser: little memory, one visible tab. */
 export const MOBILE_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 96 * 1024 * 1024,
   maxLiveEpics: 3,
@@ -126,9 +126,9 @@ export const PARK_HIDDEN_EPIC_AFTER_MS = 5 * 60_000;
 let activeProfile: RetentionProfile = DESKTOP_RETENTION_PROFILE;
 
 /**
- * Selects the profile for this shell. Called by the Capacitor entry's
- * bootstrap next to `setMobileApp`; desktop and the browser never call it and
- * run the desktop profile. Tests may set and reset it.
+ * Selects the profile for this shell, before its first render. Called by the
+ * Capacitor entry and by the website's, which picks by the device; desktop
+ * never calls it and runs the desktop profile. Tests may set and reset it.
  */
 export function setRetentionProfile(profile: RetentionProfile): void {
   activeProfile = profile;

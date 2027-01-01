@@ -1,10 +1,14 @@
 import { useWindowReloadRequest } from "@/components/layout/bridges/window-reload-context";
 import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, House, RotateCw } from "lucide-react";
+import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { getClientAppVersion } from "@/lib/app-version";
+import { WebViewLoadError } from "@/lib/deferred-component";
+import { isWebApp } from "@/lib/mobile-app";
 import { createReportIssueDraftContext } from "@/lib/report-issue-draft-context";
 import type { ReportIssueErrorCapture } from "@/lib/report-issue-error-capture";
 
@@ -33,11 +37,24 @@ export interface AppErrorScreenProps {
  * and the top-level `RootErrorBoundary` (provider crashes above the router)
  * render this so every uncaught error lands on one recognizable card instead
  * of a blank canvas. The supplied refresh runs only after the reload guard.
+ *
+ * On the website it also says when another version is live, whatever the error
+ * was: a tab from before a release can miss a file of its own, and a reload is
+ * the right advice for any other crash too.
  */
 export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
-  const detail = errorDetail(props.error);
+  const loadFailed = props.error instanceof WebViewLoadError;
+  const detail = loadFailed ? null : errorDetail(props.error);
   const reloadFromWindow = useWindowReloadRequest();
   const { requestReload, reloadDialog } = useUnsyncedWindowReload();
+  const updated = useOtherVersionLive();
+  const reloadPage = updated || loadFailed;
+  const title = loadFailed
+    ? "Traycer couldn't load this page"
+    : "Something went wrong";
+  const advice = loadFailed
+    ? "Check your connection and reload."
+    : "The app hit an unexpected error. Refreshing the window usually clears it; if it keeps happening, return to the Start Page and try again.";
   return (
     <div
       data-testid="app-error-screen"
@@ -51,12 +68,10 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
           </div>
           <div className="flex flex-col gap-1.5">
             <h1 className="text-title-md font-semibold text-foreground">
-              Something went wrong
+              {updated ? "Traycer was updated" : title}
             </h1>
             <p className="text-ui-sm text-muted-foreground">
-              The app hit an unexpected error. Refreshing the window usually
-              clears it; if it keeps happening, return to the Start Page and try
-              again.
+              {updated ? "Reload to continue." : advice}
             </p>
           </div>
           {detail === null ? null : (
@@ -73,12 +88,19 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
               type="button"
               size="lg"
               className="w-full"
-              onClick={() =>
-                (reloadFromWindow ?? requestReload)(props.onRefresh)
-              }
+              onClick={() => {
+                if (reloadPage) {
+                  // The page's own reload, so the browser asks about unsaved
+                  // work (`protectUnsyncedBrowserUnload`). `onRefresh` skips
+                  // that question.
+                  window.location.reload();
+                  return;
+                }
+                (reloadFromWindow ?? requestReload)(props.onRefresh);
+              }}
             >
               <RotateCw aria-hidden />
-              Refresh window
+              {reloadPage ? "Reload" : "Refresh window"}
             </Button>
             <Button
               type="button"
@@ -109,6 +131,42 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
       {reloadFromWindow === null ? reloadDialog : null}
     </div>
   );
+}
+
+/**
+ * Whether the website now serves another version than this tab runs, asked once
+ * when the screen appears. No answer, or a site that is not open, is a no.
+ */
+function useOtherVersionLive(): boolean {
+  const [otherVersionLive, setOtherVersionLive] = useState(false);
+  useEffect(() => {
+    const running = getClientAppVersion();
+    if (!isWebApp() || running === null) return;
+    const controller = new AbortController();
+    readLiveVersion(controller.signal).then(
+      (live) => {
+        if (live !== null && live !== running) setOtherVersionLive(true);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, []);
+  return otherVersionLive;
+}
+
+const liveVersionSchema = z.object({
+  open: z.literal(true),
+  version: z.string().min(1),
+});
+
+/** The version the site serves this browser, or `null` when it names none. */
+async function readLiveVersion(signal: AbortSignal): Promise<string | null> {
+  const response = await fetch("/app-version.json", {
+    cache: "no-store",
+    signal,
+  });
+  const answer = liveVersionSchema.safeParse(await response.json());
+  return response.ok && answer.success ? answer.data.version : null;
 }
 
 const MAX_DETAIL_LENGTH = 300;

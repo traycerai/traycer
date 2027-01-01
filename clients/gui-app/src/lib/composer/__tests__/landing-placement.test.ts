@@ -1,5 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterEach } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -10,6 +10,7 @@ import {
   resolveLandingPlacement,
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
+import { setWebApp } from "@/lib/mobile-app";
 
 const TEST_WEBSOCKET_URL = "ws://127.0.0.1:4917/rpc";
 
@@ -285,5 +286,24 @@ describe("refuseCreateWithoutCloudVerdict", () => {
         hostLabel: "Laptop",
       })?.kind,
     ).toBe("refused");
+  });
+});
+
+describe("resolveLandingPlacement on the website with nothing chosen", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it("asks for a computer or a sandbox", () => {
+    setWebApp(true);
+
+    const placement = resolveLandingPlacement(
+      targetWith({ resolvedHostId: null, client: null }),
+    );
+
+    expect(placement).toMatchObject({
+      kind: "refused",
+      message: "Connect a computer or choose a sandbox before starting a task.",
+    });
   });
 });

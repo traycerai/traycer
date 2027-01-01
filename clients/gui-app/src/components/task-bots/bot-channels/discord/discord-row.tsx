@@ -131,17 +131,15 @@ function DiscordServiceRow(
   const code = useCodeEntry(state.attempt);
   const buttons = <DiscordRowButtons {...props} onEnterCode={code.open} />;
   // A short button keeps its place beside the status on a phone, too.
-  const beside = !phone || state.button?.press === "open";
+  const opens = state.button?.press === "open";
+  const beside = !phone || opens;
   return (
     <ServiceRow
       provider="discord"
       installKey={row.installKey}
       status={
         editor.pending ??
-        (phone &&
-        state.status.tone === "plain" &&
-        state.button?.press === "open" &&
-        row.server !== null
+        (phone && state.status.tone === "plain" && opens && row.server !== null
           ? { ...state.status, text: row.server }
           : state.status)
       }
@@ -153,12 +151,12 @@ function DiscordServiceRow(
           {...props}
           code={code.view}
           onBack={code.close}
-          buttons={beside ? null : buttons}
+          buttons={beside || code.asked ? null : buttons}
         />
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
-        {code.view === null ? (
+        {!code.asked ? (
           <>
             {beside ? buttons : null}
             <DiscordRowEnd {...props} rename={editor.actions} />
@@ -171,7 +169,7 @@ function DiscordServiceRow(
 }
 
 function DiscordRowButtons(
-  props: DiscordRowProps & { readonly onEnterCode: () => void },
+  props: DiscordRowProps & { readonly onEnterCode: (() => void) | null },
 ): ReactNode {
   const { row } = props;
   const { attempt, button } = row.state;
@@ -220,7 +218,7 @@ function DiscordRowButton(
 function DiscordRowBelow(
   props: DiscordRowProps & {
     readonly code: ReturnView | null;
-    readonly onBack: () => void;
+    readonly onBack: (() => void) | null;
     readonly buttons: ReactNode;
   },
 ): ReactNode {
@@ -228,13 +226,18 @@ function DiscordRowBelow(
   const { button, note, suggestedName } = row.state;
   if (props.code !== null)
     return (
-      <ReturnCodeEntry
-        look="row"
-        view={props.code}
-        name="Discord"
-        onBack={props.onBack}
-        locked={props.locked}
-      />
+      <>
+        {props.buttons === null ? null : (
+          <div className="mb-2">{props.buttons}</div>
+        )}
+        <ReturnCodeEntry
+          look="row"
+          view={props.code}
+          name="Discord"
+          onBack={props.onBack}
+          locked={props.locked}
+        />
+      </>
     );
   if (suggestedName !== null)
     return (

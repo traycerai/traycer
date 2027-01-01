@@ -49,6 +49,7 @@ export function installServedPageHooks(): void {
 export function runnerHost(): IRunnerHost {
   const bridge: SandboxArtifactBridge = {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     artifactOrigin: ({ artifactId }) =>
       `traycer-sandbox://artifact-${artifactId}`,
     register: () => Promise.resolve(),

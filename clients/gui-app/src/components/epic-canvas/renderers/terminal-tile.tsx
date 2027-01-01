@@ -62,7 +62,10 @@ import type {
 import { TerminalLoadingSkeleton } from "./terminal-loading-skeleton";
 import { TerminalGridMeasureProbe } from "./terminal-grid-measure-probe";
 import { TerminalDeadTileBanner } from "./dead-tile-banner";
-import { TerminalConnectionOverlay } from "./terminal-connection-overlay";
+import {
+  TerminalConnectionOverlay,
+  TerminalInputLostNotice,
+} from "./terminal-connection-overlay";
 import { resolveTerminalOverlayState } from "./terminal-connection-overlay-state";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -1037,6 +1040,7 @@ function TerminalLive(props: TerminalLiveProps) {
           term={term}
           paneRef={paneRef}
         />
+        <TerminalInputLostNotice handle={handle} />
         {overlayState !== null ? (
           <TerminalConnectionOverlay
             state={overlayState}

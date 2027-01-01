@@ -188,9 +188,9 @@ import * as pendingDispatch from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
 
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
 import {
   PendingSandboxSendStrip,
-  PendingSandboxSendsDriver,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
 

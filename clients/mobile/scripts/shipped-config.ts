@@ -1,38 +1,7 @@
-/** Mirrors the desktop's baked value (`clients/desktop/src/config.ts`). */
-export const RELAY_BASE_URL = "wss://relay.traycer.ai/attach";
-
-/**
- * Deployed backend sets for shipped bundles, selected with
- * `TRAYCER_MOBILE_ENV=staging|production` (default: `dev`, the loopback
- * scaffolding in `vite.config.ts`). The values mirror the desktop's
- * `config.ts` and the host's `set-deploy-target` targets — these endpoints
- * move together. A shipped bundle bakes its environment as a literal, so a
- * stray env var cannot repoint an installed app; only the dev config reads
- * `TRAYCER_DEV_*` overrides.
- *
- * `poolBaseUrl` is the server pool's session endpoint, the staging release
- * target's `cloud.poolUrl`. Staging only: production has no pool, and its
- * empty value keeps a production build on today's routing and screens.
- */
-const SHIPPED_ENVIRONMENTS = {
-  staging: {
-    authnBaseUrl: "https://authn.dev.traycer.ai",
-    // The host's staging `traycerServerBaseUrl`. Fronted by IAP, so a call
-    // carrying only the user bearer is refused there: every call carries the
-    // IAP proxy token a staging release build mints (`iapAudience` below).
-    serverBaseUrl: "https://server.dev.traycer.ai",
-    cloudUiBaseUrl: "https://dev.traycer.ai",
-    relayBaseUrl: "wss://relay.dev.traycer.ai/attach",
-    poolBaseUrl: "wss://pool.sandbox.dev.traycer.ai/v1/session",
-  },
-  production: {
-    authnBaseUrl: "https://authn.traycer.ai",
-    serverBaseUrl: "https://server.traycer.ai",
-    cloudUiBaseUrl: "https://traycer.ai",
-    relayBaseUrl: RELAY_BASE_URL,
-    poolBaseUrl: "",
-  },
-} as const;
+import {
+  SHIPPED_BACKENDS,
+  type ShippedEnvironment,
+} from "../../gui-app/vite/shipped-backends";
 
 /**
  * Per-lane sign-in return scheme. The iOS release workflow stamps the staging
@@ -49,30 +18,36 @@ const SHIPPED_RETURN_SCHEMES = {
   production: "traycer",
 } as const;
 
-export type ShippedMobileEnvironment = keyof typeof SHIPPED_ENVIRONMENTS;
-
 /**
  * The baked config of a shipped (staging or production) bundle. `iapAudience`
  * is `shippedIapFromEnv`'s (`iap-key-asset.ts`): set only for a staging build
  * that packages the IAP key, `""` otherwise.
  */
 export function shippedConfig(
-  environment: ShippedMobileEnvironment,
+  environment: ShippedEnvironment,
   crashReporting: Pick<
     TraycerMobileBakedConfig,
     "sentryDsn" | "sentryRelease" | "buildCommit"
   >,
   iapAudience: string,
+  webAppBaseUrl: string | undefined,
 ): TraycerMobileBakedConfig {
-  const backends = SHIPPED_ENVIRONMENTS[environment];
+  const backends = SHIPPED_BACKENDS[environment];
+  // Only a release job that checked the live site supplies a task link origin.
+  if (webAppBaseUrl !== undefined && webAppBaseUrl !== backends.webAppBaseUrl) {
+    throw new Error(
+      `TRAYCER_MOBILE_WEB_APP_BASE_URL must match the ${environment} website origin`,
+    );
+  }
   return {
     environment,
     authnBaseUrl: backends.authnBaseUrl,
     serverBaseUrl: backends.serverBaseUrl,
     iapAudience,
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
+    webAppBaseUrl: webAppBaseUrl ?? null,
     relayBaseUrl: backends.relayBaseUrl,
-    poolBaseUrl: backends.poolBaseUrl,
+    poolBaseUrl: environment === "staging" ? backends.poolBaseUrl : "",
     // Authn shows this on the device-flow approval page as who is asking.
     hostLabel: "Traycer Mobile",
     returnScheme: SHIPPED_RETURN_SCHEMES[environment],

@@ -5,6 +5,7 @@ import {
   useReadTeamBundleBalance,
   useTeamBundleBalances,
 } from "@/hooks/sandboxes/use-team-bundle-balances";
+import { useNoCreditsFallback } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { sandboxAddCreditsUrl } from "@/lib/sandboxes/sandbox-row-lines";
@@ -96,6 +97,10 @@ export function useStagedSendSignInCheck(
     onChooseAnotherHost,
     chooseAnotherHostLabel,
   } = input;
+  const noCreditsFallback = useNoCreditsFallback(
+    onChooseAnotherHost,
+    chooseAnotherHostLabel,
+  );
   const catalogue = useSandboxCatalogue(active);
   const checksModel = active && harnessId === "traycer" && modelSlug.length > 0;
   const traycerModels = useSandboxTraycerModels(checksModel);
@@ -122,12 +127,7 @@ export function useStagedSendSignInCheck(
     (configuration: StageConfiguration): ComposerHostNoticeAction | null => {
       if (configuration.kind === "team" && !isTeamAdmin(configuration.teamId))
         return null;
-      const url = sandboxAddCreditsUrl(
-        runnerHost.signInUrl,
-        configuration.kind === "team"
-          ? { ...configuration, environmentId: null }
-          : configuration,
-      );
+      const url = sandboxAddCreditsUrl(runnerHost.signInUrl, configuration);
       return {
         label: ADD_CREDITS_LINK,
         onAction: () => void openLink(url, "account", null),
@@ -174,18 +174,10 @@ export function useStagedSendSignInCheck(
         message: advice.message,
         credit: true,
         action: addCreditsAction(stage.target.configuration),
-        secondaryActions:
-          onChooseAnotherHost === undefined
-            ? []
-            : [
-                {
-                  label: chooseAnotherHostLabel,
-                  onAction: onChooseAnotherHost,
-                },
-              ],
+        secondaryActions: noCreditsFallback === null ? [] : [noCreditsFallback],
       };
     },
-    [remedies, addCreditsAction, chooseAnotherHostLabel, onChooseAnotherHost],
+    [remedies, addCreditsAction, noCreditsFallback],
   );
   const checkWithUser = useCallback(
     (

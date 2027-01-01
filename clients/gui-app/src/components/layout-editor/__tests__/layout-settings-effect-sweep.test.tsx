@@ -76,6 +76,7 @@ const AVAILABILITY: SettingsAvailabilityContext = {
   runnerHost: null,
   featureSettings: null,
   mobileApp: isMobileApp(),
+  webApp: false,
   // Both windows are composed at a desktop width: the phone layout is not
   // drawn, so the rows only it draws (the small-screen footer) have no control.
   phoneLayout: false,

@@ -75,6 +75,8 @@ function startPage(): Page {
   window.eval(between(composed, "<script>", "</script>"));
   const video = window.document.createElement("video");
   window.document.body.append(video);
+  // Without what every served page says as it starts.
+  posted.length = 0;
   return { window, posted, video, handlers };
 }
 

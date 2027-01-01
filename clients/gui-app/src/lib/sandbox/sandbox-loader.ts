@@ -9,6 +9,11 @@
 // into one inline classic script. There are no runtime imports: a module
 // script would need CORS from an opaque origin, and WebKit blocks a script
 // file under iOS's `capacitor:` scheme. The protocol is in `bridge-host.ts`.
+//
+// On the website this file has one fixed address, because the page's safety
+// headers name it. A tab that was open during a release gets the new loader
+// with the old app, so a change here must still understand the messages of the
+// release before.
 
 import {
   buildDocument,

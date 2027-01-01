@@ -13,6 +13,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readNextBotHostId } from "@/hooks/host/use-new-bot-host-pin";
+import { finishSentDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
@@ -26,16 +27,20 @@ import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  adoptReleasedChatDraft,
+  awaitsHandOver,
   chatDraftOccupied,
   createChatDraft,
   createWrittenChatDraft,
   draftHasInput,
   closeChatDraft,
   readChatDraft,
+  readReleasedChatDrafts,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
@@ -161,10 +166,6 @@ function openDraft(
       canvas.openTabOrder.includes(tabId)
     );
   };
-  const open = (ref: ChatDraftTileRef): void => {
-    if (thread) openInSidePane(epicId, ref);
-    else openInBotsPaneOnLeft(epicId, ref);
-  };
   const createAndOpen = () =>
     createChatDraft(
       {
@@ -184,14 +185,7 @@ function openDraft(
       start,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
-      const initialTitle = anchorTitle ?? "";
-      open({
-        type: "chat-draft",
-        id: draft.id,
-        instanceId: uuidv4(),
-        hostId,
-        name: displayTitle(initialTitle, thread ? "thread" : "bot"),
-      });
+      openDraftTile(draft, newDraftTile(draft));
     });
   // A plain new bot or fresh thread focuses one of its kind already open here
   // and unused, rather than opening another; a second press while the first
@@ -221,7 +215,7 @@ function openDraft(
         live.id === unused.id &&
         (thread === null || live.hostId === unused.hostId)
       ) {
-        open(live);
+        openDraftTile({ epicId, thread }, live);
         return;
       }
       return createAndOpen();
@@ -232,6 +226,76 @@ function openDraft(
     .finally(() => {
       if (reusable) openingDrafts.delete(key);
     });
+}
+
+function newDraftTile(draft: ChatDraft): ChatDraftTileRef {
+  const { thread } = draft;
+  const title = draft.anchorTitle ?? "";
+  return {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: uuidv4(),
+    hostId: draft.hostId,
+    name: displayTitle(title, thread ? "thread" : "bot"),
+  };
+}
+
+function openDraftTile(
+  { epicId, thread }: Pick<ChatDraft, "epicId" | "thread">,
+  ref: ChatDraftTileRef,
+): void {
+  if (thread) openInSidePane(epicId, ref);
+  else openInBotsPaneOnLeft(epicId, ref);
+}
+
+/**
+ * Puts `draft` back as a tab nobody asked for just now: the tab on screen, and
+ * the address that names it, stay. In a task with no tab it is what is shown.
+ */
+function reopenDraftTile(draft: ChatDraft): void {
+  const canvases = useEpicCanvasStore.getState();
+  const tabId = canvases.resolveTabIdForEpic(draft.epicId);
+  if (tabId === null) return;
+  const canvas = canvases.canvasByTabId[tabId];
+  const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
+  const ref = newDraftTile(draft);
+  if (canvas === undefined || tiles.length === 0) {
+    openDraftTile(draft, ref);
+    return;
+  }
+  if (tiles.some((tile) => tile?.id === draft.id)) return;
+  const pane = findPaneByRole(canvas.root, draft.thread ? "threads" : "bots");
+  if (pane === null) canvases.openTileInBackgroundTab(tabId, ref);
+  else
+    canvases.openTileInPane(tabId, pane.id, ref, {
+      mode: "background",
+      index: null,
+    });
+}
+
+/**
+ * Opens the boxes a website sign-out closed in this task, with their text, and
+ * gives a chat the text that was typed after its first message. A
+ * box is this browser tab's only once it is on screen: until then it stays
+ * released, for the next time the task opens.
+ */
+export async function reopenReleasedDrafts(
+  userId: string,
+  epicId: string,
+): Promise<void> {
+  for (const draft of await readReleasedChatDrafts(userId, epicId)) {
+    if (useAuthStore.getState().profile?.userId !== userId) return;
+    // Its message was sent: only the text typed after it is brought back.
+    if (awaitsHandOver(draft) && !(await finishSentDraft(draft))) continue;
+    reopenDraftTile(draft);
+    const { canvasByTabId, resolveTabIdForEpic } =
+      useEpicCanvasStore.getState();
+    const tabId = resolveTabIdForEpic(epicId);
+    const tiles =
+      tabId === null ? undefined : canvasByTabId[tabId]?.tilesByInstanceId;
+    if (Object.values(tiles ?? {}).some((tile) => tile?.id === draft.id))
+      await adoptReleasedChatDraft(draft);
+  }
 }
 
 /** Plain new bots and fresh threads being opened, by task and bot. */

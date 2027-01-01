@@ -70,7 +70,7 @@ function buildRouter(initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   const settingsRoute = createRoute({
@@ -358,11 +358,11 @@ describe("useSystemTabModalRefreshGuard", () => {
   });
 
   it("does not issue a second navigation when no system modal overlay is open", async () => {
-    const router = buildRouter("/epics/epic-1/tab-1");
+    const router = buildRouter("/task/epic-1/tab-1");
     const navigateSpy = vi.spyOn(router, "navigate");
     render(<RouterProvider router={router} />);
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
 
     await router.navigate({ to: "/settings/general" });
@@ -385,12 +385,12 @@ describe("useSystemTabModalRefreshGuard", () => {
         },
       },
     });
-    const router = buildRouter("/epics/epic-1/tab-1?settingsOverlay=true");
+    const router = buildRouter("/task/epic-1/tab-1?settingsOverlay=true");
     const navigateSpy = vi.spyOn(router, "navigate");
     render(<RouterProvider router={router} />);
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
     expect(router.state.location.search).toMatchObject({
       settingsOverlay: true,
@@ -407,7 +407,7 @@ describe("useSystemTabModalRefreshGuard", () => {
     const navigateSpy = vi.spyOn(router, "navigate");
 
     await router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-1", tabId: "tab-1" },
       replace: true,
       search: {
@@ -422,7 +422,7 @@ describe("useSystemTabModalRefreshGuard", () => {
       },
     });
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
 
     expect(router.state.location.search).toMatchObject({
@@ -432,7 +432,7 @@ describe("useSystemTabModalRefreshGuard", () => {
   });
 
   it("still closes the Settings modal when the page changes under it", async () => {
-    const router = buildRouter("/epics/epic-1/tab-1?settingsOverlay=true");
+    const router = buildRouter("/task/epic-1/tab-1?settingsOverlay=true");
     render(<RouterProvider router={router} />);
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
@@ -441,7 +441,7 @@ describe("useSystemTabModalRefreshGuard", () => {
     });
 
     await router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-1", tabId: "tab-2" },
       search: {
         focusedAt: undefined,
@@ -460,7 +460,7 @@ describe("useSystemTabModalRefreshGuard", () => {
         "settingsOverlay",
       );
     });
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-2");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-2");
   });
 });
 
@@ -1210,7 +1210,7 @@ describe("the system modals open and close in place in the browser's history", (
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     window.history.replaceState({}, "", "/start");
@@ -1248,7 +1248,7 @@ describe("the system modals open and close in place in the browser's history", (
       await waitFor(() => expect(modalProbe.current).not.toBeNull());
       await act(async () => {
         await router.navigate({
-          to: "/epics/$epicId/$tabId",
+          to: "/task/$epicId/$tabId",
           params: { epicId: "epic-1", tabId: "tab-1" },
           search: {
             focusedAt: undefined,
@@ -1289,7 +1289,7 @@ describe("the system modals open and close in place in the browser's history", (
       });
 
       expect(window.history.length).toBe(lengthBefore);
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
       act(() => {
         router.history.back();
       });
