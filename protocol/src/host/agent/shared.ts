@@ -1265,11 +1265,17 @@ export type AgentSummary = z.infer<typeof agentSummarySchema>;
 export const listAgentsScopeSchema = lazySchema(() => z.enum(["user", "all"]));
 export type ListAgentsScope = z.infer<typeof listAgentsScopeSchema>;
 
-export const listAgentsRequestSchema = lazySchema(() =>
+export const listAgentsRequestSchemaV104 = lazySchema(() =>
   z.object({
     epicId: z.string(),
     senderAgentId: z.string(),
     scope: listAgentsScopeSchema,
+  }),
+);
+export const listAgentsRequestSchema = lazySchema(() =>
+  listAgentsRequestSchemaV104.extend({
+    /** Omit archived peers. The host always keeps the caller's own row. */
+    excludeArchived: z.boolean().optional(),
   }),
 );
 export type ListAgentsRequest = z.infer<typeof listAgentsRequestSchema>;
