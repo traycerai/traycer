@@ -78,6 +78,13 @@ class FakePage {
     this.emit("did-finish-load");
   }
 
+  startNavigation(): void {
+    this.emit("did-start-navigation", {
+      isMainFrame: true,
+      isSameDocument: false,
+    });
+  }
+
   failPreload(): void {
     this.emit("preload-error", {}, "preload.js", new Error("preload failed"));
   }
@@ -252,14 +259,27 @@ describe("installDesktopDeskPresence", () => {
       window.hide();
       expect(await d.takeStates()).toEqual([]);
 
-      page.emit("did-start-navigation", {
-        isMainFrame: true,
-        isSameDocument: false,
-      });
+      page.startNavigation();
+      page.emit("did-navigate");
       page.finishLoad();
       expect(await d.takeStates()).toEqual(["here"]);
     },
   );
+
+  it("keeps a loaded page through a cancelled navigation, until another commits", async () => {
+    const d = desk();
+    const { window, page } = d.openWindow("only");
+    page.finishLoad();
+    expect((await d.takeStates()).at(-1)).toBe("here");
+
+    page.startNavigation();
+    window.hide();
+    expect(await d.takeStates()).toEqual([]);
+
+    page.startNavigation();
+    page.emit("did-navigate");
+    expect(await d.takeStates()).toEqual(["away"]);
+  });
 
   it("keeps a loaded page through a subframe failure, not a main-frame one", async () => {
     const d = desk();

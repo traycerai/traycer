@@ -195,13 +195,15 @@ function watchWindowContents(
         noteInput();
     };
     let failed = false;
-    const onNavigate = (
+    const onNavigationStart = (
       event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ): void => {
       if (!event.isMainFrame || event.isSameDocument) return;
       failed = false;
-      onDocumentLoad(id, false);
     };
+    // At the commit, not the start: a navigation the navigation guard cancels
+    // also starts, and leaves the loaded document in place.
+    const onNavigated = (): void => onDocumentLoad(id, false);
     const onFinish = (): void => {
       // Chromium can finish loading an error document or a page with a failed preload.
       if (!failed) onDocumentLoad(id, true);
@@ -226,7 +228,8 @@ function watchWindowContents(
     };
     contents.on("input-event", onInput);
     if (type === "window") {
-      contents.on("did-start-navigation", onNavigate);
+      contents.on("did-start-navigation", onNavigationStart);
+      contents.on("did-navigate", onNavigated);
       contents.on("did-finish-load", onFinish);
       contents.on("did-fail-load", onFail);
       contents.on("preload-error", markLoadFailed);
@@ -236,7 +239,8 @@ function watchWindowContents(
     watched.set(contents, () => {
       contents.off("input-event", onInput);
       if (type === "window") {
-        contents.off("did-start-navigation", onNavigate);
+        contents.off("did-start-navigation", onNavigationStart);
+        contents.off("did-navigate", onNavigated);
         contents.off("did-finish-load", onFinish);
         contents.off("did-fail-load", onFail);
         contents.off("preload-error", markLoadFailed);
