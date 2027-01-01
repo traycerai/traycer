@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -20,8 +28,15 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatRequestV18,
+  CreateChatResponseV18,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { chatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import type { SendableMessage } from "@/lib/composer/message-files";
@@ -80,7 +95,10 @@ const REQUEST: SendableChatCreate = {
   },
 };
 
-function fixtureAt(minor: number): {
+function fixtureAt(
+  minor: number,
+  response: CreateChatResponseV18 | undefined,
+): {
   readonly messenger: FloorEnforcingMessenger<HostRpcRegistry>;
   readonly received: ReadonlyArray<CreateChatRequestV18>;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -100,7 +118,7 @@ function fixtureAt(minor: number): {
       handlers: {
         "epic.createChat": (request: CreateChatRequestV18) => {
           received.push(request);
-          return { chatId: request.chatId };
+          return response ?? { chatId: request.chatId };
         },
       },
     },
@@ -146,8 +164,12 @@ afterEach(() => {
 });
 
 describe("useEpicSendChatDraft", () => {
-  function mount(minor: number, userId: string) {
-    const fixture = fixtureAt(minor);
+  function mount(
+    minor: number,
+    userId: string,
+    response: CreateChatResponseV18 | undefined,
+  ) {
+    const fixture = fixtureAt(minor, response);
     const hook = renderHook(
       () => useEpicSendChatDraft(fixture.client, userId),
       {
@@ -180,7 +202,7 @@ describe("useEpicSendChatDraft", () => {
   it.each([5, 6, 7])(
     "sends nothing to a connection at 1.%s, though thread menus are offered from 1.6",
     async (minor) => {
-      const { fixture, hook } = mount(minor, USER_ID);
+      const { fixture, hook } = mount(minor, USER_ID, undefined);
 
       const failure = await attempt(hook, REQUEST);
 
@@ -190,7 +212,7 @@ describe("useEpicSendChatDraft", () => {
   );
 
   it("sends the request as it is at 1.8", async () => {
-    const { fixture, hook } = mount(8, USER_ID);
+    const { fixture, hook } = mount(8, USER_ID, undefined);
 
     expect(await attempt(hook, REQUEST)).toBeNull();
 
@@ -208,7 +230,7 @@ describe("useEpicSendChatDraft", () => {
   });
 
   it("sends a bot's request with no thread at 1.8 too", async () => {
-    const { fixture, hook } = mount(8, USER_ID);
+    const { fixture, hook } = mount(8, USER_ID, undefined);
     const botSettings = {
       harnessId: "claude" as const,
       model: "claude-sonnet",
@@ -247,8 +269,98 @@ describe("useEpicSendChatDraft", () => {
     expect(fixture.received[0]?.overrideMask).toBeUndefined();
   });
 
+  function draftSession(parentChatId: string | null) {
+    const { epicId } = REQUEST;
+    const { handle } = newEmptyEpicSessionForUser(epicId, HOST_ID, USER_ID);
+    onTestFinished(() => {
+      getOpenEpicRegistry().release(epicId, "discard", null);
+    });
+    expect(getOpenEpicRegistry().peek(epicId)?.store).toBe(handle.store);
+    const state = handle.store.getState;
+    function push(chatId: string) {
+      const {
+        docResident: _home,
+        evicted: _evicted,
+        ...row
+      } = listedChatRecord({
+        chatId,
+        ownerUserId: "env_team",
+        originHostId: HOST_ID,
+        parentChatId,
+        title: "",
+        docResident: false,
+      });
+      state().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId,
+          record: { ...row, ownerEpoch: 0, publicId: null },
+        },
+      ]);
+    }
+    return { state, push };
+  }
+
+  it.each([
+    { first: "stream", thread: false },
+    { first: "receipt", thread: false },
+    { first: "receipt", thread: true },
+  ])(
+    "confirms a real row without opening the draft early ($first first, thread $thread)",
+    async ({ first, thread }) => {
+      const { chatId } = REQUEST;
+      const request = thread
+        ? REQUEST
+        : {
+            ...REQUEST,
+            parentId: null,
+            thread: undefined,
+            overrideMask: undefined,
+          };
+      const { hook } = mount(8, USER_ID, { chatId, resolution: "created" });
+      const { state, push } = draftSession(request.parentId);
+      if (first === "stream") {
+        push(chatId);
+        expect(state().chats.byId[chatId].docResident).toBeNull();
+      }
+      expect(await attempt(hook, request)).toBeNull();
+      expect(chatCreatedHere(chatId)).toBe(false);
+      expect(state().recordStandIns.pendingChatIds).toEqual([]);
+      if (first === "receipt") {
+        expect(state().chats.byId[chatId]).toBeUndefined();
+        push(chatId);
+      }
+      expect(state().chats.byId[chatId]).toMatchObject({
+        userId: "env_team",
+        docResident: false,
+      });
+    },
+  );
+
+  it.each([
+    { chatId: REQUEST.chatId },
+    { chatId: "redirected", resolution: "appended" as const },
+    {
+      chatId: REQUEST.chatId,
+      refusal: {
+        kind: "local-store-unavailable" as const,
+        message: "Store closed",
+        remedy: "Reopen it",
+      },
+    },
+  ])("does not infer a registry home from %o", async (response) => {
+    const { hook } = mount(8, USER_ID, response);
+    const { state, push } = draftSession(REQUEST.parentId);
+    expect(await attempt(hook, REQUEST)).toBeNull();
+    expect(state().chats.allIds).toEqual([]);
+    for (const id of new Set([REQUEST.chatId, response.chatId])) {
+      push(id);
+      expect(state().chats.byId[id].docResident).toBeNull();
+    }
+  });
+
   it("sends nothing from a connection of another account than the draft's", async () => {
-    const { fixture, hook } = mount(8, "user-2");
+    const { fixture, hook } = mount(8, "user-2", undefined);
 
     const failure = await attempt(hook, REQUEST);
 
@@ -260,7 +372,7 @@ describe("useEpicSendChatDraft", () => {
   });
 
   it("sends nothing to a computer other than the one the draft named", async () => {
-    const { fixture, hook } = mount(8, USER_ID);
+    const { fixture, hook } = mount(8, USER_ID, undefined);
 
     const failure = await attempt(hook, { ...REQUEST, hostId: "another-host" });
 
@@ -280,7 +392,7 @@ describe("useEpicSendChatDraft", () => {
           "epic.createChat": { major: 1, minor: 8 },
         }),
       );
-      const { fixture, hook } = mount(8, USER_ID);
+      const { fixture, hook } = mount(8, USER_ID, undefined);
 
       const failure = await attempt(hook, REQUEST);
 

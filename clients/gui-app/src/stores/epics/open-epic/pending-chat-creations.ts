@@ -74,6 +74,8 @@ export interface PendingChatCreation {
   readonly fromFork?: boolean | undefined;
   /** This live session received a successful create for the requested id. */
   readonly confirmedHere?: boolean;
+  /** Record the home of a sent draft without supplying a stand-in. */
+  readonly draftReceiptOnly?: true;
 }
 
 /**

@@ -1635,23 +1635,22 @@ export function createChatRecordTable(
     };
   }
 
-  /** Holds `retained` unless a gate refuses it or its key is already held. */
-  function retainCreation(retained: RetainedChatCreation): boolean {
-    const { pending, ownerUserId } = retained;
-    // A chat this session has already seen retracted cannot be created back
-    // into view - the same absorbing rule the record paths apply.
-    if (
-      isRetractedOnHost(
+  function canRegisterCreation(pending: PendingChatCreation): boolean {
+    // A delayed receipt cannot revive a deleted or retracted copy.
+    return (
+      !isRetractedOnHost(
         table.retractionsInForce(),
         pending.chatId,
         pending.hostId,
-      )
-    )
-      return false;
-    if (
-      confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
-    )
-      return false;
+      ) &&
+      !confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
+    );
+  }
+
+  /** Holds a stand-in unless its key is already held. */
+  function retainCreation(retained: RetainedChatCreation): boolean {
+    const { pending, ownerUserId } = retained;
+    if (pending.draftReceiptOnly || !canRegisterCreation(pending)) return false;
     // NOT gated on whether a served row for this chat is already held. It can
     // be - the owning host pushes its record the moment it commits, so a
     // delta can beat the create's own answer - and retaining anyway is
@@ -1977,7 +1976,9 @@ export function createChatRecordTable(
       // A's real record when it arrives under its actual owner.
       if (pending.ownerUserId === null) return null;
       observeViewer();
-      if (
+      if (pending.draftReceiptOnly) {
+        if (!canRegisterCreation(pending)) return null;
+      } else if (
         !retainCreation({
           pending,
           ownerUserId: pending.ownerUserId,
