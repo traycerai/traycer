@@ -85,14 +85,7 @@ export interface ChatDockRowLead {
   readonly list: ReactNode;
 }
 
-/** Preserve the line between turns and before the chat kind arrives. */
-export const IDLE_DOCK_LEAD: ChatDockRowLead = {
-  status: null,
-  workerSections: [],
-  list: null,
-};
-
-/** The start of the line, or `null` when the dock need not reserve it. */
+/** The bots view's part of the dock's line; `null` everywhere else. */
 export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
   null,
 );
