@@ -10,7 +10,6 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { breakStaleLock } from "./credentials-lock";
@@ -227,23 +226,14 @@ function windowsLockAccessDenied(error: unknown): boolean {
   return code === "EPERM" || code === "EACCES";
 }
 
-// Distinguish a blocked Windows destination from a filesystem without hard links.
-async function canLinkBesideLock(tmp: string): Promise<boolean> {
-  const probe = `${tmp}.probe`;
-  try {
-    await link(tmp, probe);
-  } catch (error) {
-    if (HARD_LINK_REFUSED_CODES.has(errorCode(error) ?? "")) return false;
-    throw error;
-  }
-  await unlink(probe);
-  return true;
-}
-
 /**
  * Create the lock fully populated: a flushed temp file hard-linked into
  * place, which fails with EEXIST when the lock exists. A lock is therefore
  * never observed empty or half-written.
+ *
+ * Creating the temp file in the same folder already proved it writable, so
+ * a refused link normally means the filesystem disallows hard links (e.g.
+ * Android app storage). Windows can also deny access to a name being deleted.
  */
 async function tryCreateLock(
   path: string,
@@ -276,14 +266,15 @@ async function tryCreateLock(
     try {
       await link(tmp, path);
     } catch (error) {
-      if (
-        holder.purpose === "admission" &&
-        windowsLockAccessDenied(error) &&
-        (await canLinkBesideLock(tmp))
-      ) {
+      if (holder.purpose === "admission" && windowsLockAccessDenied(error)) {
         return "busy";
       }
-      if (HARD_LINK_REFUSED_CODES.has(errorCode(error) ?? "")) {
+      // On exFAT, libuv maps Windows ERROR_INVALID_FUNCTION to EISDIR.
+      const code = errorCode(error);
+      if (
+        HARD_LINK_REFUSED_CODES.has(code ?? "") ||
+        (process.platform === "win32" && code === "EISDIR")
+      ) {
         throw new MigrationAdmissionError(
           "bootstrap-unusable",
           "This filesystem does not allow hard links, so Traycer cannot run on it.",
@@ -482,33 +473,16 @@ export async function withAdmissionMutex<T>(input: {
     if (Date.now() >= deadline) {
       throw new MigrationAdmissionError(
         "admission-busy",
-        "Another Traycer process is starting; try again in a moment.",
+        process.platform === "win32" && current?.kind !== "held"
+          ? "Traycer could not access its startup lock in ~/.traycer-bootstrap. Check access to that folder and try again."
+          : "Another Traycer process is starting; try again in a moment.",
         null,
       );
     }
-    await delay(ADMISSION_MUTEX_POLL_MS);
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, ADMISSION_MUTEX_POLL_MS),
+    );
   }
-
-  async function release(): Promise<void> {
-    for (;;) {
-      try {
-        // A successor may own the lock by the next attempt.
-        await releaseLockIfOwned(path, holder.nonce);
-        return;
-      } catch (error) {
-        if (!windowsLockAccessDenied(error)) throw error;
-        if (Date.now() >= deadline) {
-          throw new MigrationAdmissionError(
-            "bootstrap-unusable",
-            "Traycer cannot release its startup lock. Check access to ~/.traycer-bootstrap and try again.",
-            null,
-          );
-        }
-        await delay(ADMISSION_MUTEX_POLL_MS);
-      }
-    }
-  }
-
   let storageFull = false;
   try {
     return await input.fn();
@@ -522,7 +496,7 @@ export async function withAdmissionMutex<T>(input: {
       // Keep the path-free refusal if releasing the lock also fails.
       await releaseLockIfOwned(path, holder.nonce).catch(() => undefined);
     } else {
-      await release();
+      await releaseLockIfOwned(path, holder.nonce);
     }
   }
 }
