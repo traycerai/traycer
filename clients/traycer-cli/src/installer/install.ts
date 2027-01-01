@@ -699,9 +699,21 @@ export async function commitHostInstallSource(
   const logger = createCliLogger(opts.environment);
   let swapped = false;
   try {
+    const runtimeFiles = await requiredRuntimeFiles(
+      opts.staged.executablePath,
+      {
+        platform: currentInstallPlatform(),
+        arch: currentInstallArch(),
+        version: opts.staged.version,
+        runtimeVersion: opts.staged.runtimeVersion,
+      },
+    );
     if (opts.freshWindowsSlot) {
       await assertAbsentWindowsInstallTarget(opts.environment);
     } else {
+      // Reconciliation can discard every earlier install when the current
+      // executable matches, even if its runtime is missing files.
+      await checkRuntime(runtimeFiles, opts.staged);
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
@@ -712,6 +724,7 @@ export async function commitHostInstallSource(
       freshWindowsSlot: opts.freshWindowsSlot,
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
+      runtimeFiles,
       repairInstallId: opts.staged.repairInstallId,
       executablePath: opts.staged.executablePath,
       executableSha256: opts.staged.executableSha256,
@@ -860,6 +873,8 @@ export type HostInstallCommitObserver = (info: {
 }) => Promise<void>;
 
 export interface CommitInstallFromSourceOptions {
+  /** Reuse the requirements captured before reconciliation through the last rename. */
+  readonly runtimeFiles?: RuntimeFiles;
   readonly repairInstallId?: string;
   /** Apply alone owns a reusable stage. Invalidate it only for definite loss. */
   readonly onMissingRuntime?: () => Promise<void>;
@@ -1041,7 +1056,7 @@ async function confirmSwapAfterStopOrRestore(
 
 async function checkRuntime(
   files: RuntimeFiles,
-  opts: CommitInstallFromSourceOptions,
+  opts: Pick<CommitInstallFromSourceOptions, "version" | "onMissingRuntime">,
 ): Promise<void> {
   const missing = await missingRuntimeFile(files);
   if (missing !== null) {
@@ -1187,7 +1202,9 @@ export async function commitInstallFromSource(
   // thrown where it happens.
   let hookFailure: unknown = null;
 
-  const runtimeFiles = await requiredRuntimeFiles(opts.executablePath, record);
+  const runtimeFiles =
+    opts.runtimeFiles ??
+    (await requiredRuntimeFiles(opts.executablePath, record));
   await checkRuntime(runtimeFiles, opts);
 
   // Stop the OS service immediately before the swap, never earlier:

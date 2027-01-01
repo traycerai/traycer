@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -92,6 +93,7 @@ function fakeLifecycle() {
 
 import { applyHost } from "../apply";
 import {
+  commitHostInstallSource,
   commitInstallFromSource,
   currentInstallArch,
   currentInstallPlatform,
@@ -240,6 +242,55 @@ afterEach(() => {
 });
 
 describe("a host runtime with a file missing", () => {
+  it("refuses an incomplete repair before cleaning up earlier installs or stopping the host", async () => {
+    const same = installDir() + ".old-1000";
+    const newer = installDir() + ".old-2000";
+    await writeInstall("1.5.5");
+    renameSync(installDir(), same);
+    await writeInstall("2.0.0");
+    renameSync(installDir(), newer);
+    await writeInstall("1.5.5");
+    damage(installDir(), "binding");
+    const source = join(mocks.home, "download");
+    writeRuntimeFixture(source, mocks);
+    damage(source, "binding");
+
+    await expect(
+      commitHostInstallSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        staged: {
+          ...stagedRecord(),
+          version: "1.5.5",
+          source: { kind: "registry", value: "1.5.5" },
+          stagingDir: source,
+          executablePath: join(source, programName()),
+          executableSha256: PROGRAM_SHA,
+          acquiredFromLocalSource: false,
+          archivePath: join(mocks.home, "host.tar.gz"),
+          archiveIsTemporary: false,
+          targetRegistryEntry: null,
+        },
+        onProgress: () => {},
+        lifecycle: fakeLifecycle(),
+        verifyMutationCapability: async () => {},
+        onWillSwap: null,
+        onSwapCommitted: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence("host ensure", false),
+      }),
+    ).rejects.toThrow(sqliteBindingPath(mocks));
+
+    expect(mocks.events).toEqual([]);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.5.5");
+    expect(existsSync(join(installDir(), sqliteBindingPath(mocks)))).toBe(
+      false,
+    );
+    for (const backup of [same, newer]) {
+      expect(existsSync(join(backup, "install.json"))).toBe(true);
+      expect(existsSync(join(backup, sqliteBindingPath(mocks)))).toBe(true);
+    }
+  });
+
   it.each(DAMAGES)(
     "is not committed and stops nothing without %s",
     async (what) => {
