@@ -109,11 +109,8 @@ describe("a Testing Library wait that names no timeout", () => {
 
 it("keeps a timeout the wait names", async () => {
   let laterTimerRan = false;
-  setTimeout(() => {
-    laterTimerRan = true;
-  }, 1_000);
   let endedBeforeLaterTimer = false;
-  await expect(
+  const rejected = expect(
     waitFor(
       () => {
         throw new Error("not yet");
@@ -127,5 +124,10 @@ it("keeps a timeout the wait names", async () => {
       },
     ),
   ).rejects.toThrow("not yet");
+  // Set after the wait's own timer, so no pause can make it due first.
+  setTimeout(() => {
+    laterTimerRan = true;
+  }, 500);
+  await rejected;
   expect(endedBeforeLaterTimer).toBe(true);
 });
