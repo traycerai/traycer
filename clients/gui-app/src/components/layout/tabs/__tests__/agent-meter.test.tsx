@@ -540,9 +540,10 @@ describe("SideTabMeter breathing pulse", () => {
       expect(pip.style.opacity).not.toBe("");
     }
     const initial = fourPips.map((pip) => Number(pip.style.opacity));
-    // Staggered 250 ms apart from mount: all four slots carry distinct phases.
-    expect(new Set(initial).size).toBe(4);
-    expect(initial[0]).toBeCloseTo(0.35, 4);
+    // Each pip runs 250 ms behind the one before it.
+    for (const [slot, opacity] of [0.35, 0.4823, 0.8097, 0.9951].entries()) {
+      expect(initial[slot]).toBeCloseTo(opacity, 3);
+    }
 
     act(() => {
       vi.advanceTimersByTime(79);

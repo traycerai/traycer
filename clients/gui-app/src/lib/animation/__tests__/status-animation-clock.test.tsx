@@ -1049,13 +1049,12 @@ describe("two writers on one element", () => {
     io.report(element, false);
     expect(vi.getTimerCount()).toBe(0);
     io.report(element, true);
-    expect(first.at(-1)).toBe(160);
-    expect(second).toEqual([80, 160, 160]);
 
     unsubscribeFirst();
     expect(io.unobserveCalls).toEqual([]);
     vi.advanceTimersByTime(80);
-    expect(second.at(-1)).toBe(240);
+    expect(first).toEqual([40, 80, 120, 160, 160]);
+    expect(second).toEqual([80, 160, 160, 240]);
 
     unsubscribeSecond();
     expect(io.unobserveCalls).toEqual([element]);
