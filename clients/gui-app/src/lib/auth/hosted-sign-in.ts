@@ -4,23 +4,7 @@ import { cleanUpAfterSignOut } from "@/lib/auth/web-sign-out-cleanup";
 import { leavingDraftsSettled } from "@/lib/persist/draft-owner";
 import { leavePageOnPurpose } from "@/lib/windows/browser-unload-protection";
 
-let hosted = false;
-
-/**
- * PRODUCT signal: "does this page share its address with the sign-in page?"
- * True only for the website on its own address, where signing in is a visit to
- * `/login` and the two pages share one stored sign-in. Set once by that
- * bundle's entry before the first render. A contributor's copy of the website
- * has no `/login` beside it and signs in with a device code, as every other
- * shell does.
- */
-export function setHostedSignIn(value: boolean): void {
-  hosted = value;
-}
-
-export function hostedSignIn(): boolean {
-  return hosted;
-}
+export { hostedSignIn, setHostedSignIn } from "@/lib/auth/hosted-flag";
 
 /**
  * Removes the signed-out person's app data from this browser and leaves for
