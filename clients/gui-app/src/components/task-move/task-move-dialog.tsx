@@ -1,3 +1,4 @@
+import { buildMoveOverview } from "@/lib/task-move/task-move-facts";
 import {
   useQueryClient,
   type UseMutationResult,
@@ -6,6 +7,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ReactNode,
@@ -41,14 +43,12 @@ import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
-  buildMoveOverview,
   endsTaskMoveRequest,
   INITIAL_MOVE_CHOICES,
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
   type MovePlaceLabel,
-  type MoveOverview,
 } from "@/lib/task-move/task-move-overview";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
@@ -68,7 +68,6 @@ import {
 import { TaskMoveDialogContent } from "./task-move-frame";
 import {
   TaskMoveOverviewView,
-  TaskMoveSetupDetailsView,
   type TaskMoveReviewMode,
 } from "./task-move-views";
 
@@ -96,11 +95,7 @@ function matchesReturnPathname(
   return returnEpic !== null && epicIdFromPathname(pathname) === returnEpic;
 }
 
-/**
- * Watches Settings closing after a surgical `Open Connectors ↗` link-out and
- * restores the suspended Move dialog onto `Integrations & secrets` only if the
- * user returns to the same route; navigating elsewhere cancels the suspension.
- */
+/** Resume with setup open only when Settings returns to the original task. */
 function useResumeSuspendedMoveFromSettings(): void {
   const suspended = useTaskMoveDialogStore(
     (state) => state.suspendedForConnectors,
@@ -226,6 +221,7 @@ interface AcceptReviewContext {
   readonly retryPersonal: (() => void) | null;
   readonly moveId: string;
   readonly fromTeamName: string | null | undefined;
+  readonly selfReturn: boolean;
   readonly askedBy: string | null;
   readonly expiresAt: number | null;
   readonly declining: boolean;
@@ -287,7 +283,11 @@ function TaskMoveAcceptDialog(props: {
       return;
     }
     onClose();
-    toast("You declined the move. Nothing changed.");
+    toast(
+      request.selfReturn
+        ? "Nothing was moved."
+        : "You declined the move. Nothing changed.",
+    );
   });
 
   const closedLine = endedLine ?? request.closedLine;
@@ -311,6 +311,7 @@ function TaskMoveAcceptDialog(props: {
       (request.personalEnvironmentId === null && request.retryPersonal === null
         ? undefined
         : null),
+    selfReturn: request.selfReturn,
     askedBy: request.askedBy,
     expiresAt: request.expiresAt,
     declining: decline.isPending,
@@ -345,6 +346,7 @@ function previewAnswersPlan(
   shown: TaskMovePlan | null,
 ): boolean {
   return (
+    !query.isError &&
     !query.isPlaceholderData &&
     !query.isFetching &&
     asked?.targetHostId === shown?.targetHostId
@@ -361,6 +363,7 @@ function reviewModeOf(
       kind: "accept",
       fromTeamName: acceptContext.fromTeamName,
       retryPersonal: acceptContext.retryPersonal,
+      selfReturn: acceptContext.selfReturn,
       askedBy: acceptContext.askedBy,
       expiresAt: acceptContext.expiresAt,
       declining: acceptContext.declining,
@@ -381,21 +384,6 @@ function togglePrivateChoice(
   const ticked = new Set(current.privateTicked);
   if (!ticked.delete(chatId)) ticked.add(chatId);
   return { ...current, privateTicked: ticked };
-}
-
-function applyPreviewBlocker(
-  overview: MoveOverview,
-  previewBlocker: string | null,
-  previewCurrent: boolean,
-): MoveOverview {
-  return {
-    ...overview,
-    blockers:
-      previewBlocker === null
-        ? overview.blockers
-        : [previewBlocker, ...overview.blockers],
-    plan: previewBlocker === null && previewCurrent ? overview.plan : null,
-  };
 }
 
 function useMoveChoicesDraft(draftKey: string): {
@@ -444,27 +432,36 @@ function useReviewedMove(
     : buildMoveOverview(baseInputs, choices).draftPlan;
   const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
   const preview =
-    previewQuery.data?.kind === "preview" ? previewQuery.data.preview : null;
+    !previewQuery.isPlaceholderData && previewQuery.data?.kind === "preview"
+      ? previewQuery.data.preview
+      : null;
   const overview = buildMoveOverview({ ...baseInputs, preview }, choices);
 
-  const current = useTaskMoveQuery(
-    pendingPersonal ? null : target.taskId,
-    true,
-  ).data;
+  const read = useTaskMoveQuery(pendingPersonal ? null : target.taskId, true);
+  const current = read.data;
   const previewBlocker = serverBlockerOf(
     current,
     previewQuery.data,
     {
-      failed: previewQuery.isError || reads.failed,
+      failed: read.isError || previewQuery.isError || reads.failed,
       outsideOwner: reads.outsideOwner,
     },
     target.teamName,
   );
-  const shownOverview = applyPreviewBlocker(
-    overview,
-    previewBlocker,
-    previewAnswersPlan(previewQuery, draftPlan, overview.plan),
-  );
+  const shownOverview = {
+    facts: overview,
+    reviewError: previewBlocker,
+    computerError: overview.ready.missing.some(
+      (m) => m.kind === "refusal" && m.code === "TARGET_HOST_INVALID",
+    )
+      ? "That computer can’t be used. Pick another one."
+      : null,
+    plan:
+      !previewBlocker &&
+      previewAnswersPlan(previewQuery, draftPlan, overview.ready.plan)
+        ? overview.ready.plan
+        : null,
+  };
   const checking =
     pendingPersonal || stillChecking(reads.loading, draftPlan, previewQuery);
 
@@ -509,9 +506,7 @@ function TaskMoveOverviewDialog(props: {
   const { choices, updateChoices, saveCurrentChoices } =
     useMoveChoicesDraft(draftKey);
 
-  const [screen, setScreen] = useState<"overview" | "details">(() =>
-    resumeOnDetails ? "details" : "overview",
-  );
+  const [setupOpen, setSetupOpen] = useState(resumeOnDetails);
   const [mintedMoveId] = useState(() => crypto.randomUUID());
   const moveId = acceptContext?.moveId ?? mintedMoveId;
 
@@ -524,6 +519,35 @@ function TaskMoveOverviewDialog(props: {
     previewQuery,
   } = useReviewedMove(target, toPerson, choices);
 
+  // A copy that vanished must not regain consent if it later reappears.
+  useEffect(() => {
+    if (pendingPersonal || reads.loading || reads.failed) return;
+    const active = new Set(
+      shownOverview.facts.trees.flatMap((tree) =>
+        tree.offline?.answer === "sync" ? [tree.copyKey] : [],
+      ),
+    );
+    const expired = Object.entries(choices.offline).filter(
+      ([, answer]) =>
+        answer && answer !== "leave" && !active.has(answer.copyKey),
+    );
+    if (!expired.length) return;
+    updateChoices((current) => {
+      const offline = { ...current.offline };
+      for (const [id, answer] of expired) {
+        if (offline[id] === answer) delete offline[id];
+      }
+      return { ...current, offline };
+    });
+  }, [
+    choices.offline,
+    pendingPersonal,
+    reads.failed,
+    reads.loading,
+    shownOverview.facts.trees,
+    updateChoices,
+  ]);
+
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -531,12 +555,15 @@ function TaskMoveOverviewDialog(props: {
   const checkAgain = useCallback(() => {
     refreshDestinationSetup();
     void queryClient.invalidateQueries({
+      queryKey: taskMoveQueryKeys.move(viewerId, target.taskId),
+    });
+    void queryClient.invalidateQueries({
       queryKey: taskMoveQueryKeys.sourceFactsAll(),
     });
     void queryClient.invalidateQueries({
       queryKey: taskMoveQueryKeys.previews(),
     });
-  }, [queryClient, refreshDestinationSetup]);
+  }, [queryClient, refreshDestinationSetup, viewerId, target.taskId]);
 
   // Refresh live destination connectors and preview on return from Settings or browser OAuth.
   useEffect(() => {
@@ -545,12 +572,12 @@ function TaskMoveOverviewDialog(props: {
     checkAgain();
   }, [checkAgain, clearResumeOnDetails, pendingPersonal, resumeOnDetails]);
 
+  const onFocus = useEffectEvent(checkAgain);
   useEffect(() => {
-    if (screen !== "details") return;
-    const onFocus = () => checkAgain();
+    if (!setupOpen) return;
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [checkAgain, screen]);
+  }, [setupOpen]);
 
   const send = useStartedMoveHandOff(target, current, {
     moveId,
@@ -560,7 +587,7 @@ function TaskMoveOverviewDialog(props: {
   const start = () => {
     const plan = shownOverview.plan;
     if (plan === null || send.isPending) return;
-    if (viewerId.length > 0 && shownOverview.target !== null) {
+    if (viewerId.length > 0 && shownOverview.facts.target !== null) {
       saveSetupRecord({
         userId: viewerId,
         taskId: target.taskId,
@@ -568,10 +595,10 @@ function TaskMoveOverviewDialog(props: {
         destinationKind: toPerson ? "personal" : "team",
         destinationEnvironmentId: target.environmentId,
         destinationLabel: target.teamName,
-        targetHostId: shownOverview.target.hostId,
-        targetHostLabel: shownOverview.target.label,
-        targetIsSandbox: shownOverview.target.sandbox,
-        snapshot: shownOverview.setupSnapshot,
+        targetHostId: shownOverview.facts.target.hostId,
+        targetHostLabel: shownOverview.facts.target.label,
+        targetIsSandbox: shownOverview.facts.target.sandbox,
+        snapshot: shownOverview.facts.setupSnapshot,
       });
     }
     send.mutate({
@@ -580,67 +607,60 @@ function TaskMoveOverviewDialog(props: {
     });
   };
 
-  const openConnectorsInSettings = useCallback(() => {
-    useSettingsEnvironmentPickStore
-      .getState()
-      .setPick(
-        toPerson
-          ? PERSONAL_PICK
-          : { kind: "team", environmentId: target.environmentId },
-      );
-    saveCurrentChoices(choices);
-    const suspended: SuspendedMoveForConnectors =
-      acceptContext !== null
-        ? {
-            kind: "accept",
-            target: acceptContext.acceptTarget,
-            draftKey,
-            returnPathname: pathname,
-          }
-        : {
-            kind: "overview",
-            target,
-            draftKey,
-            returnPathname: pathname,
-          };
-    if (navigateToSettingsSection("mcp-servers")) {
-      suspendForConnectors(suspended);
-    }
-  }, [
-    acceptContext,
-    choices,
-    draftKey,
-    pathname,
-    saveCurrentChoices,
-    suspendForConnectors,
-    target,
-    toPerson,
-  ]);
-
-  if (screen === "details" && !checking) {
-    return (
-      <TaskMoveSetupDetailsView
-        taskId={target.taskId}
-        breadcrumbLabel={
-          toPerson ? "Move to Personal" : `Move to ${target.teamName}`
-        }
-        destinationLabel={target.teamName}
-        setup={shownOverview.setup}
-        rechecking={reads.recheckingSources || previewQuery.isFetching}
-        taskTitle={taskTitle}
-        onBack={() => setScreen("overview")}
-        onCheckAgain={checkAgain}
-        onOpenConnectors={openConnectorsInSettings}
-      />
-    );
-  }
+  const openConnectorsInSettings = useCallback(
+    (confirmedCopies: ReadonlySet<string>) => {
+      if (send.isPending) return;
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick(
+          toPerson
+            ? PERSONAL_PICK
+            : { kind: "team", environmentId: target.environmentId },
+        );
+      saveCurrentChoices({ ...choices, confirmedCopies });
+      const suspended: SuspendedMoveForConnectors =
+        acceptContext !== null
+          ? {
+              kind: "accept",
+              target: acceptContext.acceptTarget,
+              draftKey,
+              returnPathname: pathname,
+            }
+          : {
+              kind: "overview",
+              target,
+              draftKey,
+              returnPathname: pathname,
+            };
+      if (navigateToSettingsSection("mcp-servers")) {
+        suspendForConnectors(suspended);
+      }
+    },
+    [
+      acceptContext,
+      choices,
+      draftKey,
+      pathname,
+      saveCurrentChoices,
+      send.isPending,
+      suspendForConnectors,
+      target,
+      toPerson,
+    ],
+  );
 
   return (
     <TaskMoveOverviewView
       taskTitle={taskTitle}
       mode={reviewModeOf(acceptContext, target, reads.source)}
-      overview={checking ? null : shownOverview}
-      rechecking={reads.recheckingSources}
+      taskId={target.taskId}
+      setupOpen={setupOpen}
+      resumedCopies={resumeOnDetails ? choices.confirmedCopies : undefined}
+      previewPending={shownOverview.plan === null}
+      reviewError={shownOverview.reviewError}
+      computerError={shownOverview.computerError}
+      overview={checking ? null : shownOverview.facts}
+      rechecking={reads.recheckingSources || previewQuery.isFetching}
       starting={send.isPending}
       actions={{
         onPickTarget: (hostId) =>
@@ -653,7 +673,8 @@ function TaskMoveOverviewDialog(props: {
         onTogglePrivate: (chatId) =>
           updateChoices((current) => togglePrivateChoice(current, chatId)),
         onCheckAgain: checkAgain,
-        onOpenDetails: () => setScreen("details"),
+        onSetupOpenChange: setSetupOpen,
+        onOpenConnectors: openConnectorsInSettings,
         onCancel: props.onClose,
         onStart: start,
       }}

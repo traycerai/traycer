@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
@@ -17,12 +24,10 @@ import {
 } from "@/stores/task-move/task-move-dialog-store";
 import type { MoveInputs } from "@/lib/task-move/task-move-overview";
 import {
-  buildPreMoveSetup,
-  type DestinationSecretsRead,
-} from "@/lib/task-move/task-move-dependencies";
-import { INPUTS, baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { TaskMoveSetupDetailsView } from "../task-move-views";
+  INPUTS,
+  MINI,
+  baseMove,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -154,7 +159,7 @@ afterEach(() => {
 });
 
 describe("task move review", () => {
-  it("places the route above the review and the live choice count above the buttons", async () => {
+  it("places the route above the review and permanent losses above the buttons", async () => {
     harness.inputs = INPUTS;
     mount();
     await screen.findByRole("combobox", { name: "Computer" });
@@ -177,9 +182,13 @@ describe("task move review", () => {
     expect(
       body.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(strip.nextElementSibling).toBe(footer);
+    expect(
+      strip.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(strip.getAttribute("aria-live")).toBe("polite");
-    expect(strip.textContent).toBe("1 choice left");
+    expect(strip.textContent).toContain(
+      "Earlier bot changes can’t be undone after the move.",
+    );
     expect(
       Array.from(
         footer.querySelectorAll("button"),
@@ -222,30 +231,20 @@ describe("task move review", () => {
     expect(header?.querySelector('[data-slot="skeleton"]')).toBeTruthy();
   });
 
-  it("focuses the title on opening, Details and Back but preserves focus within a step", async () => {
+  it("focuses the title on opening and keeps focus on the setup disclosure", async () => {
     const user = userEvent.setup();
     harness.inputs = INPUTS;
     mount();
     const choice = await screen.findByRole("radio", {
-      name: /Move last synced copy/,
+      name: /Move Compare pool sizes as saved/,
     });
     expect(document.activeElement).toBe(screen.getByRole("heading"));
     await user.click(choice);
     expect(document.activeElement).toBe(choice);
-    await user.click(screen.getByRole("button", { name: "Details" }));
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
-    await user.click(screen.getByTestId("task-move-crumb"));
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
-  });
-
-  it("renders one review screen with the inline Computer select and no secret or OAuth editor", async () => {
-    mount();
-    expect(
-      await screen.findByRole("combobox", { name: "Computer" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("task-move-overview")).toBeTruthy();
-    expect(screen.queryByLabelText(/Add secret/i)).toBeNull();
-    expect(screen.queryByLabelText(/OAuth/i)).toBeNull();
+    const setup = screen.getByRole("button", { name: /To set up/ });
+    await user.click(setup);
+    expect(document.activeElement).toBe(setup);
+    expect(setup.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("keeps a suspended sandbox selectable and says moving will not wake it", async () => {
@@ -265,26 +264,506 @@ describe("task move review", () => {
       ],
     };
     mount();
-    expect(await screen.findByText("Moving won’t wake it.")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        /Moving won’t wake it\. The first message to a bot does\./,
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("task-move-start")).toHaveProperty(
       "disabled",
       false,
     );
   });
 
-  it("refreshes destination setup and keeps private choices through Details and Done", async () => {
+  it("keeps Move guarded while the Computer changes and if the next refresh fails", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded move inputs");
+    const pendingPreview = Promise.withResolvers<unknown>();
+    let previewCalls = 0;
+    harness.inputs = {
+      ...inputs,
+      sources: INPUTS.sources,
+      targets: [
+        ...inputs.targets,
+        {
+          hostId: "host-secondary",
+          label: "Review computer",
+          sandbox: false,
+          off: false,
+          sandboxState: null,
+          providerIds: null,
+        },
+      ],
+    };
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview") {
+        previewCalls += 1;
+        return previewCalls === 1
+          ? Promise.resolve({ kind: "preview", preview: inputs.preview })
+          : pendingPreview.promise;
+      }
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
     const user = userEvent.setup();
-    harness.inputs = INPUTS;
     mount();
-    await user.click(await screen.findByRole("button", { name: "Share some" }));
-    await user.click(await screen.findByText("Flame graph scratch"));
-    await user.click(screen.getByRole("button", { name: "Details" }));
     await user.click(
-      await screen.findByTestId("task-move-details-check-again"),
+      await screen.findByRole("radio", {
+        name: /Move Compare pool sizes as saved/,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByRole("combobox", { name: "Computer" }));
+    await user.click(
+      screen.getByRole("option", { name: /Review computerOnline/ }),
+    );
+    await waitFor(() => expect(previewCalls).toBeGreaterThan(1));
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    pendingPreview.resolve({ kind: "preview", preview: inputs.preview });
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    const move = screen.getByTestId("task-move-start");
+    move.focus();
+    harness.taskMove.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: taskMoveQueryKeys.previews(),
+      });
+    });
+    await screen.findByText(/couldn't be checked/);
+    expect(move).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+  });
+
+  it("offers Check again in Stays when a source computer is unchecked", async () => {
+    harness.inputs = INPUTS;
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: /Stays/ }));
+    const computer = await screen.findByRole("group", { name: "Mac mini" });
+    expect(computer.textContent).toContain("Off, not checked");
+    const checkAgain = within(computer).getByRole("button", {
+      name: "Check again",
+    });
+    await user.click(checkAgain);
+    expect(harness.refreshDestinationSetup).toHaveBeenCalled();
+  });
+
+  function outdatedTeamInputs(): MoveInputs {
+    const current = harness.inputs;
+    if (current === null) throw new Error("expected loaded move inputs");
+    return {
+      ...current,
+      direction: "team-to-team",
+      sourceEnvironmentId: "env-source",
+      targetTeamId: "team-target",
+      teamName: "Target Team",
+      environmentId: "env-target",
+      chats: current.chats.map((chat) =>
+        chat.chatId === "c-pool"
+          ? {
+              ...chat,
+              ownerUserId: "env-source",
+              publishedAt: 1_735_516_800_000,
+            }
+          : chat,
+      ),
+      sources: INPUTS.sources.map((source) =>
+        source.hostId === MINI ? { ...source, state: "outdated" } : source,
+      ),
+    };
+  }
+
+  it("requires fresh confirmation after a saved date changes and after closing", async () => {
+    const teamInputs = outdatedTeamInputs();
+    harness.inputs = teamInputs;
+    const view = mount();
+    const user = userEvent.setup();
+    const savedCopy = await screen.findByRole("checkbox", {
+      name: /Move Compare pool sizes as saved/,
+    });
+    await user.click(savedCopy);
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    harness.inputs = {
+      ...teamInputs,
+      chats: teamInputs.chats.map((chat) =>
+        chat.chatId === "c-pool"
+          ? { ...chat, publishedAt: 1_735_689_600_000 }
+          : chat,
+      ),
+    };
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    const updatedCopy = await screen.findByRole("checkbox", {
+      name: /Move Compare pool sizes as saved on/,
+    });
+    await waitFor(() =>
+      expect(updatedCopy.getAttribute("aria-checked")).toBe("false"),
+    );
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await user.click(updatedCopy);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: "env-target",
+      teamName: "Target Team",
+    });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    const afterClose = await screen.findByRole("checkbox", {
+      name: /Move Compare pool sizes as saved on/,
+    });
+    expect(afterClose.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it.each([
+    "date",
+    "unavailable",
+    "repair-open",
+    "quarantined",
+    "transfer-open",
+  ] as const)(
+    "keeps an offline sync answer cleared after a copy change (%s)",
+    async (change) => {
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("expected preview");
+      const original = {
+        ...INPUTS,
+        chats: INPUTS.chats.map((chat) => ({
+          ...chat,
+          publishedAt: 1_735_689_600_000,
+        })),
+      };
+      harness.inputs = original;
+      const view = mount();
+      const user = userEvent.setup();
+      const radio = { name: /Move Compare pool sizes as saved on/ };
+      await user.click(await screen.findByRole("radio", radio));
+      const move = screen.getByTestId("task-move-start");
+      await waitFor(() => expect(move).toHaveProperty("disabled", false));
+      if (change === "date") {
+        harness.inputs = {
+          ...original,
+          chats: original.chats.map((chat) =>
+            chat.chatId === "c-pool"
+              ? { ...chat, publishedAt: 1_733_011_200_000 }
+              : chat,
+          ),
+        };
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <TaskMoveDialogHost />
+          </QueryClientProvider>,
+        );
+      } else {
+        const reason = change === "unavailable" ? "no-synced-copy" : change;
+        const refresh = async () => {
+          await act(async () => {
+            await queryClient.invalidateQueries({
+              queryKey: taskMoveQueryKeys.previews(),
+            });
+          });
+        };
+        harness.inputs = {
+          ...original,
+          preview: {
+            ...preview,
+            blockingChats: [{ chatId: "c-pool", reason }],
+          },
+        };
+        await refresh();
+        await waitFor(() =>
+          expect(screen.getByRole("radio", radio)).toHaveProperty(
+            "disabled",
+            true,
+          ),
+        );
+        harness.inputs = original;
+        await refresh();
+        await waitFor(() =>
+          expect(screen.getByRole("radio", radio)).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+      }
+      expect(
+        screen.getByRole("radio", radio).getAttribute("aria-checked"),
+      ).toBe("false");
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        true,
+      );
+    },
+  );
+
+  it.each(["radio", "checkbox"] as const)(
+    "locks every review choice during start and keeps rows readable (%s)",
+    async (kind) => {
+      const user = userEvent.setup();
+      const inputs = kind === "radio" ? INPUTS : outdatedTeamInputs();
+      if (!inputs.preview) throw new Error("expected preview");
+      harness.inputs = {
+        ...inputs,
+        preview: {
+          ...inputs.preview,
+          bindingImpacts: [
+            {
+              chatId: "c-api",
+              provider: "slack",
+              scopeLabel: "#eng",
+              outcome: "may_pause",
+              canConnectToPrevent: true,
+            },
+          ],
+        },
+      };
+      const pending = Promise.withResolvers<unknown>();
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op === "start") return pending.promise;
+        if (call.op === "preview")
+          return Promise.resolve({
+            kind: "preview",
+            preview: harness.inputs?.preview,
+          });
+        return Promise.resolve({
+          kind: "move",
+          move: null,
+          startsAllowed: true,
+        });
+      });
+      mount();
+      const answer = await screen.findByRole(kind, {
+        name: /Move Compare pool sizes as saved/,
+      });
+      await user.click(answer);
+      await user.click(
+        screen.getByRole("button", { name: /Add private bots/ }),
+      );
+      const bot = screen.getByRole("checkbox", { name: /Flame graph scratch/ });
+      await user.click(bot);
+      const move = screen.getByTestId("task-move-start");
+      await waitFor(() => expect(move).toHaveProperty("disabled", false));
+      await user.click(move);
+      await waitFor(() => expect(move).toHaveProperty("disabled", true));
+      await user.click(screen.getByRole("button", { name: /To set up/ }));
+      await user.click(screen.getByRole("button", { name: /Stays/ }));
+      for (const control of [
+        screen.getByRole("combobox", { name: "Computer" }),
+        answer,
+        bot,
+        screen.getByRole("button", { name: "Connect now" }),
+        ...screen.getAllByRole("button", { name: "Check again" }),
+      ]) {
+        expect(control).toHaveProperty("disabled", true);
+      }
+      await user.click(bot);
+      expect(bot.getAttribute("aria-checked")).toBe("true");
+      await act(async () => {
+        pending.resolve({ kind: "refused", code: "UNKNOWN" });
+        await pending.promise;
+      });
+    },
+  );
+
+  it("names the worker's source when a different computer holds the missing copy", async () => {
+    if (!INPUTS.preview) throw new Error("expected preview");
+    harness.inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map(({ hostId, label }) => ({
+        hostId,
+        label,
+        state: "off",
+      })),
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-pool" ? { ...chat, parentChatId: "c-api" } : chat,
+      ),
+      preview: {
+        ...INPUTS.preview,
+        blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+      },
+    };
+    mount();
+    const group = await screen.findByRole("radiogroup", {
+      name: /Find the p99 regression.*MacBook Pro/,
+    });
+    const disabled = within(group).getByRole("radio", { name: /Move Find/ });
+    expect(disabled).toHaveProperty("disabled", true);
+    expect(group.textContent).toContain("Mac mini");
+  });
+
+  it("describes an anonymous loss without assuming an invitation", async () => {
+    harness.inputs = {
+      ...INPUTS,
+      names: new Map([["user-priya", "hidden@example.test"]]),
+    };
+    mount();
+    const table = await screen.findByRole("table");
+    expect(table.textContent).toContain("One person loses access");
+    expect(table.textContent).not.toContain("@");
+  });
+
+  it("keeps two reader names beside you and counts longer lists", async () => {
+    const readers = ["user-me", "member-1", "member-2", "member-3"].map(
+      (userId) => ({
+        userId,
+        key: userId,
+        displayName: userId,
+        email: "",
+        handle: userId,
+        avatarUrl: null,
+        teamName: null,
+        teamId: null,
+        accessSource: "direct-user" as const,
+        role: userId === "user-me" ? ("owner" as const) : ("editor" as const),
+      }),
+    );
+    harness.inputs = {
+      ...INPUTS,
+      names: new Map([
+        ["member-1", "Ava"],
+        ["member-2", "Blair"],
+        ["member-3", "Jules"],
+      ]),
+      collaborators: {
+        directUsers: readers.slice(0, 3),
+        ownerTeam: null,
+        teams: [],
+        flatRows: [],
+      },
+    };
+    const view = mount();
+    const table = await screen.findByRole("table");
+    const access = within(table).getByRole("row", { name: /Can open it/ });
+    expect(access.textContent).toContain("You, Ava and Blair");
+    expect(within(access).queryByText("3 people")).toBeNull();
+    harness.inputs = {
+      ...harness.inputs,
+      collaborators: {
+        directUsers: readers,
+        ownerTeam: null,
+        teams: [],
+        flatRows: [],
+      },
+    };
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(within(access).getByText("4 people")).toBeTruthy();
+  });
+
+  it("warns about private workers only after choosing to move the offline bot", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          ...INPUTS.chats[2],
+          isPrivate: true,
+          chatId: "child",
+          parentChatId: "c-pool",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    const sync = await screen.findByRole("radio", {
+      name: /Move Compare pool sizes/,
+    });
+    const warning = /will see 1 private chat of Compare pool sizes/;
+    expect(screen.queryByText(warning)).toBeNull();
+    await user.click(sync);
+    expect(screen.getByText(warning)).toBeTruthy();
+    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+  });
+
+  it("reports worker counts beside private bot choices", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          ...INPUTS.chats[3],
+          chatId: "child",
+          parentChatId: "c-scratch",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Flame graph scratch.*1 worker chat/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("refreshes destination setup and keeps private choices through the disclosure", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      destinationSecrets: {
+        ...INPUTS.destinationSecrets,
+        status: "unavailable",
+      },
+      targets: INPUTS.targets.map((target) => ({ ...target, sandbox: true })),
+    };
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    await user.click(await screen.findByText("Flame graph scratch"));
+    await user.click(screen.getByRole("button", { name: /To set up/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Check again" }),
     );
     expect(harness.refreshDestinationSetup).toHaveBeenCalledTimes(1);
-    await user.click(await screen.findByRole("button", { name: "Done" }));
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    const setupTrigger = screen.getByRole("button", { name: /To set up/ });
+    await user.click(setupTrigger);
+    expect(document.activeElement).toBe(setupTrigger);
     expect(
       useTaskMoveDialogStore
         .getState()
@@ -314,7 +793,9 @@ describe("task move review", () => {
       ],
     };
     mount();
-    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
     const start = () => screen.getByTestId("task-move-start");
     const checkbox = () =>
       screen.getByRole("checkbox", { name: /Flame graph scratch/ });
@@ -337,11 +818,9 @@ describe("task move review", () => {
     };
     await user.click(checkbox());
     expect(
-      await screen.findByText(/already has Flame graph scratch in this task/),
+      await screen.findByText(/Another bot has the same ID\./),
     ).toBeTruthy();
-    expect(
-      screen.getByText(/Private worker .*history is too large/),
-    ).toBeTruthy();
+
     expect(start()).toHaveProperty("disabled", true);
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
     expect(checkbox()).toHaveProperty("disabled", false);
@@ -349,7 +828,7 @@ describe("task move review", () => {
     await waitFor(() => expect(start()).toHaveProperty("disabled", false));
   });
 
-  it("shows the selection disclosure beside the next private bot when the first is blocked", async () => {
+  it("explains an ineligible private bot in Stays and offers only the eligible one", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)
       throw new Error("expected loaded inputs");
@@ -366,13 +845,17 @@ describe("task move review", () => {
     };
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByRole("button", { name: "Share some" }));
-    await screen.findByText(/ID is already in use/);
-    const agents = screen.getAllByTestId("task-move-private-agent");
-    expect(agents[0].textContent).toContain("ID is already in use");
-    expect(agents[1].textContent).toContain(
-      "Everyone in Acme Platform will be able to read selected bots.",
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
     );
+    expect(
+      screen.queryByRole("checkbox", { name: /Flame graph scratch/ }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("checkbox", { name: /Other private bot/ }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Stays/ }));
+    expect(screen.getByText("Another bot has the same ID.")).toBeTruthy();
   });
 
   it.each([
@@ -380,7 +863,7 @@ describe("task move review", () => {
     ["viewer destination", false, false, false],
     ["transport read-only destination", true, true, false],
   ] as const)(
-    "shows Slack Open Connectors only for %s",
+    "shows Connect now only for an editable destination: %s",
     async (_name, canEdit, transportReadOnly, visible) => {
       const currentInputs = harness.inputs;
       if (currentInputs === null || currentInputs.preview === null)
@@ -403,29 +886,34 @@ describe("task move review", () => {
       };
       const user = userEvent.setup();
       mount();
-      await user.click(await screen.findByRole("button", { name: "Details" }));
+      await user.click(
+        await screen.findByRole("button", { name: /To set up/ }),
+      );
       const connectorButton = screen.queryByRole("button", {
-        name: "Open Connectors ↗",
+        name: "Connect now",
       });
       expect(connectorButton !== null).toBe(visible);
     },
   );
 
-  it("opens the setup details breadcrumb without inline secret or OAuth controls", async () => {
+  it("identifies missing setup and approvals without inline secret or OAuth controls", async () => {
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
-    expect(await screen.findByText(/Integrations & secrets/)).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
+    expect(await screen.findByText("Bot folders")).toBeTruthy();
     expect(screen.queryByLabelText(/Add secret/i)).toBeNull();
     expect(screen.queryByLabelText(/OAuth/i)).toBeNull();
+    expect(screen.getByText("STRIPE_KEY")).toBeTruthy();
+    expect(screen.getByText(/Bots ask for approval again/)).toBeTruthy();
   });
 
-  it("shows a link that keeps running without pause guidance beside one that will pause", async () => {
+  it("shows a connected link separately from one that will pause", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)
       throw new Error("expected move preview");
     harness.inputs = {
       ...inputs,
+      sources: INPUTS.sources,
       preview: {
         ...inputs.preview,
         bindingImpacts: [
@@ -449,19 +937,14 @@ describe("task move review", () => {
     };
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
-    const kept = (await screen.findByText("Linear · OPS Operations")).closest(
-      "li",
-    );
-    expect(kept?.textContent).toContain("Keeps running");
-    expect(kept?.textContent).not.toContain(
-      "Recreate in Bot Settings after move",
-    );
-    const paused = screen.getByText("Linear · ENG Engineering").closest("li");
-    expect(paused?.textContent).toContain("Will pause");
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(
+      screen.getByText("Will pause. Set up again in Bot Settings."),
+    ).toBeTruthy();
   });
 
-  it("shows the workspace re-linking guidance and a real Slack controls summary", async () => {
+  it("offers Slack setup from the open row while source checks run", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)
       throw new Error("expected move preview");
@@ -490,18 +973,8 @@ describe("task move review", () => {
     harness.recheckingSources = true;
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
-    expect(document.body.textContent).toContain(
-      "Re-links if workspace matches; otherwise pauses",
-    );
-    expect(
-      screen.getByRole("button", { name: "Open Connectors ↗" }),
-    ).toBeTruthy();
-    expect(
-      screen
-        .getByTestId("task-move-details-check-again")
-        .querySelectorAll("span").length,
-    ).toBeGreaterThan(0);
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
+    expect(screen.getByRole("button", { name: "Connect now" })).toBeTruthy();
   });
 
   it("discards saved setup and invalidates preview on a definite start refusal", async () => {
@@ -646,12 +1119,13 @@ describe("task move review", () => {
     ).toBe(true);
   });
 
-  it("suspends in Settings and resumes on Details with refreshed reads on the same route", async () => {
+  it("returns from Settings to the open setup row with its answer intact", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)
       throw new Error("expected move inputs");
     harness.inputs = {
       ...inputs,
+      sources: INPUTS.sources,
       preview: {
         ...inputs.preview,
         bindingImpacts: [
@@ -667,9 +1141,13 @@ describe("task move review", () => {
     };
     const user = userEvent.setup();
     const view = mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const savedAnswer = await screen.findByRole("radio", {
+      name: /Move Compare pool sizes as saved/,
+    });
+    await user.click(savedAnswer);
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
     await user.click(
-      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+      await screen.findByRole("button", { name: "Connect now" }),
     );
     expect(
       useTaskMoveDialogStore.getState().suspendedForConnectors,
@@ -687,7 +1165,13 @@ describe("task move review", () => {
         <TaskMoveDialogHost />
       </QueryClientProvider>,
     );
-    expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
+    const setup = await screen.findByRole("button", { name: /To set up/ });
+    expect(setup.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen
+        .getByRole("radio", { name: /Move Compare pool sizes as saved/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
     await waitFor(() =>
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
     );
@@ -714,9 +1198,9 @@ describe("task move review", () => {
     };
     const user = userEvent.setup();
     const view = mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
     await user.click(
-      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+      await screen.findByRole("button", { name: "Connect now" }),
     );
     const draftKey = moveDraftKey("task-1", "env-acme");
     expect(useTaskMoveDialogStore.getState().draftsByKey.has(draftKey)).toBe(
@@ -744,9 +1228,9 @@ describe("task move review", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
-    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
     await user.click(
-      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+      await screen.findByRole("button", { name: "Connect now" }),
     );
     useTaskMoveDialogStore.getState().openOverview({
       taskId: "task-2",
@@ -761,9 +1245,8 @@ describe("task move review", () => {
   });
 
   it("resumes after a split-pane Settings tab closes on the same route", async () => {
-    const inputs = harness.inputs;
-    if (inputs === null || inputs.preview === null)
-      throw new Error("expected move inputs");
+    const inputs = outdatedTeamInputs();
+    if (inputs.preview === null) throw new Error("expected move inputs");
     harness.inputs = {
       ...inputs,
       preview: {
@@ -781,9 +1264,11 @@ describe("task move review", () => {
     };
     const user = userEvent.setup();
     const view = mount();
-    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const copy = { name: /Move Compare pool sizes as saved/ };
+    await user.click(await screen.findByRole("checkbox", copy));
+    await user.click(await screen.findByRole("button", { name: /To set up/ }));
     await user.click(
-      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+      await screen.findByRole("button", { name: "Connect now" }),
     );
     const tabs = useTabsStore.getState();
     useTabsStore.setState({
@@ -816,65 +1301,16 @@ describe("task move review", () => {
         <TaskMoveDialogHost />
       </QueryClientProvider>,
     );
-    expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
+    expect(
+      (await screen.findByRole("button", { name: /To set up/ })).getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe("true");
+    expect(
+      screen.getByRole("checkbox", copy).getAttribute("aria-checked"),
+    ).toBe("true");
     await waitFor(() =>
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
-    );
-  });
-});
-
-describe("the setup details of a move", () => {
-  function details(destinationSecrets: DestinationSecretsRead): string {
-    const bot = { chatId: "a", title: "Alpha", appearance: null };
-    render(
-      <Dialog open>
-        <DialogContent>
-          <TaskMoveSetupDetailsView
-            taskId="task-1"
-            breadcrumbLabel="Move to Acme"
-            destinationLabel="Acme"
-            setup={buildPreMoveSetup({
-              movingBots: [bot],
-              sourceFactsByChatId: new Map([
-                ["a", { requestedSecrets: ["STRIPE_KEY"], mcpServers: [] }],
-              ]),
-              bindingImpacts: [],
-              destination: {
-                label: "Acme",
-                kind: "team",
-                canEdit: true,
-                transportReadOnly: false,
-                targetHost: { label: "MacBook", sandbox: false },
-                secretsReachComputers: true,
-              },
-              destinationSecrets,
-              destinationConnectors: {
-                services: { status: "ok", services: [] },
-                servers: { status: "ok", servers: [] },
-              },
-            })}
-            rechecking={false}
-            taskTitle="Checkout latency"
-            onBack={vi.fn()}
-            onCheckAgain={vi.fn()}
-            onOpenConnectors={vi.fn()}
-          />
-        </DialogContent>
-      </Dialog>,
-    );
-    return screen.getByTestId("task-move-setup-details").textContent;
-  }
-
-  it("says that everything is configured only once the destination's secrets are read", () => {
-    const configured = "Everything moving bots use is configured in Acme.";
-    const reading = details({ status: "loading" });
-    expect(reading).toContain("Checking the setup in Acme…");
-    expect(reading).not.toContain(configured);
-    cleanup();
-
-    const names = new Set(["STRIPE_KEY"]);
-    expect(details({ status: "ok", names, computerNames: names })).toContain(
-      configured,
     );
   });
 });
