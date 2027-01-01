@@ -1,0 +1,298 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { postDeskPresenceViaHttp } from "@traycer-clients/shared/host-client/desk-presence";
+import { registryRig } from "../../windows/__tests__/registry-fake-window";
+import { installDesktopDeskPresence } from "../desktop-desk-presence";
+
+type CreatedListener = (event: unknown, contents: unknown) => void;
+
+const electron = vi.hoisted(() => ({
+  created: new Set<(event: unknown, contents: unknown) => void>(),
+  post: vi.fn<typeof postDeskPresenceViaHttp>(),
+  idleSeconds: 1,
+}));
+
+vi.mock("electron", () => ({
+  app: {
+    on: (_event: "web-contents-created", listener: CreatedListener) => {
+      electron.created.add(listener);
+    },
+    off: (_event: "web-contents-created", listener: CreatedListener) => {
+      electron.created.delete(listener);
+    },
+  },
+  powerMonitor: {
+    getSystemIdleTime: () => electron.idleSeconds,
+    getSystemIdleState: () => "active",
+  },
+}));
+// The real adapter and reporter run; only the request stays in the test.
+vi.mock("@traycer-clients/shared/host-client/desk-presence", () => ({
+  postDeskPresenceViaHttp: electron.post,
+}));
+vi.mock("../logger", () => ({
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+/** The page of one `BrowserWindow`, as `web-contents-created` announces it. */
+class FakePage {
+  private readonly listeners = new Map<
+    string,
+    Set<(...args: unknown[]) => void>
+  >();
+
+  constructor(readonly id: number) {}
+
+  getType(): string {
+    return "window";
+  }
+
+  isDestroyed(): boolean {
+    return false;
+  }
+
+  on(event: string, listener: (...args: unknown[]) => void): void {
+    const bucket = this.listeners.get(event) ?? new Set();
+    bucket.add(listener);
+    this.listeners.set(event, bucket);
+  }
+
+  once(event: string, listener: (...args: unknown[]) => void): void {
+    this.on(event, listener);
+  }
+
+  off(event: string, listener: (...args: unknown[]) => void): void {
+    this.listeners.get(event)?.delete(listener);
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    for (const listener of [...(this.listeners.get(event) ?? [])]) {
+      listener(...args);
+    }
+  }
+
+  finishLoad(): void {
+    this.emit("did-finish-load");
+  }
+
+  failPreload(): void {
+    this.emit("preload-error", {}, "preload.js", new Error("preload failed"));
+  }
+
+  failLoad(isMainFrame: boolean): void {
+    this.emit(
+      "did-fail-load",
+      {},
+      -105,
+      "ERR_NAME_NOT_RESOLVED",
+      "app://traycer",
+      isMainFrame,
+    );
+  }
+}
+
+const disposers: Array<() => void> = [];
+
+function desk() {
+  const { registry, created } = registryRig([]);
+  const adapter = installDesktopDeskPresence(
+    {
+      deviceRecordValues: () => [null],
+      onChange: () => () => undefined,
+    },
+    registry,
+  );
+  disposers.push(adapter.dispose);
+  adapter.syncAuth({
+    status: "signed-in",
+    token: "synthetic-bearer",
+    profile: {
+      userId: "user-a",
+      userName: "Synthetic account",
+      email: "synthetic test identity",
+    },
+    credentialVersion: 1,
+    verified: true,
+  });
+
+  function openWindow(windowId: string) {
+    // Electron announces the page while the window is still being built.
+    const page = new FakePage(created.length + 1);
+    for (const listener of electron.created) listener({}, page);
+    registry.createWithId({ windowId, initialRoute: null, beforeLoad: null });
+    const window = created[created.length - 1];
+    return { window, page };
+  }
+
+  /** Reports posted since the last call, once the sends have gone out. */
+  async function takeReports() {
+    await vi.advanceTimersByTimeAsync(0);
+    const reports = electron.post.mock.calls.map((call) => call[3]);
+    electron.post.mockClear();
+    return reports;
+  }
+
+  async function takeStates(): Promise<string[]> {
+    return (await takeReports()).map((report) => report.state);
+  }
+
+  return { registry, openWindow, takeReports, takeStates };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "performance",
+      "Date",
+    ],
+  });
+  electron.idleSeconds = 1;
+  electron.post.mockReset();
+  electron.post.mockResolvedValue("ok");
+});
+
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.useRealTimers();
+});
+
+describe("installDesktopDeskPresence", () => {
+  it("goes away when the last window closes, not when one hides, and returns once a reopened one loads", async () => {
+    const d = desk();
+    expect(await d.takeStates()).toEqual(["away"]);
+    const first = d.openWindow("first");
+    const second = d.openWindow("second");
+    expect(await d.takeStates()).toEqual([]);
+
+    first.page.finishLoad();
+    second.page.finishLoad();
+    expect(await d.takeStates()).toEqual(["here"]);
+
+    await d.registry.closeById("second");
+    second.page.emit("destroyed");
+    first.window.hide();
+    expect(await d.takeStates()).toEqual([]);
+
+    await d.registry.closeById("first");
+    first.page.emit("destroyed");
+    expect(await d.takeStates()).toEqual(["away"]);
+
+    const reopened = d.openWindow("reopened");
+    expect(await d.takeStates()).toEqual([]);
+    reopened.page.finishLoad();
+    expect(await d.takeStates()).toEqual(["here"]);
+  });
+
+  it("goes away when the only page crashes and returns once it has loaded again", async () => {
+    const d = desk();
+    const { window, page } = d.openWindow("only");
+    page.finishLoad();
+    expect((await d.takeStates()).at(-1)).toBe("here");
+
+    let crashed = true;
+    Object.assign(window.webContents, { isCrashed: () => crashed });
+    page.emit("render-process-gone");
+    window.rendererGone();
+    expect(await d.takeStates()).toEqual(["away"]);
+
+    // Reconnecting: no longer crashed, and a registry change, but no page yet.
+    crashed = false;
+    window.hide();
+    expect(await d.takeStates()).toEqual([]);
+
+    page.finishLoad();
+    expect(await d.takeStates()).toEqual(["here"]);
+  });
+
+  it.each([
+    {
+      failure: "the page fails to load",
+      fail: (page: FakePage) => page.failLoad(true),
+    },
+    {
+      failure: "the preload script throws",
+      fail: (page: FakePage) => page.failPreload(),
+    },
+  ])(
+    "stays away when $failure, until a new document loads",
+    async ({ fail }) => {
+      const d = desk();
+      expect(await d.takeStates()).toEqual(["away"]);
+
+      const { window, page } = d.openWindow("only");
+      fail(page);
+      page.finishLoad();
+      window.hide();
+      expect(await d.takeStates()).toEqual([]);
+
+      page.emit("did-start-navigation", {
+        isMainFrame: true,
+        isSameDocument: false,
+      });
+      page.finishLoad();
+      expect(await d.takeStates()).toEqual(["here"]);
+    },
+  );
+
+  it("keeps a loaded page through a subframe failure, not a main-frame one", async () => {
+    const d = desk();
+    const { page } = d.openWindow("only");
+    page.finishLoad();
+    expect((await d.takeStates()).at(-1)).toBe("here");
+
+    page.failLoad(false);
+    expect(await d.takeStates()).toEqual([]);
+
+    page.failLoad(true);
+    expect(await d.takeStates()).toEqual(["away"]);
+  });
+
+  it("rechecks a lease of exactly 60 s a second before it ends", async () => {
+    electron.idleSeconds = 240;
+    const d = desk();
+    d.openWindow("only").page.finishLoad();
+    expect((await d.takeReports()).at(-1)).toMatchObject({
+      state: "here",
+      idleMs: 240_000,
+    });
+
+    // The OS clock runs on through the +15, +30 and +45 s polls.
+    for (const idleSeconds of [255, 270, 285]) {
+      electron.idleSeconds = idleSeconds;
+      await vi.advanceTimersByTimeAsync(15_000);
+    }
+    await vi.advanceTimersByTimeAsync(13_999);
+    expect(await d.takeReports()).toEqual([]);
+
+    // New input, seen first by the check at +59 s, ahead of the 60 s renewal.
+    electron.idleSeconds = 2;
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await d.takeReports()).toMatchObject([
+      { state: "here", idleMs: 2_000 },
+    ]);
+  });
+
+  it("renews a short lease before it ends after input in another app", async () => {
+    electron.idleSeconds = 295;
+    const d = desk();
+    d.openWindow("only").page.finishLoad();
+    expect((await d.takeReports()).at(-1)).toMatchObject({
+      state: "here",
+      idleMs: 295_000,
+    });
+
+    // Input elsewhere 2 s later: the OS clock drops, no Traycer window hears it.
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(await d.takeReports()).toEqual([]);
+    electron.idleSeconds = 2;
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await d.takeReports()).toMatchObject([
+      { state: "here", idleMs: 2_000 },
+    ]);
+  });
+});
