@@ -1,3 +1,4 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
 import { readArtifactIdentity } from "@/lib/registries/artifact-record-port";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
@@ -76,6 +77,7 @@ interface ExportAuthority {
   readonly authorityEpoch: string;
   readonly ready: () => boolean;
   readonly watchReadiness: (check: () => void) => () => void;
+  readonly viewer: FileSaveViewer;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
   readonly watch: (abort: AbortController) => () => void;
@@ -130,6 +132,7 @@ function captureAuthority(
     authorityEpoch,
     ready,
     watchReadiness: session.store.subscribe,
+    viewer: peer.viewer,
     viewerIsCurrent: peer.viewerIsCurrent,
     isCurrent,
     watch,
@@ -264,6 +267,7 @@ async function exportWithAuthority(
         fileSave,
         {
           signal: abort.signal,
+          viewer: authority.viewer,
           check: () => {
             abort.signal.throwIfAborted();
             if (!authority.isCurrent())

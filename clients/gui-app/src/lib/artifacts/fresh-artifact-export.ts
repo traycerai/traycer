@@ -1,3 +1,5 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import {
   composeRequestAbort,
@@ -36,9 +38,18 @@ import type { ArtifactImageReader } from "./artifact-export";
 interface ExportPeer {
   readonly imageReader: (signal: AbortSignal) => ArtifactImageReader;
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly viewer: FileSaveViewer;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
   readonly watch: (check: () => void) => () => void;
+}
+
+export function captureArtifactExportViewer(): FileSaveViewer {
+  const generation = currentViewerGeneration();
+  return {
+    userId: useAuthStore.getState().profile?.userId ?? null,
+    isCurrent: () => generation === currentViewerGeneration(),
+  };
 }
 
 /** The serving task and viewer for the whole export, including the save picker. */
@@ -51,9 +62,9 @@ export function captureArtifactExportPeer(
   const stream = handleStreamClients.get(handle);
   const context = requester.getRequestContext();
   if (host === null || stream === undefined || context === null) return null;
-  const viewer = currentViewerGeneration();
+  const viewer = captureArtifactExportViewer();
   const viewerIsCurrent = () =>
-    viewer === currentViewerGeneration() &&
+    viewer.isCurrent() &&
     !context.isAborted &&
     requester.getRequestContext() === context;
   const isCurrent = () => {
@@ -134,7 +145,7 @@ export function captureArtifactExportPeer(
       }
     };
   };
-  return { stream, viewerIsCurrent, isCurrent, watch, imageReader };
+  return { stream, viewer, viewerIsCurrent, isCurrent, watch, imageReader };
 }
 
 /**
