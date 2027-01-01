@@ -1965,7 +1965,7 @@ describe("moving a bot and selected threads", () => {
       }),
     ).toBeTruthy();
   });
-  it("keeps edited folders separate through a change of destination", async () => {
+  function enableFolderChoices() {
     recordNegotiatedHostManifest(TARGET_HOST_ID, {
       "chat.continueHere": { major: 1, minor: 3 },
     });
@@ -1975,6 +1975,53 @@ describe("moving a bot and selected threads", () => {
       getRequestContextUserId: () => VIEWER_ID,
       requestWithSignal: () => Promise.resolve(empty),
     });
+  }
+  it.each(["Move bot only", "Move bot and 2 threads"])(
+    "follows a late bot arrival after %s without resetting thread choices",
+    async (firstMove) => {
+      enableFolderChoices();
+      request.mockResolvedValueOnce(ACCEPTED).mockResolvedValue(ready);
+      const { rows, publish, reportOwner } = setup();
+      const botOnly = firstMove === "Move bot only";
+      if (!botOnly) {
+        tick("Review notes");
+        tick("Nested discussion");
+      }
+      await waitFor(() => expect(button(firstMove).disabled).toBe(false));
+      fireEvent.click(button(firstMove));
+      await screen.findByText("Still checking");
+      act(() => {
+        endPendingChatMove(CHAT.epicId, CHAT.chatId, moves()[0].operationId);
+        clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      tick(botOnly ? "Review notes" : "Nested discussion");
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Change folders for Review notes",
+        }),
+      );
+      fireEvent.click(button("Move without drop"));
+      fireEvent.click(button("Done changing folders for Review notes"));
+      expect(button("Move bot and 1 thread")).toBeTruthy();
+      act(() => {
+        reportOwner(TARGET_HOST_ID, 8);
+        publish(
+          rows.map((r) =>
+            r.id === CHAT.chatId ? { ...r, hostId: TARGET_HOST_ID } : r,
+          ),
+        );
+      });
+      fireEvent.click(button("Move 1 thread"));
+      await screen.findByText("Moved 1 of 1 chat");
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+      expect(
+        moves()[1].worktreeIntent?.entries.map((e) => e.workspacePath),
+      ).toEqual(["/a/keep"]);
+    },
+  );
+  it("keeps edited folders separate through a change of destination", async () => {
+    enableFolderChoices();
     request.mockResolvedValue(ready);
     setup();
     tick("Review notes");
