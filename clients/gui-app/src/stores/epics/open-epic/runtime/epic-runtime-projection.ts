@@ -14,7 +14,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -588,7 +588,7 @@ export interface EpicRuntimeProjection
   /** An ordered state-lane notice, consumed before committing the projection. */
   readonly artifactIndexNotice?: {
     readonly cycle: number;
-    readonly frame: EpicArtifactsChanged;
+    readonly frame: EpicArtifactIndexNotice;
   };
   /** A resume acknowledges the old cursor before replay sends its last delta. */
   readonly artifactMembershipNeedsSnapshot: boolean;

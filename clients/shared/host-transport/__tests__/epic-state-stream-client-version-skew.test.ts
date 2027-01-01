@@ -4,7 +4,7 @@ import { offeredStreamVersion } from "@traycer/protocol/framework/capability-man
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
   epicStateSubscribeV111,
-  epicStateSubscribeV21,
+  epicStateSubscribeV22,
   type EpicStateSubscribeServerFrameV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -141,6 +141,24 @@ function open(): {
 }
 
 describe("the epic state stream client across host minors", () => {
+  it("keeps restored IDs on the new minor and reads the old notice shape", () => {
+    const client = open();
+    const earlier = {
+      kind: "artifactsChanged",
+      authorityEpoch: "epoch-1",
+      hasBinaryPayload: false,
+      revision: { published: 2, edits: 0 },
+      deletedIds: [],
+      deletionsOverflowed: false,
+    };
+    const restored = { ...earlier, restoredIds: ["child", "parent"] };
+    client.setVersion({ major: 2, minor: 1 });
+    client.emit(earlier);
+    client.setVersion({ major: 2, minor: 2 });
+    client.emit(restored);
+    expect(client.v2Frames).toEqual([earlier, restored]);
+  });
+
   it("uses only the negotiated major to decode a frame, and waits when the version is unknown", () => {
     const client = open();
     const v2Snapshot = {
@@ -640,7 +658,7 @@ describe("the epic state stream client across host minors", () => {
     );
   });
 
-  it("offers a host the versions that carry the board of a spot", () => {
+  it("advertises the latest supported minor of each state major", () => {
     const offer = buildStreamManifest(
       hostStreamRpcRegistry,
       CLIENT_SERVED_STREAM_MAJORS,
@@ -651,7 +669,7 @@ describe("the epic state stream client across host minors", () => {
       offeredStreamVersion(offer, 2),
     ]).toEqual([
       epicStateSubscribeV111.schemaVersion,
-      epicStateSubscribeV21.schemaVersion,
+      epicStateSubscribeV22.schemaVersion,
     ]);
   });
 
