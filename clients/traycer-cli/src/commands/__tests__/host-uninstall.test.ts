@@ -77,6 +77,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const hostHomeRoots: string[] = [];
 
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 const forcedRemoval = vi.hoisted(() => ({
   onStop: null as (() => void) | null,
   stop: vi.fn(
@@ -164,7 +169,13 @@ async function runHostUninstallAfterForcedTarget(
     (result) => ({ result }),
     (error: unknown) => ({ error }),
   );
-  await reachedForce.promise;
+  await Promise.race([
+    reachedForce.promise,
+    outcome.then((settled) => {
+      if ("error" in settled) throw settled.error;
+      throw new Error("uninstall settled before force-stop target");
+    }),
+  ]);
   await vi.advanceTimersByTimeAsync(PAST_THE_EXIT_WAIT_MS);
   const settled = await outcome;
   forcedRemoval.onStop = null;
@@ -527,6 +538,7 @@ describe("runHostUninstall", () => {
       });
       let outcome: unknown = null;
       const reachedForce = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
       forcedRemoval.onStop = () => reachedForce.resolve();
       void runHostUninstallCommand(
         { all: true, force: true },
@@ -536,12 +548,19 @@ describe("runHostUninstall", () => {
       ).then(
         () => {
           outcome = "resolved";
+          settled.resolve();
         },
         (error: unknown) => {
           outcome = error;
+          settled.resolve();
         },
       );
-      await reachedForce.promise;
+      await Promise.race([
+        reachedForce.promise,
+        settled.promise.then(() => {
+          throw outcome;
+        }),
+      ]);
 
       // Still waiting just before the budget runs out: no early refusal.
       await vi.advanceTimersByTimeAsync(HOST_EXIT_WAIT_MS - 1);
@@ -572,7 +591,12 @@ describe("runHostUninstall", () => {
         ),
       ).resolves.toMatchObject({ data: { removedInstallDir: true } });
 
-      expect(observations().slice(-2)).toEqual(["indeterminate", "dead"]);
+      expect(observations().slice(0, 4)).toEqual([
+        "current",
+        "current",
+        "indeterminate",
+        "dead",
+      ]);
       expect(receivedOptions).toHaveLength(1);
     });
   });

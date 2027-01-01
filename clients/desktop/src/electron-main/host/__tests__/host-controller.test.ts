@@ -2403,6 +2403,7 @@ describe("desktop-held cli-lock: two-process test", () => {
 
     const serviceManagerPath = join(workHome, "service-manager");
     const serviceManagerLog = join(barrierDir, "service-manager-argv");
+    const unitQuery = `systemctl --user --all show --property=ActiveState,SubState,MainPID,ControlPID,Job,LoadState,UnitFileState ai.traycer.host.dev.${slot}.service`;
     mkdirSync(serviceManagerPath, { recursive: true });
     writeFileSync(serviceManagerLog, "");
     for (const name of ["systemctl", "launchctl"]) {
@@ -2413,6 +2414,7 @@ describe("desktop-held cli-lock: two-process test", () => {
           'command="${0##*/} $*"',
           'printf "%s\\n" "$command" >> "$WORKER_SERVICE_MANAGER_LOG" || exit 125',
           'case "$command" in',
+          `  "${unitQuery}") printf "ActiveState=inactive\\nSubState=dead\\nMainPID=0\\nControlPID=0\\nJob=\\nLoadState=not-found\\nUnitFileState=\\n" ;;`,
           '  "launchctl print "*) exit 113 ;;',
           "  *) exit 125 ;;",
           "esac",
@@ -2570,7 +2572,9 @@ describe("desktop-held cli-lock: two-process test", () => {
         .split("\n")
         .filter(
           (command) =>
-            command !== "" && !command.startsWith("launchctl print "),
+            command !== "" &&
+            !command.startsWith("launchctl print ") &&
+            command !== unitQuery,
         ),
     ).toEqual([]);
     const outcome = await registerPromise;
