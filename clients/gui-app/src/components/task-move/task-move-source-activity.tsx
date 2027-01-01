@@ -23,16 +23,20 @@ export function TaskMoveSourceActivity({
   useEffect(() => {
     if (!client?.subscribeAtVersion) return;
     const connection = acquireHostConnection(hostId);
-    let current: AgentActivityStreamClient | null = null;
+    type Attempt = { stream: AgentActivityStreamClient | null };
+    let current: Attempt | null = null;
     const openStream = () => {
       let open = false;
       let turns: readonly string[] = [];
-      const stream = new AgentActivityStreamClient({
+      // An incompatible host can replay a close during construction.
+      const attempt: Attempt = { stream: null };
+      current = attempt;
+      attempt.stream = new AgentActivityStreamClient({
         wsStreamClient: client,
         plane: "local-only",
         callbacks: {
           onConnectionStatus(status, reason, _retryCause, continuity) {
-            if (current !== stream) return;
+            if (current !== attempt) return;
             // A continued subscription sends no snapshot. Keep its turns
             // private while held, and forget them on a fresh subscription.
             if (continuity === null) turns = [];
@@ -40,12 +44,12 @@ export function TaskMoveSourceActivity({
             record(hostId, open ? turns : []);
             if (status === "closed") {
               current = null;
-              stream.close();
+              attempt.stream?.close();
               lane.scheduleAfterClose(reason);
             }
           },
           onState(servedBy, byEpic) {
-            if (current !== stream) return;
+            if (current !== attempt) return;
             if (servedBy === "local") lane.resetBackoff();
             turns =
               servedBy === "local" && Object.hasOwn(byEpic, taskId)
@@ -55,7 +59,6 @@ export function TaskMoveSourceActivity({
           },
         },
       });
-      current = stream;
     };
     const lane = connection.reconnect.openReopenLane(
       openStream,
@@ -64,9 +67,9 @@ export function TaskMoveSourceActivity({
     openStream();
     return () => {
       lane.dispose();
-      const stream = current;
+      const attempt = current;
       current = null;
-      stream?.close();
+      attempt?.stream?.close();
       connection.release();
       record(hostId, []);
     };

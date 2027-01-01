@@ -1,9 +1,11 @@
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type {
+  IStreamSession,
   ServerFrameHandler,
   StatusChangeHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { LogicalStream } from "@traycer-clients/shared/host-transport/remote/logical-stream";
 import { TaskMoveSourceActivity } from "@/components/task-move/task-move-source-activity";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +28,10 @@ import type {
 import type { PermissionRole } from "@/lib/epic-collaborator-roles";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
-import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  hostConnectionRefCountForTest,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 
 const harness = vi.hoisted(() => ({
   role: null as PermissionRole | null,
@@ -77,7 +82,9 @@ const stream = vi.hoisted(() => ({
   onStatusChange: vi.fn<(listener: StatusChangeHandler) => void>(),
   close: vi.fn(),
 }));
-const subscribeAtVersion = vi.fn(() => stream);
+const subscribeAtVersion = vi.fn<
+  () => Pick<IStreamSession, "close" | "onStatusChange" | "onServerFrame">
+>(() => stream);
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
   useHostStreamClientFor: () => ({
     subscribeAtVersion,
@@ -391,7 +398,7 @@ describe("useTaskMoveSurroundings", () => {
     },
   } as const;
 
-  function watchSource() {
+  function mountSource() {
     harness.role = "editor";
     harness.directory = [remoteEntry("host-a", null)];
     turnOnCloudUnion("host-a", ["chat-turn"]);
@@ -407,6 +414,11 @@ describe("useTaskMoveSurroundings", () => {
         record={recordTurns}
       />,
     );
+    return { view, watch };
+  }
+
+  function watchSource() {
+    const { view, watch } = mountSource();
     const [[status]] = stream.onStatusChange.mock.calls;
     const [[frame]] = stream.onServerFrame.mock.calls;
     act(() => {
@@ -423,6 +435,39 @@ describe("useTaskMoveSurroundings", () => {
     expectStop(true);
     return { status, frame, expectStop, hide: watch.unmount };
   }
+
+  it("keeps Stop unavailable and releases the lease when an older host immediately refuses local activity", () => {
+    vi.useFakeTimers();
+    const refused = new LogicalStream({
+      streamId: 1,
+      method: "agent.activity.subscribe",
+      paramsProvider: () => ({ plane: "local-only" }),
+      schemaVersion: { major: 1, minor: 2 },
+      requiredSchemaVersion: { major: 1, minor: 2 },
+      qos: 1,
+      port: {
+        sendStreamFrame: () => undefined,
+        closeStream: () => undefined,
+        requestSessionReconnect: () => undefined,
+        streamOutboundDebtBytes: () => 0,
+      },
+    });
+    refused.goFatal({
+      ...lost.details,
+      code: "INCOMPATIBLE",
+      reason: "Unsupported stream version",
+    });
+    subscribeAtVersion.mockReturnValueOnce(refused);
+
+    const { view, watch } = mountSource();
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
+    expect(view.result.current.canStopNow("chat-turn")).toBe(false);
+    expect(hostConnectionRefCountForTest("host-a")).toBe(1);
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS * 2);
+    expect(subscribeAtVersion).toHaveBeenCalledTimes(1);
+    watch.unmount();
+    expect(hostConnectionRefCountForTest("host-a")).toBe(0);
+  });
 
   it("restores the source turn on continued without another snapshot", () => {
     const { status, expectStop } = watchSource();
