@@ -57,6 +57,8 @@ export function namesOf(
 export interface MoveChat {
   readonly chatId: string;
   readonly title: string;
+  /** A display fallback cannot establish that two bots have the same name. */
+  readonly titleIsFallback?: boolean;
   /** The computer that runs it. */
   readonly hostId: string;
   /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
@@ -739,9 +741,13 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       : inputs.environmentId;
   const trees = treesOf(
     inputs.chats.map((chat) => {
-      const title =
-        personName(chat.chatId, chat.title) ??
-        (chat.parentChatId ? "Untitled chat" : "This bot");
+      const title = personName(chat.chatId, chat.title);
+      if (title === null)
+        return {
+          ...chat,
+          title: chat.parentChatId ? "Untitled chat" : "This bot",
+          titleIsFallback: true,
+        };
       return title === chat.title ? chat : { ...chat, title };
     }),
   );

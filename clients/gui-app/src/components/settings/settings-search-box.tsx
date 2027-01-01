@@ -60,12 +60,11 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
       searchSettings(query, {
         ...availability,
         connectorEntries: props.connectorEntries,
-      }).filter(({ entry }) =>
-        entry.section === "members"
-          ? environmentSectionShown(props.environmentPick, entry.section)
-          : entry.section !== "message-review" ||
-            props.canReviewMessages === true,
-      ),
+        sectionShown: (section) =>
+          section === "members"
+            ? environmentSectionShown(props.environmentPick, section)
+            : section !== "message-review" || props.canReviewMessages === true,
+      }),
     [
       query,
       availability,

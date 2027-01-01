@@ -869,15 +869,11 @@ function moveChatsOf(
     const row =
       candidate?.userId === chat.identity.ownerUserId ? candidate : undefined;
     const harnessId = row?.listedHarnessId ?? null;
+    const title = row?.title || chat.title || "";
     return {
       chatId: chat.identity.chatId,
-      title: chatDisplayTitle({
-        title:
-          row !== undefined && row.title.length > 0
-            ? row.title
-            : (chat.title ?? ""),
-        firstUserMessage: null,
-      }),
+      title: chatDisplayTitle({ title, firstUserMessage: null }),
+      titleIsFallback: title.length === 0,
       hostId: chat.ownerHostId,
       ownerUserId: chat.identity.ownerUserId,
       isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,

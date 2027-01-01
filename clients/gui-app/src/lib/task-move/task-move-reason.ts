@@ -323,10 +323,15 @@ function clash(
   const duplicate = active.length > 1;
   const required = active.filter((item) => !item.canStay);
   if (!required.length || (duplicate && required.length === 1)) return null;
+  const commonName = active.every(
+    ({ root }) => !root.titleIsFallback && root.title === bot,
+  )
+    ? bot
+    : null;
   return blocked(
     "owner-clash",
     duplicate
-      ? `Only one ${bot ?? "copy"} can move`
+      ? `Only one ${commonName ?? "copy"} can move`
       : `${bot ?? "This bot"} can’t move`,
     duplicate
       ? "Two bots share the same identity."

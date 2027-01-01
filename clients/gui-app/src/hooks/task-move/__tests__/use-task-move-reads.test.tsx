@@ -824,12 +824,26 @@ describe("useTaskMoveReads names", () => {
         parentChatId: null,
         isOwnedByViewer: false,
       },
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "c-empty-title",
+          ownerUserId: "user-dana",
+        },
+        ownerHostId: "host-dana",
+        creatorUserId: "user-dana",
+        visibility: "task",
+        title: "",
+        parentChatId: null,
+        isOwnedByViewer: false,
+      },
     ];
     const { result } = openReads(newClient());
-    expect(result.current.inputs.chats.map((chat) => chat.title)).toEqual([
-      "Bisect deploys",
-      "On Dana's laptop",
-      "Dana's cloud title",
+    expect(result.current.inputs.chats).toMatchObject([
+      { title: "Bisect deploys" },
+      { title: "On Dana's laptop" },
+      { title: "Dana's cloud title" },
+      { title: "Untitled agent", titleIsFallback: true },
     ]);
   });
 });

@@ -223,6 +223,15 @@ describe("<SettingsSearch /> selection", () => {
     expect(computers()).toBeNull();
   });
 
+  it("fills all 12 results after excluding team Computers in Personal", () => {
+    render(<Harness environmentPick={PERSONAL_PICK} />);
+    type("comp");
+
+    expect.soft(screen.getAllByRole("option")).toHaveLength(12);
+    expect(screen.queryByText("Computers")).toBeNull();
+    expect(screen.getByText("Attach")).toBeTruthy();
+  });
+
   it("arms a page-top reveal for a page result, not just a navigation", () => {
     // Navigating to the section already on screen moves nothing, so a page
     // result needs a request of its own.

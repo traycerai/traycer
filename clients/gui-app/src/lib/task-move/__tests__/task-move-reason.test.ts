@@ -763,6 +763,29 @@ describe("task move reasons", () => {
     ).toBeNull();
   });
 
+  it.each([
+    ["Alpha", "Beta", "Only one copy can move"],
+    ["Alpha", api.chatId, "Only one copy can move"],
+    ["", api.chatId, "Only one copy can move"],
+    ["Alpha", "Alpha", "Only one Alpha can move"],
+  ])(
+    "names duplicate bots consistently for %s and %s",
+    (firstTitle, secondTitle, expected) => {
+      const first = { ...api, title: firstTitle, ownerUserId: "user-priya" };
+      const second = { ...api, title: secondTitle, ownerUserId: "user-other" };
+      for (const chats of [
+        [first, second],
+        [second, first],
+      ]) {
+        const input = withBlockers(
+          [{ chatId: api.chatId, reason: "owner-clash" }],
+          { ...INPUTS, chats },
+        );
+        expect.soft(reasonFor(input, {})).toMatchObject({ title: expected });
+      }
+    },
+  );
+
   it("offers Take it back only after a choice matches two bots", () => {
     const preview = INPUTS.preview;
     if (preview === null) throw new Error("expected fixture preview");
