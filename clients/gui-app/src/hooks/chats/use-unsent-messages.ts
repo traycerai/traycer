@@ -14,7 +14,10 @@ import {
 } from "@/lib/composer/message-files";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
-import { settingsOnChatAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  namedTraycerAccount,
+  settingsOnChatAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import {
   chatSendSettled,
   type ChatSessionState,
@@ -63,6 +66,8 @@ interface UnsentSendsInput {
   readonly supplyFiles: (
     content: UnsentMessage["content"],
   ) => Promise<MessageFilesOutcome>;
+  /** Why nothing is sent while the account the box shows does not pay yet. */
+  readonly accountChangeRefusal: () => string | null;
   /** Sends a prepared retry, asking first where it would switch folders. */
   readonly send: (
     message: UnsentMessage,
@@ -72,6 +77,22 @@ interface UnsentSendsInput {
 }
 
 const NO_UNSENT_MESSAGES: readonly UnsentMessage[] = [];
+
+const ACCOUNT_CHANGED = "The account changed. Try again.";
+
+function payingProfileId(state: ChatSessionState): string | null {
+  const settings = state.chat?.settings ?? null;
+  return namedTraycerAccount(settings) === null
+    ? null
+    : (settings?.profileId ?? null);
+}
+
+/** One still waiting for its answer goes out again as it was. */
+function goesOutAgain(state: ChatSessionState, messageId: string): boolean {
+  return Object.values(state.pendingActions).some(
+    (action) => action.action === "send" && action.messageId === messageId,
+  );
+}
 
 export function unsentMessageRow(message: UnsentMessage): PendingUserMessage {
   return {
@@ -137,6 +158,7 @@ export function useUnsentSends(
 ): ReadonlyMap<string, UnsentSend> | null {
   const { messages, handle, hostId, epicId, chatId, canAct } = input;
   const { draftTarget, isQueueEditOpen, supplyFiles, send } = input;
+  const { accountChangeRefusal } = input;
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
   const pressed = useRef(new Set<string>());
   // Preparing takes time, and the message goes out as the chat stands then.
@@ -165,6 +187,21 @@ export function useUnsentSends(
     (message: UnsentMessage): void => {
       const { messageId } = message;
       if (pressed.current.has(messageId)) return;
+      const paying = payingProfileId(handle.store.getState());
+      // It is charged to the account shown at the press, or not sent.
+      const accountRefusal = (): string | null => {
+        const now = handle.store.getState();
+        if (goesOutAgain(now, messageId)) return null;
+        return (
+          accountChangeRefusal() ??
+          (payingProfileId(now) === paying ? null : ACCOUNT_CHANGED)
+        );
+      };
+      const wait = accountRefusal();
+      if (wait !== null) {
+        toast(wait);
+        return;
+      }
       pressed.current.add(messageId);
       setRetrying(new Set(pressed.current));
       void recover(messageId, {
@@ -180,10 +217,21 @@ export function useUnsentSends(
             hostId,
           });
           const content = sendableContent(inlined.content, files);
+          const refused: { reason: string | null } = { reason: null };
           const sent =
-            content !== null && sendNow.current(offer, content, dispatch);
-          if (sent === false) toast("Message not sent. Try again.");
-          return sent;
+            content !== null &&
+            sendNow.current(offer, content, (sendable) => {
+              refused.reason = accountRefusal();
+              return refused.reason === null && dispatch(sendable);
+            });
+          if (sent === false) {
+            toast(refused.reason ?? "Message not sent. Try again.");
+            return false;
+          }
+          // Asked about its folders first, it went out only now, or not.
+          const went = await sent;
+          if (!went && refused.reason !== null) toast(refused.reason);
+          return went;
         },
       })
         .then(async (sent) => {
@@ -200,7 +248,7 @@ export function useUnsentSends(
           setRetrying(new Set(pressed.current));
         });
     },
-    [handle.store, hostId, recover, supplyFiles],
+    [accountChangeRefusal, handle.store, hostId, recover, supplyFiles],
   );
 
   const prepareRestore = useCallback(

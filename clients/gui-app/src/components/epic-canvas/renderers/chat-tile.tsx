@@ -8626,6 +8626,7 @@ function useChatTileSessionViewModel(
       connectionAccessVerdict.kind === "allowed",
     draftTarget: restoreDraftTarget,
     isQueueEditOpen,
+    accountChangeRefusal,
     supplyFiles: supplyUnsentFiles,
     send: sendUnsent,
   });

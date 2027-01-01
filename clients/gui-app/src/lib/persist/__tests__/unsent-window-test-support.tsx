@@ -70,6 +70,7 @@ export async function controls(
       canAct: true,
       draftTarget: plainRestoreTarget(address.epicId, address.chatId),
       isQueueEditOpen: () => false,
+      accountChangeRefusal: () => null,
       supplyFiles: () => Promise.resolve({ kind: "supplied", files: NO_FILES }),
       send: (_message, content, dispatch) =>
         consent

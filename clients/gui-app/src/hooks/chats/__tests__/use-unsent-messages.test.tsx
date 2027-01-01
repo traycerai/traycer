@@ -275,6 +275,7 @@ function mountUnsentWith(
       canAct,
       draftTarget,
       isQueueEditOpen,
+      accountChangeRefusal: () => null,
       supplyFiles,
       send: (_message, content, dispatch) => dispatch(content),
     });
