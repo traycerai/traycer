@@ -1691,6 +1691,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  "epic.getArtifactTitles": { ...LATEST_SCHEDULING, poll: null },
   // Each answer costs the cloud one whole chat list, so it is asked as often as
   // a computer reads that list itself, and only while a chat needs it.
   "epic.readDeletedChats": {

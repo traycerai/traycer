@@ -42,7 +42,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
- *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
+ *   (`epic.getChatTitle`), the titles of artifacts in any task
+ *   (`epic.getArtifactTitles`), a task's deleted chats (`epic.readDeletedChats`),
  *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*`, a
@@ -819,6 +820,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
   "epic.getArtifactShare": "addressed-peer",
+  "epic.getArtifactTitles": "account-wide",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",

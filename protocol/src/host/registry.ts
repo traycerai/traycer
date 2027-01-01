@@ -1204,6 +1204,7 @@ import {
   epicResolveCloudChatHeadV12,
   epicResolveCloudChatHeadV13,
   epicResolveCloudChatHeadUpgradeV12ToV13,
+  epicGetArtifactTitlesV10,
   epicGetChatTitleV10,
   epicListTasksV111,
   epicListTasksV112,
@@ -11848,6 +11849,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicGetChatTitleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.getArtifactTitles": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactTitlesV10,
           upgradeFromPreviousVersion: null,
         },
       },
