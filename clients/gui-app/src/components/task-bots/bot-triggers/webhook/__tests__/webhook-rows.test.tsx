@@ -531,6 +531,78 @@ describe("copying", () => {
     expect(everythingHeld()).not.toContain(WEBHOOK_KEY_VALUE);
   });
 
+  it("shows a held key copy, ignores another press, and asks again after Copied", async () => {
+    const server = serverWith([ALERTS]);
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await settled();
+    const first = hold(server, "webhooks.key.reveal");
+    const copy = within(row).getByRole("button", { name: "Copy key" });
+    const address = within(row).getByRole("button", {
+      name: "Copy address",
+    });
+    const copying = (): boolean =>
+      within(row)
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Copying key");
+
+    await user.click(copy);
+
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(copy);
+    expect(address.getAttribute("aria-disabled")).toBeNull();
+    expect(address.querySelector('[aria-hidden="true"]')).toBeNull();
+    await waitFor(() => expect(copying()).toBe(true));
+    expect(within(row).queryByText("Copied", { exact: true })).toBeNull();
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(1);
+    fireEvent.click(copy);
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(1);
+
+    first.resolve();
+    await within(row).findByText("Key copied");
+    expect((await navigator.clipboard.readText()) === WEBHOOK_KEY_VALUE).toBe(
+      true,
+    );
+
+    const second = hold(server, "webhooks.key.reveal");
+    await user.click(copy);
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(copy.getAttribute("aria-label")).toBe("Copy key");
+    await waitFor(() => expect(copying()).toBe(true));
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(2);
+    second.resolve();
+    await within(row).findByText("Key copied");
+  });
+
+  it("clears a held key copy when the server fails", async () => {
+    const server = serverWith([ALERTS]);
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await settled();
+    const gate = hold(server, "webhooks.key.reveal");
+    const copy = within(row).getByRole("button", { name: "Copy key" });
+    const copying = (): boolean =>
+      within(row)
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Copying key");
+
+    await user.click(copy);
+
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() => expect(copying()).toBe(true));
+    server.state.webhooks.failures["webhooks.key.reveal"] = {
+      kind: "unavailable",
+    };
+    gate.resolve();
+
+    await waitFor(() =>
+      expect(announced(row)).toBe("Couldn’t copy · no connection"),
+    );
+    expect(copy.getAttribute("aria-disabled")).toBeNull();
+    expect(copy.getAttribute("aria-label")).toBe("Copy key");
+    expect(within(row).queryByText("Copied", { exact: true })).toBeNull();
+  });
+
   it("says Couldn’t copy when the clipboard refuses", async () => {
     const user = open(serverWith([ALERTS]));
     const row = await openRow(user, "Alerts");

@@ -308,6 +308,88 @@ for (const form of [
       ).toBeFocused();
     });
 
+    if (form.touch) {
+      test("key copy keeps every button in place while it waits", async ({
+        page,
+        context,
+      }) => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+        await page.goto(`${fixture("webhook-chat")}?scene=c-allowed&slow=2800`);
+        const card = page.getByRole("region", {
+          name: "Webhook added: Alerts",
+        });
+        const buttons = (): Promise<
+          Array<{ x: number; y: number; width: number; height: number }>
+        > =>
+          page.locator("button").evaluateAll((items) =>
+            items.map((item) => {
+              const { x, y, width, height } = item.getBoundingClientRect();
+              return { x, y, width, height };
+            }),
+          );
+        const waitForStableButtons = async (): Promise<void> => {
+          await expect
+            .poll(async () => {
+              const before = await buttons();
+              await nextFrames(page, 2);
+              return JSON.stringify(await buttons()) === JSON.stringify(before);
+            })
+            .toBe(true);
+        };
+        const spinner = (button: Locator): Locator =>
+          button.locator('[aria-hidden="true"]');
+
+        const rowCopy = page.getByRole("button", { name: "Copy key" });
+        const cardStatus = (text: string): Locator =>
+          card.getByRole("status").filter({ hasText: text });
+        await waitForStableButtons();
+        const rowBefore = await buttons();
+        await rowCopy.click();
+        await expect(cardStatus("Copying key")).toHaveCount(1);
+        await expect(spinner(rowCopy)).toBeVisible();
+        expect(await buttons()).toEqual(rowBefore);
+        await expect(cardStatus("Key copied")).toHaveCount(1);
+
+        await page.getByRole("button", { name: "More for Alerts" }).click();
+        await page.getByRole("menuitem", { name: "Key", exact: true }).click();
+        const dialog = page.getByTestId("webhook-key-dialog");
+        await expect(dialog).toBeVisible();
+        await waitForStableButtons();
+        const statuses = dialog.getByRole("status");
+        const copyStatus = statuses.nth(0);
+        const headerStatus = statuses.nth(1);
+        const copy = dialog.getByRole("button", { name: "Copy key" });
+        await page.clock.install();
+        const copyBefore = await buttons();
+        await copy.click();
+        await expect(copyStatus).toHaveText("Copying key");
+        await expect(spinner(copy)).toBeVisible();
+        expect(await buttons()).toEqual(copyBefore);
+        await page.clock.runFor(2_800);
+        await expect(copyStatus).toHaveText("Key copied");
+        await waitForStableButtons();
+
+        const copyHeader = dialog.getByRole("button", {
+          name: "Copy as header",
+        });
+        const copyHeaderAction = dialog.locator('[data-copy="key"]').nth(1);
+        const headerBefore = await buttons();
+        await copyHeaderAction.click();
+        await expect(headerStatus).toHaveText("Copying key");
+        await expect(spinner(copyHeader)).toBeVisible();
+        expect(await buttons()).toEqual(headerBefore);
+        await page.clock.runFor(2_800);
+        await expect(headerStatus).toHaveText("Key copied");
+
+        await waitForStableButtons();
+        const copiedBefore = await buttons();
+        await copyHeaderAction.click();
+        await expect(headerStatus).toHaveText("Copying key");
+        await expect(spinner(copyHeader)).toBeVisible();
+        expect(await buttons()).toEqual(copiedBefore);
+      });
+    }
+
     test("Copy says what it copied and fills the clipboard", async ({
       page,
       context,
