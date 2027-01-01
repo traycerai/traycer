@@ -509,6 +509,13 @@ function viewportResizeClamp(
 }
 
 export interface ChatTimelineFollowLatch {
+  readonly canFoldActivity: () => boolean;
+  readonly holdFoldArrival: () => () => void;
+  readonly beginActivityFold: (
+    node: HTMLElement,
+    carried: boolean,
+  ) => () => void;
+  readonly releaseActivityFold: (terminal: boolean) => void;
   /**
    * Reconciles fresh strict-bottom geometry, otherwise re-issues
    * `list.scrollToEnd()` iff the latch currently grants permission. Call this
@@ -732,7 +739,39 @@ function readerGestureReport(
   };
 }
 
+// A new command can be in the same commit as the first split. It
+// consumes space after the steer arrives, just like an early append.
+function appendedActivityHeight(node: HTMLElement, steer: HTMLElement) {
+  const start = steer.getBoundingClientRect().bottom;
+  for (const window of node.querySelectorAll<HTMLElement>(
+    '[data-testid="activity-live-window"][data-shown="true"]',
+  )) {
+    const row = window.closest<HTMLElement>("[data-row-key]");
+    const bounds = row?.getBoundingClientRect();
+    if (bounds && bounds.top >= start - 1) return bounds.height;
+  }
+  return 0;
+}
+
+/** How long the space a fold leaves takes to close when no row fills it. */
+const ACTIVITY_FOLD_RELEASE_MS = 300;
+/** The latest end of the glide to the next row, however much it grows. */
+const ACTIVITY_FOLD_GLIDE_MS = 200;
+
+interface RowExtent {
+  readonly floor: number;
+  readonly committed: number;
+}
+
+interface ActivityFold {
+  readonly list: LegendListRef;
+  readonly wake: () => void;
+  readonly exits: Set<symbol>;
+  readonly close: () => void;
+}
+
 interface ActiveEndCorrection {
+  fold?: ActivityFold;
   readonly generation: number;
   readonly readerGestureGeneration: number;
   attempts: number;
@@ -3133,6 +3172,7 @@ export function useChatTimelineFollowLatch(
   // (`setWindowInvalidated`, `openStructuralHold`, `closeStructuralHold`).
   const windowInvalidatedRef = useRef(false);
   const structuralHoldRef = useRef(false);
+  const carryHoldRef = useRef(false);
   // Lifts the void's bit for a commit that kept the old last row, until the
   // window is valid again or `closeStructuralHold`.
   const retainedTailPassRef = useRef(false);
@@ -3207,6 +3247,7 @@ export function useChatTimelineFollowLatch(
   const isLayoutHeld = useCallback(
     (): boolean =>
       structuralHoldRef.current ||
+      carryHoldRef.current ||
       (windowInvalidatedRef.current && !retainedTailPassRef.current),
     [],
   );
@@ -3468,12 +3509,19 @@ export function useChatTimelineFollowLatch(
     [],
   );
 
+  const orphanedExtentRef = useRef<LegendListRef | null>(null);
   const cancelActiveCorrection = useCallback((): void => {
     const correction = activeCorrectionRef.current;
     if (correction !== null && correction.animationFrameId !== null) {
       cancelAnimationFrame(correction.animationFrameId);
     }
     activeCorrectionRef.current = null;
+    if (correction?.fold) {
+      const { list } = correction.fold;
+      const { floor } = list.getRowExtent();
+      list.setRowExtentFloor(floor);
+      orphanedExtentRef.current = floor ? list : null;
+    }
   }, []);
 
   // LegendList holds a correction's scrollToEnd behind data/layout readiness,
@@ -3481,19 +3529,13 @@ export function useChatTimelineFollowLatch(
   // nothing: an offset command would be held the same way, then land the
   // offset read here over wherever the reader has moved since.
   //
-  // A pending end correction is the command the list holds: a newer command
-  // or a cancel settles it at once, and its continuation clears this record
-  // before the next task. Every caller runs at the head of a reader-input
-  // task or a scroll report, before any command of its own, so the cancel
-  // never retires another operation's command - except the layout hold's
-  // opening (`holdOpened`), which runs in a commit's layout effect: a jump
-  // to the end queued earlier in that same task, before the record's
-  // continuation cleared it, is retired with it, and the jump's settle
-  // reaches the end through maintenance instead.
+  // A jump can replace a queued correction in the same task. Match the
+  // exact end promise before retiring anything from the list's queue.
   const supersedePendingEndCorrection = useCallback((): void => {
-    if (pendingEndCorrectionScrollRef.current === null) return;
+    const expected = pendingEndCorrectionScrollRef.current;
+    if (expected === null) return;
     pendingEndCorrectionScrollRef.current = null;
-    listRef.current?.cancelPendingScroll();
+    listRef.current?.cancelPendingEndScroll(expected);
   }, [listRef]);
 
   // Reader input: the view is the reader's to move from here, so no fall-back
@@ -3535,6 +3577,7 @@ export function useChatTimelineFollowLatch(
   const holdOpened = useCallback((): void => {
     if (
       activeCorrectionRef.current !== null &&
+      !activeCorrectionRef.current.fold &&
       !ownsFreeNavigationRef.current
     ) {
       cancelActiveCorrection();
@@ -4357,6 +4400,251 @@ export function useChatTimelineFollowLatch(
     [keepTypedFieldInPlace, moveOwnerGeneration, setExplicitFollowIntent],
   );
 
+  const canFoldActivity = useCallback(() => {
+    const node = listRef.current?.getScrollableNode();
+    return (
+      !!node &&
+      node.scrollHeight > node.clientHeight &&
+      permissionRef.current &&
+      !concealedRef.current &&
+      !ownsFreeNavigationRef.current &&
+      !readerTravelPending() &&
+      !fingerDownRef.current &&
+      !contactHoldersRef.current &&
+      isCorrectionSuppressed?.() !== true
+    );
+  }, [isCorrectionSuppressed, listRef, readerTravelPending]);
+
+  // A detached reader may still be looking at the gap. Leave it inert until
+  // the natural end is strictly beyond their view. In particular a stop is
+  // neither permission to clamp their offset nor proof of a return to end.
+  const checkActivityFold = useCallback(() => {
+    const fold = activeCorrectionRef.current?.fold;
+    if (fold) {
+      fold.wake();
+      return;
+    }
+    const list = orphanedExtentRef.current;
+    if (!list || list !== listRef.current) return;
+    const node = list.getScrollableNode();
+    const { floor, committed } = list.getRowExtent();
+    if (
+      committed >= floor ||
+      node.scrollHeight - node.clientHeight - node.scrollTop >
+        floor - committed + 1
+    ) {
+      orphanedExtentRef.current = null;
+      list.setRowExtentFloor(0);
+    }
+  }, [listRef]);
+
+  const releaseActivityFold = useCallback(
+    (terminal: boolean) => {
+      const fold = activeCorrectionRef.current?.fold;
+      if (terminal && fold && canFoldActivity()) {
+        fold.close();
+        return;
+      }
+      if (fold) cancelActiveCorrection();
+      if (terminal) checkActivityFold();
+      else {
+        orphanedExtentRef.current?.setRowExtentFloor(0);
+        orphanedExtentRef.current = null;
+      }
+    },
+    [canFoldActivity, cancelActiveCorrection, checkActivityFold],
+  );
+
+  const beginActivityFold = useCallback(
+    (steer: HTMLElement, carried: boolean) => {
+      const list = listRef.current;
+      const node = list?.getScrollableNode();
+      if (!list || !node || !canFoldActivity()) return () => {};
+      const prior = activeCorrectionRef.current?.fold;
+      const exits = prior?.exits ?? new Set<symbol>();
+      const exit = Symbol();
+      exits.add(exit);
+      const { committed, floor } = list.getRowExtent();
+      // An append in the exit commit may already have increased the stack
+      // by an estimate. Hold only what reached the viewport before it. A
+      // carried first split still owes the arrival of the steer itself.
+      const ahead = carried
+        ? appendedActivityHeight(node, steer)
+        : Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
+      const held = Math.max(committed - ahead, floor);
+      let arrival = carried;
+      const correction = createActiveCorrection();
+      supersedePendingEndCorrection();
+      orphanedExtentRef.current = null;
+      const width = node.clientWidth;
+      let height = node.clientHeight;
+      let inset = node.style.getPropertyValue("--transcript-end-inset");
+      let start: number | undefined;
+      let releaseStart: number | undefined;
+      let last = 0;
+      let deficitSeen = false;
+      const owns = () =>
+        activeCorrectionRef.current === correction &&
+        correction.readerGestureGeneration ===
+          readerGestureGenerationRef.current &&
+        listRef.current === list &&
+        list.getScrollableNode() === node &&
+        canFoldActivity();
+      const token = () =>
+        owns() && (deficitSeen || list.getRowExtent().natural < held);
+      const wake = () => {
+        if (
+          activeCorrectionRef.current === correction &&
+          correction.animationFrameId === null
+        )
+          correction.animationFrameId = requestAnimationFrame(frame);
+      };
+      let terminal = false;
+      const fold: ActivityFold = {
+        list,
+        exits,
+        wake,
+        close: () => {
+          terminal = true;
+          wake();
+        },
+      };
+      correction.fold = fold;
+
+      const release = (now: number, extent: RowExtent, reduced: boolean) => {
+        if (releaseStart === undefined) releaseStart = now;
+        const p = reduced
+          ? 1
+          : Math.min(1, (now - releaseStart) / ACTIVITY_FOLD_RELEASE_MS);
+        list.setRowExtentFloor(
+          p === 1
+            ? 0
+            : Math.min(
+                extent.floor,
+                extent.committed + (held - extent.committed) * (1 - p) ** 3,
+              ),
+          token,
+        );
+        if (p === 1) releaseActivityFold(false);
+        else wake();
+      };
+      const glide = (
+        now: number,
+        resize: boolean,
+        reduced: boolean,
+        gap: number,
+      ) => {
+        const end = chatTimelineEndScrollTop(list, node);
+        const from = node.scrollTop;
+        // Consume a fraction of the remaining distance to today's end. The
+        // deadline stays fixed even when the target grows on every frame.
+        if (start === undefined) start = now;
+        const deadline = start + ACTIVITY_FOLD_GLIDE_MS;
+        const done = resize || reduced || now >= deadline;
+        const remain = done
+          ? 0
+          : ((deadline - now) / (deadline - Math.max(start, last))) ** 3;
+        last = now;
+        const distance = Math.max(0, end - from) * remain;
+        const target = distance <= 1.5 ? end : end - distance;
+        if (target > from && Math.round(target) !== from && owns()) {
+          moveChatTimelineScroller(node, target, () => {
+            node.scrollTop = target;
+          });
+        }
+        if (resize && (gap > 0 || fold.exits.size)) {
+          start = undefined;
+          return;
+        }
+        if (done || end <= node.scrollTop) releaseActivityFold(false);
+        else wake();
+      };
+      const settle = (now: number, extent: RowExtent) => {
+        const nextInset = node.style.getPropertyValue("--transcript-end-inset");
+        const resize = node.clientHeight !== height || nextInset !== inset;
+        height = node.clientHeight;
+        inset = nextInset;
+        const reduced = window.matchMedia(
+          "(prefers-reduced-motion: reduce)",
+        ).matches;
+        const gap = extent.floor - extent.committed;
+        if (gap > 0) deficitSeen = true;
+        if (terminal && gap > 0) {
+          release(now, extent, reduced);
+          return;
+        }
+        if (arrival) {
+          arrival = false;
+          const end = chatTimelineEndScrollTop(list, node) - ahead;
+          if (end > node.scrollTop && owns())
+            moveChatTimelineScroller(node, end, () => {
+              node.scrollTop = end;
+            });
+        }
+        if (fold.exits.size && !resize) return;
+        if (!fold.exits.size && gap <= 0 && extent.floor)
+          list.setRowExtentFloor(0, token);
+        if (gap > 0 && !resize) return;
+        glide(now, resize, reduced, gap);
+      };
+      const frame = (now: number) => {
+        correction.animationFrameId = null;
+        if (activeCorrectionRef.current !== correction) return;
+        if (!owns()) {
+          cancelActiveCorrection();
+          checkActivityFold();
+          return;
+        }
+        if (isLayoutHeld()) {
+          owedCorrectionRef.current = true;
+          return;
+        }
+        const geometry = readScrollGeometry(node);
+        noteViewportResizeClamp(geometry);
+        if (
+          publishUnannouncedDeparture(geometry, noteViewRead(geometry)) ||
+          holdTypedFieldOnGrowth(list, node) ||
+          !owns()
+        )
+          return;
+        if (
+          node.clientWidth !== width ||
+          !isChatTimelineGeometryMeasurable(geometry)
+        ) {
+          releaseActivityFold(false);
+          return;
+        }
+        const extent = list.getRowExtent();
+        if (extent.natural !== extent.committed) {
+          wake();
+          return;
+        }
+        settle(now, extent);
+      };
+      list.setRowExtentFloor(held, token);
+      if (arrival && !isLayoutHeld()) frame(performance.now());
+      return () => {
+        exits.delete(exit);
+        const current = activeCorrectionRef.current?.fold;
+        if (current?.exits === exits && !exits.size) current.wake();
+      };
+    },
+    [
+      listRef,
+      canFoldActivity,
+      createActiveCorrection,
+      supersedePendingEndCorrection,
+      cancelActiveCorrection,
+      checkActivityFold,
+      isLayoutHeld,
+      noteViewportResizeClamp,
+      publishUnannouncedDeparture,
+      noteViewRead,
+      holdTypedFieldOnGrowth,
+      releaseActivityFold,
+    ],
+  );
+
   const startEndCorrection = useCallback(
     (list: LegendListRef, node: HTMLElement): void => {
       // Every automatic correction starts here, after its caller has judged
@@ -4364,6 +4652,11 @@ export function useChatTimelineFollowLatch(
       // is written or queued, and the correction is owed.
       if (isLayoutHeld()) {
         owedCorrectionRef.current = true;
+        return;
+      }
+      const fold = activeCorrectionRef.current?.fold;
+      if (fold) {
+        fold.wake();
         return;
       }
       const correction = createActiveCorrection();
@@ -4583,6 +4876,11 @@ export function useChatTimelineFollowLatch(
     [isTailOutsideList, listRef],
   );
 
+  const retireSettledCorrection = useCallback(() => {
+    // Reaching the temporary end is expected throughout a fold.
+    if (!activeCorrectionRef.current?.fold) cancelActiveCorrection();
+  }, [cancelActiveCorrection]);
+
   const reconcileStrictBottom = useCallback(
     (
       geometry: ChatTimelineScrollGeometry,
@@ -4590,7 +4888,7 @@ export function useChatTimelineFollowLatch(
       cause: ChatTimelineFollowGrantCause,
       observedReaderTravel: boolean,
     ): void => {
-      cancelActiveCorrection();
+      retireSettledCorrection();
       if (observeSliceEdge(geometry)) return;
       const readerCandidate = readerEndCandidateRef.current;
       const candidateArrived = readerEndArrivalProven({
@@ -4695,7 +4993,7 @@ export function useChatTimelineFollowLatch(
       oweDepartureAtView();
     },
     [
-      cancelActiveCorrection,
+      retireSettledCorrection,
       grantFollow,
       isReattachSuppressed,
       listRef,
@@ -5784,11 +6082,12 @@ export function useChatTimelineFollowLatch(
   ]);
 
   const followEndIfPermitted = useCallback((): void => {
+    checkActivityFold();
     if (!isConcealedFromReader()) maintainFollow();
     if (!evaluatingHeldReaderRef.current && heldReaderRef.current !== null) {
       schedulePassiveRecheckRef.current?.();
     }
-  }, [isConcealedFromReader, maintainFollow]);
+  }, [checkActivityFold, isConcealedFromReader, maintainFollow]);
 
   // Either hold bit falling: once neither holds, the correction owed is one
   // ordinary maintenance pass, judged against the view as it now stands. Its
@@ -5815,6 +6114,19 @@ export function useChatTimelineFollowLatch(
     },
     [flushOwedCorrection, holdOpened],
   );
+
+  // The first split first measures a closed row, then restores the window
+  // before paint. Only the latter height is an arrival target.
+  const holdFoldArrival = useCallback(() => {
+    carryHoldRef.current = true;
+    holdOpened();
+    return () => {
+      // The exit's layout effect owns this arrival. Flushing here, during
+      // mutation, would write the interim collapsed end before it.
+      carryHoldRef.current = false;
+      if (!isLayoutHeld()) owedCorrectionRef.current = false;
+    };
+  }, [holdOpened, isLayoutHeld]);
 
   const openStructuralHold = useCallback((): void => {
     if (structuralHoldRef.current) return;
@@ -6086,6 +6398,7 @@ export function useChatTimelineFollowLatch(
     node.addEventListener("error", scheduleHeldRecheck, true);
 
     const handleObservedScroll = (): void => {
+      checkActivityFold();
       const previousHeld = heldReaderRef.current;
       if (previousHeld !== null && expectedScrollTopRef.current === null) {
         const geometry = readScrollGeometry(node);
@@ -6747,6 +7060,7 @@ export function useChatTimelineFollowLatch(
     };
   }, [
     scrollNode,
+    checkActivityFold,
     cancelActiveCorrection,
     captureReaderAnchorIfFree,
     finishReaderAnchorTravel,
@@ -6842,6 +7156,7 @@ export function useChatTimelineFollowLatch(
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
       if (concealed) {
+        releaseActivityFold(false);
         forgetWheelEnds(wheelHistoryRef.current);
         readerAnchorTravelRef.current = null;
         readerEndCandidateRef.current = null;
@@ -6857,11 +7172,15 @@ export function useChatTimelineFollowLatch(
       expectedScrollTopRef.current = null;
       noteReaderAnchorActivity();
     },
-    [noteReaderAnchorActivity],
+    [noteReaderAnchorActivity, releaseActivityFold],
   );
 
   return useMemo(
     () => ({
+      canFoldActivity,
+      holdFoldArrival,
+      beginActivityFold,
+      releaseActivityFold,
       followEndIfPermitted,
       requestPassiveReplay,
       setFollowIntent: setExplicitFollowIntent,
@@ -6903,6 +7222,10 @@ export function useChatTimelineFollowLatch(
       closeStructuralHold,
       completeOwnedFreeNavigation,
       completeOwnedEndNavigation,
+      canFoldActivity,
+      holdFoldArrival,
+      beginActivityFold,
+      releaseActivityFold,
       followEndIfPermitted,
       requestPassiveReplay,
       hasPendingEndCorrection,

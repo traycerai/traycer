@@ -465,6 +465,7 @@ import {
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
+  readonly foldTurnId?: string | null;
   /** Only the tile can switch view or draw a history notice above this list. */
   readonly canSwitchView?: boolean;
   readonly historyState?: ChatHistoryFact["state"];
@@ -5685,12 +5686,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setTimelineMode,
     ],
   );
+  const endActivityFold = useCallback(() => {
+    followLatchRef.current?.releaseActivityFold(false);
+  }, []);
   const noteExplicitNavigation = useCallback((): void => {
+    endActivityFold();
     // A jump supersedes the answer's saved position before focus leaves it.
     questionScrollGenerationRef.current += 1;
     dismissQuestionForNavigation(getTimelineScroller());
     noteReaderIntent();
-  }, [getTimelineScroller, noteReaderIntent]);
+  }, [getTimelineScroller, noteReaderIntent, endActivityFold]);
 
   // The latest is the chat's last row, which a slice seated further up does
   // not hold: the slice moves to the tail first. Not animated then - the rows
@@ -5817,6 +5822,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       event.preventDefault();
       event.stopPropagation();
       if (scrollAction === "bottom") {
+        endActivityFold();
         const newest = conversationViewportRef.current?.requestNewest;
         if (newest) {
           newest();
@@ -5880,6 +5886,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       cancelTimelineLiveFollowForUserNavigation,
       checkRowSlice,
+      endActivityFold,
       openRequests,
       revealChatEnd,
       scrollToEnd,
@@ -10917,6 +10924,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
+          foldTurnId={visible ? props.foldTurnId : null}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }

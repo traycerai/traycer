@@ -1715,6 +1715,24 @@ class WindowedHostDouble {
     return last;
   }
 
+  private activeTurnRecord(): {
+    readonly record: AssistantRecord;
+    readonly index: number;
+  } | null {
+    if (this.activeTurnId === null) return null;
+    const index = this.records.findLastIndex(
+      (record) =>
+        record.role === "assistant" && record.turnId === this.activeTurnId,
+    );
+    const record = this.records[index];
+    if (index < 0 || record.role !== "assistant") return null;
+    return { record, index };
+  }
+
+  activeTurnForTest(): string | null {
+    return this.activeTurnId;
+  }
+
   /**
    * The running turn's assistant record is written to the transcript, with
    * whatever has streamed into it so far, as an append.
@@ -1909,6 +1927,7 @@ class WindowedHostDouble {
 
   /** The next id of a row the burst appends. */
   private burstCount = 0;
+  private activityToolCount = 0;
 
   private nextBurstId(): { messageId: string; turnId: string } {
     this.burstCount += 1;
@@ -2004,6 +2023,103 @@ class WindowedHostDouble {
     this.activeUserMessageId = user?.messageId ?? null;
     this.sendTurnState();
     this.appendToolTurnRecord(messageId, turnId, sendToPerson);
+  }
+
+  /** A running command added to the same assistant record as the active turn. */
+  startActiveTool(command: string): string {
+    const active = this.activeTurnRecord();
+    if (active === null) throw new Error("no running turn for tool start");
+    this.activityToolCount += 1;
+    const blockId = `activity-tool-${String(this.activityToolCount)}`;
+    const event = {
+      type: "tool_call.started" as const,
+      blockId,
+      timestamp: this.now(),
+      toolName: "Bash",
+      input: { command },
+      agentMessageSend: null,
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    return blockId;
+  }
+
+  /** Completes one of the active turn's real tool calls. */
+  completeActiveTool(blockId: string): void {
+    const active = this.activeTurnRecord();
+    if (active === null) throw new Error("no running turn for tool completion");
+    const event = {
+      type: "tool_call.completed" as const,
+      blockId,
+      timestamp: this.now(),
+      toolName: "Bash",
+      agentMessageSend: null,
+      imageResults: [],
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+  }
+
+  /** Submits the person's steer into the currently running turn. */
+  steerActiveTurn(text: string): void {
+    if (this.activeTurnId === null)
+      throw new Error("no running turn for steer");
+    const active = this.activeTurnRecord();
+    if (active === null)
+      throw new Error("the active turn has no assistant record");
+    const timestamp = this.now();
+    const messageId = STEERED_MESSAGE_ID;
+    const user = userRecord(messageId, promptContent(text), timestamp + 1);
+    const event = {
+      type: "steer.submitted" as const,
+      blockId: `${active.record.messageId}:steer-${String(timestamp)}`,
+      timestamp,
+      queueItemId: `queue-${String(timestamp)}`,
+      messageId,
+      content: promptContent(text),
+      mode: "safe_point" as const,
+      sender: { type: "user" as const, userId: OWNER_ID },
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.records.push(user);
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    this.note(`messageAccepted ${messageId} (steered in active turn)`);
+    this.cb().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      message: acceptedCopy(user),
+    });
+    this.reindex();
+    this.siblingFirst = "once";
   }
 
   /**
@@ -3007,6 +3123,19 @@ function fixtureProjection(state: ChatSessionState, view: FixtureView) {
     skeleton: state.transcriptWindow.skeleton,
   };
 }
+function fixtureFoldTurn(
+  state: ChatSessionState,
+  view: FixtureView,
+  working: boolean,
+) {
+  return view === "detailed" &&
+    working &&
+    state.activeTurn?.status === "running" &&
+    state.connectionStatus !== "closed"
+    ? state.activeTurn.turnId
+    : null;
+}
+
 function WindowedFixtureBody({
   reader,
   initial,
@@ -3465,6 +3594,18 @@ function WindowedFixtureBody({
             }
           }),
       },
+      __activityProbe: {
+        startTurn: (): string => {
+          host.beginBotTurn(null);
+          const activeTurnId = host.activeTurnForTest();
+          if (activeTurnId === null) throw new Error("turn did not start");
+          return activeTurnId;
+        },
+        startTool: (command: string): string => host.startActiveTool(command),
+        completeTool: (blockId: string): void =>
+          host.completeActiveTool(blockId),
+        steer: (text: string): void => host.steerActiveTurn(text),
+      },
     });
     // Production's other remount paths, as the legacy line has them: the tile
     // unmounts in one commit and mounts in a later one (eviction, close and
@@ -3626,6 +3767,11 @@ function WindowedFixtureBody({
                   <ChatMessages
                     key={`${instance.id}:${String(instance.mount)}:${view}`}
                     taskTitle="Chat scroll model"
+                    foldTurnId={fixtureFoldTurn(
+                      state,
+                      view,
+                      workingRowStatus === "running",
+                    )}
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
                     hostId={LIST_HOST_ID}

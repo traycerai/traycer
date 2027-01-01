@@ -4798,6 +4798,7 @@ function renderAssistantTurnRows(
     homedSlices.size > 0,
   );
   const hiddenSliceIds = new Set<string>();
+  let previousSlice: string | undefined;
   const rows = plan.entries.map((entry): ChatMessageModel => {
     if (entry.kind === "steer") {
       const block = blocks[entry.blockIndex];
@@ -4821,6 +4822,7 @@ function renderAssistantTurnRows(
       );
       return {
         ...steerRow,
+        ...(previousSlice ? { steeredAfterRowId: previousSlice } : {}),
         sentAt: steerRow.createdAt,
         createdAt: input.rowAnchorAt,
       };
@@ -4871,6 +4873,7 @@ function renderAssistantTurnRows(
       rowIdByBlockId,
       parentKey: cards.parentKey,
     });
+    previousSlice = slice.id;
     const visible = input.hideMovedEnding
       ? {
           ...slice,

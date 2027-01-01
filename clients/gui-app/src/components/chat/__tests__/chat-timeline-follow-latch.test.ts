@@ -11847,6 +11847,54 @@ describe("useChatTimelineFollowLatch", () => {
     });
   });
 
+  describe("the activity fold", () => {
+    it("retires only its pending automatic end promise when an explicit end jump replaces it in the same task", () => {
+      const { node, listRef, result } = mountHeldFollowing();
+      const extent = { natural: 1500, committed: 1500, floor: 0 };
+      const floorWrites: number[] = [];
+      const getRowExtent = vi.fn(() => ({ ...extent }));
+      Object.assign(listRef.current, {
+        getRowExtent,
+        setRowExtentFloor: vi.fn((floor: number) => {
+          floorWrites.push(floor);
+          extent.floor = floor;
+        }),
+      });
+      const cancelPendingEndScroll = vi.fn((expected: Promise<void>) => {
+        const current: unknown = listRef.scrollToEnd.mock.results.at(-1)?.value;
+        if (current !== expected) return false;
+        return listRef.cancelPendingScroll();
+      });
+      Object.assign(listRef.current, { cancelPendingEndScroll });
+
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+      const automatic: unknown = listRef.scrollToEnd.mock.results[0]?.value;
+      expect(automatic).toBeInstanceOf(Promise);
+      const naturalGap = node.scrollHeight - node.clientHeight - node.scrollTop;
+      const expectedFloor = Math.max(
+        extent.committed - naturalGap,
+        extent.floor,
+      );
+
+      // The navigation action replaces the pending automatic command before
+      // its continuation can clear the latch's expected-promise record.
+      const explicit = listRef.current.scrollToEnd({ animated: false });
+      const finish = result.current.beginActivityFold(node, false);
+
+      expect(cancelPendingEndScroll).toHaveBeenCalledTimes(1);
+      expect(cancelPendingEndScroll).toHaveBeenCalledWith(automatic);
+      expect(listRef.cancelPendingScroll).not.toHaveBeenCalled();
+      expect(getRowExtent).toHaveBeenCalled();
+      expect(floorWrites.at(-1)).toBe(expectedFloor);
+
+      listRef.settle();
+      expect(node.scrollTop).toBe(node.scrollHeight - node.clientHeight);
+      finish();
+      return explicit;
+    });
+  });
+
   describe("a detached reader's anchor", () => {
     const VIEWPORT_TOP = 100;
     const VIEWPORT_HEIGHT = 600;

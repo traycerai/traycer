@@ -323,6 +323,7 @@ function replacedRowHold(
     "readerAnchorScreenOffset",
     "rebaseReplacedReaderAnchorCandidates",
     "getReaderAnchorOffsetInRow",
+    "rowExtent",
     "getUncommittedGrowth",
     "getReaderAnchorHoldReach",
     "reportReaderAnchorHeld",
@@ -742,6 +743,7 @@ function loadScrollAdjustHandler(
   const reach = [
     "getReaderAnchorScroller",
     "getReaderAnchorReach",
+    "rowExtent",
     "getUncommittedGrowth",
     "getReaderAnchorHoldReach",
   ].map((name) => sliceFunction(source, name));
@@ -1130,6 +1132,7 @@ function loadReaderAnchorRecheck(source: string) {
     "getReaderAnchorHoldReach",
     "getReaderAnchorReach",
     "getReaderAnchorScroller",
+    "rowExtent",
     "getUncommittedGrowth",
     "hasReaderAnchorCandidate",
     "holdReaderAnchor",
@@ -6515,6 +6518,7 @@ recheckReaderAnchor(ctx);`,
       const source = readFileSync(join(packageDir, file), "utf8");
       const bodies = [
         "getReaderAnchorReach",
+        "rowExtent",
         "getUncommittedGrowth",
         "getReaderAnchorHoldReach",
         "isReaderAnchorRangePending",

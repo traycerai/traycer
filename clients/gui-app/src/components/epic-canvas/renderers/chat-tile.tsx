@@ -5443,6 +5443,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                           }
                                           messages={view.messages}
                                           activeTurnId={view.activeTurnId}
+                                          foldTurnId={view.foldTurnId}
                                           transcriptWindow={
                                             view.transcriptWindow
                                           }
@@ -7713,6 +7714,14 @@ function useChatTileSessionViewModel(
     (action) => action.action === "approvalDecision",
   );
   const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
+  // A queued send or a background command can outlive the running turn.
+  const foldTurnId =
+    !turnStopBusy &&
+    workingRowStatus === "running" &&
+    state.activeTurn?.status === "running" &&
+    state.connectionStatus !== "closed"
+      ? activeTurnId
+      : null;
   // The chat can already be writable while the first send is waiting
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
@@ -10499,6 +10508,7 @@ function useChatTileSessionViewModel(
         ? activeInlineEdit.targetMessageId
         : null,
     activeTurnId,
+    foldTurnId,
     // Same line discriminator as the revert-scope resolution above: on the
     // legacy line the window is an inert empty value whose `rowCount` of 0
     // would make the merge treat every rendered row as an unplaced tail row.
@@ -10691,6 +10701,7 @@ export interface ChatSessionMessagesSurfaceProps {
    * below for why it is the turn and not a count over `messages`.
    */
   readonly activeTurnId: string | null;
+  readonly foldTurnId?: string | null;
   /** The transcript index on the windowed line; `null` on the legacy line.
    *  See `ChatMessagesProps.transcriptWindow`. */
   readonly transcriptWindow: TranscriptWindow | null;
@@ -10850,6 +10861,7 @@ export function ChatSessionMessagesSurface(
           // A local switch starts a fresh list at its handed-over position.
           // Late facts update the list that already owns the viewport.
           key={pick}
+          foldTurnId={courierSkin ? null : props.foldTurnId}
           canSwitchView={canSwitchView}
           historyState={props.historyState}
           firstMessageHeader={sandboxHeader}

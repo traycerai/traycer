@@ -1,5 +1,6 @@
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { useActivityFold } from "../chat-activity-fold";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
 import { Box, Check, ChevronRight, X, type LucideIcon } from "lucide-react";
@@ -111,7 +112,13 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // Computed here rather than inline in the JSX: `jsx-no-leaked-render`
   // rewrites an inline `&&` into `? … : null`, which is right for children and
   // wrong for a boolean prop.
-  const liveWindowShown = group.isActive && !open;
+  const { attach, shown } = useActivityFold(
+    group.id,
+    group.isActive,
+    !open && layoutRegion === "toolActivity",
+  );
+  const liveWindowShown =
+    layoutRegion === "toolActivity" ? shown : group.isActive && !open;
   // One reasoning block means the group header's thinking clause already IS
   // that block's label, so the block drops its own header rather than repeat
   // it a line lower.
@@ -223,6 +230,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   return (
     <Collapsible
       data-activity-group=""
+      ref={attach}
       open={open}
       onOpenChange={updateOpen}
       className="text-ui-sm text-muted-foreground"
