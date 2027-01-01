@@ -180,6 +180,7 @@ export function OpeningTranscript(props: {
   if (rows.length === 0) return null;
   const timeline = (
     <SeededChatTimeline
+      dock={courierChat ? "line" : "composer"}
       rows={rows}
       firstMessageHeader={firstMessageHeader}
       contentInsetEndAdjustment={dockHeight}

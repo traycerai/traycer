@@ -1419,13 +1419,20 @@ interface CourierLine {
   readonly row: ReactNode;
 }
 
+// Keep the same measured line between turns. Its contents can disappear
+// immediately without changing the transcript inset or the minimap.
+const IDLE_COURIER_LINE: CourierLine = {
+  lead: { status: null, workerSections: [], list: null },
+  row: null,
+};
+
 /**
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
  * its step and keeps the workers' segments and lists. It says the bot works
  * before the bot's own agent is known, and a new task's first message draws
- * it before the chat's snapshot. `null` when there is none.
+ * it before the chat's snapshot. Other transcripts have no line.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
@@ -1455,12 +1462,12 @@ function useCourierWorkingLine(props: {
     props.interview.pending !== null;
   const hasWorkers =
     props.workers.working.length > 0 || props.workers.failed.length > 0;
+  if (!courierLine) return null;
   if (
-    !courierLine ||
     (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
-    return null;
+    return IDLE_COURIER_LINE;
   }
   return courierLineParts({
     epicId: props.epicId,
@@ -2060,8 +2067,16 @@ function DocklessLine(props: {
   const { courier, requests } = props;
   if (courier === null && requests === null) return null;
   return (
-    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
+    <ComposerSlotShell
+      topSpacing={courier === null ? "normal" : "connected"}
+      bottomSpacing="none"
+    >
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2",
+          courier === null ? "pb-2" : "min-h-7",
+        )}
+      >
         {courier === null ? null : (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
             {courier.row}

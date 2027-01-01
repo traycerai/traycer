@@ -460,6 +460,7 @@ function DockShell(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { onDock, topSpacing, children } = props;
+  const lead = use(ChatDockRowLeadContext);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
   // The composer below on its one row (a phone on its side keeps the dock
@@ -484,7 +485,9 @@ function DockShell(props: {
           // ground.
           courierSkin ? "pointer-events-none" : "pointer-events-auto bg-canvas",
           readingWidth.className,
-          DOCK_TOP_PADDING[topSpacing],
+          // The transcript already leaves a half-rem above the working line.
+          (lead === null || topSpacing === "compact") &&
+            DOCK_TOP_PADDING[topSpacing],
         )}
         style={{ maxWidth: readingWidth.maxWidth }}
       >
