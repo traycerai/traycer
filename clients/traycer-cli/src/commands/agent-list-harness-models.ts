@@ -115,8 +115,8 @@ async function listPlacedHarnessModels(
   const cloud = await readTaskCloud(auth);
   const selected = selectTaskHost(await readTaskHosts(cloud), host);
   const row =
-    selected.kind === "sandbox"
-      ? await readyTaskSandbox(cloud, selected.hostId, null, null)
+    selected.row.kind === "sandbox"
+      ? await readyTaskSandbox(cloud, selected, null, null)
       : selected;
   const target = await openTaskPlacement(cloud, row);
   try {

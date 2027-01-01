@@ -47,6 +47,7 @@ export type SignInRefusal = "changed" | "rejected" | null;
 /** Cloud access bound to the command's chosen sign-in policy. */
 export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
+  readonly ended: AbortSignal;
   /**
    * Read after the stored file: `changed` once it no longer holds this command's sign-in, else `rejected`
    * once authn refused the one refresh or the one resend after an accepted one, else null. An unreachable
@@ -100,6 +101,7 @@ function createEnvironmentCloud(
   originalToken: string,
 ): CliEnvironmentCloud {
   let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
+  const ended = new AbortController();
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
   let taskRefresh: {
@@ -123,6 +125,7 @@ function createEnvironmentCloud(
   // Serialize adoption so an older store read cannot replace a newer one.
   const synchronize = (): Promise<SignInSync> => {
     const read = async (): Promise<SignInSync> => {
+      if (ended.signal.aborted) return "lost";
       const store = createCliCredentialsStore();
       try {
         const stored = await store.read();
@@ -139,6 +142,7 @@ function createEnvironmentCloud(
             ))
         ) {
           verifiedToken = null;
+          if (followAccount) ended.abort();
           return "lost";
         }
         if (!followAccount && stored.token !== readLeaseBearer(lease))
@@ -388,6 +392,7 @@ function createEnvironmentCloud(
   };
 
   return {
+    ended: ended.signal,
     cloud: {
       authnBaseUrl: auth.authnBaseUrl,
       bearer: { kind: "cloud", getBearerToken: () => readLeaseBearer(lease) },

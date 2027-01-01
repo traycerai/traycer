@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +19,13 @@ import { processReleasedHosts } from "../../../../shared/host-transport/released
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
-import { openTaskPlacement, readTaskCloud } from "../task-placement";
-import { hostRow } from "./task-cloud-test-support";
+import {
+  openTaskPlacement,
+  readTaskCloud,
+  readTaskHosts,
+  selectTaskHost,
+} from "../task-placement";
+import { hostRow, taskHost } from "./task-cloud-test-support";
 
 import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
@@ -167,6 +174,69 @@ afterEach(async () => {
 });
 
 describe("released-row confirmation in remote task placement", () => {
+  it("cancels the second directory GET when placement closes during confirmation", async () => {
+    const relay = new FakeRelayHost();
+    relayFactory.current = relay.factory;
+    const hostId = "released-row-host";
+    const row = hostRow(hostId, "Released Row", {
+      owner: { kind: "user", id: USER_ID },
+      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      registrationRevision: "7",
+    });
+    const urls: string[] = [];
+    const waiting = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      urls.push(
+        `${req.method} ${url.pathname} ${url.searchParams.get("include")}`,
+      );
+      if (urls.length === 1) res.end(JSON.stringify({ hosts: [row] }));
+      else {
+        res.once("close", () => disconnected.resolve());
+        waiting.resolve();
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Expected TCP");
+      const cloud = await readTaskCloud({
+        token: SIGN_IN,
+        userId: USER_ID,
+        authnBaseUrl: `http://127.0.0.1:${address.port}`,
+      });
+      const selected = selectTaskHost(await readTaskHosts(cloud), hostId);
+      processReleasedHosts.signInAdmitted(
+        USER_ID,
+        processReleasedHosts.currentInstance(hostId),
+      );
+      const placement = await openTaskPlacement(cloud, selected);
+      const sent = placement
+        .request("epic.create", createRequest(), PLAIN_DISPATCH)
+        .catch(() => undefined);
+      try {
+        await waiting.promise;
+        expect(urls).toEqual(
+          Array(2).fill(
+            "GET /api/v3/hosts sandboxState,owner,pqKey,registrationRevision",
+          ),
+        );
+      } finally {
+        placement.close();
+      }
+      await disconnected.promise;
+      await sent;
+      expect(relay.openDecisions).toEqual([]);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await once(server, "close");
+    }
+  });
+
   it("ends the attach before minting when the real confirmation read rejects sign-in", async () => {
     const relay = new FakeRelayHost();
     const manifests = splitConnectionManifest(
@@ -213,7 +283,7 @@ describe("released-row confirmation in remote task placement", () => {
       userId: USER_ID,
       authnBaseUrl: "https://authn.test",
     });
-    const manifestsForRow = hostRow("released-row-host", "Released Row", {
+    const manifestsForRow = taskHost("released-row-host", "Released Row", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
       owner: { kind: "user", id: USER_ID },
     });
@@ -291,13 +361,13 @@ describe("released-row confirmation in remote task placement", () => {
       userId: USER_ID,
       authnBaseUrl: "https://authn.test",
     });
-    const row = hostRow("released-row-host", "Released Row", {
+    const row = taskHost("released-row-host", "Released Row", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
       owner: { kind: "user", id: USER_ID },
     });
     processReleasedHosts.signInAdmitted(
       USER_ID,
-      processReleasedHosts.currentInstance(row.hostId),
+      processReleasedHosts.currentInstance(row.row.hostId),
     );
     const placement = await openTaskPlacement(cloud, row);
     try {

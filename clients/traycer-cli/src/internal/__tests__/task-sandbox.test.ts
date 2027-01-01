@@ -51,7 +51,7 @@ import {
   TaskSandboxNeedsFreshKeyError,
 } from "../task-sandbox";
 import {
-  hostRow,
+  taskHost,
   recordingOutput,
   SANDBOX_SELECTION,
   summary,
@@ -203,7 +203,7 @@ const PLAN: TaskSandboxPlan = {
   },
 };
 
-const CONNECTABLE = hostRow("host-sbx-1", "sandbox-plan", {
+const CONNECTABLE = taskHost("host-sbx-1", "sandbox-plan", {
   kind: "sandbox",
   sandboxState: "awake",
 });
