@@ -785,6 +785,50 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     const mainViews: DesktopView[] = [];
     const windowViews: typeof mainViews = [];
     const outcomes: string[] = [];
+    const fleet = {};
+    function issue(source: "fleet" | "independent") {
+      const response = Promise.withResolvers<HostListItem[]>();
+      const outcome = readDesktopDirectory({
+        service: AUTHN_BASE_URL,
+        login,
+        caller: source === "fleet" ? fleet : {},
+        read: "registry-directory:user-action",
+        check: undefined,
+        current: () => true,
+        transport: async () => ({
+          kind: "ok",
+          response: { hosts: await response.promise },
+        }),
+        blocked: [],
+        rawIds: new Set(),
+        changed:
+          source === "fleet"
+            ? (view) => {
+                mainViews.push(view);
+                const pushed = listings.publish({
+                  identityKey: "user-a",
+                  ...structuredClone(registeredHostList(view, [])),
+                });
+                const mirror = pushed && listings.directoryFor(pushed);
+                if (mirror) windowViews.push(mirror);
+              }
+            : null,
+      });
+      return {
+        async fail() {
+          response.reject(new Error("offline"));
+          expect((await outcome).kind).toBe("failed");
+        },
+        async answer(rows: HostListItem[]) {
+          response.resolve(rows);
+          const result = await outcome;
+          if (result.kind !== "partial" && result.kind !== "complete")
+            throw new Error(result.kind);
+          return result;
+        },
+      };
+    }
+
     const read = async (document: object) => {
       const blocked: BlockedHost[] = [];
       const result = await readDesktopDirectory({
@@ -831,6 +875,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       seed,
       transport,
       login,
+      issue,
       mainViews,
       windowViews,
       outcomes,
@@ -876,63 +921,91 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     },
   );
 
+  it.each(["direct", "fleet"])(
+    "keeps the same omission proof across identical blocked %s answers",
+    async (path) => {
+      const c = { ...office, hostId: "suspended" };
+      const { issue, mainViews, windowViews, directory, answer } =
+        await desktopWindow(false, [office, c]);
+      const pending = issue("independent");
+      await issue("independent").answer([office]);
+      await pending.fail();
+      const rows = [office, { ...c, publicKey: "bb".repeat(32) }];
+      answer(rows);
+      const refresh = () =>
+        path === "direct" ? directory.refresh() : issue("fleet").answer(rows);
+      await refresh();
+      const proof = mainViews.at(-1);
+      expect(proof?.lookup(c.hostId).kind).toBe("withheld");
+      expect(proof?.lookup("gone").kind).toBe("absent");
+      const changes = vi.fn();
+      const subscription = directory.onChange(changes);
+      onTestFinished(() => subscription.dispose());
+      for (let n = 0; n < 3; n++) await refresh();
+      expect(changes).not.toHaveBeenCalled();
+      expect(mainViews.at(-1)?.coverageRevision).toBe(proof?.coverageRevision);
+      expect(windowViews.at(-1)?.lookup(c.hostId).kind).toBe("withheld");
+      expect(directory.hasSettledOmission("gone")).toBe(true);
+    },
+  );
+
+  it("keeps a newer omission when a discarded reader returns an excluded computer", async () => {
+    const c = { ...office, hostId: "suspended" };
+    const { issue, login, mainViews, windowViews, directory, answer } =
+      await desktopWindow(false, [office, c]);
+    let current = true;
+    const old = new DirectoryIssue(
+      hostRegistryUrl(AUTHN_BASE_URL),
+      {
+        authority: login.authority,
+        caller: {},
+        current: () => current,
+        info: () => {},
+        coverageLost: login.coverageLost,
+      },
+      false,
+    );
+    try {
+      await issue("independent").answer([office]);
+      answer([office, { ...c, publicKey: "bb".repeat(32) }]);
+      await directory.refresh();
+      const main = mainViews.at(-1);
+      const window = windowViews.at(-1);
+      expect(main?.lookup("gone").kind).toBe("absent");
+      expect(window?.lookup("gone").kind).toBe("absent");
+      const result = old.accept([office, c]);
+      current = false;
+      expect((await result).kind).toBe("discarded");
+      expect(main?.lookup("gone").kind).toBe("absent");
+      expect(window?.lookup("gone").kind).toBe("absent");
+      expect(directory.hasSettledOmission("gone")).toBe(true);
+    } finally {
+      old.finish();
+    }
+  });
+
   it.each([false, true])(
     "expires a retained absence when a blocked computer returns (overlap %s)",
     async (overlap) => {
       const c = { ...office, hostId: "removed" };
       const x = { ...office, hostId: "blocked", publicKey: "invalid" };
-      const { login, listings } = await desktopWindow(false, [office, c, x]);
-      const fleet = {};
-      const live: DesktopView[] = [];
-      const windows: DesktopView[] = [];
-      const start = (caller: object) => {
-        const response = Promise.withResolvers<HostListItem[]>();
-        const outcome = readDesktopDirectory({
-          service: AUTHN_BASE_URL,
-          login,
-          caller,
-          read: "registry-directory:user-action",
-          check: undefined,
-          current: () => true,
-          transport: async () => ({
-            kind: "ok",
-            response: { hosts: await response.promise },
-          }),
-          blocked: [],
-          rawIds: new Set(),
-          changed:
-            caller === fleet
-              ? (view) => {
-                  live.push(view);
-                  const message = structuredClone(registeredHostList(view, []));
-                  const pushed = listings.publish({
-                    identityKey: "user-a",
-                    ...message,
-                  });
-                  const mirror = pushed && listings.directoryFor(pushed);
-                  if (mirror) windows.push(mirror);
-                }
-              : null,
-        });
-        return async (rows: HostListItem[]) => {
-          response.resolve(rows);
-          const result = await outcome;
-          if (result.kind !== "partial") throw new Error(result.kind);
-          return result;
-        };
-      };
-      await start(fleet)([office, c, x]);
-      await start(fleet)([office, x]);
+      const {
+        issue,
+        mainViews: live,
+        windowViews: windows,
+      } = await desktopWindow(false, [office, c, x]);
+      await issue("fleet").answer([office, c, x]);
+      await issue("fleet").answer([office, x]);
       const saved = live.at(-1);
       const window = windows.at(-1);
       expect(saved?.lookup(c.hostId).kind).toBe("absent");
       expect(window?.lookup(c.hostId).kind).toBe("absent");
-      const issue = start(overlap ? fleet : {});
-      const later = overlap ? start({}) : null;
+      const returning = issue(overlap ? "fleet" : "independent");
+      const later = overlap ? issue("independent") : null;
       const w = { ...office, hostId: "new" };
       const returned = { ...c, publicKey: "bb".repeat(32) };
       try {
-        const answer = await issue([office, w, returned, x]);
+        const answer = await returning.answer([office, w, returned, x]);
         expect(answer.lookup(c.hostId).kind).toBe("withheld");
         if (overlap) {
           expect(live.at(-1)?.lookup(w.hostId).kind).toBe("present");
@@ -942,7 +1015,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         expect(saved?.lookup(c.hostId).kind).toBe("withheld");
         expect(window?.lookup(c.hostId).kind).toBe("withheld");
       } finally {
-        await later?.([office, x]);
+        await later?.answer([office, x]);
       }
     },
   );

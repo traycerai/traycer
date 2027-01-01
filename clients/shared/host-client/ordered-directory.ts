@@ -677,7 +677,7 @@ export class DirectoryIssue {
     const prior = scope.coverage;
     const priorIds = prior.ids;
     const contradicts = (id: string) => {
-      if (priorIds?.has(id)) return scope.owners.get(id)?.suspended === true;
+      if (priorIds?.has(id)) return false;
       const right = initial(id);
       return (
         right === "member" || right === "contested" || right === "positive"
