@@ -1,23 +1,36 @@
-import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ArtifactRef } from "@traycer/protocol/host/epic/artifact-titles";
-import { artifactTitleQueryKeys } from "@/lib/query-keys/artifact-title-query-keys";
-import { useArtifactTitleReaderStore } from "@/stores/notifications/artifact-title-reader-store";
+import { useOpenTaskArtifactTitle } from "@/hooks/notifications/use-open-task-artifact-title";
+import { artifactTitles } from "@/lib/notifications/artifact-titles";
 
 /**
- * The artifact's present title, or null: not read yet, no title, gone, or in a
- * task the viewer cannot open now. Kept in memory only.
+ * The artifact's present title while this is mounted, or null: not read in the
+ * last minute, no title, gone, or in a task the viewer cannot open now.
  */
-export function useArtifactTitle(artifact: ArtifactRef): string | null {
-  const viewerUserId = useArtifactTitleReaderStore(
-    (state) => state.viewerUserId,
+export function useArtifactTitle({
+  epicId,
+  artifactId,
+}: ArtifactRef): string | null {
+  const artifact = useMemo(
+    () => ({ epicId, artifactId }),
+    [epicId, artifactId],
   );
-  const read = useArtifactTitleReaderStore((state) => state.read);
-  const { data } = useQuery(
-    queryOptions<string | null, HostRpcError>({
-      queryKey: artifactTitleQueryKeys.title(viewerUserId, artifact),
-      queryFn: read === null ? skipToken : () => read(artifact),
-    }),
+  const subscribe = useCallback(
+    (onChange: () => void) => artifactTitles.draw(artifact, onChange),
+    [artifact],
   );
-  return data ?? null;
+  const title = useSyncExternalStore(subscribe, () =>
+    artifactTitles.titleOf(artifact),
+  );
+  const openTaskTitle = useOpenTaskArtifactTitle(artifact);
+  // Once per change of the open task, which can be ahead of the server.
+  useEffect(() => {
+    if (
+      openTaskTitle !== undefined &&
+      openTaskTitle !== artifactTitles.titleOf(artifact)
+    ) {
+      artifactTitles.artifactChanged(artifact);
+    }
+  }, [artifact, openTaskTitle]);
+  return title;
 }

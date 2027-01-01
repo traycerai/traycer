@@ -105,6 +105,7 @@ export const CURRENT_ACCOUNT_WIDE_METHODS = [
   "organization.refresh",
   "organization.subscribe",
   "epic.getChatTitle",
+  "epic.getArtifactTitles",
   "environment.configuration.skills.upload",
 ] as const;
 

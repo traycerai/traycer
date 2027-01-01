@@ -1,29 +1,19 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import { ArtifactTitleReaderBridge } from "@/components/layout/bridges/artifact-title-reader-bridge";
-import {
-  commentEntry,
-  withoutTitles,
-} from "@/components/notifications/__tests__/collaboration-feed-fixture";
+import { ArtifactTitlesBridge } from "@/components/layout/bridges/artifact-titles-bridge";
+import { NotificationRow } from "@/components/notifications/notification-row";
 import { AuthService } from "@/lib/auth/auth-service";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -36,49 +26,30 @@ import { createAppQueryClient } from "@/lib/query-client";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import {
-  rowFromCloudFeedRow,
-  type MergedNotificationRow,
-} from "@/stores/notifications/merged-notifications";
-
-interface RowState {
-  row: MergedNotificationRow | null;
-}
-
-const mocks = vi.hoisted(() => {
-  const state: RowState = { row: null };
-  return { state };
-});
-
-vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
-  const actual =
-    await importActual<
-      typeof import("@/stores/notifications/merged-notifications")
-    >();
-  return {
-    ...actual,
-    useMergedNotificationRow: () => mocks.state.row,
-  };
-});
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => null,
-}));
-vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
-  useReactiveLocalHostEntry: () => null,
-}));
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
-  useRemoteSessionPollReadiness: () => false,
-}));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => null,
-}));
-
-import { NotificationRow } from "@/components/notifications/notification-row";
+import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
 const COMPUTER = "computer-a";
-const SENTENCE = "Alice replied to a comment";
+export const VIEWER = {
+  userId: "viewer-1",
+  userName: "viewer-1",
+  email: "viewer-1@example.com",
+};
+export const VIEWER_CONTEXT = { userId: "viewer-1", username: "viewer-1" };
 
-const serverTitle = vi.fn<() => string | null | Promise<string | null>>();
+export const OWN_COMPUTER: RemoteHostDirectoryEntry = {
+  ...remoteEntry(COMPUTER, null),
+  owner: { kind: "user", id: "viewer-1" },
+};
+export const UNKNOWN_OWNER_COMPUTER = remoteEntry(COMPUTER, null);
+export const TEAM_COMPUTER: RemoteHostDirectoryEntry = {
+  ...remoteEntry(COMPUTER, null),
+  owner: { kind: "team", id: "team-1", name: "Team" },
+};
+export const WITH_TITLES = [...BASE_COMPUTER_METHODS, "epic.getArtifactTitles"];
+
+/** What the computer answers, for every artifact it is asked about. */
+export const serverTitle =
+  vi.fn<() => string | null | Promise<string | null>>();
 
 function signIn(userId: string): void {
   useAuthStore
@@ -98,11 +69,19 @@ function requestContextOf(userId: string) {
   });
 }
 
+export interface AppInput {
+  readonly computer: RemoteHostDirectoryEntry;
+  readonly methods: ReadonlyArray<string>;
+}
+
 /**
- * The app's runtime over one computer that advertised `methods`, with the
- * messenger as the only fake, and the bridge beside one comment row.
+ * The app's runtime over one computer, with the messenger as the only fake,
+ * and the bridge beside one comment row whose list is open.
  */
-async function mountApp(methods: ReadonlyArray<string>) {
+export async function mountTitlesApp(
+  { computer, methods }: AppInput,
+  row: MergedNotificationRow,
+) {
   signIn("viewer-1");
   const queryClient = createAppQueryClient();
   let requestSeq = 0;
@@ -118,11 +97,12 @@ async function mountApp(methods: ReadonlyArray<string>) {
       },
     },
   });
+  let listed = computer;
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
     localHost: null,
-    hosts: [remoteEntry(COMPUTER, null)],
+    hosts: [computer],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: false,
     traycerCli: undefined,
@@ -130,11 +110,7 @@ async function mountApp(methods: ReadonlyArray<string>) {
   const auth = new AuthService({ runnerHost });
   const directory = new HostDirectoryService({
     runnerHost,
-    remoteFetcher: () =>
-      Promise.resolve({
-        kind: "hosts",
-        entries: [remoteEntry(COMPUTER, null)],
-      }),
+    remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [listed] }),
     onRegistryPollTick: null,
     authContextId: null,
     credentialGeneration: null,
@@ -169,14 +145,6 @@ async function mountApp(methods: ReadonlyArray<string>) {
   runtime.start();
   runtime.hostClient.setRequestContext(requestContextOf("viewer-1"));
   recordNegotiatedHostMethods(COMPUTER, methods);
-  onTestFinished(() => {
-    cleanup();
-    runtime.dispose();
-    directory.dispose();
-    auth.dispose();
-    queryClient.clear();
-    resetNegotiatedManifests();
-  });
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
     runtime,
     hostClient: runtime.hostClient,
@@ -184,22 +152,10 @@ async function mountApp(methods: ReadonlyArray<string>) {
     auth,
     hostId: null,
   };
-  const row = rowFromCloudFeedRow(
-    withoutTitles(
-      commentEntry({
-        id: "comment-1",
-        updatedAt: 2,
-        epicId: "epic-1",
-        artifactId: "artifact-1",
-        threadId: "thread-1",
-      }),
-    ),
-  );
-  mocks.state.row = row;
   const app = (listOpen: boolean) => (
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={queryClient}>
-        <ArtifactTitleReaderBridge />
+        <ArtifactTitlesBridge />
         {listOpen ? (
           <ul>
             <NotificationRow
@@ -217,8 +173,24 @@ async function mountApp(methods: ReadonlyArray<string>) {
   vi.useFakeTimers();
   const view = render(app(true));
   return {
+    /** Unmounts and ends the app, on the test's fake clock. */
+    dispose: async () => {
+      cleanup();
+      // A title's timer outlives the views; it runs out on this test's clock.
+      await vi.advanceTimersByTimeAsync(60_000);
+      runtime.dispose();
+      directory.dispose();
+      auth.dispose();
+      queryClient.clear();
+      resetNegotiatedManifests();
+    },
     closeList: () => view.rerender(app(false)),
     openList: () => view.rerender(app(true)),
+    relist: (next: RemoteHostDirectoryEntry) =>
+      act(async () => {
+        listed = next;
+        await directory.refresh();
+      }),
     switchAccount: (userId: string) =>
       act(() => {
         runtime.hostClient.setRequestContext(requestContextOf(userId));
@@ -230,82 +202,3 @@ async function mountApp(methods: ReadonlyArray<string>) {
       ),
   };
 }
-
-async function elapse(ms: number): Promise<void> {
-  await act(() => vi.advanceTimersByTimeAsync(ms));
-}
-
-const WITH_TITLES = [...BASE_COMPUTER_METHODS, "epic.getArtifactTitles"];
-
-beforeEach(() => {
-  useSelectionAuthorityStore.getState().reset();
-  serverTitle.mockReset();
-});
-
-afterEach(() => {
-  useAuthStore.getState().setSignedOut();
-  vi.useRealTimers();
-});
-
-describe("<ArtifactTitleReaderBridge />", () => {
-  it("asks a computer that has the method and shows the title", async () => {
-    serverTitle.mockReturnValue("Winter menu");
-    const app = await mountApp(WITH_TITLES);
-
-    await elapse(1_000);
-
-    expect(screen.getByText("Winter menu")).toBeDefined();
-    expect(app.titleCalls().map((call) => call.params)).toEqual([
-      { artifacts: [{ epicId: "epic-1", artifactId: "artifact-1" }] },
-    ]);
-  });
-
-  it("never asks a computer whose handshake lacked the method", async () => {
-    serverTitle.mockReturnValue("Winter menu");
-    const app = await mountApp(BASE_COMPUTER_METHODS);
-
-    await elapse(1_000);
-
-    expect(screen.getByText("Collaboration")).toBeDefined();
-    expect(screen.getByText(SENTENCE)).toBeDefined();
-    expect(app.titleCalls()).toEqual([]);
-  });
-
-  it("drops one account's title at a switch and asks again for the next", async () => {
-    serverTitle.mockReturnValue("Winter menu");
-    const app = await mountApp(WITH_TITLES);
-    await elapse(1_000);
-    expect(screen.getByText("Winter menu")).toBeDefined();
-    const answer = Promise.withResolvers<string | null>();
-    serverTitle.mockReturnValue(answer.promise);
-
-    app.switchAccount("viewer-2");
-    await elapse(1_000);
-
-    expect(screen.queryByText("Winter menu")).toBeNull();
-    expect(screen.getByText("Collaboration")).toBeDefined();
-
-    answer.resolve("Spring menu");
-    await elapse(1_000);
-
-    expect(screen.getByText("Spring menu")).toBeDefined();
-    expect(app.titleCalls()).toHaveLength(2);
-  });
-
-  it("asks again for a stale title and takes the name away when there is none", async () => {
-    serverTitle.mockReturnValue("Winter menu");
-    const app = await mountApp(WITH_TITLES);
-    await elapse(1_000);
-    expect(screen.getByText("Winter menu")).toBeDefined();
-    app.closeList();
-    serverTitle.mockReturnValue(null);
-    await elapse(60_000);
-
-    app.openList();
-    await elapse(1_000);
-
-    expect(app.titleCalls()).toHaveLength(2);
-    expect(screen.queryByText("Winter menu")).toBeNull();
-    expect(screen.getByText("Collaboration")).toBeDefined();
-  });
-});

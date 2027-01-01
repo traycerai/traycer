@@ -5,11 +5,10 @@ import { MobileNotificationsButton } from "@/components/notifications/mobile-not
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { Toaster } from "@/components/ui/sonner";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
-import { batchArtifactTitleReads } from "@/lib/notifications/artifact-title-reader";
+import { artifactTitles } from "@/lib/notifications/artifact-titles";
 import type { CommentNotice } from "@/lib/notifications/comment-notice";
 import { displayNotificationRows } from "@/lib/notifications/notification-display";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useArtifactTitleReaderStore } from "@/stores/notifications/artifact-title-reader-store";
 import {
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
@@ -132,17 +131,14 @@ useHostNotificationsStore.getState().applySnapshot({
 });
 
 const answered = Promise.withResolvers<void>();
-useArtifactTitleReaderStore.setState({
-  viewerUserId: "fixture-user",
-  read: batchArtifactTitleReads(async (artifacts) => {
-    await answered.promise;
-    return {
-      titles: artifacts.map((artifact) => ({
-        ...artifact,
-        title: TITLES[artifact.artifactId] ?? null,
-      })),
-    };
-  }),
+artifactTitles.connect("fixture-user", async (artifacts) => {
+  await answered.promise;
+  return {
+    titles: artifacts.map((artifact) => ({
+      ...artifact,
+      title: TITLES[artifact.artifactId] ?? null,
+    })),
+  };
 });
 
 // A toast renders only in a focused window; a headless page reports none.

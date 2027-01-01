@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
-import type { ReadArtifactTitle } from "@/lib/notifications/artifact-title-reader";
+import {
+  artifactTitles,
+  type RequestArtifactTitles,
+} from "@/lib/notifications/artifact-titles";
 import { setupImageFailedFeedRow } from "@/lib/notifications/__tests__/setup-notification-rows";
-import { createAppQueryClient } from "@/lib/query-client";
-import { useArtifactTitleReaderStore } from "@/stores/notifications/artifact-title-reader-store";
 import {
   rowFromCloudFeedRow,
   type MergedNotificationRow,
@@ -59,39 +59,49 @@ const INPUT = {
   threadId: "thread-1",
 };
 
-let queryClient: QueryClient;
-
 function renderRow(feedRow: HostNotificationsCloudFeedRowV117): void {
   const row = rowFromCloudFeedRow(feedRow);
   mocks.state.row = row;
   render(
-    <QueryClientProvider client={queryClient}>
-      <ul>
-        <NotificationRow
-          feedId={row.feedId}
-          highlightRelocation={false}
-          onActivate={vi.fn()}
-          onAcknowledge={vi.fn()}
-          virtual={undefined}
-        />
-      </ul>
-    </QueryClientProvider>,
+    <ul>
+      <NotificationRow
+        feedId={row.feedId}
+        highlightRelocation={false}
+        onActivate={vi.fn()}
+        onAcknowledge={vi.fn()}
+        virtual={undefined}
+      />
+    </ul>,
   );
 }
 
-function publishReader(read: ReadArtifactTitle): void {
-  useArtifactTitleReaderStore.setState({ viewerUserId: "viewer-1", read });
+function answering(title: string | Promise<string>) {
+  const request = vi.fn<RequestArtifactTitles>(async (artifacts) => {
+    const answered = await title;
+    return {
+      titles: artifacts.map((artifact) => ({ ...artifact, title: answered })),
+    };
+  });
+  artifactTitles.connect("viewer-1", request);
+  return request;
+}
+
+/** Long enough for the drawn titles to have been asked for. */
+async function elapse(): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
 }
 
 beforeEach(() => {
   mocks.state.row = null;
-  queryClient = createAppQueryClient();
+  vi.useFakeTimers();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  queryClient.clear();
-  useArtifactTitleReaderStore.setState({ viewerUserId: "", read: null });
+  artifactTitles.connect(null, null);
+  // The titles are shared by the window; their timer runs out on this clock.
+  await vi.advanceTimersByTimeAsync(60_000);
+  vi.useRealTimers();
 });
 
 describe("<NotificationRow /> for a comment", () => {
@@ -113,17 +123,18 @@ describe("<NotificationRow /> for a comment", () => {
       "Alice deleted a comment thread",
     ],
   ])("titles %s with the artifact's name", async (_event, entry, sentence) => {
-    publishReader(() => Promise.resolve("Winter menu"));
+    answering("Winter menu");
     renderRow(withoutTitles(entry));
+    await elapse();
 
-    expect(await screen.findByText("Winter menu")).toBeDefined();
+    expect(screen.getByText("Winter menu")).toBeDefined();
     expect(screen.getByText(sentence)).toBeDefined();
     expect(screen.queryByText("Collaboration")).toBeNull();
   });
 
   it("reads Collaboration until the name arrives, and then changes only the title", async () => {
-    const answer = Promise.withResolvers<string | null>();
-    publishReader(() => answer.promise);
+    const answer = Promise.withResolvers<string>();
+    answering(answer.promise);
     renderRow(withoutTitles(commentEntry(INPUT)));
     const entry = screen.getByTestId("notification-entry");
     expect(screen.getByText("Alice replied to a comment")).toBeDefined();
@@ -131,31 +142,31 @@ describe("<NotificationRow /> for a comment", () => {
 
     expect(before).toContain("Collaboration");
     answer.resolve("Winter menu");
+    await elapse();
 
-    expect(await screen.findByText("Winter menu")).toBeDefined();
+    expect(screen.getByText("Winter menu")).toBeDefined();
     expect(entry.textContent).toBe(
       before.replace("Collaboration", "Winter menu"),
     );
   });
 
-  it("keeps today's words for a comment on a kind of artifact it does not know, and asks nothing", () => {
-    const read = vi.fn<ReadArtifactTitle>(() => Promise.resolve("Winter menu"));
-    publishReader(read);
+  it("keeps today's words for a comment on a kind of artifact it does not know, and asks nothing", async () => {
+    const request = answering("Winter menu");
     const feedRow = withoutTitles(commentEntryOn("whiteboard", INPUT));
     const { title, body } = rowFromCloudFeedRow(feedRow);
 
     renderRow(feedRow);
+    await elapse();
 
     expect(title).toBe("Collaboration");
     expect(screen.getByText(title)).toBeDefined();
     expect(screen.getByText(body)).toBeDefined();
     expect(screen.queryByText("Alice replied to a comment")).toBeNull();
-    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it("asks nothing for a row that is not about a comment", () => {
-    const read = vi.fn<ReadArtifactTitle>(() => Promise.resolve("Winter menu"));
-    publishReader(read);
+  it("asks nothing for a row that is not about a comment", async () => {
+    const request = answering("Winter menu");
 
     renderRow(
       setupImageFailedFeedRow(
@@ -169,7 +180,8 @@ describe("<NotificationRow /> for a comment", () => {
       ),
     );
 
+    await elapse();
     expect(screen.getByTestId("notification-entry")).toBeDefined();
-    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
   });
 });

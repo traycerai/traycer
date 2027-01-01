@@ -1,5 +1,10 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type {
@@ -11,7 +16,11 @@ import {
   withoutTitles,
 } from "@/components/notifications/__tests__/collaboration-feed-fixture";
 import { Toaster } from "@/components/ui/sonner";
-import type { ReadArtifactTitle } from "@/lib/notifications/artifact-title-reader";
+import {
+  ARTIFACT_TITLE_SHOWN_MS,
+  artifactTitles,
+  type RequestArtifactTitles,
+} from "@/lib/notifications/artifact-titles";
 import {
   buildNotificationActivationEnvelope,
   type NotificationActivationEnvelopeV1,
@@ -23,8 +32,6 @@ import {
   resetNotificationFeedDisplayReceiptsForTests,
   type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
-import { createAppQueryClient } from "@/lib/query-client";
-import { useArtifactTitleReaderStore } from "@/stores/notifications/artifact-title-reader-store";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 
 const NAME = "Winter menu";
@@ -56,7 +63,27 @@ const relayTarget = {
   onToastClick: vi.fn<(payload: unknown) => void>(),
   notifies: target.notifies,
 };
-const read = vi.fn<ReadArtifactTitle>(() => Promise.resolve(NAME));
+const answerWithName: RequestArtifactTitles = (artifacts) =>
+  Promise.resolve({
+    titles: artifacts.map((artifact) => ({ ...artifact, title: NAME })),
+  });
+const request = vi.fn<RequestArtifactTitles>(answerWithName);
+const NAMED_TOAST = `${NAME} Alice replied to a comment`;
+const NAMELESS_TOAST = "Collaboration Alice replied to a comment";
+
+async function elapse(ms: number): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+/** A comment's pop-up that stays open, showing the artifact's name. */
+async function openNamedToast(): Promise<void> {
+  await act(() =>
+    displayCloudSnapshotArrivals([replyEntry("comment-1", 1)], target),
+  );
+  const toastButton = await screen.findByRole("button", { name: NAMED_TOAST });
+  // A pop-up under the pointer does not close by itself.
+  fireEvent.mouseEnter(toastButton);
+}
 
 function relayed(
   envelope: NotificationActivationEnvelopeV1,
@@ -80,28 +107,23 @@ const ENVELOPE_INPUT = {
   sender: null,
 } as const;
 
-let queryClient: QueryClient;
-
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   resetNotificationFeedDisplayReceiptsForTests();
   showNotification.mockClear();
-  read.mockClear();
-  queryClient = createAppQueryClient();
-  useArtifactTitleReaderStore.setState({ viewerUserId: "viewer-1", read });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <Toaster />
-    </QueryClientProvider>,
-  );
+  request.mockReset();
+  request.mockImplementation(answerWithName);
+  artifactTitles.connect("viewer-1", request);
+  render(<Toaster />);
 });
 
-afterEach(() => {
+afterEach(async () => {
   toast.dismiss();
   cleanup();
-  queryClient.clear();
-  useArtifactTitleReaderStore.setState({ viewerUserId: "", read: null });
+  artifactTitles.connect(null, null);
+  // The titles are shared by the window; their timer runs out on this clock.
+  await vi.advanceTimersByTimeAsync(ARTIFACT_TITLE_SHOWN_MS);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -163,7 +185,8 @@ describe("a comment's pop-up and system notification", () => {
         name: `Collaboration ${SYSTEM_BODY}`,
       }),
     ).toBeDefined();
-    expect(read).not.toHaveBeenCalled();
+    await elapse(1_000);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("sums up a batch of two and asks for no name", async () => {
@@ -183,6 +206,28 @@ describe("a comment's pop-up and system notification", () => {
         name: "Traycer 2 new notifications",
       }),
     ).toBeDefined();
-    expect(read).not.toHaveBeenCalled();
+    await elapse(1_000);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("loses the name when its minute ends without another successful read", async () => {
+    await openNamedToast();
+    request.mockImplementation(() =>
+      Promise.reject(new Error("no connection")),
+    );
+
+    await elapse(ARTIFACT_TITLE_SHOWN_MS);
+
+    expect(screen.queryByRole("button", { name: NAMED_TOAST })).toBeNull();
+    expect(screen.getByRole("button", { name: NAMELESS_TOAST })).toBeDefined();
+  });
+
+  it("loses the name at once when the session is no longer verified", async () => {
+    await openNamedToast();
+
+    act(() => artifactTitles.connect(null, null));
+
+    expect(screen.queryByRole("button", { name: NAMED_TOAST })).toBeNull();
+    expect(screen.getByRole("button", { name: NAMELESS_TOAST })).toBeDefined();
   });
 });

@@ -269,6 +269,26 @@ const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
   "environment.configuration.skills.upload",
 ]);
 
+/**
+ * The account-wide methods whose request alone names a person's tasks, in any
+ * of their environments. A computer gets one only once the registry has named
+ * the person as its owner: an owner not read yet could be a team.
+ */
+const OWN_COMPUTER_METHODS: ReadonlySet<string> = new Set([
+  "epic.getArtifactTitles",
+]);
+
+/**
+ * Whether `method` may be sent to `entry`, a computer, as far as its owner
+ * goes. Dispatch reads it, and so does the gate of a build with no pool.
+ */
+export function mayAskComputer(
+  method: string,
+  entry: HostDirectoryEntry,
+): boolean {
+  return !OWN_COMPUTER_METHODS.has(method) || entry.owner?.kind === "user";
+}
+
 /** Whether a team owns this computer: a team host or a team's sandbox. */
 export function isTeamComputer(entry: HostDirectoryEntry): boolean {
   return entry.owner?.kind === "team" || isTeamSandboxHostDirectoryEntry(entry);
@@ -295,7 +315,8 @@ export function callEnvironmentIdOf(params: unknown): string | null {
  *
  * A computer the person owns covers every method it negotiated. A team
  * computer covers only {@link TEAM_COMPUTER_ENVIRONMENT_METHODS}, and only for
- * a call naming the environment it serves.
+ * a call naming the environment it serves. One whose owner is not known yet
+ * counts as the person's, except for {@link OWN_COMPUTER_METHODS}.
  */
 export function accountWideAnswerer(
   method: string,
@@ -305,6 +326,7 @@ export function accountWideAnswerer(
   const peer = serving.servingPeer;
   if (peer === null || isPoolHostDirectoryEntry(peer)) return "pool";
   if (serving.servingPeerMethods?.has(method) !== true) return "pool";
+  if (!mayAskComputer(method, peer)) return "pool";
   if (!isTeamComputer(peer)) return "computer";
   return TEAM_COMPUTER_ENVIRONMENT_METHODS.has(method) &&
     callEnvironmentId !== null &&
@@ -375,7 +397,15 @@ export function decideHostRpcDispatch(
       };
     }
     case "account-wide": {
-      if (plan.pool === null) return dispatchToTarget(target);
+      if (plan.pool === null) {
+        return target === null || mayAskComputer(method, target)
+          ? dispatchToTarget(target)
+          : {
+              kind: "refuse",
+              code: "E_HOST_UNSUPPORTED",
+              message: "Only a computer of your own is asked for this",
+            };
+      }
       const peer = serving.servingPeer;
       return {
         kind: "dispatch",
