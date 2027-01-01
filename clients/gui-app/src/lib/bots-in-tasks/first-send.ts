@@ -55,6 +55,11 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import {
+  keepModelStandIn,
+  modelStandInOf,
+} from "@/stores/composer/model-stand-in-store";
+import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
 
 /** The most of an anchor message a thread away from its bot quotes. */
 const ANCHOR_QUOTE_MAX_CHARS = 4096;
@@ -98,6 +103,8 @@ interface FirstSend {
    * keeps its picks, and a thread's bot its settings.
    */
   showsAnotherPick: boolean;
+  /** The person's own pick where `settings` stand in for it. */
+  picked?: RunHistoryOverride;
   /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
@@ -252,7 +259,12 @@ function freeze(
   const { settings, overrideMask } = openingSettings(draft, input);
   const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
+  const standIn =
+    input.settings === null
+      ? null
+      : modelStandInOf(input.settings, input.picked);
   return {
+    ...(standIn === null ? {} : { standIn }),
     revision: draft.revision,
     typed: draft.content,
     files: attachedFiles(draft, content),
@@ -479,6 +491,8 @@ async function acceptDestination(
   destination: string,
   imageGeneration: number,
 ) {
+  const standIn = pending.submission?.standIn;
+  if (standIn !== undefined) keepModelStandIn(destination, standIn);
   confirmDraftDestination(pending, destination);
   rememberDraftPictures(pending, destination, imageGeneration);
   if (destination !== pending.chatId)

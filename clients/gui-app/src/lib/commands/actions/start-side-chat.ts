@@ -222,8 +222,6 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
       }
     : null;
 
-  recordModelStandIn(chatId, args.settings, args.historyOverride);
-
   let cancelled = false;
   let projectionCancel: CancelFn | null = null;
   let settleCreated: (made: boolean) => void = () => undefined;
@@ -295,6 +293,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
             settleCreated(false);
             return;
           }
+          recordModelStandIn(chatId, args.settings, args.historyOverride);
           settleCreated(true);
           Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
             source: "direct_ui",

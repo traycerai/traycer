@@ -609,6 +609,7 @@ afterEach(() => {
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
+  useModelStandInStore.setState({ byChatId: {} });
 });
 
 describe("new-conversation modal: a rejected create leaves no live pending tab", () => {
@@ -695,8 +696,10 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
   ])("closes the chat's tab when the create $how", async ({ answer }) => {
     answer();
     renderModal();
+    act(() => testState.showStandIn?.());
     await submitAndSettle();
 
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     expect(handoff()?.status).toBe("failed");
     expect(testState.closeTiles.mock.calls).toEqual([
       [EPIC_ID, testState.createRequests[0].chatId, HOST_ID, null],

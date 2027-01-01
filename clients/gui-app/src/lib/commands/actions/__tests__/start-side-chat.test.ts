@@ -180,6 +180,7 @@ function threadOf(botChatId: string): StartSideChatArgs["thread"] {
 
 describe("startSideChat", () => {
   beforeEach(() => {
+    useModelStandInStore.setState({ byChatId: {} });
     resetCanvasStore();
     useInitialChatHandoffStore.getState().resetForTests();
     setMobileApp(false);
@@ -196,6 +197,18 @@ describe("startSideChat", () => {
   });
 
   describe("a non-empty question", () => {
+    it("notes no model for a side chat the host refused", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          historyOverride: { ...SETTINGS, model: "opus-4.5" },
+        }),
+      );
+      recorder.calls[0].onError(unrelatedError());
+      expect(useModelStandInStore.getState().byChatId).toEqual({});
+    });
+
     it("notes the model that stands in for the person's own", () => {
       const recorder = createChatRecorder();
       startSideChat(
@@ -205,6 +218,9 @@ describe("startSideChat", () => {
         }),
       );
       const { chatId } = recorder.calls[0].request;
+      expect(useModelStandInStore.getState().byChatId).toEqual({});
+
+      recorder.calls[0].onSuccess({ chatId });
       expect(useModelStandInStore.getState().byChatId[chatId]).toMatchObject({
         chosenModel: "opus-4.5",
         usedModel: "sonnet-4.5",

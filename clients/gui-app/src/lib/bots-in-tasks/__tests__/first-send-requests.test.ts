@@ -537,6 +537,38 @@ describe("Retry", () => {
     expect(retry.submission?.request).toEqual(request);
     expect(retry.issue?.retryable).toBe(true);
   });
+  it("notes the model of the frozen request, not the one shown at Retry", async () => {
+    const r = await rig();
+    const { useModelStandInStore } =
+      await import("@/stores/composer/model-stand-in-store");
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const press = {
+      showsAnotherPick: true,
+      threadIsAway: false,
+      workspaceMode: deriveWorkspaceMode(1, null),
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+    };
+    await r.send.sendChatDraft(draft, {
+      ...press,
+      settings: SETTINGS,
+      picked: { ...SETTINGS, model: "claude-opus" },
+      dispatch: () => Promise.reject(rpcError(r, "RPC_ERROR")),
+    });
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
+
+    await r.send.sendChatDraft(await stored(r, draft), {
+      ...press,
+      settings: { ...SETTINGS, model: "claude-haiku" },
+      picked: { ...SETTINGS, model: "claude-fable" },
+      dispatch: created(draft),
+    });
+    expect(
+      useModelStandInStore.getState().byChatId[draft.chatId],
+    ).toMatchObject({ chosenModel: "claude-opus", usedModel: SETTINGS.model });
+  });
+
   it("sends the same frozen request: same chat, message and action ids", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "hello");

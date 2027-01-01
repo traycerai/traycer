@@ -22,7 +22,9 @@ export function ModelStandInNotice(props: {
 }): ReactNode {
   const { chatId, client, toolbarStore } = props;
   const standIn = useModelStandInStore((state) =>
-    Object.hasOwn(state.byChatId, chatId) ? state.byChatId[chatId] : null,
+    Object.hasOwn(state.byChatId, chatId) && !state.byChatId[chatId].dismissed
+      ? state.byChatId[chatId]
+      : null,
   );
   const covered = useStore(
     toolbarStore,

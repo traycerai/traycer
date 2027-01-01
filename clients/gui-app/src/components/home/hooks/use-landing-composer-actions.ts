@@ -51,7 +51,10 @@ import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/workt
 import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
-import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import {
@@ -4530,6 +4533,7 @@ function discardRetiredLandingEpic(input: {
   useComposerRunSettingsStore.getState().clearEpicRunSettings([input.epicId]);
   useEpicCanvasStore.getState().clearEpicTitlePending(input.epicId);
   useEpicCanvasStore.getState().clearChatTitlePending(input.chatId);
+  dropModelStandIn(input.chatId);
 }
 
 /**

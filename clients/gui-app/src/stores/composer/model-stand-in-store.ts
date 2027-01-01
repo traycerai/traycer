@@ -11,11 +11,16 @@ export interface ModelStandIn {
   readonly profileId: string | null;
   readonly chosenModel: string;
   readonly usedModel: string;
+}
+
+interface ModelStandInEntry extends ModelStandIn {
+  /** Kept, so another send on the same replacement does not bring it back. */
+  readonly dismissed: boolean;
   readonly updatedAt: number;
 }
 
 interface ModelStandInStore {
-  readonly byChatId: Readonly<Record<string, ModelStandIn>>;
+  readonly byChatId: Readonly<Record<string, ModelStandInEntry>>;
   readonly dismiss: (chatId: string) => void;
 }
 
@@ -26,13 +31,22 @@ interface ModelStandInStore {
 export const useModelStandInStore = create<ModelStandInStore>()((set) => ({
   byChatId: {},
   dismiss: (chatId) =>
-    set((state) => ({ byChatId: withoutChat(state.byChatId, chatId) })),
+    set((state) =>
+      Object.hasOwn(state.byChatId, chatId)
+        ? {
+            byChatId: {
+              ...state.byChatId,
+              [chatId]: { ...state.byChatId[chatId], dismissed: true },
+            },
+          }
+        : state,
+    ),
 }));
 
 /**
- * Call at every Send. `picked` is `runHistoryOverride` of the same moment: the
- * person's own pick wherever the send ran on another. A later send on the same
- * model and account keeps the entry, and one on any other ends it.
+ * Call at every Send. `picked` is `runHistoryOverride` of the moment `sent` was
+ * read: the person's own pick wherever the send ran on another. A later send on
+ * the same model and account keeps the entry, and one on any other ends it.
  */
 export function recordModelStandIn(
   chatId: string,
@@ -40,26 +54,53 @@ export function recordModelStandIn(
   picked: RunHistoryOverride | undefined,
 ): void {
   const standIn = modelStandInOf(sent, picked);
-  useModelStandInStore.setState((state) => {
-    if (standIn !== null) {
-      return {
-        byChatId: cappedByUpdatedAt(
-          { ...state.byChatId, [chatId]: standIn },
-          MODEL_STAND_IN_CAP,
-        ),
-      };
-    }
-    if (
-      !Object.hasOwn(state.byChatId, chatId) ||
-      standInCovers(state.byChatId[chatId], {
-        harnessId: sent.harnessId,
-        profileId: sent.profileId,
-        modelSlug: sent.model,
-      })
-    )
-      return state;
-    return { byChatId: withoutChat(state.byChatId, chatId) };
+  if (standIn !== null) {
+    keepModelStandIn(chatId, standIn);
+    return;
+  }
+  const { byChatId } = useModelStandInStore.getState();
+  if (
+    Object.hasOwn(byChatId, chatId) &&
+    !standInCovers(byChatId[chatId], {
+      harnessId: sent.harnessId,
+      profileId: sent.profileId,
+      modelSlug: sent.model,
+    })
+  )
+    dropModelStandIn(chatId);
+}
+
+export function keepModelStandIn(chatId: string, standIn: ModelStandIn): void {
+  useModelStandInStore.setState(({ byChatId }) => {
+    const held = Object.hasOwn(byChatId, chatId) ? byChatId[chatId] : null;
+    const dismissed =
+      held !== null &&
+      held.dismissed &&
+      held.chosenModel === standIn.chosenModel &&
+      standInCovers(held, { ...standIn, modelSlug: standIn.usedModel });
+    return {
+      byChatId: cappedByUpdatedAt(
+        {
+          ...byChatId,
+          [chatId]: { ...standIn, dismissed, updatedAt: Date.now() },
+        },
+        MODEL_STAND_IN_CAP,
+      ),
+    };
   });
+}
+
+/** For a chat that was never made, too. */
+export function dropModelStandIn(chatId: string): void {
+  useModelStandInStore.setState((state) =>
+    Object.hasOwn(state.byChatId, chatId)
+      ? {
+          byChatId: Object.fromEntries(
+            Object.entries(state.byChatId).filter(([id]) => id !== chatId),
+          ),
+        }
+      : state,
+  );
 }
 
 /** Whether `selection` is still the account and model the stand-in names. */
@@ -78,7 +119,7 @@ export function standInCovers(
   );
 }
 
-function modelStandInOf(
+export function modelStandInOf(
   sent: ChatRunSettings,
   picked: RunHistoryOverride | undefined,
 ): ModelStandIn | null {
@@ -95,15 +136,5 @@ function modelStandInOf(
     profileId: sent.profileId,
     chosenModel: picked.model,
     usedModel: sent.model,
-    updatedAt: Date.now(),
   };
-}
-
-function withoutChat(
-  byChatId: Readonly<Record<string, ModelStandIn>>,
-  chatId: string,
-): Readonly<Record<string, ModelStandIn>> {
-  return Object.fromEntries(
-    Object.entries(byChatId).filter(([id]) => id !== chatId),
-  );
 }

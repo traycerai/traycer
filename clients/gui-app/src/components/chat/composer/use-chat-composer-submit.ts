@@ -422,6 +422,7 @@ interface PendingSteerConflict {
   readonly attachments: ReadonlyArray<Attachment>;
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
+  readonly picked: RunHistoryOverride | undefined;
   // The turnId this consent was DISPLAYED for. The composer persists across turn
   // replacement, so a dialog opened for turn T1 must never confirm into a
   // successor T2: at confirm time `onRestart` re-reads the live turn and only
@@ -747,6 +748,8 @@ export function useChatComposerSubmit(
       input: ChatComposerSubmitInput,
       automaticAccount: ComposerSubmitAccount | null,
       press: WritePress,
+      /** `runHistoryOverride` of the press that read `input.settings`. */
+      picked: RunHistoryOverride | undefined,
     ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
@@ -801,8 +804,6 @@ export function useChatComposerSubmit(
           },
         };
       }
-      // Read before the send: its settings come back as the composer's own.
-      const picked = runHistoryOverride(toolbarStore.getState());
       const accepted =
         onSubmitMessage !== null
           ? attempt(message, automaticAccount)
@@ -1140,6 +1141,7 @@ export function useChatComposerSubmit(
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(storedDraft);
         const settings = buildChatRunSettings(toolbar);
+        const picked = runHistoryOverride(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           textOnly
             ? normalizeComposerContent(sendableContent)
@@ -1247,7 +1249,7 @@ export function useChatComposerSubmit(
                 content: sideChat.rest,
                 files,
                 settings,
-                historyOverride: runHistoryOverride(toolbar),
+                historyOverride: picked,
                 ...custody,
               },
               press,
@@ -1319,6 +1321,7 @@ export function useChatComposerSubmit(
                 { ...sendInput, restartConfirmed: true },
                 automaticAccount,
                 press,
+                picked,
               );
               return;
             }
@@ -1351,13 +1354,14 @@ export function useChatComposerSubmit(
               attachments,
               restore,
               settings: decision.newSettings,
+              picked,
               originTurnId: originTurn?.turnId ?? null,
               endsTurn,
             });
             return;
           }
         }
-        finalizeSend(sendInput, automaticAccount, press);
+        finalizeSend(sendInput, automaticAccount, press, picked);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1866,6 +1870,7 @@ export function useChatComposerSubmit(
           },
           pendingConflict.automaticAccount,
           pendingConflict.press,
+          pendingConflict.picked,
         )
       ) {
         setPendingConflict(null);

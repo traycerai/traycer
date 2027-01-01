@@ -3692,6 +3692,7 @@ describe("useLandingComposerActions", () => {
     // carries it as an optional key on an ordinary response, so the fulfilled
     // continuation runs for a create that did not happen - and everything in
     // it is staged on the assumption that the epic exists.
+    useModelStandInStore.setState({ byChatId: {} });
     setSingleWorkspace();
     const stagingKey = {
       surface: "landing" as const,
@@ -3732,7 +3733,13 @@ describe("useLandingComposerActions", () => {
         slashCatalog: null,
         owner: null,
         settled: null,
-        toolbar: defaultToolbar(),
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
       });
     });
     await waitFor(() => {
@@ -3791,6 +3798,7 @@ describe("useLandingComposerActions", () => {
     ).toBe(false);
     // A refused create never landed, so its chat is not marked landed.
     expect(foldedChatMarkedLanded()).toBe(false);
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     queryClient.clear();
   });
 

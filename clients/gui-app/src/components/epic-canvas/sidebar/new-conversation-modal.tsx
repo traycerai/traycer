@@ -340,7 +340,10 @@ import {
   runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
-import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -652,6 +655,7 @@ function refuseModalCreate(
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
   const { hostId, epicId, chatId } = handoff;
+  dropModelStandIn(chatId);
   if (hostId !== null)
     useEpicCanvasStore
       .getState()

@@ -2347,6 +2347,19 @@ function DraftSandboxLine(props: {
   );
 }
 
+/** What the settings shown replace, for the draft's first Send. */
+function replacedPick(
+  toolbar: ComposerToolbarStoreState,
+  settingsPending: boolean,
+) {
+  // Until the bot's settings are read, the agent shown is a default's.
+  if (settingsPending) return { showsAnotherPick: false };
+  return {
+    showsAnotherPick: showsAnotherPick(toolbar),
+    picked: runHistoryOverride(toolbar),
+  };
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2735,8 +2748,7 @@ function DraftEditor(props: {
       await sendChatDraft(current, {
         content: written,
         settings,
-        // Until the bot's settings are read, the agent shown is a default's.
-        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
+        ...replacedPick(toolbarState, settingsPending),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
@@ -2775,17 +2787,10 @@ function DraftEditor(props: {
             throw new FirstSendValidationError(
               "Check the model before sending.",
             );
-          const result = await create.mutateAsync({
+          return create.mutateAsync({
             ...request,
             initialMessage: { ...request.initialMessage, content },
           });
-          if (!settingsPending && result.refusal === undefined)
-            recordModelStandIn(
-              result.chatId,
-              settings,
-              runHistoryOverride(toolbarState),
-            );
-          return result;
         },
       }).finally(() => {
         if (draft.fork === null) {

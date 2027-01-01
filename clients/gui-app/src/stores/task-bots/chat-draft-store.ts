@@ -33,6 +33,7 @@ import {
 import { markDraftOnSandbox } from "@/stores/host/in-use-sandboxes";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import type { ModelStandIn } from "@/stores/composer/model-stand-in-store";
 
 interface DraftBody {
   content: JsonContent;
@@ -109,6 +110,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     /** The box as it was sent. `undefined` in a draft an earlier build sent. */
     typed?: JsonContent;
     files: LocalDraftFile[];
+    /** The model `request` runs on in place of the person's own, if it does. */
+    standIn?: ModelStandIn;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
