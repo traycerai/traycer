@@ -66,12 +66,6 @@ function settledBySend(
   return unknownOutcome();
 }
 
-/** An earlier write that does not follow, and whether it may still run. */
-interface LeftWrite {
-  readonly intent: EpicWriteCommandIntent;
-  readonly mayStillRun: boolean;
-}
-
 /**
  * Whether a lane write with complete enqueue evidence can follow: no earlier
  * write that does not follow touches it (`laneWriteTouches`). Such a request
@@ -80,15 +74,13 @@ interface LeftWrite {
  */
 function laneWriteFollows(
   intent: EpicWriteCommandIntent,
-  left: readonly LeftWrite[],
+  left: readonly EpicWriteCommandIntent[],
 ): boolean {
   const lane = carriedLaneAdmission(intent);
   return (
     lane !== null &&
     isLaneWriteIntent(intent) &&
-    !left.some((earlier) =>
-      laneWriteTouches(earlier.intent, intent, lane, earlier.mayStillRun),
-    )
+    !left.some((earlier) => laneWriteTouches(earlier, intent, lane))
   );
 }
 
@@ -128,24 +120,19 @@ function committedSinceFence(
 /**
  * Notes a write the fence listed that ended before the swap, whose waiter
  * stays with the replaced session: a commit's value for the writes behind
- * it, any other end as a write that does not follow. Nothing goes out after
- * the fence, so one not sent then never ran, and of one sent, only a
- * refusal shows it never ran.
+ * it, any other end as a write that does not follow.
  */
 function noteEndedBeforeSwap(
   write: PoolReplacementWrite,
   committed: PoolReplacementWrite[],
-  left: LeftWrite[],
+  left: EpicWriteCommandIntent[],
 ): void {
-  const { command, dispatch, ended } = write;
+  const { command, ended } = write;
   if (ended === "committed") {
     committed.push(write);
     return;
   }
-  left.push({
-    intent: command.intent,
-    mayStillRun: dispatch === "sent-or-possibly-sent" && ended !== "rejected",
-  });
+  left.push(command.intent);
 }
 
 export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
@@ -165,7 +152,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   const prefix: EpicWriteAdoptionCandidate[] = [];
   const acceptedPredecessors = new Set<string>();
   /** The writes so far that do not follow, in queue order. */
-  const left: LeftWrite[] = [];
+  const left: EpicWriteCommandIntent[] = [];
   /** The writes the fence listed that have committed since. */
   const committed: PoolReplacementWrite[] = [];
   const settlements = new Map<
@@ -180,7 +167,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
       continue;
     }
     if (dispatch === "sent-or-possibly-sent") {
-      left.push({ intent, mayStillRun: true });
+      left.push(intent);
       const send = previous.writeCommandSend(commandId);
       settlements.set(
         commandId,
@@ -201,7 +188,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
       });
       acceptedPredecessors.add(commandId);
     } else {
-      left.push({ intent, mayStillRun: false });
+      left.push(intent);
       if (intent.kind === "reparent-artifact") {
         reparentFailures.push({ state: "abandoned", commandId, intent });
       }

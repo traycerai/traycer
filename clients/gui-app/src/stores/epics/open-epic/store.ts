@@ -7966,7 +7966,6 @@ export function createOpenEpicStore(
             const lane = beginLaneWrite(intent);
             const pressedIntent =
               intent.kind === "delete-artifact" &&
-              intent.confirmedWitness === undefined &&
               intent.artifactDeleteView === undefined
                 ? {
                     ...intent,

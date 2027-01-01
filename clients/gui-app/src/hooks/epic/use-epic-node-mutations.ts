@@ -372,11 +372,10 @@ function useEpicDeleteArtifactCommand(
         command.state === "pending" &&
         command.intent.kind === "delete-artifact" &&
         command.intent.artifactId === artifactId &&
-        (command.intent.confirmedWitness !== undefined ||
-          (state.artifactDeleteView?.pendingCommandIds.includes(
-            command.commandId,
-          ) ??
-            true)),
+        (state.artifactDeleteView?.pendingCommandIds.includes(
+          command.commandId,
+        ) ??
+          true),
     ),
   );
   interface Variables {
