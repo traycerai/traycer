@@ -520,34 +520,31 @@ describe("task move facts", () => {
     },
   );
 
-  it.each(["outdated", "off"] as const)(
-    "explains a clash for an %s source before any choice",
-    (state) => {
-      const root = INPUTS.chats[2];
-      const inputs: MoveInputs = {
-        ...INPUTS,
-        chats: [root],
-        sources: [{ hostId: MINI, label: "Mac mini", state }],
-        preview: {
-          refusals: [],
-          losesAccess: [],
-          blockingChats: [{ chatId: root.chatId, reason: "owner-clash" }],
-          stayingChats: 0,
-          bindingImpacts: [],
-        },
-      };
-      const adapter = overview(inputs, INITIAL_MOVE_CHOICES);
-      expect(adapter.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
-      expect(adapter.choicesLeft).toBe(state === "off" ? 1 : 0);
-      expect(adapter.plan).toBeNull();
-      expect(
-        taskMoveReason(
-          buildMoveOverview(inputs, INITIAL_MOVE_CHOICES),
-          reasonContext,
-        ),
-      ).toMatchObject({ title: `${root.title} can’t move` });
-    },
-  );
+  it("keeps an outdated source identity clash held before any choice", () => {
+    const root = INPUTS.chats[2];
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [root],
+      sources: [{ hostId: MINI, label: "Mac mini", state: "outdated" }],
+      preview: {
+        refusals: [],
+        losesAccess: [],
+        blockingChats: [{ chatId: root.chatId, reason: "owner-clash" }],
+        stayingChats: 0,
+        bindingImpacts: [],
+      },
+    };
+    const adapter = overview(inputs, INITIAL_MOVE_CHOICES);
+    expect(adapter.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
+    expect(adapter.choicesLeft).toBe(0);
+    expect(adapter.plan).toBeNull();
+    expect(
+      taskMoveReason(
+        buildMoveOverview(inputs, INITIAL_MOVE_CHOICES),
+        reasonContext,
+      ),
+    ).toMatchObject({ title: `${root.title} can’t move` });
+  });
 
   it("uses the oldest saved date across the tree while the dialog shows the root date", () => {
     const root = { ...INPUTS.chats[0], publishedAt: 300 };

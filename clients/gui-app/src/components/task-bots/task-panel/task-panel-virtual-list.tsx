@@ -33,16 +33,7 @@ import {
   type VirtualItem,
   type Virtualizer,
 } from "@tanstack/react-virtual";
-import {
-  flashSidebarElement,
-  revealSidebarNode,
-  SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
-import {
-  sameChatIdentity,
-  type ChatIdentity,
-} from "@/components/task-bots/chat-authority";
-import { setWorkerPage, WORKER_STEP } from "@/stores/task-bots/worker-pages";
+import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import {
   createVirtualRowPinStore,
   createOwnedVirtualRowPins,
@@ -62,37 +53,12 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 
 export interface PanelVirtualRow {
-  readonly bot?: ChatIdentity;
   readonly fold?: WorkerFold | undefined;
   readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
   readonly estimate: number;
   readonly content: ReactNode;
-}
-
-function revealBotRow(
-  region: HTMLElement,
-  tabId: string,
-  bot: PanelVirtualRow | undefined,
-  nonce: number,
-): boolean {
-  if (!bot) return false;
-  const row = Array.from(
-    region.querySelectorAll<HTMLElement>("[data-row-key]"),
-  ).find((element) => element.dataset.rowKey === bot.key);
-  if (!row || row.closest("[inert], [data-departing]")) return false;
-  const { fold } = bot;
-  if (fold && !fold.open) {
-    setWorkerPage({ tabId, source: "panes" }, fold.botId, fold.id, {
-      open: true,
-      limit: WORKER_STEP,
-      extra: null,
-    });
-  }
-  row.scrollIntoView({ block: "start", inline: "nearest" });
-  flashSidebarElement(row, nonce);
-  return true;
 }
 
 /** A row the list has mounted, drawn at its place in the list. */
@@ -805,15 +771,9 @@ export function TaskPanelVirtualList(props: {
     () =>
       request === null
         ? -1
-        : rows.findIndex((row) =>
-            request.botChats
-              ? row.bot !== undefined &&
-                sameChatIdentity(row.bot, request.botChats)
-              : row.nodeId === request.nodeId,
-          ),
+        : rows.findIndex((row) => row.nodeId === request.nodeId),
     [request, rows],
   );
-  const requestedBot = rows[revealIndex];
   useLayoutEffect(() => {
     if (
       request === null ||
@@ -828,10 +788,7 @@ export function TaskPanelVirtualList(props: {
       !region.checkVisibility()
     )
       return;
-    const revealed = request.botChats
-      ? revealBotRow(region, tabId, requestedBot, request.nonce)
-      : revealSidebarNode(region, request.nodeId, request.nonce);
-    if (revealed) {
+    if (revealSidebarNode(region, request.nodeId, request.nonce)) {
       if (scroller !== null) {
         const search = scroller.querySelector<HTMLElement>(
           '[data-testid="task-panel-bots-search-bar"]',
@@ -864,7 +821,6 @@ export function TaskPanelVirtualList(props: {
     layoutReady,
     virtualizer,
     revealIndex,
-    requestedBot,
     supersedeWidthAnchor,
   ]);
   useLayoutEffect(() => {
@@ -1226,7 +1182,6 @@ function VirtualPanelItem(props: {
       data-row-key={row.key}
       className={cn(
         "absolute left-0 w-full",
-        row.bot && SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         lift?.rowKey === row.key && "z-5",
         props.slide &&
           "motion-safe:transition-transform motion-safe:duration-(--bot-slide) motion-safe:ease-out",

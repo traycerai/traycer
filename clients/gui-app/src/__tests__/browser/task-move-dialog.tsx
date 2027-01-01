@@ -884,6 +884,7 @@ function RequestFixture(): ReactElement {
           taskTitle="Checkout Flow Redesign"
           mode={{
             kind: "accept",
+            selfRequest: false,
             fromTeamName: "Acme Platform",
             askedBy: "Jordan Lee",
             expiresAt: REQUEST_EXPIRES_AT,
@@ -930,6 +931,7 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
   ["team-source", TEAM_INPUTS],
   ["sub-agents", SUB_AGENT_INPUTS],
   ["person-local", PERSON_LOCAL_INPUTS],
+  ["self-request", PERSON_LOCAL_INPUTS],
 ]);
 
 function overviewInputs(recheckStep: number): MoveInputs {
@@ -957,6 +959,7 @@ function OverviewFixture(): ReactElement {
     inputs.direction === "team-to-person"
       ? {
           kind: "accept",
+          selfRequest: STATE === "self-request",
           fromTeamName: "Acme Platform",
           askedBy: "Jordan Lee",
           expiresAt: REQUEST_EXPIRES_AT,

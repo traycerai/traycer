@@ -14,10 +14,14 @@ const harness = vi.hoisted(() => {
   const registryListeners = new Set<() => void>();
   const storeListeners = new Set<() => void>();
   let snapshotLoaded = false;
+  let chatsById: Record<string, object> = {};
   let handle: {
     readonly hostId: string;
     readonly store: {
-      getState: () => { readonly snapshotLoaded: boolean };
+      getState: () => {
+        readonly snapshotLoaded: boolean;
+        readonly chats: { readonly byId: Record<string, object> };
+      };
       subscribe: (listener: () => void) => () => void;
     };
   } | null = null;
@@ -40,11 +44,14 @@ const harness = vi.hoisted(() => {
       snapshotLoaded = ready;
       for (const listener of [...storeListeners]) listener();
     },
+    setChatsById: (rows: Record<string, object>) => {
+      chatsById = rows;
+    },
     mountSession: () => {
       handle = {
         hostId: "host-session",
         store: {
-          getState: () => ({ snapshotLoaded }),
+          getState: () => ({ snapshotLoaded, chats: { byId: chatsById } }),
           subscribe: (listener) => {
             storeListeners.add(listener);
             return () => storeListeners.delete(listener);
@@ -71,6 +78,7 @@ const harness = vi.hoisted(() => {
     openTaskChatInPane: vi.fn(),
     showTaskPanel: vi.fn(),
     setShowWorkers: vi.fn(),
+    clearSearch: vi.fn(),
   };
 });
 
@@ -93,7 +101,10 @@ vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
 }));
 vi.mock("@/stores/task-bots/task-panel-store", () => ({
   useTaskPanelStore: {
-    getState: () => ({ setShowWorkers: harness.setShowWorkers }),
+    getState: () => ({
+      setShowWorkers: harness.setShowWorkers,
+      clearSearch: harness.clearSearch,
+    }),
   },
 }));
 vi.mock("@/lib/registries/epic-session-registry", () => ({
@@ -159,12 +170,15 @@ beforeEach(() => {
     harness.openTaskChatInPane,
     harness.showTaskPanel,
     harness.setShowWorkers,
+    harness.clearSearch,
   ])
     mock.mockClear();
   harness.activateTabIntent.mockReturnValue(true);
+  harness.setChatsById({});
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   harness.unmountSession();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -233,6 +247,13 @@ describe("task move chat remedies", () => {
     );
     const tabId = openTaskTab();
     act(() => harness.mountSession());
+    harness.setChatsById({
+      "chat-from-history": {
+        id: "chat-from-history",
+        hostId: "host-owner",
+        userId: "owner-user",
+      },
+    });
     act(() => harness.setSnapshotLoaded(true));
 
     act(() => view.result.current(action("See chats")));
@@ -244,18 +265,69 @@ describe("task move chat remedies", () => {
       "all",
     );
     expect(harness.setShowWorkers).toHaveBeenCalledExactlyOnceWith(tabId, true);
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId]?.botChats,
-    ).toEqual({
-      id: "chat-from-history",
-      hostId: "host-owner",
-      userId: "owner-user",
-    });
-    expect(harness.openTaskChatInPane).not.toHaveBeenCalled();
-
-    navigate("/settings");
+    expect(harness.clearSearch).toHaveBeenCalledExactlyOnceWith(tabId);
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
-    ).toBeUndefined();
+    ).toMatchObject({ nodeId: "chat-from-history", localChat: true });
+    expect(harness.openTaskChatInPane).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { userId: "someone-else", hostId: "host-owner" },
+    { userId: "owner-user", hostId: "another-host" },
+    { userId: "owner-user", hostId: "host-owner", id: "another-chat" },
+  ])(
+    "does not reveal a See chats remedy when its loaded row differs: %#",
+    (row) => {
+      const view = renderHook(() =>
+        useTaskMoveNavigation(TASK_ID, "History task"),
+      );
+      const tabId = openTaskTab();
+      act(() => harness.mountSession());
+      harness.setChatsById({
+        "chat-from-history": {
+          id: "chat-from-history",
+          ...row,
+        },
+      });
+      act(() => harness.setSnapshotLoaded(true));
+
+      act(() => view.result.current(action("See chats")));
+
+      expect(harness.showTaskPanel).toHaveBeenCalledExactlyOnceWith(
+        TASK_ID,
+        "bots",
+        "all",
+      );
+      expect(harness.setShowWorkers).toHaveBeenCalledExactlyOnceWith(
+        tabId,
+        true,
+      );
+      expect(harness.clearSearch).toHaveBeenCalledExactlyOnceWith(tabId);
+      expect(
+        useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+      ).toBeUndefined();
+    },
+  );
+
+  it("does not open Bots when the task session never becomes ready", () => {
+    vi.useFakeTimers();
+    const view = renderHook(() =>
+      useTaskMoveNavigation(TASK_ID, "History task"),
+    );
+    openTaskTab();
+    act(() => view.result.current(action("See chats")));
+    act(() => harness.mountSession());
+
+    act(() => {
+      vi.advanceTimersByTime(30_001);
+    });
+    act(() => harness.setSnapshotLoaded(true));
+
+    expect(harness.showTaskPanel).not.toHaveBeenCalled();
+    expect(harness.clearSearch).not.toHaveBeenCalled();
+    expect(useSidebarNodeRevealStore.getState().requestsByViewTabId).toEqual(
+      {},
+    );
   });
 });

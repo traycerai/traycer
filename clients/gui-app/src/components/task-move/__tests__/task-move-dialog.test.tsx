@@ -1,5 +1,6 @@
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
@@ -108,12 +109,15 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
 const { TaskMoveDialogHost } = await import("../task-move-dialog");
 let queryClient: QueryClient;
 
-function mount() {
-  const view = render(
+function reviewDialog() {
+  return (
     <QueryClientProvider client={queryClient}>
       <TaskMoveDialogHost />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+function mount() {
+  const view = render(reviewDialog());
   useTaskMoveDialogStore.getState().openOverview({
     taskId: "task-1",
     taskTitle: "Checkout latency",
@@ -234,19 +238,11 @@ describe("task move review", () => {
     ).toContain("A");
 
     harness.source = null;
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(header?.textContent).not.toContain("Personal");
 
     harness.source = { kind: "loading" };
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(header?.querySelector('[data-slot="skeleton"]')).toBeTruthy();
   });
 
@@ -408,6 +404,33 @@ describe("task move review", () => {
     expect(agents[1].textContent).toContain(
       "Everyone in Acme Platform will be able to read selected bots.",
     );
+  });
+
+  it("keeps the newer failed setup check after an older focus refresh succeeds", async () => {
+    const finishes: Array<(result: boolean) => void> = [];
+    harness.refreshDestinationSetup.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishes.push(resolve);
+        }),
+    );
+    harness.inputs = INPUTS;
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByTestId("task-move-setup-details-btn"));
+
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(finishes).toHaveLength(1));
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(finishes).toHaveLength(2));
+
+    finishes[1](false);
+    await screen.findByText("We couldn’t check this move");
+    await act(async () => {
+      finishes[0](true);
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    });
+    expect(screen.getByText("We couldn’t check this move")).toBeTruthy();
   });
 
   it.each([
@@ -672,6 +695,8 @@ describe("task move review", () => {
     const user = userEvent.setup();
     let starts = 0;
     let reads = 0;
+    const laterRead = Promise.withResolvers<unknown>();
+    let deferRead = false;
     harness.taskMove.mockImplementation((call) => {
       if (call.op === "preview")
         return Promise.resolve({
@@ -680,6 +705,7 @@ describe("task move review", () => {
         });
       if (call.op === "get") {
         reads += 1;
+        if (deferRead) return laterRead.promise;
         return Promise.resolve({
           kind: "move",
           move: null,
@@ -690,7 +716,7 @@ describe("task move review", () => {
         return Promise.resolve({ kind: "refused", code: "TASK_MOVING" });
       return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
     });
-    mount();
+    const view = mount();
     await waitFor(() =>
       expect(screen.getByTestId("task-move-start")).toHaveProperty(
         "disabled",
@@ -710,6 +736,19 @@ describe("task move review", () => {
     expect(
       harness.taskMove.mock.calls.filter(([call]) => call.op === "preview"),
     ).toHaveLength(beforePreviews);
+    deferRead = true;
+    const start = screen.getByTestId("task-move-start");
+    start.focus();
+    const poll = queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.moves(),
+      type: "active",
+    });
+    await waitFor(() => expect(reads).toBeGreaterThan(beforeReads + 1));
+    view.rerender(reviewDialog());
+    expect(document.activeElement).toBe(start);
+    laterRead.resolve({ kind: "move", move: null, startsAllowed: true });
+    await poll;
+    expect(screen.queryByTestId("task-move-blocker")).toBeNull();
   });
 
   it("replaces a stale CHAT_NOT_MOVABLE refusal with the private bot found in a fresh preview", async () => {
@@ -719,12 +758,16 @@ describe("task move review", () => {
       throw new Error("expected loaded move inputs");
     const preview = inputs.preview;
     let starts = 0;
+    const laterPreview = Promise.withResolvers<unknown>();
+    let deferPreview = false;
     harness.taskMove.mockImplementation((call) => {
-      if (call.op === "preview")
+      if (call.op === "preview") {
+        if (deferPreview) return laterPreview.promise;
         return Promise.resolve({
           kind: "preview",
           preview: harness.inputs?.preview ?? null,
         });
+      }
       if (call.op === "start" && starts++ === 0) {
         harness.inputs = {
           ...inputs,
@@ -743,7 +786,7 @@ describe("task move review", () => {
       }
       return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
     });
-    mount();
+    const view = mount();
     await user.click(await screen.findByRole("button", { name: "Share some" }));
     const privateChoice = screen.getByRole("checkbox", {
       name: /Flame graph scratch/,
@@ -765,6 +808,24 @@ describe("task move review", () => {
           .length,
       ).toBeGreaterThan(previewsBefore),
     );
+    deferPreview = true;
+    const retry = queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.previews(),
+      type: "active",
+    });
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.filter(([call]) => call.op === "preview")
+          .length,
+      ).toBeGreaterThan(previewsBefore + 1),
+    );
+    view.rerender(reviewDialog());
+    expect(screen.queryByTestId("task-move-blocker")).toBeNull();
+    laterPreview.resolve({ kind: "preview", preview: harness.inputs?.preview });
+    await retry;
+    expect(
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ }),
+    ).toBeTruthy();
   });
 
   it("rechecks a blocked reason and keeps the review answers", async () => {
@@ -889,11 +950,7 @@ describe("task move review", () => {
       screen.queryByRole("button", { name: "Open team members" }),
     ).toBeNull();
     harness.readsLoading = false;
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     await screen.findByTestId("task-move-blocker");
     expect(
       screen.getByRole("button", { name: "Open team members" }),
@@ -1050,17 +1107,9 @@ describe("task move review", () => {
     ).not.toBeNull();
     expect(harness.navigate).toHaveBeenCalledWith("mcp-servers");
     harness.pathname = "/settings";
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     harness.pathname = "/";
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
     await waitFor(() =>
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
@@ -1097,17 +1146,9 @@ describe("task move review", () => {
       true,
     );
     harness.pathname = "/settings";
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     harness.pathname = "/epics/task-2/chat";
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(useTaskMoveDialogStore.getState().suspendedForConnectors).toBeNull();
     expect(useTaskMoveDialogStore.getState().draftsByKey.has(draftKey)).toBe(
       false,
@@ -1175,21 +1216,13 @@ describe("task move review", () => {
         },
       ],
     });
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(
       useTaskMoveDialogStore.getState().suspendedForConnectors,
     ).not.toBeNull();
     const splitState = useTabsStore.getState();
     useTabsStore.setState({ ...splitState, items: [], activeItemId: null });
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
-    );
+    view.rerender(reviewDialog());
     expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
     await waitFor(() =>
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),

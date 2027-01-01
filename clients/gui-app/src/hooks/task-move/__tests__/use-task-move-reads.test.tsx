@@ -131,6 +131,12 @@ vi.mock("@/hooks/environment/use-environment-members-list", () => ({
               inviteState: "accepted",
             },
             {
+              userId: "user-editor",
+              displayName: "Alex Brown",
+              effectiveRole: "editor",
+              inviteState: "accepted",
+            },
+            {
               userId: "user-pending",
               displayName: "Pending Person",
               effectiveRole: "admin",
@@ -799,7 +805,7 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
 });
 
 describe("useTaskMoveReads names", () => {
-  it("uses a projected title only for its owner and reads the creator from the chat", () => {
+  it("uses a projected title only for its owner", () => {
     harness.collaborators = TEAM_OWNED;
     harness.projectedTitles = {
       "c-box": { title: "Bisect deploys", userId: "env-acme" },
@@ -825,7 +831,6 @@ describe("useTaskMoveReads names", () => {
       "On Dana's laptop",
       "Dana's cloud title",
     ]);
-    expect(result.current.inputs.chats[0].creatorUserId).toBe("user-dana");
   });
 });
 
@@ -841,6 +846,7 @@ describe("useTaskMoveReads access facts", () => {
     expect(view.result.current.sourceCanEdit).toBe(true);
     expect(view.result.current.targetAdmin).toBe(false);
     expect(view.result.current.targetEditor).toBe(true);
+    expect(view.result.current.sourceEditorNames).toEqual(["Alex Brown"]);
     expect(view.result.current.sourceAdminNames).toEqual(["Dana Whitfield"]);
     expect(view.result.current.targetAdminNames).toEqual(["Northwind Admin"]);
 

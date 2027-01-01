@@ -13,7 +13,7 @@ import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import type { MoveRemedy } from "@/lib/task-move/task-move-reason";
 import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { requestBotChatsReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
 type ChatRemedy = Extract<MoveRemedy, { readonly chat: unknown }>;
@@ -76,18 +76,23 @@ export function useTaskMoveNavigation(
         }
         const handle = registry.peek(taskId);
         if (!handle?.store.getState().snapshotLoaded) return;
+        cancel();
         if (label === "See chats") {
-          stopWaiting?.();
           showTaskPanel(taskId, "bots", "all");
-          useTaskPanelStore.getState().setShowWorkers(active, true);
-          stopWaiting = requestBotChatsReveal(active, {
-            id: chat.chatId,
-            hostId: chat.hostId,
-            userId: chat.ownerUserId,
-          });
+          const panel = useTaskPanelStore.getState();
+          panel.setShowWorkers(active, true);
+          panel.clearSearch(active);
+          const { byId } = handle.store.getState().chats;
+          if (!Object.hasOwn(byId, chat.chatId)) return;
+          const row = byId[chat.chatId];
+          if (
+            row.id === chat.chatId &&
+            row.userId === chat.ownerUserId &&
+            (row.hostId ?? handle.hostId) === chat.hostId
+          )
+            requestPanelChatReveal(active, chat.chatId);
           return;
         }
-        cancel();
         openTaskChatInPane(
           {
             taskId,

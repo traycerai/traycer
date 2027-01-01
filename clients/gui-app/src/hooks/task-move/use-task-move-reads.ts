@@ -151,6 +151,7 @@ interface MovePermissions {
   readonly sourceCanEdit: boolean;
   readonly targetAdmin: boolean;
   readonly targetEditor: boolean;
+  readonly sourceEditorNames: ReadonlyArray<string>;
   readonly sourceAdminNames: ReadonlyArray<string>;
   readonly targetAdminNames: ReadonlyArray<string>;
   readonly planHandle: string | null;
@@ -496,24 +497,22 @@ function sourcePlace(input: {
     : null;
 }
 
-function useMoveAdminNames(
-  environmentId: string | null,
-  viewerId: string,
-): ReadonlyArray<string> {
+function useMoveMemberNames(environmentId: string | null, viewerId: string) {
   const list = useEnvironmentMembersList(environmentId, environmentId !== null);
-  if (list.isError || list.isPending) return [];
-  return list.members.flatMap((member) => {
-    if (
-      member.inviteState !== "accepted" ||
-      member.effectiveRole !== "admin" ||
-      member.userId === viewerId
-    )
-      return [];
-    const name = displayPersonName(member.displayName);
-    return name && name !== member.userId && name !== member.email?.trim()
-      ? [name]
-      : [];
-  });
+  const admins: string[] = [];
+  const editors: string[] = [];
+  if (!list.isError && !list.isPending) {
+    for (const member of list.members) {
+      if (member.inviteState !== "accepted" || member.userId === viewerId)
+        continue;
+      const name = displayPersonName(member.displayName);
+      if (!name || name === member.userId || name === member.email?.trim())
+        continue;
+      if (member.effectiveRole === "admin") admins.push(name);
+      if (member.effectiveRole === "editor") editors.push(name);
+    }
+  }
+  return { admins, editors };
 }
 
 function useMovePermissions(
@@ -528,8 +527,9 @@ function useMovePermissions(
   const sourceRole = environments.find(
     (row) => row.environmentId === sourceId,
   )?.effectiveRole;
-  const sourceAdminNames = useMoveAdminNames(sourceId, viewerId);
-  const targetAdminNames = useMoveAdminNames(
+  const { admins: sourceAdminNames, editors: sourceEditorNames } =
+    useMoveMemberNames(sourceId, viewerId);
+  const { admins: targetAdminNames } = useMoveMemberNames(
     destination?.environmentId ?? null,
     viewerId,
   );
@@ -542,6 +542,7 @@ function useMovePermissions(
       targetAdmin,
       targetEditor: destination?.effectiveRole === "editor",
       sourceAdminNames,
+      sourceEditorNames,
       targetAdminNames,
       planHandle: targetAdmin ? destination.providerHandle : null,
     },
@@ -873,7 +874,6 @@ function moveChatsOf(
       }),
       hostId: chat.ownerHostId,
       ownerUserId: chat.identity.ownerUserId,
-      creatorUserId: chat.creatorUserId ?? null,
       isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),

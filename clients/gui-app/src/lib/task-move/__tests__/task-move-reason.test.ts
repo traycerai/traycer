@@ -21,6 +21,8 @@ interface ReasonOptions {
   readonly planHandle: string | null;
   readonly choices: MoveChoices;
   readonly sourceAdmins: readonly string[];
+  readonly sourceCanEdit: boolean;
+  readonly sourceEditors: readonly string[];
   readonly targetAdmins: readonly string[];
   readonly targetAdmin: boolean;
   readonly targetCanEdit: boolean;
@@ -282,7 +284,7 @@ describe("task move reasons", () => {
     ).toMatchObject({
       ways: [
         {
-          title: "Ask Ari and Bea to move it",
+          title: "Ask Ari or Bea to move it",
           detail: "They are the team’s admins.",
         },
       ],
@@ -391,6 +393,61 @@ describe("task move reasons", () => {
       kind: "computer",
       error:
         "The chat “Latency trace” of Find the p99 regression already runs on build-box-01. Pick another one.",
+    });
+  });
+
+  it("keeps an unticked private oversized chat neutral when a shared bot has its ID", () => {
+    const privateChat = {
+      ...scratch,
+      chatId: "shared-id",
+      title: "Private oversized",
+    };
+    const sharedChat = {
+      ...api,
+      chatId: "shared-id",
+      title: "Colleague’s healthy bot",
+      ownerUserId: "user-priya",
+      isPrivate: false,
+    };
+    const input = withBlockers(
+      [
+        {
+          chatId: privateChat.chatId,
+          reason: "too-large",
+          historyBytes: 4_000_000,
+        },
+      ],
+      { ...INPUTS, chats: [privateChat, sharedChat] },
+    );
+    expect(reasonFor(input, {})).toMatchObject({
+      kind: "blocked",
+      title: "A chat can’t move",
+      ways: [],
+    });
+    expect(
+      buildMoveOverview(input, INITIAL_MOVE_CHOICES).ready.plan,
+    ).toBeNull();
+    expect(
+      reasonFor(
+        {
+          ...input,
+          chats: [
+            { ...sharedChat, ownerUserId: INPUTS.viewerUserId },
+            { ...privateChat, ownerUserId: INPUTS.environmentId },
+          ],
+        },
+        {},
+      ),
+    ).toMatchObject({
+      code: "too-large",
+      ways: [
+        {
+          action: {
+            label: "Open bot",
+            chat: { ownerUserId: INPUTS.viewerUserId },
+          },
+        },
+      ],
     });
   });
 
@@ -515,33 +572,44 @@ describe("task move reasons", () => {
     },
   );
 
-  it("offers Delete only when the viewer created the affected chat", () => {
-    const otherCreator: MoveInputs = {
-      ...INPUTS,
-      direction: "team-to-team",
-      sourceEnvironmentId: "env-old",
-      chats: [{ ...api, ownerUserId: "env-old", creatorUserId: "user-priya" }],
-    };
-    const input = withBlockers(
-      [{ chatId: "c-api", reason: "no-synced-copy" }],
-      otherCreator,
-    );
-    const mine = {
-      ...input,
-      chats: [{ ...input.chats[0], creatorUserId: INPUTS.viewerUserId }],
-    };
-    expect(reasonFor(mine, {})).toMatchObject({
-      ways: [{ action: null }, { action: { label: "Open bot" } }],
-    });
-    expect(reasonFor(input, {})).toMatchObject({
+  it("offers Delete based on ownership and source-team edit permission", () => {
+    const blocked = (ownerUserId: string) =>
+      withBlockers([{ chatId: api.chatId, reason: "no-synced-copy" }], {
+        ...INPUTS,
+        direction: "team-to-team",
+        sourceEnvironmentId: "env-old",
+        chats: [{ ...api, ownerUserId }],
+      });
+    const team = blocked("env-old");
+    const allowed = {
       ways: [
-        { title: "Turn on MacBook Pro" },
+        { action: null },
         {
-          title: "Ask Priya Shah to delete Find the p99 regression",
+          title: "Delete Find the p99 regression",
+          action: { label: "Open bot" },
+        },
+      ],
+    };
+    const ask = (name: string) => ({
+      ways: [
+        { action: null },
+        {
+          title: `Ask ${name} to delete Find the p99 regression`,
           action: null,
         },
       ],
     });
+    expect(reasonFor(blocked(INPUTS.viewerUserId), {})).toMatchObject(allowed);
+    expect(
+      reasonFor(blocked("user-priya"), { sourceCanEdit: true }),
+    ).toMatchObject(ask("Priya Shah"));
+    expect(reasonFor(team, { sourceCanEdit: true })).toMatchObject(allowed);
+    expect(reasonFor(team, { sourceCanEdit: false })).toMatchObject(
+      ask("an admin or editor"),
+    );
+    expect(
+      reasonFor(team, { sourceAdmins: ["Ari"], sourceEditors: ["Bea"] }),
+    ).toMatchObject(ask("Ari or Bea"));
   });
 
   it("gives an outdated source its own update wording", () => {
@@ -794,24 +862,24 @@ describe("task move reasons", () => {
     });
   });
 
-  it("names the person who started the current move when known", () => {
-    expect(
-      reasonFor(INPUTS, {
-        move: baseMove({ requestedByUserId: "user-priya" }),
-      }),
-    ).toMatchObject({ detail: "Priya Shah started a move to Acme Platform." });
+  it("uses the team destination when the requester isn’t supplied", () => {
     expect(
       reasonFor(INPUTS, { move: baseMove({ requestedByUserId: null }) }),
     ).toMatchObject({ detail: "This task is moving to Acme Platform." });
   });
-
-  it("offers the current frozen move", () => {
-    expect(
-      reasonFor(INPUTS, { move: baseMove({ requestedByUserId: "user-me" }) }),
-    ).toMatchObject({
+  it.each([
+    ["user-me", "You"],
+    ["user-priya", "Priya Shah"],
+  ])("names the requester %s moving to Personal", (requestedByUserId, name) => {
+    const move = baseMove({
+      from: { kind: "team", environmentId: "env-old" },
+      to: { kind: "personal", userId: "user-me" },
+      requestedByUserId,
+    });
+    expect(reasonFor(INPUTS, { move })).toMatchObject({
       code: "TASK_MOVING",
       title: "It’s already moving",
-      detail: "You started a move to Acme Platform.",
+      detail: `${name} started a move to Personal.`,
       ways: [{ title: "Follow that move", action: "Show the move" }],
     });
   });

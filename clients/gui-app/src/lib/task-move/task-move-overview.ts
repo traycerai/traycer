@@ -664,6 +664,9 @@ function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
     if (disabledBy !== null) {
       const label = labels.get(disabledBy.chat.hostId) ?? "a computer";
       switch (disabledBy.reason) {
+        case "owner-clash":
+          syncDisabledReason = `${disabledBy.chat.title} can’t move because its identity is already in use.`;
+          break;
         case "no-synced-copy":
           syncDisabledReason = `No synced copy on cloud — turn ${label} on, or leave with you.`;
           break;

@@ -61,6 +61,7 @@ export type TaskMoveReviewMode =
     }
   | {
       readonly kind: "accept";
+      readonly selfRequest: boolean;
       readonly fromTeamName: string | null | undefined;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
@@ -172,7 +173,7 @@ export function DeclineMove({
   return (
     <Button
       type="button"
-      variant="destructive"
+      variant={mode.selfRequest ? "secondary" : "ghost"}
       disabled={busy}
       onClick={mode.onDecline}
       data-testid="task-move-decline"
@@ -184,7 +185,7 @@ export function DeclineMove({
           variant={undefined}
         />
       ) : null}
-      Decline
+      {mode.selfRequest ? "Cancel" : "Decline"}
     </Button>
   );
 }

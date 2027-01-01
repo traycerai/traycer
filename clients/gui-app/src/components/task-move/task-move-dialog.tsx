@@ -252,6 +252,7 @@ interface AcceptReviewContext {
   readonly acceptTarget: TaskMoveAcceptTarget;
   readonly retryPersonal: (() => void) | null;
   readonly moveId: string;
+  readonly selfRequest: boolean;
   readonly fromTeamName: string | null | undefined;
   readonly askedBy: string | null;
   readonly expiresAt: number | null;
@@ -305,7 +306,11 @@ function TaskMoveAcceptDialog(props: {
       return;
     }
     onClose();
-    toast("You declined the move. Nothing changed.");
+    toast(
+      request.selfRequest
+        ? "Nothing was moved."
+        : "You declined the move. Nothing changed.",
+    );
   });
 
   const closedLine = endedLine ?? request.closedLine;
@@ -324,6 +329,7 @@ function TaskMoveAcceptDialog(props: {
     acceptTarget: target,
     retryPersonal: request.retryPersonal,
     moveId: target.moveId,
+    selfRequest: request.selfRequest,
     fromTeamName:
       request.teamName ??
       (request.personalEnvironmentId === null && request.retryPersonal === null
@@ -386,6 +392,7 @@ function reviewModeOf(
   if (acceptContext !== null) {
     return {
       kind: "accept",
+      selfRequest: acceptContext.selfRequest,
       fromTeamName: acceptContext.fromTeamName,
       retryPersonal: acceptContext.retryPersonal,
       askedBy: acceptContext.askedBy,
@@ -488,10 +495,9 @@ function reviewWithAnswer(
   const overview = formatMoveOverview(facts, reason);
   return {
     ...overview,
-    plan:
-      !reason && previewAnswersPlan(previewQuery, draftPlan, overview.plan)
-        ? overview.plan
-        : null,
+    plan: previewAnswersPlan(previewQuery, draftPlan, overview.plan)
+      ? overview.plan
+      : null,
   };
 }
 
@@ -537,16 +543,11 @@ function currentStartResult(
 ) {
   const sent = send.data;
   if (sent?.kind !== "refused") return sent;
-  if (
-    sent.code === "TASK_MOVING" &&
-    current.dataUpdatedAt >= send.submittedAt &&
-    !current.isFetching
-  )
+  if (sent.code === "TASK_MOVING" && current.dataUpdatedAt >= send.submittedAt)
     return undefined;
   if (
     sent.code === "CHAT_NOT_MOVABLE" &&
     preview.dataUpdatedAt >= send.submittedAt &&
-    !preview.isFetching &&
     !preview.isPlaceholderData
   )
     return undefined;
@@ -637,6 +638,7 @@ function useRemedyContext(reads: TaskMoveReads) {
     names: inputs.names,
     sourceAdmin: reads.sourceAdmin,
     sourceAdmins: reads.sourceAdminNames,
+    sourceEditors: reads.sourceEditorNames,
     targetAdmins: reads.targetAdminNames,
     targetAdmin: reads.targetAdmin,
     targetCanEdit: [reads.targetAdmin, reads.targetEditor].some(Boolean),

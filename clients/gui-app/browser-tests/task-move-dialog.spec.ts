@@ -216,7 +216,20 @@ test("person-local Open Settings button keeps the small button metrics", async (
   expect(box?.height).toBeCloseTo(1.75 * rootSize, 1);
   await expect(settings).toHaveCSS("padding-left", `${0.625 * rootSize}px`);
   await expect(settings).toHaveCSS("padding-right", `${0.625 * rootSize}px`);
-  await expect(settings).toHaveCSS("font-size", `${0.8125 * rootSize}px`);
+  await expect(settings).toHaveCSS("font-size", `${0.875 * rootSize}px`);
+});
+
+test("blocked requests distinguish cancelling your own from declining someone else’s", async ({
+  page,
+}) => {
+  const other = await open(page, "person-local");
+  const buttons = other.locator('[data-slot="dialog-footer"] button');
+  await expect(buttons).toHaveText(["Decline", "Close", "Check again"]);
+  await expect(buttons.first()).toHaveAttribute("data-variant", "ghost");
+  const own = await open(page, "self-request");
+  const actions = own.locator('[data-slot="dialog-footer"] button');
+  await expect(actions).toHaveText(["Cancel", "Check again"]);
+  await expect(actions.first()).toHaveAttribute("data-variant", "secondary");
 });
 
 test("a waiting request renders the recipient strip", async ({ page }) => {

@@ -39,6 +39,8 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   loading: false,
   personalAvailable: true,
+  requesterId: "user-dana" as string | null,
+  teamLabel: "Acme Platform",
   previewRefusals: [] as string[],
   noPersonalComputer: false,
   refreshDestinationSetup: vi.fn<() => Promise<boolean>>(),
@@ -98,7 +100,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
               kind: "team",
               ownerId: "team-acme",
               effectiveRole: "admin",
-              label: "Acme Platform",
+              label: harness.teamLabel,
             },
             ...(harness.personalAvailable
               ? [
@@ -167,7 +169,7 @@ function request(): TaskMove {
     to: { kind: "personal", userId: "user-me" },
     targetHostId: null,
     state: "requested",
-    requestedByUserId: "user-dana",
+    requestedByUserId: harness.requesterId,
     expiresAt: null,
   });
 }
@@ -194,6 +196,8 @@ beforeEach(() => {
   queryClient = new QueryClient();
   harness.loading = false;
   harness.personalAvailable = true;
+  harness.requesterId = "user-dana";
+  harness.teamLabel = "Acme Platform";
   harness.previewRefusals = [];
   harness.noPersonalComputer = false;
   harness.refreshDestinationSetup.mockReset().mockResolvedValue(true);
@@ -450,6 +454,74 @@ describe("task move request acceptance", () => {
       expect(screen.queryByTestId("task-move-blocker")).toBeNull(),
     );
   });
+
+  it("lets the requester cancel a blocked self-request and shows no decline or close footer", async () => {
+    harness.requesterId = "user-me";
+    harness.noPersonalComputer = true;
+    const user = userEvent.setup();
+    mountAccept();
+
+    await screen.findByTestId("task-move-blocker");
+    const footer = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-footer"]');
+    expect(footer?.textContent).toContain("Cancel");
+    expect(footer?.textContent).toContain("Check again");
+    expect(footer?.textContent).not.toContain("Decline");
+    expect(footer?.textContent).not.toContain("Close");
+    if (!(footer instanceof HTMLElement)) throw new Error("Missing footer");
+    await user.click(within(footer).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    expect(harness.toast).toHaveBeenCalledWith("Nothing was moved.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps X as a close-only action for a blocked self-request", async () => {
+    harness.requesterId = "user-me";
+    harness.previewRefusals = ["FEATURE_OFF"];
+    const user = userEvent.setup();
+    mountAccept();
+
+    await screen.findByTestId("task-move-blocker");
+    expect(
+      screen.getByRole("dialog").querySelector('[data-slot="dialog-footer"]')
+        ?.textContent,
+    ).toBe("Cancel");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls("decline")).toHaveLength(0);
+    expect(harness.toast).not.toHaveBeenCalled();
+  });
+
+  it("uses Cancel for a self-request review", async () => {
+    harness.requesterId = "user-me";
+    mountAccept();
+    await screen.findByRole("button", { name: "Accept and move" });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
+  it.each(["user-dana", null])(
+    "keeps ghost Decline for a request from %s",
+    async (requesterId) => {
+      harness.requesterId = requesterId;
+      mountAccept();
+      const decline = await screen.findByRole("button", { name: "Decline" });
+      expect(decline.dataset.variant).toBe("ghost");
+    },
+  );
+
+  it.each(["env-acme", "team-acme", "dana@acme.com"] as const)(
+    "does not show the source team identifier or email %s as its name",
+    async (untrustedName) => {
+      harness.teamLabel = untrustedName;
+      harness.noPersonalComputer = true;
+      mountAccept();
+      await screen.findByTestId("task-move-blocker");
+      expect(document.body.textContent).not.toContain(untrustedName);
+      expect(document.body.textContent).toContain("the team");
+    },
+  );
 
   it.each([
     ["ADMIN_REQUIRED", "The person who asked can no longer move this task."],

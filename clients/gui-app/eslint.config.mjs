@@ -1129,12 +1129,6 @@ function noRestyle(extras) {
 // An unmatched pattern starts from layout. Permissive families are rejected.
 const restyleExemptions = [
   {
-    // In the narrow move dialog the remedy and bot rows share one label
-    // size with the chat count so the adjacent bot name has room to fit.
-    files: ["src/components/task-move/task-move-blocked.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["text-[0.8125rem]"] }],
-  },
-  {
     // Not the theme's colours at all, and already exempt from `no-raw-colors`
     // for the same reason: the sign-in hero paints on `StandaloneShell`'s
     // fixed dark artwork (white button, near-black label, in BOTH

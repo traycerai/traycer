@@ -63,6 +63,7 @@ interface Context {
   readonly move: TaskMove | null;
   readonly refusals: readonly TaskMoveRefusalCode[];
   readonly failed: boolean;
+  readonly sourceEditors?: readonly string[];
   readonly sourceAdmins?: readonly string[];
   readonly targetAdmins?: readonly string[];
   readonly targetAdmin?: boolean;
@@ -153,7 +154,7 @@ function frozenMove(move: TaskMove, context: Context): BlockedMove {
   const destination =
     move.to.kind === "team"
       ? label(context.names.get(move.to.environmentId), move.to.environmentId)
-      : null;
+      : "Personal";
   let detail = "A move is in progress.";
   if (destination)
     detail = starter
@@ -254,6 +255,12 @@ function tooMany(facts: MoveFacts): MoveReason {
   };
 }
 
+function editableClash(tree: Tree): boolean {
+  return (
+    tree.root.isPrivate || tree.offline?.disabledBy?.reason === "owner-clash"
+  );
+}
+
 function clash(
   facts: MoveFacts,
   chatId: string,
@@ -282,7 +289,7 @@ function clash(
         chatId,
       }),
     );
-  if (active.length === 1 && active[0].root.isPrivate) return null;
+  if (active.length === 1 && editableClash(active[0])) return null;
   const duplicate = active.length > 1;
   return blocked(
     "owner-clash",
@@ -381,22 +388,30 @@ function unsaved(
         : "The bot is saved when it’s on. Then check again.",
       removed && context.sourceCanEdit ? "Connect a computer" : null,
     ),
-    deleteWay(tree, tree.root, null, context),
+    deleteWay(facts, tree, tree.root, context),
   );
 }
 
 function deleteWay(
+  facts: MoveFacts,
   tree: Tree,
   chat: MoveChat,
-  child: string | null,
   context: Context,
 ): Way {
-  const ownerOf = (row: MoveChat) => row.creatorUserId ?? row.ownerUserId;
-  const other = (child ? [chat] : tree.members).find(
-    (row) => ownerOf(row) !== context.viewerUserId,
+  const child = chat !== tree.root ? chat.title : null;
+  const other = (child ? [chat] : tree.members).find((row) =>
+    row.ownerUserId === facts.sourceEnvironmentId
+      ? !context.sourceCanEdit
+      : row.ownerUserId !== context.viewerUserId,
   );
   const owner =
-    other && label(context.names.get(ownerOf(other)), ownerOf(other));
+    other &&
+    (other.ownerUserId === facts.sourceEnvironmentId
+      ? peopleToAsk([
+          ...(context.sourceAdmins ?? []),
+          ...(context.sourceEditors ?? []),
+        ]) || "an admin or editor"
+      : label(context.names.get(other.ownerUserId), other.ownerUserId));
   const subject = child ? `the chat “${child}”` : tree.root.title;
   return way(
     other
@@ -450,7 +465,7 @@ function chatReason(
           ? `A chat of ${bot} is too long`
           : `The history of ${bot} is too large`,
         `${child ? `“${child}”` : "It"} has more history than a move can take.`,
-        deleteWay(tree, chat, child, context),
+        deleteWay(facts, tree, chat, context),
       );
     case "transfer-open":
       return blocked(
@@ -501,6 +516,12 @@ function firstChatReason(
   facts: MoveFacts,
   context: Context,
 ): MoveReason | null {
+  if (facts.ready.missing.some((item) => item.kind === "ambiguous"))
+    return blocked(
+      "CHAT_NOT_MOVABLE",
+      "A chat can’t move",
+      "We couldn’t tell which chat has the problem.",
+    );
   let first: { tree: Tree; problem: Tree["problems"][number] } | null = null;
   for (const item of facts.ready.missing) {
     if (item.kind !== "chat") continue;
@@ -570,6 +591,11 @@ function outsideOwner(facts: MoveFacts, viewer: string): string | null {
   );
 }
 
+function peopleToAsk(names: readonly string[]): string {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
 function notOwner(facts: MoveFacts): BlockedMove {
   const owners =
     facts.now.owners?.flatMap((person) =>
@@ -583,7 +609,7 @@ function notOwner(facts: MoveFacts): BlockedMove {
       ? `${name} ${owners.length === 1 ? "owns" : "own"} this task.`
       : "You don’t own this task.",
     way(
-      `Ask ${name || "the owner"} to move it`,
+      `Ask ${peopleToAsk(owners) || "the owner"} to move it`,
       "They can do it from Sharing or from History.",
       null,
     ),
@@ -597,7 +623,7 @@ function askAdmin(
   fallback: string,
 ): Way {
   const admins = names?.flatMap((name) => displayPersonName(name) ?? []) ?? [];
-  const who = listWords(admins);
+  const who = peopleToAsk(admins);
   const detail =
     admins.length === 1
       ? `${who} is ${team}’s admin.`

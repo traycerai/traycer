@@ -60,7 +60,6 @@ export interface MoveChat {
   readonly hostId: string;
   /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
   readonly ownerUserId: string;
-  readonly creatorUserId?: string | null;
   /** The viewer's own private chat; it moves only when explicitly selected. */
   readonly isPrivate: boolean;
   /** The provider its chat runs on, or `null` when unknown. */
@@ -315,7 +314,10 @@ interface MoveTree extends ChatTree {
   readonly offline: {
     readonly hostId: string;
     readonly answer: "sync" | "leave" | null;
-    readonly disabledBy: ChatProblem | null;
+    readonly disabledBy:
+      | ChatProblem
+      | { readonly reason: "owner-clash"; readonly chat: MoveChat }
+      | null;
   } | null;
 }
 
@@ -363,6 +365,7 @@ type Missing =
   | { readonly kind: "choice"; readonly root: MoveChat }
   | { readonly kind: "refusal"; readonly code: TaskMoveRefusalCode }
   | { readonly kind: "unmatched" }
+  | { readonly kind: "ambiguous" }
   | {
       readonly kind: "chat";
       readonly tree: MoveTree;
@@ -384,6 +387,7 @@ type ComputerWork = (
 export interface MoveFacts {
   readonly direction: MoveDirection;
   readonly teamName: string;
+  readonly sourceEnvironmentId: string | null;
   readonly now: Side;
   readonly after: Side;
   readonly access: Access;
@@ -655,12 +659,13 @@ function offlineChoice(
   hostId: string,
   answer: "sync" | "leave" | null,
   problems: readonly ChatProblem[],
+  held: MoveChat | undefined,
 ): MoveTree["offline"] {
   const disabledBy =
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
     problems.find((p) => p.reason !== "on-target-computer") ??
-    null;
+    (held ? { reason: "owner-clash" as const, chat: held } : null);
   return { hostId, answer, disabledBy };
 }
 
@@ -668,17 +673,45 @@ function isTreeBlocker(problem: BlockingChat): problem is TreeBlocker {
   return problem.reason !== "owner-clash";
 }
 
-function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
+// The preview reports IDs without owners, including problems of private
+// trees the viewer left unticked. Never attach those to a shared twin.
+function resolveBlockers(
+  trees: readonly ChatTree[],
+  destinationId: string,
+  blockers: readonly BlockingChat[],
+) {
+  const candidates = new Map<string, MoveChat | null>();
+  for (const { root, members } of trees) {
+    if (root.ownerUserId === destinationId) continue;
+    for (const chat of members) {
+      const id = chat.chatId;
+      candidates.set(id, candidates.has(id) ? null : chat);
+    }
+  }
+  const problems = new Map<MoveChat, ChatProblem[]>();
+  const held = new Set<MoveChat>();
+  const unresolved: Missing[] = [];
+  for (const blocker of blockers) {
+    const chat = candidates.get(blocker.chatId);
+    if (chat === undefined) {
+      unresolved.push({ kind: "unmatched" });
+    } else if (!isTreeBlocker(blocker)) {
+      if (chat) held.add(chat);
+    } else if (chat === null) {
+      unresolved.push({ kind: "ambiguous" });
+    } else {
+      const rows = problems.get(chat) ?? [];
+      rows.push({ ...blocker, chat });
+      problems.set(chat, rows);
+    }
+  }
+  return { problems, held, unresolved };
+}
+
+function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
   const hosts = new Map(
     inputs.sources.map((source) => [source.hostId, source.state]),
   );
-  const byChat = new Map<string, TreeBlocker[]>();
-  for (const problem of inputs.preview?.blockingChats ?? []) {
-    if (!isTreeBlocker(problem)) continue;
-    const problems = byChat.get(problem.chatId) ?? [];
-    problems.push(problem);
-    byChat.set(problem.chatId, problems);
-  }
   const destinationId =
     inputs.direction === "team-to-person"
       ? inputs.viewerUserId
@@ -691,6 +724,11 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
       return title === chat.title ? chat : { ...chat, title };
     }),
   );
+  const resolved = resolveBlockers(
+    trees,
+    destinationId,
+    inputs.preview?.blockingChats ?? [],
+  );
   const selected = (root: MoveChat) =>
     root.ownerUserId !== destinationId &&
     (!root.isPrivate || choices.privateTicked.has(root.chatId));
@@ -701,23 +739,23 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     for (const { root, members } of trees)
       if (selected(root) && members.some(isOff)) offIds.add(root.chatId);
   }
-  return trees.map(({ root, members }): MoveTree => {
+  const reviewed = trees.map(({ root, members }): MoveTree => {
     const atTarget = root.ownerUserId === destinationId;
-    const problems = atTarget
-      ? []
-      : members.flatMap((chat) =>
-          (byChat.get(chat.chatId) ?? []).map((problem) => ({
-            ...problem,
-            chat,
-          })),
-        );
+    const problems = members.flatMap(
+      (chat) => resolved.problems.get(chat) ?? [],
+    );
     const off = members.find(isOff);
     const wanted = selected(root);
     const asks = wanted && offIds.has(root.chatId);
     const answer = asks ? (choices.offline[root.chatId] ?? null) : undefined;
     const offline =
       off && answer !== undefined
-        ? offlineChoice(off.hostId, answer, problems)
+        ? offlineChoice(
+            off.hostId,
+            answer,
+            problems,
+            members.find((chat) => resolved.held.has(chat)),
+          )
         : null;
     const copy =
       asks ||
@@ -739,6 +777,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
         : members.filter((chat) => chat.isPrivate).length,
     };
   });
+  return { trees: reviewed, unresolved: resolved.unresolved };
 }
 
 function workOf(
@@ -754,7 +793,8 @@ function workOf(
   const work = inputs.sources
     .filter((source) => hosts.has(source.hostId))
     .map((source): ComputerWork => {
-      const { hostId, label, state } = source;
+      const { hostId, state } = source;
+      const label = personName(hostId, source.label) ?? "a computer";
       if (state !== "ok")
         return {
           hostId,
@@ -827,24 +867,17 @@ function readiness(
   inputs: MoveInputs,
   proposed: readonly MoveTree[],
   draftPlan: TaskMovePlan | null,
-  selectedClashes: readonly string[],
+  {
+    selectedClashes,
+    unresolved,
+  }: {
+    readonly selectedClashes: readonly string[];
+    readonly unresolved: readonly Missing[];
+  },
 ): MoveFacts["ready"] {
-  const missing: Missing[] = [];
+  const missing = [...unresolved];
   if (inputs.preview === null) missing.push({ kind: "preview" });
   else {
-    const known = new Set(
-      inputs.chats
-        .filter(
-          (chat) =>
-            chat.ownerUserId !==
-            (inputs.direction === "team-to-person"
-              ? inputs.viewerUserId
-              : inputs.environmentId),
-        )
-        .map((chat) => chat.chatId),
-    );
-    if (inputs.preview.blockingChats.some((chat) => !known.has(chat.chatId)))
-      missing.push({ kind: "unmatched" });
     for (const code of inputs.preview.refusals)
       missing.push({ kind: "refusal", code });
   }
@@ -923,7 +956,7 @@ export function buildMoveOverview(
 ): MoveFacts {
   const target = pickTarget(inputs.targets, choices.targetHostId);
   const personal = inputs.direction === "team-to-person";
-  const trees = reviewTrees(inputs, choices);
+  const { trees, unresolved } = reviewTrees(inputs, choices);
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
@@ -976,6 +1009,7 @@ export function buildMoveOverview(
   return {
     direction: inputs.direction,
     teamName: inputs.teamName,
+    sourceEnvironmentId: inputs.sourceEnvironmentId,
     ...sidesOf({ ...inputs, preview: evaluated }, trees, target),
     trees,
     clashingIds,
@@ -1007,6 +1041,9 @@ export function buildMoveOverview(
       sourceFactsByChatId,
     }),
     draftPlan,
-    ready: readiness(inputs, proposed, draftPlan, selectedClashes),
+    ready: readiness(inputs, proposed, draftPlan, {
+      selectedClashes,
+      unresolved,
+    }),
   };
 }

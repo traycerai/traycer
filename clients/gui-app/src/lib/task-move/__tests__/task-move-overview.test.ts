@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { INITIAL_MOVE_CHOICES, type MoveInputs } from "../task-move-facts";
+import {
+  buildMoveOverview as facts,
+  INITIAL_MOVE_CHOICES,
+  type MoveInputs,
+} from "../task-move-facts";
+import { taskMoveReason } from "../task-move-reason";
 import { buildMoveOverview } from "./task-move-overview-helper";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
@@ -43,6 +48,86 @@ describe("task move review model", () => {
     expect(model.targetOptions[0]?.hostId).toBe(target.hostId);
     expect(model.computerSub).toBe("Moving won’t wake it.");
     expect(model.plan).not.toBeNull();
+  });
+
+  it.each([
+    ["email", "someone@example.com"],
+    ["host ID", MINI],
+  ] as const)(
+    "uses a generic name when the offline source label is its %s",
+    (_kind, label) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const model = buildMoveOverview(
+        {
+          ...INPUTS,
+          chats: [INPUTS.chats[2]],
+          sources: [{ hostId: MINI, label, state: "off" }],
+          preview: {
+            ...preview,
+            blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+          },
+        },
+        INITIAL_MOVE_CHOICES,
+      );
+      expect(model.bots.offlineChoices[0]?.computerLabel).toBe("a computer");
+      expect(model.bots.offlineChoices[0]?.syncDisabledReason).toContain(
+        "a computer",
+      );
+      expect(model.bots.offlineChoices[0]?.syncDisabledReason).not.toContain(
+        label,
+      );
+    },
+  );
+
+  it("keeps an offline owner clash in review until a fresh preview", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected a preview");
+    const root = INPUTS.chats[2];
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [root],
+      sources: [{ hostId: MINI, label: "Mac mini", state: "off" }],
+      preview: {
+        ...preview,
+        blockingChats: [{ chatId: root.chatId, reason: "owner-clash" }],
+      },
+    };
+    const syncChoices = {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { [root.chatId]: "sync" as const },
+    };
+    const sync = buildMoveOverview(inputs, syncChoices);
+    expect(
+      taskMoveReason(facts(inputs, syncChoices), {
+        viewerUserId: INPUTS.viewerUserId,
+        names: INPUTS.names,
+        sourceAdmin: false,
+        planHandle: null,
+        refusals: [],
+        move: null,
+        failed: false,
+      }),
+    ).toBeNull();
+    expect(sync.bots.offlineChoices[0]?.syncDisabledReason).toContain(
+      "identity is already in use",
+    );
+    expect(sync.bots.offlineChoices[0]?.answer).toBeNull();
+    expect(sync.plan).toBeNull();
+
+    const leaveChoices = {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { [root.chatId]: "leave" as const },
+    };
+    const leave = buildMoveOverview(inputs, leaveChoices);
+    expect(leave.bots.offlineChoices[0]?.answer).toBe("leave");
+    expect(leave.plan).toBeNull();
+    expect(
+      buildMoveOverview(
+        { ...inputs, preview: { ...preview, blockingChats: [] } },
+        leaveChoices,
+      ).plan,
+    ).not.toBeNull();
   });
 
   it("warns about local Git changes and hides the warning when the source is clean", () => {

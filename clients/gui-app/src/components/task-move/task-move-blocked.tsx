@@ -116,14 +116,16 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
           {props.mode.kind === "accept" ? (
             <DeclineMove mode={props.mode} busy={busy} />
           ) : null}
-          <Button
-            type="button"
-            variant={reason.retry ? "ghost" : "default"}
-            onClick={onClose}
-            disabled={busy}
-          >
-            Close
-          </Button>
+          {props.mode.kind === "accept" && props.mode.selfRequest ? null : (
+            <Button
+              type="button"
+              variant={reason.retry ? "ghost" : "default"}
+              onClick={onClose}
+              disabled={busy}
+            >
+              Close
+            </Button>
+          )}
           {reason.retry ? (
             <Button
               type="button"
@@ -225,7 +227,6 @@ function Ways({
                       <Button
                         type="button"
                         size="sm"
-                        className="text-[0.8125rem]"
                         variant="outline"
                         disabled={busy}
                         onClick={() => onRemedy(action)}
@@ -265,7 +266,6 @@ function Ways({
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="text-[0.8125rem]"
                   disabled={busy}
                   onClick={() => onRemedy(action)}
                 >
