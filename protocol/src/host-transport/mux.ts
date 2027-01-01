@@ -646,6 +646,15 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
 export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
 
 /**
+ * Advertised in `openAck.capabilities` by a host that holds the requests and
+ * subscriptions it receives between `open` and its own `openAck`, and serves
+ * them in order once the session is admitted. A host without it discards them.
+ * A client reads it from an earlier `openAck` (`KeptHostHello`), since it has
+ * to send before this one's.
+ */
+export const SESSION_CAPABILITY_EARLY_REQUESTS = "session.earlyRequests";
+
+/**
  * Both peers use credits for end-to-end backpressure. A synchronous
  * `sendData` cannot tell how fast the receiver drains the relay. The
  * legacy 512 × 64 KiB window (32 MiB) can queue a whole bootstrap there.

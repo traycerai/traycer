@@ -420,7 +420,7 @@ interface LiveSessionRecord {
   signInDisputed: boolean;
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
-  readonly hostInstanceId: string | null | undefined;
+  hostInstanceId: string | null | undefined;
 }
 
 /**
@@ -1893,7 +1893,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (attachment.tombstonedSessionIds.has(report.sessionId)) return;
-    if (attachment.sessions.has(report.sessionId)) return;
+    const known = attachment.sessions.get(report.sessionId);
+    if (known !== undefined) {
+      // Named a second time once the host process behind it has answered.
+      if (known.hostInstanceId !== undefined) return;
+      if (report.hostInstanceId === undefined) return;
+      known.hostInstanceId = report.hostInstanceId;
+      this.onHostProvedAlive(report.hostId, report.hostInstanceId, true);
+      return;
+    }
     attachment.sessions.set(report.sessionId, {
       hostSignIn: report.hostSignIn,
       signInDisputed: false,

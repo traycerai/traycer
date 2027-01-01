@@ -171,6 +171,7 @@ import {
   SESSION_CAPABILITY_FINE_CREDITS,
   SESSION_CAPABILITY_PACED_CREDITS,
   SESSION_CAPABILITY_RESUME,
+  SESSION_CAPABILITY_EARLY_REQUESTS,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   creditPayloadSchema,
   decodeMuxFrame,
@@ -492,6 +493,16 @@ export interface RemoteSessionEvidence<
 }
 
 /**
+ * A host's last `openAck`, kept between two runs of the same build of this
+ * client by the same person. Only ever a guess: the host's own `openAck`
+ * confirms it or ends the connection that went by it. Holds no secret.
+ */
+export interface KeptHostHello {
+  read(): string | null;
+  keep(hello: string): void;
+}
+
+/**
  * The cheap unary a session sends to DISCRIMINATE silence: has this host
  * stopped answering, or is one slow resolver making an otherwise healthy
  * session look dead?
@@ -686,6 +697,12 @@ export interface RemoteSessionOptions<
    * where the host's version is not known: `open` then goes out plain.
    */
   readonly hostReadsCompressedOpen?: () => boolean;
+  /**
+   * Where the host's last answer to an `open` is kept. With one, the first
+   * connection of this session sends its requests right behind the `open`
+   * instead of a round trip later. Absent or `null`: every connection waits.
+   */
+  readonly keptHello?: KeptHostHello | null;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -863,6 +880,7 @@ type SessionDial =
       readonly grantProvider: AttemptGrantProvider;
       readonly identityAdmitted: () => boolean;
       readonly hostReadsCompressedOpen: () => boolean;
+      readonly keptHello: KeptHostHello | null;
       readonly auth: RemoteSessionAuth;
     }
   | {
@@ -1280,6 +1298,11 @@ interface ActiveConnection {
    * reads the raw floor.
    */
   hostRpcMerged: ConnectionManifest | null;
+  /**
+   * The kept hello this connection serves by until the host's own `openAck`,
+   * or `null`. Meanwhile the phase is `ready` and {@link admitted} is not.
+   */
+  presumedHello: SessionOpenAckPayload | null;
   hostUpdateIdleActivationSupported: boolean;
   credentialUpdateSupported: boolean;
   /**
@@ -1714,6 +1737,8 @@ export class RemoteSession<
    * for this host forever.
    */
   private announcedSessionId: string | null = null;
+  /** {@link announcedSessionId} went out on a kept hello; the host's own `openAck` names who answers. */
+  private announcedUnconfirmed = false;
   /** Distinguishes a mid-session re-auth verdict from its generation's dial. */
   private reauthEvidenceSeq = 0;
 
@@ -1794,6 +1819,8 @@ export class RemoteSession<
    * goes plain, so a host whose published version is wrong still opens.
    */
   private compressedOpenUnanswered = false;
+  /** Only the first `open` may go by a kept hello: a second guess could repeat what ended the first. */
+  private openSent = false;
   /** What the last `open` advertised; its `openAck` is read against it. */
   private openFrameCapabilities: readonly string[] = [];
   /**
@@ -2017,6 +2044,7 @@ export class RemoteSession<
               identityAdmitted: options.identityAdmitted ?? (() => true),
               hostReadsCompressedOpen:
                 options.hostReadsCompressedOpen ?? (() => false),
+              keptHello: options.keptHello ?? null,
               auth: options.auth,
             };
     this.evidence =
@@ -4240,6 +4268,7 @@ export class RemoteSession<
       relinkDials: 0,
       activeClaimDial: null,
       openingBudgetSpent: false,
+      presumedHello: null,
       masked: false,
       maskDeadlineAt: 0,
       detachedAt: null,
@@ -5273,7 +5302,8 @@ export class RemoteSession<
     connection: ActiveConnection,
     json: Record<string, unknown> | null,
   ): void {
-    if (this.phase !== "opening") {
+    const presumed = connection.presumedHello;
+    if (this.phase !== "opening" && presumed === null) {
       return;
     }
     if (!connection.hostAttached) {
@@ -5299,6 +5329,10 @@ export class RemoteSession<
       parsed.data.manifest.rpc,
       parsed.data.manifest.optionalRpc,
     );
+    if (presumed !== null && sameHello(presumed, parsed.data)) {
+      this.adoptTransport(generation, connection, parsed.data);
+      return;
+    }
     // Publish what this host advertised so UI layers can gate an optional
     // (non-floor) affordance without calling the method - the exact mirror of
     // `WsRpcClient`'s publish on the local path, and recorded BEFORE the
@@ -5321,17 +5355,37 @@ export class RemoteSession<
       this.goTerminalFatal(compat.details, null);
       return;
     }
+    if (presumed !== null && !helloCovers(parsed.data, presumed)) {
+      // Requests already sent were shaped for an answer the host did not give.
+      this.keepHello(parsed.data);
+      this.loseLegRedialingNow(
+        generation,
+        "kept-hello-outdated",
+        "not-host-evidence",
+        "kept-hello-outdated",
+      );
+      return;
+    }
+    this.adoptManifest(connection, parsed.data, hostRpcMerged);
+    this.adoptTransport(generation, connection, parsed.data);
+  }
+
+  /** What `ack` says this host serves, for every later request and gate. */
+  private adoptManifest(
+    connection: ActiveConnection,
+    ack: SessionOpenAckPayload,
+    hostRpcMerged: ConnectionManifest,
+  ): void {
     // Set with the manifest, before either capability publish below: a tunnel
     // stream's support is the manifest AND this tag (`streamMethodCapability`).
-    connection.tunnelStreamsSupported = parsed.data.capabilities.includes(
+    connection.tunnelStreamsSupported = ack.capabilities.includes(
       SESSION_CAPABILITY_TUNNEL_STREAMS,
     );
-    connection.hostManifest = parsed.data.manifest;
+    connection.hostManifest = ack.manifest;
     connection.hostRpcMerged = hostRpcMerged;
-    connection.hostUpdateIdleActivationSupported =
-      parsed.data.capabilities.includes(
-        HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
-      );
+    connection.hostUpdateIdleActivationSupported = ack.capabilities.includes(
+      HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+    );
     // This is the first moment a remote session can answer a stream
     // capability pre-check. Publish before re-opening streams: callers such as
     // notification-feed selection deliberately need the prediction that lets
@@ -5345,27 +5399,36 @@ export class RemoteSession<
     // manifest key would not answer the question. Re-published on every
     // re-attach, which is when a host upgraded underneath us re-handshakes.
     this.publishNegotiatedStreamMethodVersions(connection);
-    connection.credentialUpdateSupported = parsed.data.capabilities.includes(
+    connection.idempotencyKeySupported =
+      ack.capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ||
+      ack.capabilities.includes(UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY);
+  }
+
+  /** What `ack` lets either end put on the wire, and the end of the opening. */
+  private adoptTransport(
+    generation: number,
+    connection: ActiveConnection,
+    ack: SessionOpenAckPayload,
+  ): void {
+    this.keepHello(ack);
+    connection.credentialUpdateSupported = ack.capabilities.includes(
       SESSION_CAPABILITY_CREDENTIAL_UPDATE,
     );
-    connection.cloudVerdictUpdateSupported = parsed.data.capabilities.includes(
+    connection.cloudVerdictUpdateSupported = ack.capabilities.includes(
       SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
     );
-    connection.idempotencyKeySupported =
-      parsed.data.capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ||
-      parsed.data.capabilities.includes(UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY);
     this.compressedOpenUnanswered = false;
     connection.bodyCompressionSupported =
       this.dial.kind !== "local" &&
-      parsed.data.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);
+      ack.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);
     connection.resumeNegotiated =
       this.dial.kind !== "local" &&
-      parsed.data.capabilities.includes(SESSION_CAPABILITY_RESUME);
+      ack.capabilities.includes(SESSION_CAPABILITY_RESUME);
     if (!connection.resumeNegotiated) {
       connection.ledger.drop();
     }
     if (
-      parsed.data.capabilities.includes(SESSION_CAPABILITY_FINE_CREDITS) &&
+      ack.capabilities.includes(SESSION_CAPABILITY_FINE_CREDITS) &&
       FINE_INITIAL_BULK_SEND_CREDITS < INITIAL_BULK_SEND_CREDITS
     ) {
       // Shrinking the un-granted send window is the ONE half of the credit
@@ -5379,20 +5442,69 @@ export class RemoteSession<
     }
     if (
       this.dial.kind !== "local" &&
-      negotiatesPacedCredits(
-        this.openFrameCapabilities,
-        parsed.data.capabilities,
-      )
+      negotiatesPacedCredits(this.openFrameCapabilities, ack.capabilities)
     ) {
       connection.scheduler.paceBulk();
       connection.inboundCredits.grantPaced();
     }
     connection.hostInstanceId =
-      this.dial.kind === "pool" ? undefined : parsed.data.hostInstanceId;
+      this.dial.kind === "pool" ? undefined : ack.hostInstanceId;
     this.completeOpen(generation, connection);
   }
 
+  /**
+   * The `open` is on its way: serve by the kept hello until the host answers.
+   * The host runs nothing it is sent before it has admitted this session, so
+   * only what it serves is presumed here, never that it let the person in:
+   * what an admission settles stays with {@link completeOpen}.
+   */
+  private presumeOpen(generation: number, connection: ActiveConnection): void {
+    const first = !this.openSent;
+    this.openSent = true;
+    if (
+      !first ||
+      this.phase !== "opening" ||
+      this.dial.kind !== "relay" ||
+      !this.isCurrent(generation) ||
+      this.connection !== connection ||
+      !connection.hostAttached
+    )
+      return;
+    const hello = readKeptHello(this.dial.keptHello);
+    if (
+      hello === null ||
+      !checkCompatibility(
+        this.options.rpcRegistry,
+        this.clientManifests.rpc,
+        hello.manifest.rpc,
+        "client",
+      ).ok
+    )
+      return;
+    connection.presumedHello = hello;
+    const hostRpcMerged = mergeConnectionManifests(
+      hello.manifest.rpc,
+      hello.manifest.optionalRpc,
+    );
+    this.options.onNegotiatedMethods?.(this.options.hostId, hostRpcMerged);
+    this.adoptManifest(connection, hello, hostRpcMerged);
+    this.phase = "ready";
+    this.openStreams(generation, connection);
+  }
+
+  private keepHello(ack: SessionOpenAckPayload): void {
+    if (this.dial.kind !== "relay") return;
+    this.dial.keptHello?.keep(
+      JSON.stringify({
+        manifest: ack.manifest,
+        capabilities: ack.capabilities,
+      }),
+    );
+  }
+
   private completeOpen(generation: number, connection: ActiveConnection): void {
+    const presumed = connection.presumedHello !== null;
+    connection.presumedHello = null;
     this.clearPhaseTimer();
     this.phase = "ready";
     connection.admitted = true;
@@ -5403,7 +5515,6 @@ export class RemoteSession<
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
     // over, so a later one starts its no-progress bound from a clean slate.
     this.noProgressUnauthorizedReconnects = 0;
-    this.restoredStreamIds.clear();
 
     // RECONCILE THE VERDICT BEFORE THE SUBSCRIPTIONS ARE RE-OPENED.
     //
@@ -5460,6 +5571,12 @@ export class RemoteSession<
       )
         return;
     }
+    if (presumed) this.maybeReachReadyBoundary();
+    else this.openStreams(generation, connection);
+  }
+
+  private openStreams(generation: number, connection: ActiveConnection): void {
+    this.restoredStreamIds.clear();
     const streams = this.streamsForOpen();
     if (!this.isCurrent(generation) || this.connection !== connection) return;
     for (const stream of streams) {
@@ -7736,14 +7853,18 @@ export class RemoteSession<
     }
     // An observer may start a new request synchronously on this refusal.
     // Only callers already waiting at ingress own this OPEN.
-    const updateRefusedWaiters =
-      this.phase === "opening" &&
+    const presumed = connection.presumedHello !== null;
+    const refusedByUpdate =
+      (this.phase === "opening" || presumed) &&
       details.retryable === true &&
       details.code === HOST_RESTARTING_FATAL_CODE &&
       details.restartIntent?.cause === "update" &&
-      !isCredentialRefusal(details)
-        ? new Set(this.readyWaiters)
-        : null;
+      !isCredentialRefusal(details);
+    const updateRefusedWaiters = refusedByUpdate
+      ? new Set(this.readyWaiters)
+      : null;
+    if (presumed && this.isCurrent(generation))
+      this.unsealRequestsNeverRun(refusedByUpdate);
     // Report a deliberate restart from any client before teardown so the
     // authority can distinguish it from a dead host. Report the actual
     // loss too. The authority gives the expected outage priority over
@@ -8906,6 +9027,9 @@ export class RemoteSession<
       reportWritten,
       index,
     );
+    // Only behind the whole `open`: a host discards what overtakes it.
+    if (frame.type === MuxFrameType.OPEN && (!frame.chunked || frame.chunkLast))
+      this.presumeOpen(generation, connection);
   }
 
   /**
@@ -9561,6 +9685,27 @@ export class RemoteSession<
   }
 
   /**
+   * The host refused this session instead of admitting it, and it runs nothing
+   * before it admits: what was sent early ends as a call never sent.
+   */
+  private unsealRequestsNeverRun(refusedByUpdate: boolean): void {
+    for (const [streamId, entry] of Array.from(this.pendingUnary)) {
+      entry.sealed = false;
+      if (!refusedByUpdate) continue;
+      this.traffic?.end(streamId, true);
+      this.clearPendingUnary(streamId);
+      this.outboundSeq.delete(streamId);
+      const error = unsentUnaryFailure(
+        entry.requestId,
+        entry.method,
+        "The host is restarting for an update",
+      );
+      markUpdateRestartRefusedBeforeEntry(error);
+      entry.reject(error);
+    }
+  }
+
+  /**
    * A call that was never sealed provably never reached the host, so it keeps
    * its pre-send retry license.
    */
@@ -9646,9 +9791,10 @@ export class RemoteSession<
    */
   private maybeReachReadyBoundary(): void {
     const connection = this.connection;
+    const announced = this.readyBoundaryGeneration === this.connectGeneration;
     if (
       this.phase !== "ready" ||
-      this.readyBoundaryGeneration === this.connectGeneration ||
+      (announced && !this.announcedUnconfirmed) ||
       // The same conjunction {@link isReady} answers, and for the same reason:
       // this is where the session is ANNOUNCED, and an announcement pins the
       // host's lease `ready` and suppresses its death evidence until it is
@@ -9665,6 +9811,15 @@ export class RemoteSession<
       return;
     }
     this.readyBoundaryGeneration = this.connectGeneration;
+    if (!connection.admitted) {
+      // Announced as a connection that no host process has vouched for yet,
+      // and with no claim that the dial succeeded.
+      this.announcedUnconfirmed = true;
+      this.announceSession(this.openingSessionId(), undefined);
+      this.emitAvailabilityRecovered();
+      this.emitHostAttached();
+      return;
+    }
     this.finishDial();
     // A force recorded against this generation is satisfied by reaching
     // ready: a fresh attach is everything it could have bought. Consumed
@@ -9683,7 +9838,20 @@ export class RemoteSession<
       this.dialAttemptId(this.connectGeneration),
       connection.hostInstanceId,
     );
-    this.announceSession(this.openingSessionId(), connection.hostInstanceId);
+    const hostInstanceId =
+      this.dial.kind === "pool"
+        ? undefined
+        : (connection.hostInstanceId ?? null);
+    if (announced && this.announcedSessionId !== null) {
+      this.announcedUnconfirmed = false;
+      this.evidence?.established(
+        this.options.hostId,
+        this.announcedSessionId,
+        hostInstanceId,
+      );
+      return;
+    }
+    this.announceSession(this.openingSessionId(), hostInstanceId);
     // Report recovery immediately, including on the first open. Queries
     // that exhausted retries during the dial need a signal to recover
     // without waiting for the backoff reset.
@@ -9799,24 +9967,21 @@ export class RemoteSession<
 
   private announceSession(
     sessionId: string,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void {
     // A generation cannot reach its ready boundary twice, so an announcement
     // while one is outstanding would mean the retraction funnel was bypassed.
     // Retract first rather than leaking the previous id.
     this.retractSession(false);
     this.announcedSessionId = sessionId;
-    this.evidence?.established(
-      this.options.hostId,
-      sessionId,
-      this.dial.kind === "pool" ? undefined : (hostInstanceId ?? null),
-    );
+    this.evidence?.established(this.options.hostId, sessionId, hostInstanceId);
   }
 
   private retractSession(idle: boolean): void {
     const sessionId = this.announcedSessionId;
     if (sessionId === null) return;
     this.announcedSessionId = null;
+    this.announcedUnconfirmed = false;
     this.evidence?.lost(this.options.hostId, sessionId, idle);
   }
 
@@ -10341,6 +10506,69 @@ export class RemoteSession<
  */
 const CREDENTIAL_CHUNKS_RESENDABLE =
   2 * Math.floor(RESUME_RING_BYTES / BULK_CHUNK_SIZE_BYTES) + 1;
+
+/** The kept hello of a host that serves what follows its `open`, or `null`. */
+function readKeptHello(
+  kept: KeptHostHello | null,
+): SessionOpenAckPayload | null {
+  const raw = kept?.read() ?? null;
+  if (raw === null) return null;
+  try {
+    const hello = sessionOpenAckPayloadSchema.safeParse(JSON.parse(raw));
+    return hello.success &&
+      hello.data.capabilities.includes(SESSION_CAPABILITY_EARLY_REQUESTS)
+      ? hello.data
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The capabilities a request goes by. Every other one waits for the `openAck`. */
+const REQUEST_CAPABILITIES = [
+  SESSION_CAPABILITY_EARLY_REQUESTS,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
+  UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+  UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
+] as const;
+
+/**
+ * Whether what was sent on `presumed` means the same to a host that answered
+ * `ack`: it serves every method at the presumed version. More is no conflict.
+ */
+function helloCovers(
+  ack: SessionOpenAckPayload,
+  presumed: SessionOpenAckPayload,
+): boolean {
+  const covers = (
+    now: ConnectionManifest | undefined,
+    before: ConnectionManifest | undefined,
+  ): boolean =>
+    Object.entries(before ?? {}).every(
+      ([method, version]) =>
+        JSON.stringify(now?.[method]) === JSON.stringify(version),
+    );
+  return (
+    covers(ack.manifest.rpc, presumed.manifest.rpc) &&
+    covers(ack.manifest.optionalRpc, presumed.manifest.optionalRpc) &&
+    covers(ack.manifest.stream, presumed.manifest.stream) &&
+    REQUEST_CAPABILITIES.every(
+      (tag) =>
+        !presumed.capabilities.includes(tag) || ack.capabilities.includes(tag),
+    )
+  );
+}
+
+/** Nothing a caller could read changes, so nobody has to be told. */
+function sameHello(
+  presumed: SessionOpenAckPayload,
+  ack: SessionOpenAckPayload,
+): boolean {
+  return (
+    JSON.stringify([presumed.manifest, presumed.capabilities]) ===
+    JSON.stringify([ack.manifest, ack.capabilities])
+  );
+}
 
 function rememberChunkBearer(
   connection: ActiveConnection,
