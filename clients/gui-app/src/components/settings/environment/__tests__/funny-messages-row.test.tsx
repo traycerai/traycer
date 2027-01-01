@@ -247,25 +247,33 @@ describe("Funny messages on the Connectors page", () => {
     );
   });
 
-  it("forgets a lost answer once the read confirms the choice", async () => {
+  it("leaves a lost save error behind when the revision changes", async () => {
     const { harness, show, onRead } = page("editor");
+    const error = "Couldn't save. Try again.";
     onRead(() => json(200, { items: [row(false, 7)] }));
     harness.cloudResponses.set(put, () => {
-      onRead(() => json(200, { items: [row(true, 8)] }));
+      onRead(() => json(500, {}));
       throw new Error("Connection lost");
     });
     show();
     const control = await openMenu();
     fireEvent.click(control);
-    await settled(harness);
-    await waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
-    expect(control.getAttribute("aria-checked")).toBe("true");
+    await screen.findByText(error);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+
+    onRead(() => json(200, { items: [row(true, 8)] }));
+    await act(() => harness.queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(control.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(screen.queryByText(error)).toBeNull();
+
     onRead(() => json(200, { items: [row(false, 9)] }));
     await act(() => harness.queryClient.invalidateQueries());
     await waitFor(() =>
       expect(control.getAttribute("aria-checked")).toBe("false"),
     );
-    expect(screen.queryByText("Couldn't save. Try again.")).toBeNull();
+    expect(screen.queryByText(error)).toBeNull();
   });
 
   it("keeps the last value visible when a background read fails", async () => {

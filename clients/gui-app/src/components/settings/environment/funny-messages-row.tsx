@@ -67,11 +67,7 @@ export function FunnyMessagesRow(props: { readonly environmentId: string }) {
   const row = MCP_SERVERS.definitions.funnyMessages;
   const saving = holder !== null;
   let issue: ConfigurationWriteIssue = null;
-  if (
-    put.isError &&
-    !saving &&
-    messagesSchema.parse(put.variables.value).funny !== messages.funny
-  )
+  if (put.isError && !saving && put.variables.revision === messages.revision)
     issue = { kind: "refused", line: "Couldn't save. Try again." };
   if (put.data !== undefined) issue = configurationWriteIssue(put.data);
   const change = (funny: boolean): void => {
@@ -95,7 +91,6 @@ export function FunnyMessagesRow(props: { readonly environmentId: string }) {
         const fresh = await read.refetch({
           cancelRefetch: answer === undefined,
         });
-        if (answer === undefined && fresh.data?.funny === funny) put.reset();
         if (answer?.outcome === "saved" && fresh.isError) {
           queries.setQueryData(
             configurationItemsQueryKey(PAGE, props.environmentId, viewer),
