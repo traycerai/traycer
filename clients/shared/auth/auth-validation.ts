@@ -31,6 +31,7 @@
  * reading as a dead credential.
  */
 import {
+  authenticatedUserResponseRecordV300,
   authRecordRegistry,
   type AuthRecordRegistry,
 } from "@traycer/protocol/auth/registry";
@@ -328,6 +329,20 @@ function toIdentityValidationResult(
       result.body,
       result.recordVersion,
     );
+    // Older projections carry the bearer scope outside the frozen record.
+    // Restore it only after the old schema and its upgrades have run.
+    if (
+      result.recordVersion.major < 3 &&
+      typeof result.body === "object" &&
+      result.body !== null &&
+      "actingAs" in result.body
+    ) {
+      const actingAs =
+        authenticatedUserResponseRecordV300.schema.shape.actingAs.parse(
+          result.body.actingAs,
+        );
+      user = { ...user, actingAs };
+    }
   } catch {
     return { kind: "rejected", ...serverTime };
   }
