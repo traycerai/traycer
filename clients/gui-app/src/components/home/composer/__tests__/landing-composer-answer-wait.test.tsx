@@ -46,7 +46,13 @@ it.for(["timeout", "edit", "unmount"] as const)(
     ).toEqual(content);
     const message = "Message not sent. Try again.";
     if (end === "unmount")
-      expect(error).toHaveBeenCalledExactlyOnceWith(message);
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        message,
+        expect.objectContaining({
+          id: "landing-unsent-" + JSON.stringify(["user-a", id]),
+          action: null,
+        }),
+      );
     else {
       expect(error).not.toHaveBeenCalled();
       expect(screen.queryAllByText(message)).toHaveLength(1);

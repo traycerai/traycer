@@ -28,6 +28,7 @@ import {
   type NoticeInputs,
   type PressAnswer,
   useSendAnswer,
+  type UnsentToast,
   landingDraftOpenNow,
   useSendNotice,
   MESSAGE_NOT_SENT_NOTICE,
@@ -1458,22 +1459,25 @@ function settleResult(result: boolean | Promise<boolean>, settle: SettlePress) {
 function useUnsentToast() {
   const router = use(CommandPaletteRouterContext);
   return useCallback(
-    (draftId: string, account: string | null) => {
-      const drafts = useLandingDraftStore.getState();
-      if (drafts.activeDraftId === draftId) {
-        toast.error(MESSAGE_NOT_SENT_NOTICE.message);
-        return;
-      }
+    (draftId: string, claim: UnsentToast) => {
+      const foreground =
+        useLandingDraftStore.getState().activeDraftId === draftId;
       toast.error(MESSAGE_NOT_SENT_NOTICE.message, {
-        action: {
-          label: "Open draft",
-          onClick: () => {
-            if (signedInUserId() !== account || !landingDraftOpenNow(draftId))
-              return;
-            useLandingDraftStore.getState().openDraft(draftId);
-            router?.navigateToTabIntent(draftTabIntent(draftId));
-          },
-        },
+        id: claim.id,
+        onDismiss: claim.done,
+        onAutoClose: claim.done,
+        action: foreground
+          ? null
+          : {
+              label: "Open draft",
+              onClick: () => {
+                if (!claim.current()) return;
+                claim.done();
+                if (!landingDraftOpenNow(draftId)) return;
+                useLandingDraftStore.getState().openDraft(draftId);
+                router?.navigateToTabIntent(draftTabIntent(draftId));
+              },
+            },
       });
     },
     [router],

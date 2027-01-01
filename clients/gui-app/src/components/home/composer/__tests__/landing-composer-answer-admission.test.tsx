@@ -38,7 +38,13 @@ it.for(["reentry", "placement change", "unmount"] as const)(
     expect(draftById(id)?.content).toEqual(TYPED);
     const message = "Message not sent. Try again.";
     if (change === "unmount")
-      expect(error).toHaveBeenCalledExactlyOnceWith(message);
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        message,
+        expect.objectContaining({
+          id: "landing-unsent-" + JSON.stringify(["user-a", id]),
+          action: null,
+        }),
+      );
     else {
       expect(error).not.toHaveBeenCalled();
       expect(screen.queryAllByText(message)).toHaveLength(1);

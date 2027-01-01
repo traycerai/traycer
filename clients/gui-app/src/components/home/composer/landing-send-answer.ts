@@ -1,3 +1,6 @@
+import { toast } from "sonner";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useLayoutEffect, useState, useCallback, type RefObject } from "react";
 import type { SandboxAdvice } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
@@ -387,23 +390,67 @@ function earlierRecords(id: string) {
 // flight. A close ends that ownership even when the row immediately reopens.
 const outstanding = new Map<string, () => void>();
 
+export interface UnsentToast {
+  readonly id: string;
+  readonly current: () => boolean;
+  readonly done: () => void;
+}
+
 function claimAnswer(account: string | null, draftId: string | null) {
-  if (draftId === null)
-    return { current: () => true, release: () => undefined };
-  const key = JSON.stringify([account, draftId]);
-  outstanding.get(key)?.();
+  const id = "landing-unsent-" + JSON.stringify([account, draftId]);
   let current = true;
-  const release = () => {
+  let visible = false;
+  const stops: Array<() => void> = [];
+  const done = () => {
     if (!current) return;
     current = false;
-    stop();
-    outstanding.delete(key);
+    if (draftId !== null) outstanding.delete(id);
+    for (const stop of stops.splice(0)) stop();
   };
-  const stop = draftRuntimeRegistry.onBeforeClose((closed) => {
-    if (closed === draftId) release();
-  });
-  outstanding.set(key, release);
-  return { current: () => current, release };
+  const release = () => {
+    if (!current) return;
+    done();
+    if (visible) toast.dismiss(id);
+  };
+  if (draftId !== null) {
+    outstanding.get(id)?.();
+    outstanding.set(id, release);
+    const lifetime = draftRuntimeRegistry.operationLifetime();
+    lifetime.addEventListener("abort", release);
+    stops.push(
+      () => lifetime.removeEventListener("abort", release),
+      draftRuntimeRegistry.onBeforeClose((closed) => {
+        if (closed === draftId) release();
+      }),
+      useAuthStore.subscribe(() => {
+        if (signedInUserId() !== account) release();
+      }),
+      useLandingDraftRetirements.subscribe(({ retiredIds, pendingIds }) => {
+        if (retiredIds?.has(draftId) || (visible && pendingIds.has(draftId)))
+          release();
+      }),
+    );
+  }
+  const claim: UnsentToast = { id, current: () => current, done };
+  return {
+    current: claim.current,
+    settle: () => {
+      if (!visible) done();
+    },
+    show: (
+      target: string,
+      notify: (draftId: string, claim: UnsentToast) => void,
+    ) => {
+      if (!current) return;
+      visible = true;
+      stops.push(
+        usePendingSandboxSendStore.subscribe(() => {
+          if (landingDraftHeldBySend(target)) release();
+        }),
+      );
+      notify(target, claim);
+    },
+  };
 }
 
 interface SendAnswerInput {
@@ -414,7 +461,7 @@ interface SendAnswerInput {
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
   readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
-  readonly toastUnsent: (draftId: string, account: string | null) => void;
+  readonly toastUnsent: (draftId: string, claim: UnsentToast) => void;
   readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
@@ -440,7 +487,7 @@ export function useSendAnswer(input: SendAnswerInput) {
       const account = signedInUserId();
       const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
       const pressedId = currentDraftId.current ?? createdDraftId.current;
-      const claim = claimAnswer(account, pressedId);
+      const claim = claimAnswer(account, pressedId ?? ownerId);
       const wasOpen = landingDraftOpenNow(pressedId);
       const earlier =
         pressedId !== null && landingDraftHeldBySend(pressedId)
@@ -491,25 +538,21 @@ export function useSendAnswer(input: SendAnswerInput) {
         const task = draftRuntime(draftId)?.pendingTask;
         const view = task?.view.getState();
         if (view?.failed !== true) return false;
-        // Reservation replaces the view synchronously. A Retry that never
-        // reserved anything still needs its original failure and control.
-        if (retry || view !== viewBefore) return true;
+        // Only a blocked Retry already explained by its own hint can keep
+        // the unchanged failure. A fresh check or launch replaces it.
+        if (view !== viewBefore || (retry && told)) return true;
         task?.dismiss();
         return false;
       };
       const report = (draftId: string | null, waitFor: string | null) => {
         if (mounted.current) showRefusal(reason, waitFor);
         else if (waitFor === null && draftId !== null)
-          toastUnsent(draftId, account);
+          claim.show(draftId, toastUnsent);
       };
-      const finish = (accepted: boolean): void => {
-        const superseded = !claim.current();
-        claim.release();
-        if (answeringRef.current !== answer) return;
-        answeringRef.current = null;
-        const draftId = pressedId ?? createdDraftId.current;
-        if (accepted || superseded || nobodyToTell(draftId)) return;
+      const finish = (draftId: string | null, accepted: boolean): void => {
+        if (accepted && !retry) return;
         const failed = currentFailure(draftId);
+        if (accepted) return;
         let waitFor = null;
         if (draftId !== null && landingDraftHeldBySend(draftId)) {
           const held = earlier?.() ?? "new";
@@ -525,12 +568,21 @@ export function useSendAnswer(input: SendAnswerInput) {
         if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
         report(draftId, waitFor);
       };
+      const complete = (accepted: boolean) => {
+        if (answeringRef.current === answer) {
+          answeringRef.current = null;
+          const id = pressedId ?? createdDraftId.current;
+          if (claim.current() && !nobodyToTell(id)) finish(id, accepted);
+        }
+        // Only an outstanding toast retains the listeners across settlement.
+        claim.settle();
+      };
       const settle: SettlePress = (accepted) => {
-        if (accepted) finish(true);
+        if (accepted) complete(true);
         else
           hint.settle((opened) => {
             if (opened) answer.said();
-            finish(false);
+            complete(false);
           });
       };
       return { answer, settle };
