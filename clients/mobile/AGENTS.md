@@ -312,6 +312,20 @@ WebView 119. Raise it there and nowhere else.
   live-reload launchers (Android adds `adb reverse` tunnels).
 - `ios/`, `android/` — generated Capacitor projects: keep the generated
   structure authoritative; reapply only small reviewed native deltas.
+- iOS share extension — `ios/App/ShareExtension/`, a native sheet over
+  `src/share/`, the app's own transport run in a web view nobody sees.
+  `vite.share.config.ts` builds that into the gitignored
+  `ShareExtension/Generated/share.js`; the Xcode build fails without it, and
+  `sync:ios` and the iOS dev launchers build it. It sends to the chat's
+  computer itself, since the app may not be running, and says "Sent" only once
+  that computer accepted the message. A share without an answer is kept and
+  offered again with the same `messageId`, which a computer adds once.
+  The sign-in reaches it through three keychain items in one shared group,
+  `<team prefix><app id>.share` (`src/shared-sign-in.ts`,
+  `ios/App/Shared/SharedKeychain.swift`); the app's own item stays the
+  authority, and both refresh with one rotation code. Tracy is offered only
+  while she is on for this phone, is found from the account on each send, and
+  is the only conversation the app donates to iOS.
 - Quote from the selection menu — `ios/App/App/QuoteEditMenuWebView.swift`
   (the edit menu, iOS 16+) and
   `android/.../QuoteActionModeWebView.java` (the selection action mode,

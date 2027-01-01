@@ -1,3 +1,4 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -1292,6 +1293,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `null` on desktop and in the browser, which have none to give.
    */
   readonly haptics: IHapticsHost | null;
+  /**
+   * The iPhone app's share extension, which sends from other apps while this
+   * one is closed and so reads what it needs beforehand. Every other shell
+   * omits it.
+   */
+  readonly shareExtension?: IShareExtensionHost;
 }
 
 /**
@@ -1549,6 +1556,24 @@ export interface IStatusBarTapHost {
    * touch itself.
    */
   onTap(handler: (x: number | null) => void): Disposable;
+}
+
+export interface IShareExtensionHost {
+  /**
+   * What the signed-in person chose that a share follows: whether Tracy is on,
+   * and the account a message is billed to. Called again on each change. Turning
+   * Tracy off also withdraws the suggestion. Never rejects.
+   */
+  setChoices(choices: {
+    readonly userId: string;
+    readonly tracyEnabled: boolean;
+    readonly accountContext: AccountContext;
+  }): Promise<void>;
+  /**
+   * The person sent their own Tracy a message, which is what lets iOS suggest
+   * that conversation in the share sheet. Never rejects.
+   */
+  messagedTracy(userId: string): Promise<void>;
 }
 
 export interface IHapticsHost {

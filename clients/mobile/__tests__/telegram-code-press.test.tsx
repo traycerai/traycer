@@ -82,6 +82,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   canCopyImages: true,
   systemBack: null,
   statusBarTap: null,
+  shareExtension: null,
   haptics: null,
   deviceDictation: null,
   appBadge: null,

@@ -84,3 +84,10 @@ interface TraycerMobileBakedConfig {
 }
 
 declare const __TRAYCER_MOBILE_CONFIG__: TraycerMobileBakedConfig;
+
+/** What the share extension's script is built with (`vite.share.config.ts`). */
+declare const __TRAYCER_SHARE_CONFIG__: {
+  readonly authnBaseUrl: string;
+  readonly relayBaseUrl: string;
+  readonly appVersion: string | null;
+};

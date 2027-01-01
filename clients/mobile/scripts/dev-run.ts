@@ -215,6 +215,22 @@ export function ensureWebAssets(slot: string, urls: DevRunUrls): void {
 }
 
 /**
+ * Builds the iOS share extension's script, every time: it has no live reload,
+ * and it bakes in this run's addresses.
+ */
+export function buildShareScript(env: NodeJS.ProcessEnv): void {
+  const build = spawnSync("bun", ["run", "build:share"], {
+    cwd: mobileRoot,
+    env,
+    stdio: "inherit",
+  });
+  if (build.error !== undefined) throw build.error;
+  if (build.status !== 0) {
+    throw new Error(`Share extension build failed with exit ${build.status}`);
+  }
+}
+
+/**
  * Hands the platform to Capacitor with live reload pointed at the shared Vite
  * server, and resolves with its exit code once it stops.
  */

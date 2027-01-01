@@ -172,6 +172,7 @@ import type {
   IRunnerHost,
   ISecureStorage,
   IHapticsHost,
+  IShareExtensionHost,
   IStatusBarTapHost,
   ISystemBackHost,
   AccountCredentialDeletion,
@@ -299,7 +300,9 @@ import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
 import { approveVisibleScreen } from "./sentry";
-import { RotationCodeStore } from "./rotation-code";
+import { RotationCodeStore, type RotationCodeStorage } from "./rotation-code";
+import type { MobileSharedSignIn } from "./shared-sign-in";
+import { parseStoredCredentials, sameLogin } from "./stored-credentials";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -493,6 +496,8 @@ export interface MobileRunnerHostOptions {
   readonly statusBarTap: IStatusBarTapHost | null;
   /** The selection tick - see `IRunnerHost.haptics`. */
   readonly haptics: IHapticsHost | null;
+  /** What the iOS share extension reads, or `null` where the app has none. */
+  readonly shareExtension: MobileSharedSignIn | null;
   /**
    * The microphone permission, its settings page and a live voice session's
    * interruptions (see `voice-audio.ts`), or `null` where there is no OS to
@@ -623,6 +628,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly systemBack: ISystemBackHost | null;
   readonly statusBarTap: IStatusBarTapHost | null;
   readonly haptics: IHapticsHost | null;
+  readonly shareExtension?: IShareExtensionHost;
   private retainedStepUpCredential: RetainedStepUpCredential | null = null;
   // One evidence pair per platform - see `resumeEvidenceModeFor` and the
   // MobileSystemResume class doc for why the same Capacitor event names mean
@@ -705,6 +711,9 @@ export class MobileRunnerHost implements IRunnerHost {
     this.systemBack = options.systemBack;
     this.statusBarTap = options.statusBarTap;
     this.haptics = options.haptics;
+    if (options.shareExtension !== null) {
+      this.shareExtension = options.shareExtension;
+    }
     this.authSheet = options.authSheet;
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
@@ -719,7 +728,18 @@ export class MobileRunnerHost implements IRunnerHost {
         : () => {
             void hostPageView.close();
           },
+      options.shareExtension,
     );
+    if (options.shareExtension !== null) {
+      // The extension may have refreshed the sign-in while the app was away.
+      const adopt = (): void => {
+        this.mobileTokenStore.adoptSharedRotation().catch((error: unknown) => {
+          console.warn("[share] taking the refreshed sign-in failed", error);
+        });
+      };
+      adopt();
+      this.systemResume.subscribe(adopt);
+    }
     this.tokenStore = this.mobileTokenStore;
     this.connectorReturnStore = this.mobileTokenStore.connectorReturnStore;
     let observedCredentialVersion = this.mobileTokenStore.credentialVersion();
@@ -2388,7 +2408,8 @@ function isMissingStorageItem(error: unknown): boolean {
  * JS runtime and no shared credentials file, so there is no cross-process
  * lock; the sequential guards inside `rotate` are the whole protocol, with the
  * saved rotation code (`rotation-code.ts`) covering a lost reply. For the
- * same reason this store's own writes are the only changes to its item, so the
+ * same reason this store's own writes are the only changes to its item (a pair
+ * the iOS share extension refreshed arrives through `adoptSharedRotation`), so the
  * item is read from storage once per process and served from memory after
  * that: on Android every read decrypts it block by block with the keystore
  * key. The dev entry served to a plain browser tab is the exception: there the
@@ -2403,7 +2424,7 @@ class MobileTokenStore implements ITokenStore {
   private readonly commitListeners = new Set<
     (commit: CredentialCommit) => void
   >();
-  private readonly rotationCodes = new RotationCodeStore();
+  private readonly rotationCodes: RotationCodeStore;
   private revision = 0;
   private commitSeq = 0;
   private committedCredentialVersion = 0;
@@ -2433,7 +2454,12 @@ class MobileTokenStore implements ITokenStore {
     private readonly secureStorage: ISecureStorage,
     private readonly authnBaseUrl: string,
     private readonly onSignInEnded: (() => void) | null,
+    private readonly shared: MobileSharedSignIn | null,
   ) {
+    const storage: RotationCodeStorage = SecureStoragePlugin;
+    this.rotationCodes = new RotationCodeStore(
+      shared === null ? storage : shared.rotationCodes(storage),
+    );
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(
         secureStorage,
@@ -2508,6 +2534,7 @@ class MobileTokenStore implements ITokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult> {
+    await this.adoptSharedRotation();
     const stored = await this.get();
     if (stored === null) {
       return {
@@ -2645,6 +2672,39 @@ class MobileTokenStore implements ITokenStore {
     return result;
   }
 
+  /**
+   * Takes the pair the share extension left when it refreshed this same login
+   * while the app was closed or suspended. Spending the older one after that
+   * would read to authn as a reused token.
+   */
+  async adoptSharedRotation(): Promise<void> {
+    const { shared } = this;
+    if (shared === null) return;
+    await this.serialize(async () => {
+      const current = await this.get();
+      if (current === null) return;
+      const rotated = await shared.rotatedFrom(current);
+      if (rotated === null) return;
+      await this.store(rotated);
+      this.commit(rotated, true);
+    });
+  }
+
+  private async store(credentials: StoredCredentials): Promise<void> {
+    try {
+      await this.secureStorage.set(
+        MOBILE_TOKEN_STORE_KEY,
+        JSON.stringify(credentials),
+      );
+    } catch (error) {
+      this.cachedCredential = null;
+      this.resolvedCredential = null;
+      throw error;
+    }
+    this.cachedCredential = Promise.resolve(credentials);
+    this.resolvedCredential = credentials;
+  }
+
   delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
     return this.serialize(async () => {
       const current = await this.get();
@@ -2699,6 +2759,7 @@ class MobileTokenStore implements ITokenStore {
     current: StoredCredentials | null,
   ): Promise<void> {
     if (current !== null) await this.prepareDestructiveChange(current);
+    await this.shared?.clear();
     try {
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
     } catch (error) {
@@ -2819,21 +2880,13 @@ class MobileTokenStore implements ITokenStore {
       if (replaced) {
         await this.prepareDestructiveChange(current);
       }
-      try {
-        await this.secureStorage.set(
-          MOBILE_TOKEN_STORE_KEY,
-          JSON.stringify(credentials),
-        );
-      } catch (error) {
-        this.cachedCredential = null;
-        this.resolvedCredential = null;
-        throw error;
-      }
-      this.cachedCredential = Promise.resolve(credentials);
-      this.resolvedCredential = credentials;
+      await this.store(credentials);
       if (current !== null && current.user.id !== credentials.user.id) {
+        // The suggestion iOS keeps is the last account's too.
+        await this.shared?.clear();
         this.onSignInEnded?.();
       }
+      await this.shared?.publish(credentials);
       this.commit(credentials, true);
       if (replaced) await this.retireHostTokens(current);
       // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
@@ -2910,54 +2963,6 @@ class MobileTokenStore implements ITokenStore {
       });
     });
   }
-}
-
-/** The same login: one account and one session family (a refresh keeps both). */
-function sameLogin(a: StoredCredentials, b: StoredCredentials): boolean {
-  return (
-    a.user.id === b.user.id &&
-    readAccessTokenFamilyId(a.token) === readAccessTokenFamilyId(b.token)
-  );
-}
-
-function parseStoredCredentials(raw: string | null): StoredCredentials | null {
-  if (raw === null) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object") return null;
-  const record = parsed as Record<string, unknown>;
-  const user = record.user;
-  if (user === null || user === undefined || typeof user !== "object") {
-    return null;
-  }
-  const userRecord = user as Record<string, unknown>;
-  if (
-    typeof record.token !== "string" ||
-    record.token.length === 0 ||
-    typeof record.refreshToken !== "string" ||
-    typeof record.savedAt !== "string" ||
-    typeof userRecord.id !== "string" ||
-    typeof userRecord.email !== "string" ||
-    typeof userRecord.name !== "string"
-  ) {
-    // A pre-cutover `{token, refreshToken}` pair deliberately parses as
-    // invalid: it reads as signed out and the user re-auths via device flow.
-    return null;
-  }
-  return {
-    token: record.token,
-    refreshToken: record.refreshToken,
-    savedAt: record.savedAt,
-    user: {
-      id: userRecord.id,
-      email: userRecord.email,
-      name: userRecord.name,
-    },
-  };
 }
 
 function buildNotifications(

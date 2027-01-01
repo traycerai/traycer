@@ -8,12 +8,13 @@
     "compile": "node ../../scripts/tsrs.mjs -p tsconfig.json --singleThreaded --incremental --tsBuildInfoFile node_modules/.tmp/compile.tsbuildinfo",
     "build:web": "vite build --config vite.config.ts",
     "build:web:staging": "TRAYCER_MOBILE_ENV=staging vite build --config vite.config.ts",
+    "build:share": "vite build --config vite.share.config.ts",
     "dev:web": "vite --config vite.config.ts",
     "dev:web:bundled": "bun scripts/dev-web-bundled.ts",
     "dev:ios": "bun scripts/dev-ios.ts",
     "dev:ios:device": "bun scripts/dev-ios-device.ts",
-    "sync:ios": "bun run build:web && bun x cap sync ios",
-    "sync:ios:staging": "bun run build:web:staging && TRAYCER_MOBILE_ENV=staging bun x cap sync ios",
+    "sync:ios": "bun run build:web && bun run build:share && bun x cap sync ios",
+    "sync:ios:staging": "bun run build:web:staging && TRAYCER_MOBILE_ENV=staging bun run build:share && TRAYCER_MOBILE_ENV=staging bun x cap sync ios",
     "open:ios": "bun x cap open ios",
     "build:ios": "bun run sync:ios && bun x cap build ios",
     "dev:android": "bun scripts/dev-android.ts",
@@ -45,7 +46,8 @@
     "capacitor-native-settings": "9.0.0",
     "capacitor-secure-storage-plugin": "0.15.0",
     "react": "catalog:",
-    "react-dom": "catalog:"
+    "react-dom": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@capacitor/cli": "9.2.1",
