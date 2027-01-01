@@ -97,7 +97,7 @@ for (const viewport of [
       expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
       expect(note.y + note.height).toBeLessThanOrEqual(foot.y);
       const warnings = viewport.shared
-        ? body
+        ? dialog.locator("[data-slot=move-flow]")
         : dialog.locator("[data-slot=move-warning-scroll]");
       if (state === "review-outdated") {
         const savedCopy = dialog.getByRole("checkbox", {
@@ -131,7 +131,7 @@ for (const viewport of [
       }
       expect(await warnings.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
       if (viewport.shared) {
-        await body.press("End");
+        await warnings.press("End");
         await expect(cue).toBeHidden();
       }
       await expect(readOnly).toBeInViewport({ ratio: 1 });
@@ -380,7 +380,7 @@ test("team-source omits raw emails and sub-agents discloses private visibility",
 
   const subDialog = await open(page, "sub-agents");
   await expect(
-    subDialog.locator('[data-slot="task-move-strip"]'),
+    subDialog.locator('[data-slot="move-warning-scroll"]'),
   ).toContainText("1 private chat of Checkout Architect");
 });
 
@@ -758,3 +758,105 @@ test("opens the setup disclosure by keyboard and preserves its focus after resiz
   expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
+
+for (const viewport of [
+  { width: 390, height: 350, inset: 28 },
+  { width: 767, height: 320, inset: 0 },
+  { width: 768, height: 320, inset: 0 },
+  { width: 844, height: 310, inset: 0 },
+  { width: 390, height: 420, inset: 0 },
+]) {
+  test(`keyboard warning reaches the saved-copy checkbox at ${viewport.width} × ${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    const dialog = await open(page, "review-outdated");
+    await page.addStyleTag({
+      content: `html {font-size:20px !important; --spacing-safe-bottom:${viewport.inset}px !important}`,
+    });
+    const checkbox = dialog.getByRole("checkbox", {
+      name: /Move .* as saved on/,
+    });
+    const label = dialog
+      .locator("label")
+      .filter({ hasText: /newer messages are lost for good/ });
+    await settledLayer(page, dialog);
+    await expect(dialog.getByRole("heading")).toBeFocused();
+    for (
+      let i = 0;
+      i < 12 &&
+      !(await checkbox.evaluate((el) => el === document.activeElement));
+      i += 1
+    )
+      await page.keyboard.press("Tab");
+    await expect(checkbox).toBeFocused();
+    await expect(checkbox).toBeInViewport({ ratio: 1 });
+    await expect(label).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Space");
+    await expect(checkbox).toBeChecked();
+    await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+    await expect(checkbox).toBeInViewport({ ratio: 1 });
+    await expect(label).toBeInViewport({ ratio: 1 });
+  });
+}
+
+for (const control of ["checkbox", "Check again"]) {
+  test(`keyboard warning preserves ${control} focus through inset and height switches`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 390 });
+    const dialog = await open(page, "review-outdated");
+    await page.addStyleTag({ content: "html {font-size:20px !important}" });
+    await settledLayer(page, dialog);
+    const checkbox = dialog.getByRole("checkbox", {
+      name: /Move .* as saved on/,
+    });
+    const label = dialog
+      .locator("label")
+      .filter({ hasText: /newer messages are lost for good/ });
+    const current =
+      control === "checkbox"
+        ? checkbox
+        : dialog.getByRole("button", { name: "Check again" });
+    const next =
+      control === "checkbox"
+        ? dialog.getByRole("button", { name: "Cancel" })
+        : checkbox;
+    await current.focus();
+    if (control === "checkbox") await page.keyboard.press("Space");
+    for (const [height, inset] of [
+      [390, 28],
+      [390, 0],
+      [350, 0],
+      [390, 0],
+    ] as const) {
+      await page.setViewportSize({ width: 390, height });
+      await page.evaluate(
+        (value) =>
+          document.documentElement.style.setProperty(
+            "--spacing-safe-bottom",
+            value + "px",
+          ),
+        inset,
+      );
+      await expect(dialog.locator('[data-slot="dialog-footer"]')).toHaveCSS(
+        "padding-bottom",
+        `${inset}px`,
+      );
+      await nextFrames(page, 2);
+      await expect(current).toBeFocused();
+      await expect(current).toBeInViewport({ ratio: 1 });
+      if (control === "checkbox") {
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect(checkbox).toBeChecked();
+      }
+      await page.keyboard.press("Tab");
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(current).toBeFocused();
+    }
+  });
+}

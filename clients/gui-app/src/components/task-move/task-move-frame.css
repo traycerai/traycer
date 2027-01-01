@@ -2,13 +2,89 @@
   max-height: 40%;
 }
 
-[data-slot="task-move-strip"]:has(> [data-slot="move-warning-scroll"]) {
-  max-height: max(40%, 8rem);
+[data-move-review] {
+  container: move-review / size;
+  --warning-top: 0.625rem;
+  --warning-bottom: 0.75rem;
+  --warning-gap: 0.25rem;
 }
 
-[data-slot="task-move-strip"][data-pinned-only] {
+@media (27rem < height <= 38rem) {
+  [data-move-review]:has([data-slot="move-warning-band"] [role="checkbox"]) {
+    --warning-top: 0.375rem;
+    --warning-bottom: 0.375rem;
+  }
+}
+
+@media (height <= 27rem) {
+  [data-move-review] {
+    --warning-top: 0.125rem;
+    --warning-bottom: 0.125rem;
+    --warning-gap: 0.125rem;
+  }
+}
+
+:where([data-move-review]) [data-slot="task-move-strip"] {
   max-height: none;
-  padding-block: 0;
+  padding-bottom: var(--warning-bottom);
+}
+
+:where([data-move-review]) [data-slot="move-warning-band"] {
+  border-top: 1px solid var(--border);
+  padding-top: var(--warning-top);
+}
+
+[data-slot="move-warning-scroll"]:not(:empty) {
+  margin-bottom: var(--warning-gap);
+}
+
+/* Leave at most 40% or 8rem for the warnings and permanent note together. */
+:where([data-move-review]) [data-slot="move-details"] {
+  min-height: min(60cqh, 100cqh - 8rem);
+}
+
+/* A separate strip also needs one row of Details. Switch the scroll owner
+   without replacing any controls when the footer or safe area grows. */
+@container move-review (height < 10.25rem) {
+  [data-slot="move-flow"] {
+    display: block;
+    overflow-y: auto;
+    scroll-timeline: --move-content block;
+  }
+
+  [data-slot="move-details"] {
+    position: static;
+    min-height: 0;
+  }
+
+  [data-slot="move-details"] [data-slot="task-move-middle"] {
+    scroll-timeline: none;
+  }
+
+  [data-slot="task-move-middle"],
+  [data-slot="move-warning-scroll"] {
+    height: auto;
+    overflow: visible;
+  }
+
+  [data-slot="move-warning-band"] {
+    container: inline / inline-size;
+    border: none;
+    padding-top: 0;
+  }
+
+  [data-slot="task-move-middle"] > div {
+    padding-bottom: 0.75rem;
+  }
+
+  [data-slot="move-warning-scroll"]:not(:empty) {
+    margin-bottom: 1.25rem;
+  }
+
+  [data-slot="task-move-strip"] {
+    border-top: 1px solid var(--border);
+    padding-bottom: 0;
+  }
 }
 
 @supports (animation-timeline: scroll()) and (timeline-scope: --move-content) {
@@ -25,6 +101,7 @@
     animation-timeline: --move-content;
   }
 
+  [data-slot="move-warning-band"],
   [data-slot="task-move-strip"],
   [data-slot="task-move-strip"] > div,
   [data-slot="task-move-frame"]:not(

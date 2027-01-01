@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { Info, LockKeyhole, Plug } from "lucide-react";
 import { ConnectorMarkBox } from "@/components/settings/environment/connector-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -61,9 +61,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   const checking = !overview && !retry;
   const busy = props.starting || (mode.kind === "accept" && mode.declining);
   const saved = useSavedCopies(overview, props.resumedCopies);
-  const [shared, setShared] = useState(false);
-  const inline = shared && overview !== null;
-  const inlineId = useId();
+  const stripId = useId();
   const warningsId = useId();
   const warnings = overview ? (
     <MoveWarnings
@@ -93,13 +91,12 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       title={`Move “${props.taskTitle}”`}
       subtitle={<MoveRoute {...route} />}
       bodyTestId="task-move-overview"
-      onSharedScrollChange={setShared}
+      warnings={warnings ? { id: warningsId, content: warnings } : null}
       strip={
         <MoveStrip
           testId="task-move-choices-left"
-          id={warningsId}
-          pinnedOnly={inline}
-          pinned={overview ? <PermanentWarning facts={overview} /> : null}
+          id={stripId}
+          pinned={!!overview}
         >
           {checking ? (
             <span
@@ -109,9 +106,8 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
               <Info aria-hidden className="size-3.75 shrink-0" />
               Checking what would change…
             </span>
-          ) : (
-            warnings
-          )}
+          ) : null}
+          {overview ? <PermanentWarning facts={overview} /> : null}
         </MoveStrip>
       }
       footer={
@@ -122,7 +118,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
           starting={props.starting}
           overview={overview}
           disabled={disabled}
-          description={`${inline ? inlineId + " " : ""}${warningsId} ${noteId}`}
+          description={`${overview ? warningsId + " " : ""}${stripId} ${noteId}`}
         />
       }
     >
@@ -171,15 +167,6 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
           )}
         </>
       )}
-      {inline ? (
-        <div
-          id={inlineId}
-          aria-live="polite"
-          className="@container/inline text-[0.8125rem] leading-4.5 text-muted-foreground empty:hidden"
-        >
-          {warnings}
-        </div>
-      ) : null}
     </TaskMoveFrame>
   );
 }
