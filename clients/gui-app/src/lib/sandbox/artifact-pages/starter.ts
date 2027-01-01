@@ -82,8 +82,15 @@ function runStarter(): void {
         if (worker.state === "redundant") void start();
       });
       tellApp({ kind: "starter-ready" });
-    } catch {
-      tellApp({ kind: "starter-failed", reason: "failed" });
+    } catch (error) {
+      // Chrome with third-party cookies blocked has the API and refuses to
+      // register, every time. Anything else may pass on a retry.
+      const denied =
+        error instanceof DOMException && error.name === "NotSupportedError";
+      tellApp({
+        kind: "starter-failed",
+        reason: denied ? "unsupported" : "failed",
+      });
     } finally {
       starting = false;
     }
