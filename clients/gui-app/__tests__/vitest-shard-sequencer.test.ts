@@ -1,3 +1,4 @@
+import { usePrivateHome as sandboxHome } from "../../../scripts/vitest-private-home";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,9 @@ import {
 
 import { type FileTimings } from "../scripts/browser-test-shard-plan.ts";
 import { VitestShardSequencer } from "../scripts/vitest-shard-sequencer.ts";
+
+// A nested Vitest instance stores its API token in the user data directory.
+sandboxHome();
 
 class TestableShardSequencer extends VitestShardSequencer {
   protected override readonly timings: Readonly<Partial<FileTimings>>;

@@ -4,12 +4,21 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
@@ -37,9 +46,15 @@ import {
   type ArtifactFileViewer,
 } from "@/lib/files/artifact-file-viewer";
 import {
+  ArtifactBytesUnavailableError,
   readArtifactBlob,
   readArtifactBlobPrefix,
 } from "@/lib/files/read-artifact-blob";
+import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
+import {
+  useAwaitedRead,
+  useReadRetries,
+} from "@/components/html-artifact/use-awaited-read";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
@@ -76,14 +91,28 @@ function contentsNotArrived(object: EpicIndexLocalObjectRef): boolean {
   );
 }
 
+/** The answer belongs to the upload state when the request began. */
+class PreviewReadError extends Error {
+  readonly final: boolean;
+
+  constructor(cause: unknown, published: boolean) {
+    super("Couldn't load this file.", { cause });
+    this.final =
+      cause instanceof ArtifactBytesUnavailableError
+        ? cause.final || (cause.reason === "missing" && published)
+        : cause instanceof HostRpcError && !canImageStillCome(cause);
+  }
+}
+
 function previewFallbackMessage(
   tooLargeForPreview: boolean,
+  notArrived: boolean,
   kind: ArtifactFileViewer | null,
 ): string {
   if (tooLargeForPreview) {
     return "This file is too large to preview. Save it to open it.";
   }
-  if (kind === null) {
+  if (kind === null && !notArrived) {
     return "No preview is available. Save the file to open it.";
   }
   return "Loading file…";
@@ -93,14 +122,31 @@ function FileArtifactStatusFallback(props: {
   readonly hostId: string;
   readonly name: string;
   readonly actions: ReactNode;
+  /** The file won't come by itself. */
   readonly isError: boolean;
+  /** Its contents have yet to be sent, so no read of them runs. */
+  readonly notArrived: boolean;
+  /** The last read failed, and the file can still come. */
+  readonly failedForNow: boolean;
   readonly tooLargeForPreview: boolean;
   readonly kind: ArtifactFileViewer | null;
-  readonly onRetry: () => void;
+  readonly onReadAgain: () => void;
 }) {
   const signIn = useHostNeedsSignIn(props.hostId);
-  const waiting =
-    props.kind !== null && !props.tooLargeForPreview && !props.isError;
+  const { shown, retry } = useAwaitedRead({
+    failed: props.failedForNow || props.notArrived,
+    onRetry: props.onReadAgain,
+  });
+  const loading =
+    !props.tooLargeForPreview && (props.kind !== null || props.notArrived);
+  const failed = loading && (props.isError || shown === "failed");
+  const offersRetry = failed || (loading && shown === "slow");
+  const onRetry = (): void => {
+    if (showHostUpdateNeededForGesture(props.hostId)) return;
+    redialHostForRetry(props.hostId);
+    retry();
+  };
+  const waiting = loading && !failed;
   const header = (
     <FileArtifactHeader name={props.name} actions={props.actions} />
   );
@@ -118,16 +164,22 @@ function FileArtifactStatusFallback(props: {
         role="status"
         className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
       >
-        {props.isError && !props.tooLargeForPreview ? (
-          <>
-            <p>Couldn't load this file.</p>
-            <Button variant="outline" size="sm" onClick={props.onRetry}>
-              Retry
-            </Button>
-          </>
-        ) : (
-          <p>{previewFallbackMessage(props.tooLargeForPreview, props.kind)}</p>
+        {waiting && shown === "nothing" ? null : (
+          <p>
+            {failed
+              ? "Couldn't load this file."
+              : previewFallbackMessage(
+                  props.tooLargeForPreview,
+                  props.notArrived,
+                  props.kind,
+                )}
+          </p>
         )}
+        {offersRetry ? (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        ) : null}
       </div>
     </>
   );
@@ -150,6 +202,50 @@ function readsPreview(
     !tooLargeForPreview &&
     access !== "refused"
   );
+}
+
+/** A preview is shared. Its two viewers can both see the same failure, but
+ * only one of them should start the next read. */
+function usePreviewRetries({
+  query,
+  previewKey,
+  enabled,
+  access,
+  guard,
+  sha256,
+}: {
+  readonly query: UseQueryResult<Blob>;
+  readonly previewKey: QueryKey;
+  readonly enabled: boolean;
+  readonly access: "send" | "wait" | "refused";
+  readonly guard: ArtifactObjectGuard | null;
+  readonly sha256: string;
+}) {
+  const queryClient = useQueryClient();
+  const final =
+    access === "refused" ||
+    (query.error instanceof PreviewReadError && query.error.final);
+  const failures = query.errorUpdateCount;
+  useReadRetries(
+    enabled && !final && query.isError && !query.isFetching ? failures : null,
+    query.errorUpdatedAt,
+    () => {
+      const current = queryClient.getQueryState(previewKey);
+      if (
+        current?.fetchStatus !== "idle" ||
+        current.errorUpdateCount !== failures ||
+        current.status !== "error" ||
+        objectAccess(guard, sha256) === "refused"
+      )
+        return;
+      void query.refetch();
+    },
+  );
+  const retry = (): void => {
+    if (enabled && objectAccess(guard, sha256) !== "refused")
+      void queryClient.resetQueries({ queryKey: previewKey, exact: true });
+  };
+  return { final, retry };
 }
 
 export function FileArtifactViewer(props: {
@@ -189,19 +285,26 @@ export function FileArtifactViewer(props: {
   }: {
     signal: AbortSignal;
   }): Promise<Blob> => readArtifactBlob(content, props.readSpan, signal);
-  const previewQueryFn = ({
+  const previewQueryFn = async ({
     signal,
   }: {
     signal: AbortSignal;
-  }): Promise<Blob> =>
-    kind === "text"
-      ? readArtifactBlobPrefix(
-          content,
-          props.readSpan,
-          signal,
-          TEXT_PREVIEW_BYTES,
-        )
-      : readArtifactBlob(content, props.readSpan, signal);
+  }): Promise<Blob> => {
+    const published = object.status === "published";
+    try {
+      return await (kind === "text"
+        ? readArtifactBlobPrefix(
+            content,
+            props.readSpan,
+            signal,
+            TEXT_PREVIEW_BYTES,
+          )
+        : readArtifactBlob(content, props.readSpan, signal));
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new PreviewReadError(error, published);
+    }
+  };
   const fullBlobOptions = queryOptions({
     queryKey: [
       ...hostQueryKeys.methodScope(props.hostId, "epic.readArtifactObject"),
@@ -220,20 +323,33 @@ export function FileArtifactViewer(props: {
     retry: false,
   });
   const access = objectAccess(props.guard, object.sha256);
+  const previewKey = [
+    ...fullBlobOptions.queryKey,
+    { preview: kind === "text" ? TEXT_PREVIEW_BYTES : "whole" },
+  ] as const;
+  const enabled = readsPreview(kind, mediaKind, tooLargeForPreview, access);
   const query = useQuery(
     queryOptions({
-      queryKey:
-        kind === "text"
-          ? [...fullBlobOptions.queryKey, { prefixBytes: TEXT_PREVIEW_BYTES }]
-          : fullBlobOptions.queryKey,
+      queryKey: previewKey,
       queryFn: previewQueryFn,
-      meta: stampHostRpcMethod(undefined, "epic.readArtifactObject"),
-      enabled: readsPreview(kind, mediaKind, tooLargeForPreview, access),
+      meta: fullBlobOptions.meta,
+      enabled,
       staleTime: Infinity,
       gcTime: 60_000,
       retry: false,
+      retryOnMount: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
     }),
   );
+  const { final, retry } = usePreviewRetries({
+    query,
+    previewKey,
+    enabled,
+    access,
+    guard: props.guard,
+    sha256: object.sha256,
+  });
   const lifetime = useViewerLifetime();
   // Under a guard, a press reads the whole file through its own tile's
   // reader, never joining a read another press started: that press's tile
@@ -376,36 +492,17 @@ export function FileArtifactViewer(props: {
             hostId={props.hostId}
             name={name}
             actions={actions}
-            isError={fallbackShowsError(
-              query.isError,
-              notArrived,
-              access,
-              query.data !== undefined,
-            )}
+            key={JSON.stringify(previewKey)}
+            isError={final}
+            failedForNow={query.errorUpdateCount > 0}
+            notArrived={notArrived}
             tooLargeForPreview={tooLargeForPreview}
             kind={kind}
-            onRetry={() => {
-              if (showHostUpdateNeededForGesture(props.hostId)) return;
-              redialHostForRetry(props.hostId);
-              void query.refetch();
-            }}
+            onReadAgain={retry}
           />
         ))}
     </div>
   );
-}
-
-/**
- * Whether the fallback shows the file as failed: its read failed, its
- * contents never arrived, or its answer refuses it with nothing read.
- */
-function fallbackShowsError(
-  readFailed: boolean,
-  notArrived: boolean,
-  access: "send" | "wait" | "refused",
-  hasBytes: boolean,
-): boolean {
-  return readFailed || notArrived || (access === "refused" && !hasBytes);
 }
 
 /** A signal that ends when the viewer unmounts; `null` before it mounts. */

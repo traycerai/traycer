@@ -1,3 +1,4 @@
+import type { LandingReturn } from "@traycer-clients/shared/landing-send-operations";
 import type {
   LandingDraftProjectionEdit,
   LandingMirrorSave,
@@ -160,6 +161,7 @@ export interface PerWindowLandingDraft {
     readonly digest: string;
     readonly earlier?: string[];
   };
+  readonly returnedMirror?: LandingReturn;
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;

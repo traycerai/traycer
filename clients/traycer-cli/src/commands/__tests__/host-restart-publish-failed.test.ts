@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import type { PathLike } from "node:fs";
 import {
   existsSync,
@@ -148,8 +149,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 function fakeCtx(): CommandContext {
   return {
@@ -217,8 +217,7 @@ describe("host restart survives a CLI upgrade publication failure (Codex P1 #2)"
       join(tmpdir(), "traycer-host-restart-publish-failed-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     vi.resetModules();
     // HOME-safety guard: prove the redirect actually took before any test
     // can touch a real path under it.
@@ -232,16 +231,7 @@ describe("host restart survives a CLI upgrade publication failure (Codex P1 #2)"
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
     vi.restoreAllMocks();
   });

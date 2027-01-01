@@ -147,16 +147,76 @@ describe("pending landing return proposal", () => {
       ).toBeNull();
   });
 
+  const content = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
+    ],
+  };
+  const parsed: unknown = JSON.parse(source(content, marker, "please fix"));
+  if (!isFieldRecord(parsed))
+    throw new Error("expected the existing return fixture");
+  const reference = {
+    draftId: "original",
+    windowId: "w1",
+    ownershipEpoch: null,
+    clearRevision: 0,
+  };
+  const storeId = "70e92a44-6a36-49cd-8253-7c612b8d72ad";
+  const withEvidence = (
+    accountId: string,
+    evidence: { baseRevision?: number; outstandingDigest?: string },
+  ) =>
+    proposal(
+      JSON.stringify({
+        ...parsed,
+        sourceMirrorHostId: "host",
+        landingSource: {
+          ...reference,
+          sentLanding: {
+            accountId,
+            hostId: "host",
+            landing: {
+              storeId,
+              operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+              contentFingerprint: "submitted",
+              expectedRevision: 8,
+              ...evidence,
+            },
+          },
+        },
+      }),
+    );
+
+  for (const [reason, evidence, expected] of [
+    ["a bare expected revision", {}, undefined],
+    [
+      "a missing digest for a predicted revision",
+      { baseRevision: 7 },
+      undefined,
+    ],
+    [
+      "a gap before an attempted save",
+      { baseRevision: 6, outstandingDigest: hash },
+      undefined,
+    ],
+    ["an acknowledged save", { baseRevision: 8 }, { revision: 8 }],
+    [
+      "an attempt with an unknown base",
+      { outstandingDigest: hash },
+      { revision: 0, attempt: { revision: 8, digest: hash } },
+    ],
+  ] as const) {
+    it("returns the draft and checks the marker for " + reason, () => {
+      const result = withEvidence("alice", evidence);
+      expect(result?.draft.id).toBe(pendingSandboxRecoveryDraftId("send-1"));
+      if (expected === undefined)
+        expect(result?.draft.returnedMirror).toBeUndefined();
+      else expect(result?.draft.returnedMirror).toMatchObject(expected);
+    });
+  }
+
   it("keeps legacy records and rejects malformed marked source evidence", () => {
-    const content = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
-      ],
-    };
-    const parsed: unknown = JSON.parse(source(content, marker, "please fix"));
-    if (!isFieldRecord(parsed))
-      throw new Error("expected the existing return fixture");
     const legacy = pendingLandingReturnRecord(
       JSON.stringify(parsed),
       "send-1",
@@ -165,12 +225,17 @@ describe("pending landing return proposal", () => {
     if (legacy === null)
       throw new Error("the legacy return must remain readable");
     expect(legacy.landingSource).toBeUndefined();
-    const reference = {
-      draftId: "original",
-      windowId: "w1",
-      ownershipEpoch: null,
-      clearRevision: 0,
-    };
+    const withAttempt = (accountId: string) =>
+      withEvidence(accountId, { baseRevision: 7, outstandingDigest: hash });
+    expect(withAttempt("alice")?.draft.returnedMirror).toEqual({
+      kind: "landing-return-v1",
+      draftId: reference.draftId,
+      hostId: "host",
+      storeId,
+      revision: 7,
+      attempt: { revision: 8, digest: hash },
+    });
+    expect(withAttempt("bob")?.draft.returnedMirror).toBeUndefined();
     const marked = JSON.stringify({ ...parsed, landingSource: reference });
     expect(
       pendingLandingReturnRecord(marked, "send-1", "alice")?.landingSource,

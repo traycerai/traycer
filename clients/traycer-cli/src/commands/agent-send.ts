@@ -162,9 +162,9 @@ const WINDOWS_FULLY_QUALIFIED = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
  * a blank or space-led value is simply not absolute.
  */
 function requireWorkspacePath(rawPath: string): string {
-  if (
-    !(path.posix.isAbsolute(rawPath) || WINDOWS_FULLY_QUALIFIED.test(rawPath))
-  ) {
+  if (!(
+    path.posix.isAbsolute(rawPath) || WINDOWS_FULLY_QUALIFIED.test(rawPath)
+  )) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message:

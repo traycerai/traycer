@@ -122,6 +122,7 @@ import {
   STATE_STREAM_VERSION_UNAVAILABLE,
   stateStreamNeedsSelection,
   type ParamsOf,
+  notifySubscribeWritten,
   type StreamParamsProvider,
 } from "./stream-codec";
 import type { StreamMethodSupport } from "../stream-session";
@@ -1250,7 +1251,12 @@ interface PulledStart {
   readonly streamId: number;
   readonly bulkBytes: number | null;
   readonly declaration: GuardedStateDeclaration | null;
-  readonly owner: PendingUnary | LogicalStream;
+  readonly owner: PendingUnary | LogicalStream | "withdrawable";
+}
+
+function startKind({ owner }: PulledStart) {
+  if (owner === "withdrawable") return "continuation";
+  return owner instanceof LogicalStream ? "subscribe" : "request";
 }
 
 function relayWriteKind(
@@ -1258,8 +1264,7 @@ function relayWriteKind(
   start: PulledStart | null,
   replay: boolean,
 ): Parameters<RelaySocket["permits"]>[0] {
-  if (start)
-    return start.owner instanceof LogicalStream ? "subscribe" : "request";
+  if (start) return startKind(start);
   if (replay) return "replay";
   if (type === MuxFrameType.OPEN) return "open";
   if (type === MuxFrameType.CREDENTIAL_UPDATE) return "reauth";
@@ -2184,7 +2189,15 @@ export class RemoteSession<
   private finishDial(): void {
     this.dialInProgress = false;
     this.waitingForPermit = false;
-    this.dialDemand?.release?.();
+    this.releaseDialDemand();
+  }
+
+  private releaseDialDemand(): void {
+    try {
+      this.dialDemand?.release?.();
+    } catch {
+      // A failed permit release must not leave a suspended connection alive.
+    }
   }
 
   private onDialDemandChanged(): void {
@@ -2195,7 +2208,7 @@ export class RemoteSession<
       // The ordinary view has taken ownership. A queued socket moves in
       // place, so a chat joining the feed does not mint a second grant.
       this.connection?.socket.setQueuedPriority(priority);
-      demand.release?.();
+      this.releaseDialDemand();
     } else if (this.dialInProgress) {
       if (this.isParkedBeforeReady()) {
         this.suspendAbsentFeed();
@@ -2223,7 +2236,7 @@ export class RemoteSession<
     ) {
       // A new feed can adopt an existing leg while it waits for its host.
       // Only a relink needs admission for a new socket in the ready phase.
-      demand.release?.();
+      this.releaseDialDemand();
     }
     if (priority === "waiting") return;
     if (
@@ -3131,6 +3144,7 @@ export class RemoteSession<
       streamId,
       method,
       paramsProvider,
+      onSubscribeWritten: paramsProvider.onSubscribeWritten,
       claimDeclaration: paramsProvider.claimDeclaration,
       declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       // Recomputed against the host manifest at (re)subscribe; a provisional
@@ -3656,7 +3670,8 @@ export class RemoteSession<
     if (
       this.phase === "ready" &&
       connection !== null &&
-      connection.start?.streamId !== streamId
+      (connection.start?.streamId !== streamId ||
+        connection.start.owner === "withdrawable")
     ) {
       this.enqueueMessageWithSeq(
         connection,
@@ -3778,6 +3793,7 @@ export class RemoteSession<
         grantJws: grant.grant,
         previousLeg: this.replacedLeg,
         resumeClaim: null,
+        dialCurrent: attachCurrent,
         permit: this.permit,
         attached: this.attached,
         webSocketFactory: this.options.webSocketFactory,
@@ -3955,6 +3971,7 @@ export class RemoteSession<
         this.withheldDetail = null;
         this.dialClaim(
           connection,
+          ownsSession,
           attachBaseUrl,
           provision.grant,
           grantRequestedAt,
@@ -3979,6 +3996,7 @@ export class RemoteSession<
 
   private dialClaim(
     connection: ActiveConnection,
+    ownsSession: () => boolean,
     attachBaseUrl: string,
     grant: AttachGrant,
     grantRequestedAt: number,
@@ -3990,6 +4008,7 @@ export class RemoteSession<
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
       resumeClaim: connection.relayClaim,
+      dialCurrent: ownsSession,
       permit: this.permit,
       attached: this.attached,
       webSocketFactory: this.options.webSocketFactory,
@@ -5583,7 +5602,7 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
-    this.releaseDoorAdmission();
+    releaseAdmission(this.takeDoorAdmission());
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
     // over, so a later one starts its no-progress bound from a clean slate.
@@ -7235,19 +7254,21 @@ export class RemoteSession<
     connection.admittedExchanges = exchange.id;
     // writeSettled has left at most one uncounted start after the retained
     // run. It stays on the connection until attempted, even if replay pauses.
-    let resentIndex = received;
+    const tail = connection.start;
+    let offset = 0;
     connection.scheduler.resumeAfterResend(
-      connection.start === null
-        ? gap.frames
-        : [...gap.frames, connection.start.plaintext],
-      (muxFrame, reportSent) =>
-        this.writeResentFrame(
+      tail === null ? gap.frames : [...gap.frames, tail.plaintext],
+      (muxFrame, reportSent) => {
+        const position = offset++;
+        return this.writeResentFrame(
           generation,
           muxFrame,
-          resentIndex++,
+          received + position,
           reportSent,
           exchange,
-        ),
+          position === gap.frames.length ? tail : null,
+        );
+      },
       () => this.completeResume(connection, gap.frames.length),
     );
   }
@@ -8057,7 +8078,7 @@ export class RemoteSession<
     const finalStop = this.reportFinalStopIfMatched(connection, details);
     // Every session fatal ends this connection: it is no longer admitted when
     // its own refusal is reported.
-    if (this.isCurrent(generation)) this.releaseDoorAdmission();
+    if (this.isCurrent(generation)) releaseAdmission(this.takeDoorAdmission());
     this.options.auth.door?.refused(details);
     // Classified BEFORE the retryable arm, and that order is the whole point.
     // `retryable` says how to RECOVER; it says nothing about what the failure
@@ -8960,7 +8981,7 @@ export class RemoteSession<
     this.waitingForPermit = this.dialDemand?.read() === "waiting";
     if (this.waitingForPermit) return;
     this.dialInProgress = true;
-    if (this.dialDemand?.read() === "interactive") this.dialDemand.release?.();
+    if (this.dialDemand?.read() === "interactive") this.releaseDialDemand();
     // `beginConnect` allocates its generation SYNCHRONOUSLY, before its first
     // await, so reading the counter immediately after the call names the
     // generation this attempt owns - not the one it superseded.
@@ -9267,22 +9288,29 @@ export class RemoteSession<
     }
     const plaintext = encodeMuxFrame(written);
     let index: number | null = null;
-    if (this.dial.kind === "relay" && isStart(frame)) {
-      const owner = pending ?? stream;
+    let start: PulledStart | null = null;
+    const firstSend =
+      frame.type === MuxFrameType.STREAM_FRAME &&
+      connection.withdrawable.isFirst(connection.ledger.sent);
+    if (this.dial.kind === "relay" && (isStart(frame) || firstSend)) {
+      const owner = firstSend ? "withdrawable" : (pending ?? stream);
       if (owner === undefined) return;
       if (pending) pending.dispatch = "sealing";
       // Pull consumes the source and its sequence. A lost leg must leave this
       // exact plaintext behind without taking a counted place in the ledger.
-      connection.start = {
+      start = {
         plaintext,
         owner,
         streamId: frame.streamId,
         declaration,
+        // Only REQUEST and SUBSCRIBE defer their debit. An established
+        // stream already paid on pull, even if it later substitutes CREDIT.
         bulkBytes:
-          frame.qos === QosClass.BULK
+          !firstSend && frame.qos === QosClass.BULK
             ? (frame.binary?.byteLength ?? plaintext.byteLength)
             : null,
       };
+      connection.start = start;
     } else {
       index = this.appendFrame(connection, plaintext, declaration);
       if (pending?.dispatch === "queued") this.commitRequest(pending);
@@ -9300,6 +9328,7 @@ export class RemoteSession<
       declaration,
       reportWritten,
       index,
+      start,
     );
   }
 
@@ -9343,11 +9372,15 @@ export class RemoteSession<
       return false;
     const { owner, streamId } = start;
     const subscription = owner instanceof LogicalStream;
-    const permitted = leg.permits(
-      subscription ? "subscribe" : "request",
-      streamId,
-    );
-    if (this.connection !== connection) return false;
+    const permitted = leg.permits(startKind(start), streamId);
+    if (this.connection !== connection || connection.start !== start)
+      return false;
+    // The established stream owes this sequence even if it closed after
+    // pull. A veto ends the session rather than leaving a hole before CLOSE.
+    if (owner === "withdrawable") {
+      if (!permitted) this.writeWithheld(connection.generation);
+      return permitted;
+    }
     const live = subscription
       ? this.subscriptions.get(streamId) === owner
       : this.pendingUnary.get(streamId) === owner;
@@ -9393,14 +9426,13 @@ export class RemoteSession<
     index: number,
     reportSent: (bytes: number) => void,
     exchange: ResumeExchange,
+    start: PulledStart | null,
   ): Promise<void> {
     const connection = this.connection;
     if (!this.isCurrent(generation) || connection === null) {
       return;
     }
-    if (muxFrame[1] !== MuxFrameType.CREDENTIAL_UPDATE) {
-      const start =
-        connection.start?.plaintext === muxFrame ? connection.start : null;
+    if (start || muxFrame[1] !== MuxFrameType.CREDENTIAL_UPDATE) {
       if (start && !this.mayStart(connection, connection.socket, start)) return;
       // An `open` is never in a gap: only a ready session relinks.
       await this.sealAndSend(
@@ -9416,6 +9448,7 @@ export class RemoteSession<
           : (connection.stateDeclarationWrites.get(index) ?? null),
         null,
         start ? null : index,
+        start,
       );
       return;
     }
@@ -9440,6 +9473,7 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
       null,
       null,
       null,
@@ -9691,12 +9725,11 @@ export class RemoteSession<
     declaration: GuardedStateDeclaration | null,
     reportWritten: (() => void) | null,
     index: number | null,
+    start: PulledStart | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
     const leg = connection.socket;
-    const start =
-      connection.start?.plaintext === muxFrame ? connection.start : null;
     // An interrupted seal stays in the ledger or at its uncounted tail.
     // Both exits decide the operation's fate before releasing this writer.
     // The skipped seal's Noise counter is never reused. A frame sealed under a
@@ -9828,11 +9861,33 @@ export class RemoteSession<
         : null);
     if (start) {
       if (!this.mayStart(connection, leg, start) || !current()) return;
+      if (start.owner === "withdrawable") {
+        // Permission itself can withdraw the send. Keep the original start
+        // through the substitute seal, including a loss during that seal.
+        const substitute = connection.withdrawable.replace(
+          connection.ledger.sent,
+          muxFrame,
+          connection.ledger,
+        );
+        if (substitute !== null) {
+          muxFrame = substitute;
+          try {
+            sealed = await connection.channel.encrypt(substitute);
+          } catch (cause) {
+            if (!this.mayStart(connection, leg, start) || !current()) return;
+            throw cause;
+          }
+          if (!this.mayStart(connection, leg, start) || !current()) return;
+        }
+      }
       connection.start = null;
-      this.appendFrame(connection, muxFrame, declaration);
+      index = this.appendFrame(connection, muxFrame, declaration);
       if (start.bulkBytes !== null)
         connection.scheduler.spendBulkCredit(start.bulkBytes);
-      if (!(start.owner instanceof LogicalStream))
+      if (
+        start.owner !== "withdrawable" &&
+        !(start.owner instanceof LogicalStream)
+      )
         this.commitRequest(start.owner);
     }
     // A SUBSCRIBE is sent from here on, whatever the socket answers: the host
@@ -9852,14 +9907,14 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
-    const countedStream =
-      index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME;
-    if (countedStream) connection.withdrawable.handedOff(index);
+    const streamIndex =
+      muxFrame[1] === MuxFrameType.STREAM_FRAME ? index : null;
+    if (streamIndex !== null) connection.withdrawable.handedOff(streamIndex);
 
     // Signal handoff and the caller's dial capture can both reenter. Before
     // leaving a counted attempt for replay, check its original permission
     // even if the callback already detached the leg.
-    if (start !== null || subscribeStreamId !== null || countedStream) {
+    if (start !== null || subscribeStreamId !== null || streamIndex !== null) {
       if (this.connection !== connection) return;
       if (!leg.permits(kind, streamId)) {
         if (this.connection === connection) this.writeWithheld(generation);
@@ -9893,6 +9948,11 @@ export class RemoteSession<
         this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
+    if (subscribeStreamId !== null)
+      notifySubscribeWritten(
+        this.subscriptions.get(subscribeStreamId)?.onSubscribeWritten,
+        "mux",
+      );
     provision?.done(true);
     reportWritten?.();
   }
@@ -10299,7 +10359,11 @@ export class RemoteSession<
    */
   private endPark(parkId: string | null): void {
     if (parkId === null) return;
-    this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
+    try {
+      this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
+    } catch {
+      // The park has already ended. Its observer cannot interrupt recovery.
+    }
   }
 
   private openingSessionId(): string {
@@ -10443,10 +10507,10 @@ export class RemoteSession<
     }
   }
 
-  private releaseDoorAdmission(): void {
+  private takeDoorAdmission(): (() => void) | null {
     const release = this.doorAdmission;
     this.doorAdmission = null;
-    release?.();
+    return release;
   }
 
   private teardownConnection(
@@ -10465,17 +10529,14 @@ export class RemoteSession<
     // session really has ended, and the authority's transitions are
     // idempotent, so a redundant retraction costs nothing while a missing one
     // is the defect.
-    this.retractSession(idle);
-    this.endPark(this.takeReportedPark());
-    this.releaseDoorAdmission();
+    // A listener can reenter or throw while a redial is already armed.
+    // Make the old gap unreachable before calling any of them.
     const connection = this.connection;
     this.connection = null;
-    // A reconnect can attach to a different host incarnation. Once this ack's
-    // manifest is gone, retaining its verdict would turn stale capability
-    // evidence into a pre-check answer; observers must re-read `unknown`.
-    if (connection !== null && connection.hostManifest !== null) {
-      this.notifyMethodSupportListeners();
-    }
+    connection?.scheduler.stop();
+    connection?.ledger.drop();
+    const parkId = this.takeReportedPark();
+    const release = this.takeDoorAdmission();
     this.openFrameBearer = null;
     this.openFrameCloudAuthorized = undefined;
     this.clearPhaseTimer();
@@ -10500,8 +10561,19 @@ export class RemoteSession<
     // survival test honest without a clear() at each call site.
     this.clearStableResetTimer();
     const adopting = this.adoptingLeg;
-    if (adopting !== null) {
+    try {
+      this.retractSession(idle);
+    } catch {
+      // A failed loss observer cannot strand the park, admission or waiters.
+    }
+    this.endPark(parkId);
+    releaseAdmission(release);
+    if (connection !== null && connection.hostManifest !== null) {
+      this.notifyMethodSupportListeners();
+    }
+    if (adopting !== null && this.adoptingLeg === adopting) {
       adopting.socket.close(1000, reason);
+      this.adoptingLeg = null;
       // The adoption ends here, so the leg does: either the close above ends
       // it, or it had already ended while waiting and that close is the one it
       // delivered - which nothing has acted on, and nothing will, because the
@@ -10513,7 +10585,6 @@ export class RemoteSession<
       // it is bound for does not exist until its channel does.
       this.recordReplacedLeg(true, adopting.legEnd ?? { code: 1000, reason });
     }
-    this.adoptingLeg = null;
     if (connection === null) {
       return;
     }
@@ -10546,13 +10617,11 @@ export class RemoteSession<
     )) {
       console.info(line);
     }
-    connection.scheduler.stop();
     connection.reassembler.reset();
     if (!keepLeg) {
       connection.socket.close(1000, reason);
     }
     connection.channel.wipe();
-    connection.ledger.drop();
   }
 
   private armPhaseTimer(
@@ -10845,6 +10914,14 @@ export class RemoteSession<
 // -----------------------------------------------------------------------------
 // Module helpers
 // -----------------------------------------------------------------------------
+
+function releaseAdmission(release: (() => void) | null): void {
+  try {
+    release?.();
+  } catch {
+    // The admission has ended. Its observer cannot suppress the host's verdict.
+  }
+}
 
 /**
  * The most chunks of credential updates the resume ledger can hold at once:

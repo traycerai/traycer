@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -647,8 +648,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-host-lifecycle-attempt-"),
   );
 
-  vi.stubEnv("HOME", osHome.current);
-  vi.stubEnv("USERPROFILE", osHome.current);
+  stubHome(osHome.current, vi);
   vi.resetModules();
   state.actuatorCalls = [];
   state.idleProbe.mockReset();

@@ -336,9 +336,6 @@ function commentTile(
         viewTabId={viewTabId}
         source={sourceNamed("html-1")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
         onStatus={() => undefined}
         toolbarControls={<PickerControl initiallyOn={null} />}
         menuItems={
@@ -823,9 +820,7 @@ describe("Escape in a pane that holds two cards", () => {
         viewTabId="tab-1"
         source={sourceNamed("html-a")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -945,9 +940,7 @@ describe("the comment draft of a card that comments only while raised", () => {
               viewTabId="tab-1"
               source={sourceNamed("html-1")}
               caption={null}
-              height={null}
-              className="h-full w-full"
-              onSize={() => undefined}
+              preview={{ open: null }}
               onStatus={() => undefined}
               toolbarControls={null}
               menuItems={undefined}
@@ -1028,9 +1021,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
           viewTabId="tab-1"
           source={sourceNamed("html-1")}
           caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={() => undefined}
+          preview={{ open: null }}
           onStatus={() => undefined}
           toolbarControls={null}
           menuItems={undefined}
@@ -1170,9 +1161,7 @@ describe("a card whose draft a blocker has parked", () => {
         viewTabId="tab-1"
         source={sourceNamed(artifactId)}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}

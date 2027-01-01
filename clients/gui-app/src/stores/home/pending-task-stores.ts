@@ -3,6 +3,7 @@ import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  openingStopFor,
   retireNewTaskOpening,
   selectInitialChatHandoff,
   taskFollowUpBlocks,
@@ -135,6 +136,15 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
+    const stop = openingStopFor(useInitialChatHandoffStore.getState(), {
+      ...scopeOf(task),
+      chatId: task.ids.chatId,
+    });
+    if (
+      !taskMayExist &&
+      stop?.target.clientActionId === task.ids.clientActionId
+    )
+      stop.finish(false);
     if (taskMayExist) {
       const row = selectInitialChatHandoff(
         useInitialChatHandoffStore.getState(),
@@ -168,6 +178,15 @@ export const pendingTaskStores: TaskReservationStores = {
       paragraphs.push(...heldBlocks(held));
     }
     return paragraphs;
+  },
+  retireIssuedStop: (clientActionId) => {
+    const entry = useInitialChatHandoffStore
+      .getState()
+      .openingStops.find(
+        ({ stop }) =>
+          stop.target.clientActionId === clientActionId && !stop.reserved,
+      );
+    entry?.stop.finish(false);
   },
   moveTask: (task, ids) => {
     const queued = queuedFollowUps(task);

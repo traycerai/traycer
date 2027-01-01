@@ -1,3 +1,4 @@
+import { landingReturnSchema } from "@traycer-clients/shared/landing-send-operations";
 import { MAX_EARLIER_KEPT_EDITS } from "./window-types";
 import { parseLandingMirrorSaves } from "@traycer-clients/shared/landing-draft-projection";
 /**
@@ -232,14 +233,32 @@ export function parseLandingDraft(
   };
 }
 
-export function parseLandingDrafts(
+export function parseLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "renderer");
+}
+export function parseSavedLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "disk");
+}
+function readLandingDrafts(
   value: unknown,
+  source: "disk" | "renderer",
 ): readonly PerWindowLandingDraft[] {
   if (!Array.isArray(value)) {
     return [];
   }
   return value.flatMap((entry) => {
     const parsed = parseLandingDraft(entry);
+    // The same parser also accepts renderer updates. Only main can mint proof.
+    if (
+      parsed &&
+      source === "disk" &&
+      entry &&
+      typeof entry === "object" &&
+      "returnedMirror" in entry
+    ) {
+      const marker = landingReturnSchema.safeParse(entry.returnedMirror);
+      if (marker.success) return [{ ...parsed, returnedMirror: marker.data }];
+    }
     return parsed === null ? [] : [parsed];
   });
 }

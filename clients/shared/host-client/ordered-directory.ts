@@ -234,7 +234,10 @@ export class DirectoryIssue {
     this.originalAccess = authority.captureAccess?.();
     this.stamp = ++scope.sequence;
     this.overlap = Array.from(scope.outstanding).some(
-      (other) => other.stamp === scope.ordinary && other.current(),
+      (other) =>
+        other.stamp === scope.ordinary &&
+        (other.caller !== caller || other === scope.correction) &&
+        other.current(),
     );
     this.corrective =
       !scope.correction &&
@@ -600,19 +603,22 @@ export class DirectoryIssue {
         return { kind: "withheld", reason: "unknown" };
       return { kind: "absent" };
     };
+    const remove = (id: string) => {
+      caller.view.delete(id);
+      const absence: HostLookup = { kind: "absent" };
+      caller.absent.set(id, () => {
+        if (authority.signal.aborted) return { kind: "withdrawn" };
+        return stillAbsent(id)
+          ? absence
+          : { kind: "withheld", reason: "unknown" };
+      });
+    };
     for (const [id, member] of scope.owners) {
       if (raw.has(id)) continue;
       if (proves(id)) {
         scope.owners.delete(id);
         scope.generation++;
-        caller.view.delete(id);
-        const absence: HostLookup = { kind: "absent" };
-        caller.absent.set(id, () => {
-          if (authority.signal.aborted) return { kind: "withdrawn" };
-          return stillAbsent(id)
-            ? absence
-            : { kind: "withheld", reason: "unknown" };
-        });
+        remove(id);
       } else if (
         initial(id) === "contested" ||
         (!coherent && initial(id) === "member")
@@ -621,6 +627,11 @@ export class DirectoryIssue {
         if (coherent) scope.disputed.add(id);
         slots.set(id, this.held(id, "unknown"));
       }
+    }
+    // Another caller may already have removed the shared member. Apply
+    // this read's own proof to its view independently of that membership.
+    for (const id of caller.view.keys()) {
+      if (proves(id)) remove(id);
     }
     const finality = () => {
       const version = scope.generation;

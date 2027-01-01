@@ -58,7 +58,10 @@ import type {
   RespondLinkLoginFetchResult,
 } from "../auth/link-login";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
-import type { HostListFetchResult } from "../host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "../host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/host-notifications";
 import type { LiveHostAvailability } from "../host-client/host-directory";
@@ -390,7 +393,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
   /** Desktop verifies against its own session and confirms in a native prompt. */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
@@ -1178,6 +1181,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
 
+  /** Native in-process directory feed. Desktop pushes and dev loopback have separate lifetimes. */
+  readonly nativeHostListings?: NativeHostListings | undefined;
+
   /**
    * Whether the selection authority's fleet already stands on THIS listing:
    * the very response object this runner host's own `listRegisteredHosts`
@@ -1696,6 +1702,15 @@ export type FleetRefreshOutcome =
   | { readonly kind: "published" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "superseded" };
+
+export interface NativeHostListings {
+  started(): number;
+  current(
+    identity: string,
+    bearer: string,
+  ): { readonly read: number; readonly response: HostListResponse } | null;
+  subscribe(stage: () => (() => void) | null): () => void;
+}
 
 /**
  * One shell-owned registry read, delivered to a consumer that would otherwise

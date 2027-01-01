@@ -2919,13 +2919,11 @@ function legacyTranscriptFrame(
     };
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const snapshot = frame.snapshot;
-  if (
-    !(
-      "turns" in snapshot ||
-      "liveTurnIds" in snapshot ||
-      "recordIndexRevision" in snapshot
-    )
-  )
+  if (!(
+    "turns" in snapshot ||
+    "liveTurnIds" in snapshot ||
+    "recordIndexRevision" in snapshot
+  ))
     return frame;
   const legacy = withoutKeys(snapshot, [
     "turns",

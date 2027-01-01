@@ -232,7 +232,7 @@ export default defineConfig((): UserConfig => {
       reactCompilerPlugin({
         compilerOptions: {},
         cacheDir: process.env.TRAYCER_REACT_COMPILER_CACHE_DIR,
-        keyFiles: [__filename, resolve(__dirname, "..", "..", "bun.lock")],
+        keyFiles: [__filename],
       }).then((plugin) => ({ ...plugin, enforce: "post" as const })),
       sentryVitePlugin({
         telemetry: false,

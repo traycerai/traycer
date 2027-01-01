@@ -123,6 +123,7 @@ import {
   type TaskOpening,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
+  noteOpeningAnswer,
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -403,6 +404,7 @@ function startablePreparedSubmission(
 
 /** A press of Send, before its admission. */
 export interface LandingTaskBeginArgs {
+  readonly stopDeadline?: number | null;
   readonly runtime: DraftRuntime;
   /** The editor's document at the press. */
   readonly content: JsonContent;
@@ -857,6 +859,7 @@ async function applyOpeningAnswer(input: {
   readonly settle: (row: InitialChatHandoff) => void;
 }): Promise<boolean> {
   const { scope, actionId, response, current, settle } = input;
+  if (current()) noteOpeningAnswer(scope, actionId, response);
   const desktop = desktopUndeliveredSends();
   const commit = (): boolean => {
     if (!desktop && !current()) return false;
@@ -4102,6 +4105,7 @@ export function useLandingComposerActions(
       );
       const createdAt = Date.now();
       const begun = runtime.pendingTask.begin({
+        stopDeadline: input.stopDeadline ?? null,
         content,
         hostId,
         account,

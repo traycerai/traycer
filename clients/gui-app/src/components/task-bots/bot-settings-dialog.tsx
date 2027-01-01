@@ -347,8 +347,9 @@ function BotSettingsDialog(props: {
   );
   const unavailable = useEpicStore(chatRecordsKnown);
   const unavailableBot =
-    props.botOwnerKey !== undefined &&
-    (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
+    chat === null
+      ? unavailable
+      : props.botOwnerKey !== undefined && props.botOwnerKey !== chat.userId;
   const { epicId, botChatId, opening } = props;
   useEffect(() => {
     if (unavailableBot) closeSettingsOf(epicId, botChatId, opening);

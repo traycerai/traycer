@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,8 +44,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env.DEV_DESKTOP_SLOT;
 
 const IDENTITY_CODE = "HOST_IDENTITY_NEEDS_REAUTH";
@@ -64,8 +64,7 @@ let workHome: string;
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-identity-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   // A dev-desktop slot moves `hostHomeDir("dev")` to `host/dev-runs/<slot>`
   // and takes the fixture's paths with it. Most rows here are about the plain
   // dev home, so the variable is cleared rather than left to whatever launched
@@ -76,8 +75,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  restoreEnv("HOME", ORIGINAL_HOME);
-  restoreEnv("USERPROFILE", ORIGINAL_USERPROFILE);
+  restoreHome?.();
   restoreEnv("DEV_DESKTOP_SLOT", ORIGINAL_DEV_DESKTOP_SLOT);
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();

@@ -59,7 +59,7 @@ jobs:
       || github.event.pull_request.user.type == 'Bot'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate the private tools mirror for the outage check
         if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
         uses: ./.github/actions/staging-ci-tools-reader
@@ -144,7 +144,7 @@ jobs:
       || github.event.pull_request.user.type == 'Bot'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate the private tools mirror for the outage check
         if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
         uses: ./.github/actions/staging-ci-tools-reader
@@ -267,7 +267,7 @@ jobs:
       # (this job, the local hook, a bare `bun run lint`) inherits it - so no
       # per-runner env is set here.
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # nx affected needs history to diff against the base
       # A push run is compared with the last push this workflow PASSED on, not
@@ -330,12 +330,13 @@ jobs:
       - name: Restore the Nx cache
         id: nx-cache
         if: ${{ !inputs.cold }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.cache }}
           key: ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-
+            ${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}
       - name: Install dependencies
         id: ci_acquisition_1
         run: |
@@ -374,7 +375,7 @@ jobs:
       # the re-run of the failed job, would turn the commit green.
       - name: Save the Nx cache
         if: ${{ !inputs.cold && (github.event_name == 'push') }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.cache }}
           key: ${{ steps.nx-cache.outputs.cache-primary-key }}

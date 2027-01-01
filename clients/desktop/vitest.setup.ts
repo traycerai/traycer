@@ -1,24 +1,10 @@
+import { useDesktopHome } from "../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
 import { afterAll } from "vitest";
 
-// Sandbox the suite's notion of "home" at the `os` boundary, not the env var.
-//
-// `os.homedir()` under the Bun runtime resolves the REAL home even after
-// `process.env.HOME` is reassigned mid-process (Bun caches the home at
-// startup; Node re-reads the env on every call). Every suite here that
-// sandboxes itself with `process.env.HOME = <tempdir>` in a `beforeEach`
-// therefore escapes silently when vitest is executed on the Bun runtime
-// (`bunx --bun vitest`, `bun node_modules/.bin/vitest`) - the production
-// code under test writes its fixtures into the real `~`. That is not
-// hypothetical: one escaped run overwrote the real
-// `~/.traycer/cli/bin/traycer` with the `cli-bytes-v2` fixture (a dead CLI
-// in the field on v1.1.9-rc.3, because launch-time reconcile then trusted
-// the poisoned manifest) and another planted "Studio Mac" as the user's
-// real host display name.
-//
+// Runtimes that cache the startup home ignore changes to HOME and USERPROFILE.
 // Re-pointing `homedir` on the module object covers every consumer in the
 // worker: `node:os` and `os` resolve to the same builtin instance, so
 // first-party `import { homedir } from "node:os"` call sites and
@@ -37,8 +23,6 @@ import { afterAll } from "vitest";
 const baselineHome = mkdtempSync(
   join(os.tmpdir(), "traycer-desktop-tests-home-"),
 );
-process.env.HOME = baselineHome;
-process.env.USERPROFILE = baselineHome;
 // The platform app-dir env family short-circuits homedir()-based
 // resolution: electron-log's Linux logs path is `XDG_CONFIG_HOME ||
 // ~/.config` and its Windows path is `APPDATA || ~\AppData\Roaming`, and
@@ -53,17 +37,7 @@ if (process.platform === "win32") {
   process.env.LOCALAPPDATA = join(baselineHome, "AppData", "Local");
 }
 
-(os as { homedir: () => string }).homedir = () =>
-  (process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME) ??
-  baselineHome;
-// vite-node-transformed modules (every first-party file and test) read the
-// property off the module object at import time, so they see the patch
-// without this. But an UNTRANSFORMED dependency running as real Node ESM
-// holds static named bindings (`import { homedir } from "node:os"`) that
-// only re-sync with the module object when this is called. One call
-// suffices: the installed function is a closure over the env, so its
-// identity never changes again.
-syncBuiltinESMExports();
+useDesktopHome(baselineHome);
 
 afterAll(() => {
   rmSync(baselineHome, { recursive: true, force: true });
