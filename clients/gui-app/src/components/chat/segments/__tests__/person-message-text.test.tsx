@@ -135,6 +135,8 @@ function render(ui: ReactNode) {
 function sendElement(options: SendOptions): ReactNode {
   const receiver = options.receiver ?? COURIER_PERSON_RECIPIENT;
   const expectReply = options.expectReply ?? false;
+  const error = options.error ?? null;
+  const settled = error === null ? "completed" : "errored";
   const input = {
     toAgentId: receiver,
     message: MESSAGE,
@@ -172,7 +174,8 @@ function sendElement(options: SendOptions): ReactNode {
           : undefined
       }
       imageResults={[]}
-      error={options.error ?? null}
+      status={options.isStreaming === true ? "streaming" : settled}
+      error={error}
       agentMessageSend={{
         receiverAgentId: receiver,
         message: options.image ? `![plot](${options.image})` : MESSAGE,

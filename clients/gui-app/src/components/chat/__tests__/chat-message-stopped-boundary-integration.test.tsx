@@ -1,6 +1,13 @@
+import {
+  LOCAL_VOICE,
+  createSynth,
+  installSpeech,
+} from "./fake-speech-synthesis";
+import { RETRY_ENDED_ERROR_CODE } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
+  act,
   cleanup,
   fireEvent,
   render as rtlRender,
@@ -442,5 +449,156 @@ describe("Stopped-turn boundary row: hook -> ChatMessage -> AssistantMessageBody
       note.querySelector('[data-testid="assistant-stop-badge"]'),
     ).not.toBeNull();
     expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
+  });
+});
+
+function replySend(id: string, at: number, status: "completed" | "errored") {
+  return savedToolCall(id, "traycer_reply", at, {
+    detail: "",
+    stamps: {
+      status,
+      agentMessageSend: {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: status === "completed" ? "First part." : "Unsent draft.",
+        expectReply: false,
+        responseId: null,
+      },
+    },
+  });
+}
+
+describe.each(["completed", "stopped"])("%s turn reply", (ending) => {
+  afterEach(() => installSpeech(null));
+
+  const first = replySend("first", 11_000, "completed");
+  const steer = steerBlock("steer", "s1", 12_000);
+  const again = replySend("again", 13_000, "completed");
+  const hiddenRetry: Extract<Message, { role: "assistant" }>["blocks"][number] =
+    {
+      type: "error",
+      blockId: "retry",
+      timestamp: 13_000,
+      status: "completed",
+      message: "The retry ended.",
+      recoverable: true,
+      code: RETRY_ENDED_ERROR_CODE,
+      failure: null,
+    };
+  const once = ["First part."];
+  const twice = ["First part.", "First part."];
+  const read = savedToolCall("read", "Read", 13_000, {
+    detail: "tool",
+    stamps: {},
+  });
+
+  it.each([
+    {
+      name: "text after a steer",
+      blocks: [first, steer, textBlock("last", 13_000, "Second part.")],
+      expected: ["First part.", "Second part."],
+    },
+    {
+      name: "a tool after a steer",
+      blocks: [first, steer, read],
+      expected: once,
+    },
+    {
+      name: "a failed send after a steer",
+      blocks: [first, steer, replySend("failed", 13_000, "errored")],
+      expected: once,
+    },
+    {
+      name: "equal sends across a steer",
+      blocks: [first, steer, again],
+      expected: twice,
+    },
+    { name: "equal sends in one row", blocks: [first, again], expected: twice },
+    {
+      name: "a hidden retry after a steer",
+      blocks: [first, steer, hiddenRetry],
+      expected: once,
+    },
+    { name: "a trailing steer", blocks: [first, steer], expected: once },
+  ])("copies and reads just this turn with $name", ({ blocks, expected }) => {
+    const clipboard = installClipboardMock();
+    const synth = createSynth([LOCAL_VOICE]);
+    installSpeech(synth);
+    const prior = assistantMessage("prior", 2000);
+    prior.blocks.push(textBlock("previous", 2100, "Other turn."));
+    const turn: Extract<Message, { role: "assistant" }> = {
+      ...assistantMessage("answer", 10_000),
+      sender: {
+        ...ASSISTANT_SENDER,
+        harnessId: "codex",
+        agentId: "codex",
+        displayName: "Codex",
+      },
+      timestamp: 14_000,
+      blocks,
+    };
+    const stop = turnStoppedEvent("answer", 14_000);
+    const start: ChatEvent = {
+      ...stop,
+      eventId: "start",
+      type: "turn.started",
+      timestamp: 10_000,
+      message: null,
+      metadata: null,
+      severity: "info",
+    };
+    const end: ChatEvent =
+      ending === "stopped"
+        ? stop
+        : {
+            ...start,
+            eventId: "end",
+            type: "turn.completed",
+            timestamp: 14_000,
+          };
+    const { result } = renderHook(() =>
+      useRenderedMessages(
+        {
+          ...BINDING,
+          messages: [userMessage("m1"), prior, turn],
+          events: [start, end],
+          rowContext: {},
+          pendingUserMessages: [],
+          withdrawnMessageId: null,
+          liveAssistantMessage: null,
+          activeTurn: null,
+          runStatus: "idle",
+          setupCardWindows: [],
+        },
+        displayContext,
+      ),
+    );
+    const rows = result.current.filter(
+      (row) => row.role === "assistant" && row.turnId === "answer",
+    );
+    render(
+      <>
+        {rows.map((row) => (
+          <ChatMessage
+            key={row.id}
+            message={row}
+            actions={FORK_ACTION}
+            backgroundToolBlockIds={new Set()}
+            nextStepActions={null}
+          />
+        ))}
+      </>,
+    );
+    expect(screen.getAllByText("First part.")).toHaveLength(
+      expected.filter((text) => text === "First part.").length,
+    );
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    fireEvent.click(screen.getByTestId("assistant-reply-read-aloud"));
+    act(() => synth.finishAll());
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      expected.join("\n\n"),
+    );
+    expect(synth.spoken.map((part) => part.text).join(" ")).toBe(
+      expected.join(" "),
+    );
   });
 });

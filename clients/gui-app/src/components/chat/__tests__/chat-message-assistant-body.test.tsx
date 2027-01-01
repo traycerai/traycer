@@ -1552,6 +1552,50 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
     };
   }
 
+  it("copies a finished reply consisting only of a message to the person", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [personSend("answer", "The report is ready.", 1)],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "The report is ready.",
+    );
+  });
+
+  it("copies each visible occurrence in order, skipping failed and agent sends", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [
+            TEXT_SEGMENT,
+            personSend("answer", "There are 247 rows.", 1),
+            sendTo("agent-receiver-1"),
+            { ...personSend("failed", "Draft.", 2), status: "errored" },
+            personSend("repeat", TEXT_SEGMENT.markdown, 3),
+            { ...TEXT_SEGMENT, id: "last", markdown: "Done." },
+          ],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    expect(screen.getAllByText(TEXT_SEGMENT.markdown)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "Here is the answer.\n\nThere are 247 rows.\n\nHere is the answer.\n\nDone.",
+    );
+  });
+
   it("shows the message inline as plain text, beside the turn's own text, with no card", () => {
     render(
       <AssistantMessageBody
