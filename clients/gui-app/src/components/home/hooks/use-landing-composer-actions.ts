@@ -301,6 +301,7 @@ import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { showNewTaskOpening } from "@/lib/sandboxes/opening-send-start";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
+  WORKTREE_WAIT_HINT,
   readLandingWorkspaceContext,
   type LandingWorkspaceContext,
 } from "./landing-workspace-context";
@@ -384,6 +385,26 @@ function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
     (args.stagedCurrent?.() ?? true) &&
     (args.call?.empty !== true || args.call.current())
   );
+}
+
+// Only a change between render and admission needs a fallback. Earlier
+// suspensions already have a live hint on Send.
+function refuseSuspendedWorktree(
+  workspace: LandingWorkspaceContext,
+  notice: { current: string | number | null },
+): boolean {
+  if (workspace.worktreeIntentSuspended) {
+    notice.current =
+      notice.current === null
+        ? toast.info(WORKTREE_WAIT_HINT)
+        : toast.info(WORKTREE_WAIT_HINT, { id: notice.current });
+    return true;
+  }
+  if (notice.current !== null) {
+    toast.dismiss(notice.current);
+    notice.current = null;
+  }
+  return false;
 }
 
 /** The editor and runtime a staged Send's create starts from, or `null` once it may not start. */
@@ -1349,6 +1370,7 @@ export function useLandingComposerActions(
   // inside the deferred `finalizeSubmission`, so without this a second submit
   // during the IndexedDB read would create a second epic.
   const submissionInFlightRef = useRef<string | null>(null);
+  const worktreeNotice = useRef<string | number | null>(null);
   // Guard re-entry even when submitting the first edit in an unbound tab.
   const [preparing, setPreparing] = useState<{
     readonly retryActionId: string | null;
@@ -3459,8 +3481,7 @@ export function useLandingComposerActions(
         queryClient,
         placement.hostId,
       );
-      if (workspaceContext.worktreeIntentSuspended) {
-        toast.info("Checking whether the worktree is available.");
+      if (refuseSuspendedWorktree(workspaceContext, worktreeNotice)) {
         args.settled?.(false);
       } else if (
         !dispatchSubmission(args, workspaceContext, placement.hostId)
@@ -4061,10 +4082,7 @@ export function useLandingComposerActions(
         queryClient,
         hostId,
       );
-      if (workspace.worktreeIntentSuspended) {
-        toast.info("Checking whether the worktree is available.");
-        return false;
-      }
+      if (refuseSuspendedWorktree(workspace, worktreeNotice)) return false;
       const launch: NewChatLaunch = {
         target: NEW_TASK_PRESTART_TARGET,
         settings,

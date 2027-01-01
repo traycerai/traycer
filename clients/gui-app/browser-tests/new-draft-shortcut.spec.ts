@@ -15,7 +15,7 @@ declare global {
       readonly editorFocused: boolean;
     };
     __newDraftShortcut?: {
-      readonly holdWorktree: () => void;
+      readonly holdWorktree: (suspended: boolean) => void;
       readonly syncDraft: () => void;
       readonly backToFirst: () => void;
       readonly beginMove: () => void;
@@ -351,14 +351,75 @@ test("a worktree still being checked explains why Enter did not start the task",
   const editor = page.locator(FOCUSED_EDITOR);
   await editor.click();
   await page.keyboard.type("first");
-  await expect(sendButton(page, await activeSurface(page))).toBeEnabled();
-  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree());
+  const send = sendButton(page, await activeSurface(page));
+  await expect(send).toBeEnabled();
+  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree(true));
+  await expect(send).toBeDisabled();
   await page.keyboard.press("Enter");
-  await expect(page.locator("[data-sonner-toast]")).toHaveText([
-    "Checking whether the worktree is available.",
-  ]);
+  const hint = page.getByRole("tooltip", {
+    name: "Checking whether the worktree is available.",
+  });
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Enter");
+  await send.click({ force: true });
+  await expect(hint).toHaveCount(1);
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
   expect(await createRequests(page)).toBe(0);
   await expect(editor).toHaveText("first");
+  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree(false));
+  await expect(send).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  expect(await createRequests(page)).toBe(0);
+  await send.click();
+  await expect.poll(() => createRequests(page)).toBe(1);
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+});
+
+async function confirmComposition(page: Page, cdp: CDPSession): Promise<void> {
+  await cdp.send("Input.imeSetComposition", {
+    text: "日本",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await nextFrames(page, 2);
+  // A closed tooltip can hide an earlier refusal. Observe the whole commit.
+  const readNotices = await page.evaluateHandle(() => {
+    const notices: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const node of document.querySelectorAll(
+        '[role="tooltip"], [data-send-off] [role="status"], [data-sonner-toast]',
+      )) {
+        if (node.textContent) notices.push(node.textContent);
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => {
+      observer.disconnect();
+      return notices;
+    };
+  });
+  await page.keyboard.press("Enter");
+  await nextFrames(page, 2);
+  expect(await createRequests(page)).toBe(0);
+  await cdp.send("Input.insertText", { text: "日本" });
+  await nextFrames(page, 2);
+  expect(await readNotices.evaluate((finish) => finish())).toEqual([]);
+  expect(await createRequests(page)).toBe(0);
+  await expect(page.locator(FOCUSED_EDITOR)).toHaveText("seed日本");
+}
+
+test("a composing Enter keeps the text when Send is ready", async ({
+  page,
+}) => {
+  const { first, cdp } = await open(page, "cached");
+  await expect(sendButton(page, first)).toBeEnabled();
+  await confirmComposition(page, cdp);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => createRequests(page)).toBe(1);
 });
 
 test("Enter confirms composition silently and a refused Send can explain itself again", async ({
@@ -370,17 +431,8 @@ test("Enter confirms composition silently and a refused Send can explain itself 
   const hint = page.getByRole("tooltip", {
     name: "Still checking who owns this computer.",
   });
-  await cdp.send("Input.imeSetComposition", {
-    text: "日本",
-    selectionStart: 2,
-    selectionEnd: 2,
-  });
-  await nextFrames(page, 2);
-  await page.keyboard.press("Enter");
-  await nextFrames(page, 2);
-  await expect(hint).toHaveCount(0);
-  await cdp.send("Input.insertText", { text: "日本" });
-  await expect.poll(() => textOf(page, first)).toContain("日本");
+  await confirmComposition(page, cdp);
+  expect(await textOf(page, first)).toBe("seed日本");
   await send.click({ force: true });
   await expect(hint).toBeVisible();
   await page.keyboard.press("Escape");

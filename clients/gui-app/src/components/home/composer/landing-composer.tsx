@@ -1,3 +1,4 @@
+import { WORKTREE_WAIT_HINT } from "../hooks/landing-workspace-context";
 import {
   currentLandingDeadline,
   phoneLandingPress,
@@ -203,6 +204,7 @@ import {
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
+  stagedWorktreeIntentIsSuspended,
   stagedWorktreeIntentRevision,
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -1517,11 +1519,19 @@ function useDraftSendWait(
   draftId: string | null,
   ownerReadPending: boolean,
   hostId: string | null,
+  stagedAhead: boolean,
 ) {
+  const suspended = useSyncExternalStore(
+    useWorktreeIntentStagingStore.subscribe,
+    () =>
+      !stagedAhead &&
+      stagedWorktreeIntentIsSuspended({ surface: "landing", hostId, draftId }),
+  );
   const held = useLandingSiblingPending(draftId);
   const moving = useMovingHost(hostId);
   if (moving !== null) return "Moving this computer…";
   if (held) return "Saving the draft…";
+  if (suspended) return WORKTREE_WAIT_HINT;
   return ownerReadPending ? "Still checking who owns this computer." : null;
 }
 
@@ -2271,6 +2281,7 @@ function ComputerLandingComposer(
     draftId,
     actions.ownerReadPending,
     resolvedHostId,
+    workspaceGate.stagedAhead,
   );
   const sendAvailable = draftWait === null;
   const draftReadiness = {
@@ -4111,7 +4122,7 @@ function resolveLandingSubmitBlock(args: {
   const stageHint = sandboxWaitHint(args.sendPending, args.catalogue);
   const accountHint = args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
   if (args.stagedAhead) {
-    const hint = stageHint ?? accountHint;
+    const hint = args.workspaceDisabledHint ?? stageHint ?? accountHint;
     return { submitBlocked: hint !== null, submitBlockedHint: hint };
   }
   let reasonHint = args.packPreparingHint;

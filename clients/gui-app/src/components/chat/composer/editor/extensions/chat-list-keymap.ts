@@ -14,17 +14,21 @@ import type { ComposerPickerStore } from "../../picker/composer-picker-store";
 
 // Capture before the picker or Markdown rules can act on a held key in
 // a freshly focused editor. Phone Return and Shift+Enter still write lines.
-export function consumeHeldSubmit(
+export function guardComposerEnter(
   event: ReactKeyboardEvent<HTMLElement>,
 ): void {
-  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
-    return;
+  if (event.key !== "Enter") return;
   if (
     !(event.target instanceof HTMLElement) ||
     !event.target.closest("[data-composer-editor]")
   )
     return;
-  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  // A composing Enter can still insert a paragraph after propagation stops.
+  // ProseMirror interprets the resulting DOM change as another Enter.
+  if (isPlainEnter(event)) {
+    if (!event.repeat || event.shiftKey || event.altKey) return;
+    if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  }
   event.preventDefault();
   event.stopPropagation();
 }

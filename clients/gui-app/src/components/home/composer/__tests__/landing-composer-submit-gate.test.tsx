@@ -1398,10 +1398,7 @@ describe("LandingComposer direct submit gate", () => {
         HOST_PROGRESS_IDLE_HEADING,
       );
 
-      fireEvent.click(send);
-      expect(screen.getByRole("status").textContent).toBe(
-        HOST_PROGRESS_IDLE_HEADING,
-      );
+      expect(screen.getByRole("status").textContent).toBe("");
       const enterSubmit = testState.bodySubmit;
       if (enterSubmit === null) throw new Error("expected ComposerBody seam");
       act(() => {
@@ -1412,8 +1409,33 @@ describe("LandingComposer direct submit gate", () => {
       expect(
         screen.getAllByRole("status").map((node) => node.textContent),
       ).toEqual([HOST_PROGRESS_IDLE_HEADING]);
+      fireEvent.click(send);
+      expect(screen.getByRole("status").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
       expect(testState.submit).not.toHaveBeenCalled();
       expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("uses the sandbox setup hint after a failed start", () => {
+      const stages = useStagedSandboxStore.getState();
+      stages.stage("landing:window-test", NEW_STAGE);
+      stages.report("landing:window-test", {
+        phase: "creating",
+        draftStart: true,
+        clientRequestId: "first-start",
+        failure: { kind: "unavailable" },
+      });
+      renderWithLatches(true);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+      expect(screen.getByRole("status").textContent).toBe(
+        "Check the sandbox setup to continue.",
+      );
+      expect(testState.submit).not.toHaveBeenCalled();
     });
 
     it("explains a missing model on Enter before a task can start", () => {

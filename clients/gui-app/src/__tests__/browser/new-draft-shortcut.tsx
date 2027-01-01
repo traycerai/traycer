@@ -559,7 +559,7 @@ export function OwnershipAnswer(props: {
 const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
 
 interface NewDraftShortcutApi {
-  readonly holdWorktree: () => void;
+  readonly holdWorktree: (suspended: boolean) => void;
   readonly syncDraft: () => void;
   readonly backToFirst: () => void;
   readonly beginMove: () => void;
@@ -595,13 +595,17 @@ declare global {
 let moving: LandingDraftTab | undefined;
 
 window.__newDraftShortcut = {
-  holdWorktree: () => {
+  holdWorktree: (suspended) => {
     const key = {
       surface: "landing" as const,
       hostId: localHost.hostId,
       draftId: firstDraftId,
     };
     const staging = useWorktreeIntentStagingStore.getState();
+    if (!suspended) {
+      staging.setSuspendedWorkspacePaths(key, []);
+      return;
+    }
     const workspacePath = "/home/fixture/project";
     staging.stageIntent(key, {
       entries: [

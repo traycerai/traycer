@@ -481,3 +481,31 @@ test("a send that took the transcript and was then queued by the host is drawn o
   expectNeverDuplicated(frames);
   expect(frames.at(-1)?.working).not.toBeNull();
 });
+
+test("confirming a composition in a chat does not send it", async ({
+  page,
+}) => {
+  await openScenario(page, "idle");
+  const editor = page.locator(
+    '[data-testid="composer-editor"][contenteditable="true"]',
+  );
+  await editor.click();
+  await page.keyboard.type("seed");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "日本",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await nextFrames(page, 2);
+  await page.keyboard.press("Enter");
+  await nextFrames(page, 3);
+  expect(await page.evaluate(() => window.__send?.lastMessageId())).toBeNull();
+  await expect(editor).toHaveText("seed日本");
+  await cdp.send("Input.insertText", { text: "日本" });
+  await expect(editor).toHaveText("seed日本");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__send?.lastMessageId()))
+    .toBeTruthy();
+});

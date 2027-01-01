@@ -49,7 +49,7 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
-import { consumeHeldSubmit } from "./editor/extensions/chat-list-keymap";
+import { guardComposerEnter } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
@@ -1827,7 +1827,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={consumeHeldSubmit}
+            onKeyDownCapture={guardComposerEnter}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone

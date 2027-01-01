@@ -1162,7 +1162,7 @@ describe("useLandingComposerActions", () => {
       },
     );
 
-    act(() => {
+    const press = () => {
       result.current.submit({
         draftId: null,
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
@@ -1171,10 +1171,17 @@ describe("useLandingComposerActions", () => {
         settled: null,
         toolbar: defaultToolbar(),
       });
-    });
+    };
+    vi.mocked(toast.info).mockReturnValueOnce("worktree-notice");
+    act(press);
+    act(press);
 
     expect(toast.info).toHaveBeenCalledWith(
       "Checking whether the worktree is available.",
+    );
+    expect(toast.info).toHaveBeenLastCalledWith(
+      "Checking whether the worktree is available.",
+      { id: "worktree-notice" },
     );
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
