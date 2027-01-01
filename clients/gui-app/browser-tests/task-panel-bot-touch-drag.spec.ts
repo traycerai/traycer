@@ -187,23 +187,108 @@ test("a thread held and let go without moving keeps its menu and moves nothing",
   expect(await savedOrders(page)).toEqual([]);
 });
 
+test("a second finger during the hold cannot move a stationary bot", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const bravo = botRow(page, BOT_B);
+  const alpha = botRow(page, BOT_A);
+  const first = await centreOf(bravo);
+  const second = await centreOf(alpha);
+  await press(cdp, first);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { ...first, id: 1 },
+      { ...second, id: 2 },
+    ],
+  });
+  const row = page.getByTestId("task-panel-bot-lift");
+  await expect(row).toBeVisible();
+  expect(await centreOf(row)).toEqual(first);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [{ ...first, id: 1 }],
+  });
+  await expect(row).toHaveCount(0);
+  await lift(cdp);
+  expect(await savedOrders(page)).toEqual([]);
+  expect(await centreOf(bravo)).toEqual(first);
+  expect(await centreOf(alpha)).toEqual(second);
+});
+
+test("the bot lifts at the latest finger position after a small drift during the hold", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const from = await centreOf(botRow(page, BOT_B));
+  await press(cdp, from);
+  // A small drift stays inside the hold tolerance. The row must lift at
+  // the finger's latest position before it makes another move.
+  const held = { x: from.x, y: from.y + 6 };
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...held, id: 1 }],
+  });
+  const row = page.getByTestId("task-panel-bot-lift");
+  await expect(row).toBeVisible();
+  expect((await centreOf(row)).y).toBe(held.y);
+  await lift(cdp);
+  await expect(row).toHaveCount(0);
+  expect(await savedOrders(page)).toEqual([]);
+});
+
 test("a bot held, then dragged above another, saves the new order", async ({
   page,
 }) => {
   const cdp = await openList(page);
-  const from = await hold(page, cdp, botRow(page, BOT_B));
+  const from = await centreOf(botRow(page, BOT_B));
+  await press(cdp, from);
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(page.getByTestId("task-panel-bot-lift")).toBeVisible();
+  // Sample each paint, including the one where the hold menu closes.
+  const frames = await page.evaluateHandle(() => {
+    let count = 0;
+    let lostLift = false;
+    let showedChip = false;
+    let request = 0;
+    function sample() {
+      const chip = document.querySelector(
+        '[data-testid="drag-overlay-marker"]',
+      );
+      const row = document.querySelector('[data-testid="task-panel-bot-lift"]');
+      showedChip ||=
+        chip !== null && getComputedStyle(chip).visibility === "visible";
+      lostLift ||= !row?.checkVisibility();
+      count++;
+      request = requestAnimationFrame(sample);
+    }
+    request = requestAnimationFrame(sample);
+    return () => {
+      cancelAnimationFrame(request);
+      return { count, lostLift, showedChip };
+    };
+  });
+  const first = { x: from.x + 14, y: from.y + 9 };
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...first, id: 1 }],
+  });
+  await expect(page.getByRole("menu")).toHaveCount(0);
   const target = await botRow(page, BOT_A).boundingBox();
   if (target === null) throw new Error("target bot row has no layout box");
 
-  await slide(cdp, from, {
+  await slide(cdp, first, {
     x: target.x + target.width / 2,
     y: target.y + 2,
   });
 
-  await expect(page.getByRole("menu")).toHaveCount(0);
-  await expect(
-    page.getByTestId("task-panel-bot-order-drop-line"),
-  ).toBeVisible();
+  await expect(page.getByTestId("task-panel-bot-order-slot")).toBeVisible();
+  const samples = await frames.evaluate((stop) => stop());
+  await frames.dispose();
+  expect(samples.count).toBeGreaterThan(1);
+  expect(samples.showedChip).toBe(false);
+  expect(samples.lostLift).toBe(false);
   await lift(cdp);
   await expect.poll(() => savedOrders(page)).toHaveLength(1);
   const [entries] = await savedOrders(page);

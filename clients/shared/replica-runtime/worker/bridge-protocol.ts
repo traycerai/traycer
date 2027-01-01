@@ -53,7 +53,7 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 42;
 
 /**
  * Main's accountant reads synchronously between settlements. Carry the current

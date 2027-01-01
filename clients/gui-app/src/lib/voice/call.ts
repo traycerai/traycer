@@ -16,9 +16,8 @@ export const CALL_HOLD_DELAY_MS = 4_000;
 /** The usual line the voice says after the hold delay. */
 export const CALL_HOLD_LINE = "Still working on it.";
 
-/** Said once per call on a slow reply while cards from before the call are held. */
-export const CALL_HELD_CARDS_LINE =
-  "Something is waiting for your answer. Say what's waiting to hear it.";
+export const CALL_SEND_REFUSED_LINE =
+  "That didn't go through. Please say it again.";
 
 /**
  * How long words wait for a chat that is reconnecting before the bot counts as

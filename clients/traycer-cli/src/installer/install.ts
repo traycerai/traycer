@@ -165,6 +165,11 @@ export type InstallSourceArg =
 //     callers that manage the OS service themselves.
 export interface InstallHostLifecycle {
   readonly bytesOnly?: true;
+  /**
+   * A cooperative Mac stop promises a restart. Check the data format before
+   * making that promise as well as after the host has stopped.
+   */
+  readonly macRestartAroundSwap?: true;
   readonly beforeSwap: () => Promise<void>;
   /** May veto placement after the stop and final floor check. */
   readonly confirmSwap?: () => Promise<void>;
@@ -1174,6 +1179,9 @@ export async function commitInstallFromSource(
       environment: opts.environment,
       version: record.version,
     });
+    if (opts.lifecycle.macRestartAroundSwap === true) {
+      await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
+    }
     await opts.lifecycle.beforeSwap();
   }
 
@@ -1244,15 +1252,38 @@ export async function commitInstallFromSource(
             });
           }
         };
-  await atomicSwap({
-    freshWindowsSlot: opts.freshWindowsSlot,
-    environment: opts.environment,
-    stagingDir: opts.sourceDir,
-    swapLockRecovery:
-      opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
-    verifyMutationCapability,
-    onSwappedIn,
-  });
+  try {
+    await atomicSwap({
+      freshWindowsSlot: opts.freshWindowsSlot,
+      environment: opts.environment,
+      stagingDir: opts.sourceDir,
+      swapLockRecovery:
+        opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
+      verifyMutationCapability,
+      onSwappedIn,
+    });
+  } catch (cause) {
+    if (!opts.lifecycle?.macRestartAroundSwap || isLostMutationAuthority(cause))
+      throw cause;
+    const installed = await readHostInstallRecord(opts.environment).catch(
+      () => null,
+    );
+    if (installed?.installId !== record.installId) {
+      if (previous !== null && installed?.installId === previous.installId) {
+        await opts.lifecycle
+          .restartAfterAbortedSwap()
+          .catch((error: unknown) => {
+            logger.warn("Host install could not restart the restored host", {
+              errorMessage: errorFromUnknown(error).message,
+            });
+          });
+      }
+      throw cause;
+    }
+    // The rename committed before cleanup failed. Run the same start
+    // barrier as a clean swap before reporting the original failure.
+    hookFailure ??= cause;
+  }
   opts.onCommitted();
   logger.info("Host install atomic swap completed", {
     environment: opts.environment,

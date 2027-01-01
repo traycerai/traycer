@@ -109,6 +109,32 @@ describe("a draft the renderer's order placed while no computer serves", () => {
       shown(`landing:${host}:${DRAFT}`, new Map());
   }
 
+  it("keeps separate drafts on the computers each window held", async () => {
+    const windows = new PerWindowState(null);
+    for (const [windowId, heldComputerId] of [
+      [WINDOW, PICKED],
+      [OTHER_WINDOW, OWN],
+    ] as const) {
+      await windows.update(windowId, {
+        landingDrafts: [{ ...draft(undefined), id: windowId, heldComputerId }],
+        activeLandingDraftId: windowId,
+      });
+    }
+    const shown = landingStagingShown(
+      windows,
+      () => true,
+      () =>
+        authority({
+          hostId: PICKED,
+          status: "dead",
+          dead: { reason: "offline" },
+        }),
+    );
+    expect(shown(`landing:${PICKED}:${WINDOW}`, new Map())).toBe(true);
+    expect(shown(`landing:${OWN}:${WINDOW}`, new Map())).toBe(false);
+    expect(shown(`landing:${OWN}:${OTHER_WINDOW}`, new Map())).toBe(true);
+  });
+
   it("is shown on the host the order chose and no longer on the one it left", async () => {
     const shownOn = await showing({ [WINDOW]: SANDBOX }, noComputerServes());
 

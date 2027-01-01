@@ -1530,6 +1530,8 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host apply --expected-stage-fingerprint",
         "traycer host apply --desktop-staged-target",
         "traycer host apply --no-service",
+        "traycer host apply --resume-manual-attempt",
+        "traycer host activation-defer --automatic-apply",
         // Implicit-apply hold check (version-hold design): the desktop's
         // launch-time apply passes this so a terminal downgrade that lands
         // during the stage's download/eligibility window is not reverted.

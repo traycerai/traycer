@@ -248,6 +248,7 @@ function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(row, {
+      isPrimary: true,
       pointerId,
       clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
       clientY: 0,
@@ -259,6 +260,7 @@ function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
 function releaseAt(drag: Drag): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: 0,
       clientY: 0,

@@ -16,6 +16,7 @@ import type {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { composerHarnessMemoryKey } from "@/lib/persist";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 
 const STORAGE_KEY = composerHarnessMemoryKey(null);
 
@@ -628,11 +629,30 @@ describe("a pick made while another agent or model is shown in place of the pers
     expect(picks).toEqual([{ profileId: "profile-b" }]);
   });
 
-  it("reports the model standing in for a retired one with an account picked on it", () => {
+  it("keeps the person's model through an account that does not list it", () => {
     const { store, picks } = codexPick(true, "gpt-6");
+    const emitted: ChatRunSettings[] = [];
+    store.setState({ onSettingsChange: (settings) => emitted.push(settings) });
+    expect(store.getState().selection.modelSlug).toBe("gpt-6");
 
     commitProfileSelection(store, "profile-b");
+    store
+      .getState()
+      .setCatalog(
+        settledCatalog("codex", "profile-b", [
+          model("codex", "gpt-6"),
+          model("codex", "gpt-5"),
+        ]),
+      );
 
-    expect(picks).toEqual([{ model: "gpt-6", profileId: "profile-b" }]);
+    expect(picks).toEqual([{ profileId: "profile-b" }]);
+    expect(store.getState().selection).toEqual({
+      harnessId: "codex",
+      modelSlug: "gpt-5",
+      profileId: "profile-b",
+    });
+    expect(
+      emitted.map(({ model: slug, profileId }) => [slug, profileId]),
+    ).toEqual([["gpt-5", "profile-b"]]);
   });
 });
