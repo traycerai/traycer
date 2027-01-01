@@ -497,6 +497,7 @@ const FIXTURE_AUTH_EPOCH = "lease-fixture-1";
 
 function remoteIdentity(publicKey: string): RemoteSessionIdentity {
   return {
+    context: null,
     ...keylessSessionPq,
     hostId: "remote-host-a",
     userId: FIXTURE_USER_ID,
@@ -528,6 +529,7 @@ function installRemoteTransport(sessionsByKey: {
     }) => {
       const session = acquireRemoteSession(
         {
+          context: null,
           ...keylessSessionPq,
           hostId: options.hostId,
           userId: options.userId,
@@ -592,6 +594,7 @@ function installRemoteTransportSequence(
     }) => {
       const session = acquireRemoteSession(
         {
+          context: null,
           ...keylessSessionPq,
           hostId: options.hostId,
           userId: options.userId,

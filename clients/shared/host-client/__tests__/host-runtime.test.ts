@@ -785,6 +785,7 @@ describe("HostRuntime host-token era lifecycle", () => {
   function holdConnection(userId: string, hostId: string): void {
     acquireRemoteSession(
       {
+        context: null,
         hostId,
         userId,
         hostPublicKey: staticKeyHex(hostId),
@@ -843,6 +844,7 @@ describe("HostRuntime host-token era lifecycle", () => {
         holdConnection("user-1", "live-host");
         acquireRemoteSession(
           {
+            context: null,
             hostId,
             userId: "user-1",
             hostPublicKey: "",
@@ -1261,6 +1263,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       typeof hostRpcRegistry,
       typeof hostStreamRpcRegistry
     > = {
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: RELAY_HOST_ID,

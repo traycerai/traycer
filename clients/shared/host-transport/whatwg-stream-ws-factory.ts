@@ -38,6 +38,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private openedAt: number | null = null;
 
   private native: WebSocket | null = null;
+  private admitted: (() => boolean) | undefined;
   private readonly makeSocket: (url: string) => WebSocket;
   /**
    * Guards against emitting a second close for a socket already given up on,
@@ -76,9 +77,15 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     };
   }
 
+  setDialAdmission(admitted: () => boolean): void {
+    this.admitted = admitted;
+  }
+
   private dial(): void {
     let native: WebSocket;
     try {
+      if (this.admitted?.() === false)
+        throw new Error("Dial no longer admitted");
       native = this.makeSocket(this.url);
     } catch (cause) {
       // See the unary factory: no caller frame is left to throw into, so a URL

@@ -610,6 +610,7 @@ function acquirePersonalRemoteTransport(
     authnBaseUrl: deps.authnBaseUrl(),
     hostPublicKey: target.publicKey,
     hostPqPublicKey: target.pqPublicKey,
+    registration: undefined,
     bearer: deps.bearer,
     hostTokens: deps.hostTokens,
     opensReleasedWay: () => {

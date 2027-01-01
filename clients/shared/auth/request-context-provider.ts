@@ -271,6 +271,25 @@ export interface DefaultRequestContextProviderOptions {
   readonly origin: Extract<RequestContextOrigin, "renderer" | "extension">;
 }
 
+// Only the provider sees whether a replacement lease followed a sign-out.
+// A live transport can miss that gap entirely between two permission reads.
+const continuousAccess = new WeakMap<object, symbol>();
+
+export function signedInAccess(credentials: object): symbol | undefined {
+  return continuousAccess.get(credentials);
+}
+
+function recordAccess(
+  previous: RequestContext | null,
+  next: RequestContext,
+): void {
+  const prior =
+    previous?.identity.userId === next.identity.userId
+      ? signedInAccess(previous.credentials)
+      : undefined;
+  continuousAccess.set(next.credentials, prior ?? Symbol());
+}
+
 /**
  * Default in-memory `RequestContextProvider` implementation. Mints, swaps,
  * and aborts contexts in response to sign-in/refresh/sign-out transitions
@@ -458,6 +477,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
       operationId: options.operationId,
       externalAbortSignal: options.externalAbortSignal,
     });
+    recordAccess(previous, next);
     this.currentContext = next;
     this.credentialGeneration += 1;
     if (previous !== null) {
@@ -502,6 +522,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
       externalAbortSignal: undefined,
       cloudAuthorized: false,
     });
+    recordAccess(previous, next);
     this.currentContext = next;
     this.credentialGeneration += 1;
     if (previous !== null) {
