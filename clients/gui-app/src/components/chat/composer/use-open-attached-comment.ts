@@ -16,24 +16,27 @@ import {
 } from "@/stores/comments/attached-comment-revision-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-/** A dialog over the task. A press made in it goes with it. */
+/**
+ * What a press can be made in that the person can close: a dialog over the task,
+ * or the open list in a message box. The press goes with it.
+ */
 export interface AttachedCommentCover {
   /** Read at the press ({@link useShownSignal}). */
   readonly shown: () => AbortSignal;
-  /** Closes it, then calls `next`. */
+  /** Gets it out of the artifact's way, then calls `next`. */
   readonly close: (next: () => void) => void;
 }
 
 /** The open task an attached comment's artifact is in. */
 export interface AttachedCommentTask {
   readonly epicId: string;
-  /** What covers the artifact, the uppermost first. */
+  /** What the press is made in, the innermost first. */
   readonly covers: ReadonlyArray<AttachedCommentCover>;
 }
 
 /**
- * Reads the signal of what a dialog shows now. It aborts as the dialog starts to
- * close, which is `null`, and as it shows something else.
+ * Reads the signal of what a dialog or list shows now. It aborts as that starts
+ * to close, which is `null`, and as it shows something else.
  */
 export function useShownSignal(shown: unknown): () => AbortSignal {
   const current = useRef<AbortSignal | null>(null);

@@ -464,13 +464,16 @@ describe("the chip of an attached comment above a chat's box", () => {
     index.session.dispose();
   });
 
-  const removeFromList = async (place: number): Promise<void> => {
+  const openList = async () => {
     await userEvent.click(
       screen.getByRole("button", { name: /2 comments in 2/ }),
     );
-    const list = screen.getByRole("group", { name: "Attachments" });
+    return within(screen.getByRole("group", { name: "Attachments" }));
+  };
+  const removeFromList = async (place: number): Promise<void> => {
+    const list = await openList();
     await userEvent.click(
-      within(list).getAllByRole("button", { name: "Remove annotation" })[place],
+      list.getAllByRole("button", { name: "Remove annotation" })[place],
     );
   };
   const attachSecond = (): void => {
@@ -527,6 +530,58 @@ describe("the chip of an attached comment above a chat's box", () => {
       index.session.dispose();
     },
   );
+
+  it.each([
+    {
+      list: "Done closes it",
+      after: () =>
+        userEvent.click(screen.getByRole("button", { name: "Done" })),
+      panes: [[CHAT]],
+      stays: false,
+    },
+    {
+      list: "it is left open",
+      after: () => Promise.resolve(),
+      panes: [[CHAT], [CANVAS_ARTIFACT_ID]],
+      stays: true,
+    },
+  ])(
+    "keeps or drops a press made in the list when $list",
+    async ({ after, panes, stays }) => {
+      const index = await readThroughIndexLane(TASK);
+      await typeAndAttach(CANVAS_COMMENT);
+      attachSecond();
+      const list = await openList();
+      await userEvent.click(
+        list.getByRole("button", { name: CANVAS_CHIP_NAME }),
+      );
+
+      await after();
+      await index.answer();
+
+      expect(index.asked()).toEqual([CANVAS_ARTIFACT_ID]);
+      expect(paneTabs(viewTabId)).toEqual(panes);
+      expect(
+        screen.queryByRole("group", { name: "Attachments" }) !== null,
+      ).toBe(stays);
+      index.session.dispose();
+    },
+  );
+
+  it("keeps a press on a card above the text while the person types on", async () => {
+    const index = await readThroughIndexLane(TASK);
+    const { box } = await typeAndAttach(CANVAS_COMMENT);
+    await userEvent.click(
+      screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
+    );
+
+    await userEvent.type(box, " today");
+    expect(box.textContent).toBe(`${TYPED} today`);
+    await index.answer();
+
+    expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
+    index.session.dispose();
+  });
 
   it.each([
     {

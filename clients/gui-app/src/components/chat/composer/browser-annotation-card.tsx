@@ -13,6 +13,7 @@ import { imageStateLabel } from "@/components/chat/image-state-label";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { attachedCommentText } from "@/lib/composer/attached-comments";
+import { COPIED_WORDS } from "@/lib/composer/copied-pr-quotes";
 import { formatAnnotationCounts } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
 
@@ -162,6 +163,7 @@ function CardWords(props: {
   const { saysNothing, detail, about, dropped, counts } = props;
   return (
     <span
+      {...COPIED_WORDS}
       className={cn(
         "flex min-w-0 flex-1 flex-col text-start",
         TEXT_WIDTH[props.layout],

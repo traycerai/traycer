@@ -128,10 +128,10 @@ function OpenCommentButton(props: {
       className={cn(isWaiting && "cursor-progress")}
       onClick={open}
     >
-      <span className={cn(isWaiting && "invisible")}>Open</span>
+      Open
       {isWaiting ? (
         <AgentSpinningDots
-          className="absolute"
+          className={undefined}
           testId={undefined}
           variant={undefined}
         />

@@ -668,6 +668,45 @@ describe("a press in a New bot dialog that still waits for its look-up", () => {
     );
   }
 
+  const attachmentList = () =>
+    within(screen.getByRole("group", { name: "Attachments" }));
+
+  async function pressInList(): Promise<void> {
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      attachmentList().getByRole("button", {
+        name: "Open in Checkout: Make this bigger, Pay now",
+      }),
+    );
+  }
+
+  it.each([
+    { closedBy: "Escape", closeList: () => userEvent.keyboard("{Escape}") },
+    {
+      closedBy: "Done",
+      closeList: () =>
+        userEvent.click(attachmentList().getByRole("button", { name: "Done" })),
+    },
+  ])(
+    "opens nothing, and stays, once the list the press was made in is closed by $closedBy",
+    async ({ closeList }) => {
+      const error = vi.spyOn(toast, "error");
+      const index = await mountThroughIndexLane([PAGE_NOTE, CANVAS_COMMENT]);
+
+      await pressInList();
+      await closeList();
+      expect(screen.queryByRole("group", { name: "Attachments" })).toBeNull();
+      await index.answer();
+
+      expect(index.asked()).toEqual([CANVAS_ARTIFACT_ID]);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(tilesOf(viewTabId, CANVAS_ARTIFACT_ID)).toEqual([]);
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens nothing, and says nothing, once the dialog was closed", async () => {
     const error = vi.spyOn(toast, "error");
     const index = await mountThroughIndexLane([CANVAS_COMMENT]);
@@ -697,6 +736,13 @@ describe("a press in a New bot dialog that still waits for its look-up", () => {
         await userEvent.keyboard("{Escape}");
         await userEvent.click(screen.getByRole("button", { name: "Close" }));
       },
+    },
+    {
+      from: "the list",
+      records: [PAGE_NOTE, CANVAS_COMMENT],
+      press: pressInList,
+      close: () =>
+        userEvent.click(screen.getByRole("button", { name: "Close" })),
     },
   ])(
     "leaves a dialog opened again alone after a press from $from, and takes a press made in it",

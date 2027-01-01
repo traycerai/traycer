@@ -345,24 +345,50 @@ test("a queued message's attachment is removed from the list and brought back", 
   await expect(quotes).toHaveCount(2);
 });
 
-for (const quotes of [1, 2]) {
-  test(`a selection over ${String(quotes)} sent quotes and a file copies both`, async ({
-    page,
-  }) => {
-    await openSent(page, `prquotes=${String(quotes)}&chip=1`);
+const COMMENT_WORDS =
+  "The petals should fade out softly at the edge, not stop dead";
+const COMMENT_BLOCKS = `<p>${COMMENT_WORDS}</p><p>Checkout redesign</p>`;
+
+for (const { over, query, quotes, comment } of [
+  {
+    over: "a sent quote and a file",
+    query: "prquotes=1&chip=1",
+    quotes: 1,
+    comment: false,
+  },
+  {
+    over: "2 sent quotes and a file",
+    query: "prquotes=2&chip=1",
+    quotes: 2,
+    comment: false,
+  },
+  {
+    over: "a canvas comment, a sent quote and a file",
+    query: "canvas=1&prquotes=1&chip=1",
+    quotes: 1,
+    comment: true,
+  },
+  {
+    over: "a canvas comment and a file",
+    query: "canvas=1&chip=1",
+    quotes: 0,
+    comment: true,
+  },
+]) {
+  test(`a selection over ${over} copies all of it`, async ({ page }) => {
+    await openSent(page, query);
     const html = await page.evaluate(() => {
-      const message = document.querySelector("[data-user-message-display]");
-      const card = message?.querySelector("[data-copied-pr-quotes]");
+      const message = document.querySelector("[data-courier-bubble-box]");
       const end = [...(message?.querySelectorAll("p") ?? [])].at(-1);
-      if (!card || !end) throw new Error("the sent message did not draw");
+      if (!message || !end) throw new Error("the sent message did not draw");
       const range = document.createRange();
-      range.setStart(card, 0);
+      range.setStart(message, 0);
       range.setEnd(end, end.childNodes.length);
       const selection = document.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
       const clipboardData = new DataTransfer();
-      card.dispatchEvent(
+      end.dispatchEvent(
         new ClipboardEvent("copy", {
           bubbles: true,
           cancelable: true,
@@ -371,9 +397,15 @@ for (const quotes of [1, 2]) {
       );
       return clipboardData.getData("text/html");
     });
-    expect(html.match(/<blockquote /g)).toHaveLength(quotes);
-    expect(html).toContain("<p>PR acme/garden#482</p>");
+    expect(html.match(/<blockquote /g) ?? []).toHaveLength(quotes);
+    if (quotes > 0) expect(html).toContain("<p>PR acme/garden#482</p>");
     expect(html).toContain("data-composer-mention");
+    // The comment's words and place come first, and nothing that only its
+    // card says: the counts and the names of its controls.
+    if (comment) {
+      expect(html.startsWith(COMMENT_BLOCKS)).toBe(true);
+      expect(html).not.toMatch(/1 element|Open /);
+    }
 
     await openBox(page, "text=");
     const editor = page.locator("[data-composer-editor]");
@@ -389,12 +421,49 @@ for (const quotes of [1, 2]) {
         }),
       );
     }, html);
-    await expect(
-      page.getByTestId(quotes === 1 ? "pr-quote-card" : "quote-group-card"),
-    ).toBeVisible();
+    // A quote behind a comment's words stays among the lines of the text.
+    if (comment) {
+      await expect(editor).toContainText(COMMENT_WORDS);
+      await expect(
+        editor.locator("blockquote", { hasText: "PR acme/garden#482" }),
+      ).toHaveCount(quotes);
+    } else {
+      await expect(
+        page.getByTestId(quotes === 1 ? "pr-quote-card" : "quote-group-card"),
+      ).toBeVisible();
+    }
     await expect(editor.locator("[data-composer-chip]")).toHaveCount(1);
   });
 }
+
+test("a drag over a sent canvas comment and its text copies the comment's words", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openSent(page, "canvas=1");
+  const card = await boxOf(page.getByTestId("browser-annotation-card"));
+  const text = await boxOf(
+    page.getByText("Fix these, please", { exact: true }),
+  );
+  await page.mouse.move(card.x - 8, card.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(text.x + text.width - 1, text.y + text.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await page.keyboard.press("ControlOrMeta+c");
+
+  await openBox(page, "text=");
+  const editor = page.locator("[data-composer-editor]");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+v");
+  const held = await page.evaluate(() => navigator.clipboard.readText());
+  await expect(editor, `the clipboard held ${held}`).toContainText(
+    COMMENT_WORDS,
+  );
+  await expect(editor).toContainText("Fix these, please");
+});
 
 for (const where of ["box", "sent"] as const) {
   test(`a card is as wide as its words, not the room: ${where}`, async ({

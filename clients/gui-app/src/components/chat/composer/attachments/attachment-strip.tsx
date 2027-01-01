@@ -22,7 +22,10 @@ import {
 } from "@/components/chat/attachments/pr-quote-card";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
-import type { AttachedCommentTask } from "@/components/chat/composer/use-open-attached-comment";
+import {
+  useShownSignal,
+  type AttachedCommentTask,
+} from "@/components/chat/composer/use-open-attached-comment";
 import { Dialog } from "@/components/ui/dialog";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -158,6 +161,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     shownKey: null,
   });
   const [listOpen, setListOpen] = useState(false);
+  const listShown = useShownSignal(listOpen ? "list" : null);
   const { removal, undoable, setRemoval } = useRemoval(content, records);
   const shelfRef = useRef<HTMLDivElement>(null);
   const tiles = useImageTilesInRow(atoms.length);
@@ -286,6 +290,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
             places={[
               ...listedPlaces(comments, {
                 locked,
+                listShown,
                 onRemove: (record) => removeFromList({ taken: [record] }),
                 onOpenPicture: openViewer,
               }),
@@ -361,11 +366,21 @@ function listedPlaces(
   comments: ComposerComments | null,
   press: {
     readonly locked: boolean;
+    readonly listShown: () => AbortSignal;
     readonly onRemove: (record: BrowserAnnotationRecord) => void;
     readonly onOpenPicture: (annotationId: string) => void;
   },
 ): ComponentProps<typeof AttachmentList>["places"] {
   if (comments === null) return [];
+  const { epicId, covers } = comments.opensIn;
+  const opensIn: AttachedCommentTask = {
+    epicId,
+    covers: [
+      // It stands beside what opens, so it stays.
+      { shown: press.listShown, close: (next) => next() },
+      ...covers,
+    ],
+  };
   return attachedCommentPlaces(comments.records).map((place) => ({
     key: place.key,
     name: place.name,
@@ -378,7 +393,7 @@ function listedPlaces(
         locked={press.locked}
         imageFetcher={comments.imageFetcher}
         sessionObjectUrl={comments.sessionObjectUrl}
-        opensIn={comments.opensIn}
+        opensIn={opensIn}
         pictureApart={false}
         onOpenPicture={() => press.onOpenPicture(record.annotationId)}
       />

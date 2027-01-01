@@ -4,6 +4,7 @@ import type {
   ArtifactIndexSession,
   ArtifactPinOutcome,
 } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactIndexState } from "@/stores/epics/artifact-index/artifact-index-store";
 import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
@@ -75,7 +76,7 @@ const PRESS_WAIT_MS = 10_000;
 
 /**
  * Asks the index lane for an artifact that nothing on screen holds, until
- * `signal` aborts.
+ * `signal` aborts. A lane that reconnects answers then; a closed one never does.
  */
 export async function askForTaskArtifact(
   session: ArtifactIndexSession,
@@ -85,8 +86,13 @@ export async function askForTaskArtifact(
 ): Promise<TaskArtifactAnswer> {
   const wait = new AbortController();
   const stop = (): void => wait.abort();
+  const stopIfClosed = ({ connection }: ArtifactIndexState): void => {
+    if (connection === "closed") stop();
+  };
   signal.addEventListener("abort", stop);
   const limit = window.setTimeout(stop, PRESS_WAIT_MS);
+  const unsubscribe = session.store.subscribe(stopIfClosed);
+  stopIfClosed(session.store.getState());
   try {
     return indexedTaskArtifact(
       taskId,
@@ -94,6 +100,7 @@ export async function askForTaskArtifact(
     );
   } finally {
     window.clearTimeout(limit);
+    unsubscribe();
     signal.removeEventListener("abort", stop);
   }
 }

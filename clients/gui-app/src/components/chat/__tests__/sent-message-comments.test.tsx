@@ -31,6 +31,7 @@ import {
   showTaskRecords,
   type ArtifactSurface,
 } from "@/lib/comments/__tests__/attached-comment-test-support";
+import { copiedAttachments } from "@/lib/composer/copied-pr-quotes";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -405,6 +406,27 @@ describe("a sent message's comments read through the index lane", () => {
     opened(CANVAS_ARTIFACT_ID);
   });
 
+  it("copies a waiting comment's words and none of its dots", () => {
+    renderSent([CANVAS_COMMENT], handle);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const button = words(CANVAS_WORDS);
+    fireEvent.click(button);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(spinnerIn(button)?.textContent).toMatch(/\S/);
+    const range = document.createRange();
+    range.selectNodeContents(document.body);
+
+    const { blocks } = copiedAttachments(range, document.body);
+
+    expect(blocks.map((block) => block.textContent)).toEqual([
+      "Make this bigger",
+      "Pay now",
+      "Checkout",
+    ]);
+  });
+
   it("says a deleted artifact is no longer in the task", async () => {
     act(() => index.lane.remove([markerOf(CANVAS_ARTIFACT_ID)]));
     renderSent([CANVAS_COMMENT], handle);
@@ -438,18 +460,47 @@ describe("a sent message's comments read through the index lane", () => {
     onlyChat();
   });
 
-  it("says it can't be opened yet when the session closes first", async () => {
+  it.each([
+    {
+      when: "the session closes first",
+      end: () => index.session.dispose(),
+    },
+    {
+      when: "the connection closes for good",
+      end: () => index.lane.session.closeFatally(),
+    },
+  ])("says it can't be opened yet when $when", async ({ end }) => {
     renderSent([CANVAS_COMMENT], handle);
 
     await userEvent.click(words(CANVAS_WORDS));
     expect(error).not.toHaveBeenCalled();
     await act(() => {
-      index.session.dispose();
+      end();
       return Promise.resolve();
     });
 
     expect(error.mock.calls).toEqual([["This artifact can't be opened yet"]]);
     onlyChat();
+  });
+
+  it("keeps a press while the connection drops and comes back", async () => {
+    renderSent([CANVAS_COMMENT], handle);
+
+    await userEvent.click(words(CANVAS_WORDS));
+    await act(() => {
+      index.lane.session.drop();
+      return Promise.resolve();
+    });
+    expect(error).not.toHaveBeenCalled();
+    onlyChat();
+    await act(() => {
+      index.lane.session.connect();
+      return Promise.resolve();
+    });
+    await index.answer();
+
+    opened(CANVAS_ARTIFACT_ID);
+    expect(error).not.toHaveBeenCalled();
   });
 
   it("opens for a bubble that has left the chat's screen", async () => {
@@ -536,10 +587,15 @@ describe("a sent message's comments read through the index lane", () => {
     );
     onlyChat();
     expect(error).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     endClosing();
     expect(screen.queryByRole("dialog")).toBeNull();
-    // A view that has closed runs what was left for it in a zero-delay timer.
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    // A view that has closed runs what was left for it in a microtask after a
+    // zero-delay timer.
+    await act(() => {
+      vi.runOnlyPendingTimers();
+      return Promise.resolve();
+    });
     onlyChat();
   });
 
