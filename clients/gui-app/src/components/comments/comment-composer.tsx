@@ -14,7 +14,10 @@ import {
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
-import Mention from "@tiptap/extension-mention";
+import Mention, {
+  type MentionNodeAttrs,
+  type MentionOptions,
+} from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { exitSuggestion } from "@tiptap/suggestion";
@@ -31,11 +34,15 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { dataAttributeMap } from "@/components/chat/composer/editor/extensions/attribute-helpers";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { useStayInViewWhileTyping } from "./use-stay-in-view-while-typing";
 import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
-import { useMentionCollaboratorsForClient } from "@/hooks/comments/use-mention-collaborators";
+import {
+  useMentionCollaboratorsForClient,
+  type MentionCollaborator,
+} from "@/hooks/comments/use-mention-collaborators";
 import {
   CommentMentionPortal,
   type MentionSuggestionListHandle,
@@ -44,6 +51,23 @@ import { filterCollaborators, useStableCollaboratorRef } from "./mention-utils";
 
 const MAX_MENTION_RESULTS = 8;
 const commentMentionPluginKey = new PluginKey("comment-mention");
+
+interface PickedPersonAttrs extends MentionNodeAttrs {
+  readonly contextType: "user";
+}
+
+/**
+ * Keeps what a mention is of. The host notifies only those whose mention says
+ * `contextType: "user"`, and a schema without the attribute would drop it, also
+ * from a saved comment opened for editing.
+ */
+const CommentMention = Mention.extend<
+  MentionOptions<MentionCollaborator, PickedPersonAttrs>
+>({
+  addAttributes() {
+    return { ...this.parent?.(), ...dataAttributeMap(["contextType"]) };
+  },
+});
 
 interface MentionAttrs {
   readonly id: string | null;
@@ -272,7 +296,7 @@ export function CommentComposer(props: CommentComposerProps) {
   const mentionExtension = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- Tiptap invokes suggestion callbacks outside React render; the ref keeps the editor instance stable while reading the latest collaborators.
-      Mention.configure({
+      CommentMention.configure({
         HTMLAttributes: { class: "comment-mention" },
         renderText({ node }) {
           const attrs = readMentionAttrs(node.attrs);
@@ -302,7 +326,9 @@ export function CommentComposer(props: CommentComposerProps) {
               setSuggestionState({
                 items: p.items,
                 command: (attrs) => {
-                  attachment.read(() => p.command(attrs));
+                  attachment.read(() =>
+                    p.command({ ...attrs, contextType: "user" }),
+                  );
                 },
                 clientRect: () =>
                   attachment.read(() => p.clientRect?.() ?? null),
@@ -315,7 +341,9 @@ export function CommentComposer(props: CommentComposerProps) {
               setSuggestionState({
                 items: p.items,
                 command: (attrs) => {
-                  attachment.read(() => p.command(attrs));
+                  attachment.read(() =>
+                    p.command({ ...attrs, contextType: "user" }),
+                  );
                 },
                 clientRect: () =>
                   attachment.read(() => p.clientRect?.() ?? null),
