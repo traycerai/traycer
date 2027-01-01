@@ -192,6 +192,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Local pin decisions for one directory read. The reader discards them after applying that response.",
   },
+  "gui-app/src/lib/host/phone-registrations.ts::result": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "What one save of the phone's own registration record did with each offer. It lives for that one call.",
+  },
+  "gui-app/src/lib/host/phone-registrations.ts::replacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computers whose keys one save replaced, for its log line. It lives for that one call.",
+  },
   "shared/host-client/host-key-pin.ts::changedStaticKeys": {
     class: "NOT-AN-ANSWER",
     reason:

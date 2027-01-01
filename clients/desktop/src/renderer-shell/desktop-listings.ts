@@ -87,8 +87,8 @@ export class DesktopListings implements NativeHostListings {
   directoryFor(response: HostListResponse) {
     return this.views.get(response);
   }
-  registrationOf(view: DirectoryResult, hostId: string) {
-    const admission = "lookup" in view ? view.lookup(hostId) : null;
+  registrationOf(view: DirectoryResult | null, hostId: string) {
+    const admission = view && "lookup" in view ? view.lookup(hostId) : null;
     if (admission?.kind !== "present" || this.user === null) return null;
     this.authority ??= {
       userId: this.user,

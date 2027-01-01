@@ -31,6 +31,9 @@ it("only what opens a connection reads the registration, owner and access it is 
     "gui-app/src/lib/host/host-directory-service.ts",
     "gui-app/src/lib/host/host-messenger.ts",
     "gui-app/src/lib/host/host-stream-client-cache.ts",
+    // The registrations the phone saves, for the directory's own decision.
+    "gui-app/src/lib/host/phone-registrations.ts",
+    "gui-app/src/lib/host/remembered-hosts.ts",
     "gui-app/src/lib/host/return-watch.ts",
     "gui-app/src/lib/host/stream-runtime.tsx",
     "gui-app/src/lib/host/transport-key.ts",

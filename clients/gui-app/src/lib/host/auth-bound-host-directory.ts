@@ -105,6 +105,20 @@ export async function seedRememberedHosts(
 ): Promise<void> {
   const { identity } = auth.currentAuthEra();
   if (!isMobileApp() || identity === null) return;
+  const native = runnerHost.nativeHostListings;
+  if (native) {
+    // Each row comes with the admission it is dialed under until the first
+    // listing confirms or ends it. Nothing here teaches a key.
+    const saved = native.saved?.(identity);
+    if (saved)
+      directory.seedRememberedRows(
+        identity,
+        saved.map((item) =>
+          hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+        ),
+      );
+    return;
+  }
   const remembered = readRememberedHosts(identity);
   if (remembered === null) return;
   const isCurrent = (): boolean => auth.currentAuthEra().identity === identity;
