@@ -146,6 +146,7 @@ export async function waitingEdit(
       restore: { content, browserAnnotations: [] },
     },
     { type: "user", userId: identity.userId },
+    identity.hostId,
     () => true,
   );
   return {

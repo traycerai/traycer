@@ -403,7 +403,10 @@ import {
   stagedWakeRefusalMessage,
   wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  readMessageAccount,
+  settingsForComputer,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import {
@@ -1909,21 +1912,24 @@ function preparePendingReadySend(input: {
   readonly opencodeLine: OpencodeLine | null;
 }): void {
   const { send, stage, client } = input;
-  const settings = {
-    ...send.settings,
-    model: input.model ?? send.settings.model,
-    profileId:
-      send.request.kind === "chat"
-        ? input.profileId
-        : resolveSeededProfileId(
-            send.settings.profileId,
-            input.profiles,
-            input.removedProfiles,
-            true,
-          ),
-  };
   const hostId = stage.createdHostId;
   if (hostId === null) return;
+  const settings = settingsForComputer(
+    {
+      ...send.settings,
+      model: input.model ?? send.settings.model,
+      profileId:
+        send.request.kind === "chat"
+          ? input.profileId
+          : resolveSeededProfileId(
+              send.settings.profileId,
+              input.profiles,
+              input.removedProfiles,
+              true,
+            ),
+    },
+    hostId,
+  );
   if (send.request.kind === "fork")
     deliverPendingFork({
       settingsCurrent: input.settingsCurrent,
@@ -3387,7 +3393,7 @@ function deliverPendingSend(input: {
             content: input.content,
             sender: { type: "user", userId: send.userId },
             settings,
-            accountContext: useAccountContextStore.getState().accountContext,
+            accountContext: readMessageAccount(send.settings, hostId),
             sentFromHostId: readLocalHostIdSnapshot(),
             ...(send.request.kind === "chat" &&
             send.request.browserAnnotations !== undefined

@@ -413,7 +413,7 @@ import {
   threadForkWorktreeIntent,
   visibleWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   useChatById,
   useEpicPermissionRole,
@@ -6438,7 +6438,7 @@ function useStartSideChatFromComposer(tile: {
         ...(input.draftDeliveries === undefined
           ? {}
           : { draftDeliveries: input.draftDeliveries }),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, hostId),
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
         // message's own folders, since the side chat replaces it - so the fork

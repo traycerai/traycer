@@ -224,6 +224,7 @@ describe("queueOpeningFollowUp", () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: CHAT.userId ?? "", username: "user-1" },
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
     });
   });
 

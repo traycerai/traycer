@@ -342,7 +342,7 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -2457,7 +2457,7 @@ function ComputerNewConversationModalBody(
           chatId,
           content,
           browserAnnotations,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(settings, activeHostId),
           settings,
           worktreeIntent,
           placement,

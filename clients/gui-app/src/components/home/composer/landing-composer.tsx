@@ -10,6 +10,7 @@ import {
 } from "@/stores/voice/voice-session-store";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   decideFirstSend,
   type FirstSend,
@@ -3573,8 +3574,12 @@ function ComputerLandingComposer(
         hostId,
       } as const;
       const read = (team: string | undefined): FirstSendIntent => {
-        const payer = useAccountContextStore.getState().accountContext;
-        const { accountChosen, values } = toolbarStore.getState();
+        const toolbar = toolbarStore.getState();
+        const { accountChosen, values } = toolbar;
+        const payer = readMessageAccount(
+          buildChatRunSettings(toolbar),
+          slot.hostId,
+        );
         return {
           person: signedInUserId(),
           payer: payer.type === "TEAM" ? payer.teamId : null,

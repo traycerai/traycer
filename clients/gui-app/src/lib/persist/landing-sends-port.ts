@@ -1,5 +1,4 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import {
@@ -581,7 +580,7 @@ export function trackDesktopChatDraftSend(
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
     readonly fallbackDeliveryPolicy?: string | undefined;
-    readonly accountContext?: unknown;
+    readonly accountContext: unknown;
     readonly retriesActionId?: string | undefined;
   },
 ): boolean {
@@ -591,9 +590,7 @@ export function trackDesktopChatDraftSend(
     browserAnnotations: submission.browserAnnotations ?? [],
     settings: submission.settings,
     worktreeIntent: submission.worktreeIntent ?? null,
-    accountContext:
-      submission.accountContext ??
-      useAccountContextStore.getState().accountContext,
+    accountContext: submission.accountContext,
   };
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,

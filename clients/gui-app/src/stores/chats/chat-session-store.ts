@@ -391,10 +391,8 @@ import type {
   StreamFlushLease,
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import {
-  accountContextsEqual,
-  useAccountContextStore,
-} from "@/stores/auth/account-context-store";
+import { accountContextsEqual } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
@@ -4237,16 +4235,15 @@ function rejectionEvidence(
   pending: PendingChatAction | null,
   worktree: WorktreeSweepAccount,
   superseded: boolean,
-  currentSettings: ChatRunSettings | null,
+  current: Pick<DeadSendAccount, "currentSettings" | "currentAccountContext">,
 ): DeadSendAccount | null {
   if (pending === null || pending.action !== "send") return null;
   if (pending.restore === null) return null;
   return {
     worktree: { ...worktree, superseded },
     sentSettings: pending.settings,
-    currentSettings,
     sentAccountContext: pending.accountContext,
-    currentAccountContext: useAccountContextStore.getState().accountContext,
+    ...current,
     sentDeliveryPolicy: pending.deliveryPolicy,
   };
 }
@@ -6703,7 +6700,7 @@ function buildChatSessionStore(
       clientActionId: input.clientActionId,
       queueItemId: input.queueItemId,
       settings: input.settings,
-      accountContext: useAccountContextStore.getState().accountContext,
+      accountContext: readMessageAccount(input.settings, options.hostId),
     };
     return sendAction({
       set: input.set,
@@ -8869,7 +8866,7 @@ function buildChatSessionStore(
         browserAnnotations: [],
         sender: input.sender,
         settings: input.settings,
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, options.hostId),
         sentFromHostId: sentFromHostIdSnapshot(),
         deliveryPolicy: input.deliveryPolicy,
         worktreeIntent: null,
@@ -9482,6 +9479,10 @@ function buildChatSessionStore(
         const nextComposerSettings = authoritativeSettingsChanged
           ? frame.snapshot.chat.settings
           : state.currentComposerSettings;
+        const nextMessageAccount = readMessageAccount(
+          nextComposerSettings,
+          options.hostId,
+        );
         const now = Date.now();
         // This snapshot is the authority for everything a lost connection
         // left in limbo: pendings dispatched on an earlier connection will
@@ -9502,8 +9503,7 @@ function buildChatSessionStore(
           failedSendRestoration: state.failedSendRestoration,
           connectionEpoch,
           currentSettings: nextComposerSettings,
-          currentAccountContext:
-            useAccountContextStore.getState().accountContext,
+          currentAccountContext: nextMessageAccount,
           worktreePartition,
           acceptedActions: state.acceptedActions,
           deliveryViewMessageId,
@@ -9531,8 +9531,7 @@ function buildChatSessionStore(
             queue: frame.snapshot.queue,
             failedSendRestoration: pending.failedSendRestoration,
             currentSettings: nextComposerSettings,
-            currentAccountContext:
-              useAccountContextStore.getState().accountContext,
+            currentAccountContext: nextMessageAccount,
             worktreePartition,
             acceptedActions: state.acceptedActions,
             deliveryViewMessageId,
@@ -16687,6 +16686,10 @@ function buildChatSessionStore(
      */
     const retryHandoffAccountFor = (action: PendingChatAction): string => {
       const state = get();
+      const currentAccountContext = readMessageAccount(
+        state.currentComposerSettings,
+        options.hostId,
+      );
       return deadSendAccountClauses(
         {
           // The HOST-level set, not the per-slot partition. This was the one
@@ -16700,11 +16703,8 @@ function buildChatSessionStore(
           ),
           sentSettings: action.settings ?? state.currentComposerSettings,
           currentSettings: state.currentComposerSettings,
-          sentAccountContext:
-            action.accountContext ??
-            useAccountContextStore.getState().accountContext,
-          currentAccountContext:
-            useAccountContextStore.getState().accountContext,
+          sentAccountContext: action.accountContext ?? currentAccountContext,
+          currentAccountContext,
           sentDeliveryPolicy: action.deliveryPolicy ?? "auto",
         },
         false,
@@ -16947,12 +16947,16 @@ function buildChatSessionStore(
       // composer arrived with no statement of the worktree it was written for
       // - and `displacedRestorationNotice`, which expects the clauses baked
       // in, later repeated that silence.
+      const currentSettings = get().currentComposerSettings;
       const account: DeadSendAccount = {
         worktree: recoverySweepAccount(recovery),
         sentSettings: recovery.settings,
-        currentSettings: get().currentComposerSettings,
+        currentSettings,
         sentAccountContext: recovery.accountContext,
-        currentAccountContext: useAccountContextStore.getState().accountContext,
+        currentAccountContext: readMessageAccount(
+          currentSettings,
+          options.hostId,
+        ),
         sentDeliveryPolicy: recovery.deliveryPolicy,
       };
       // The `handedBack` axis every other builder of this slot uses: `reason`
@@ -19314,7 +19318,13 @@ function buildChatSessionStore(
           rejectedPending,
           rejectionSweep,
           worktreeSupersededForRejection,
-          get().currentComposerSettings,
+          {
+            currentSettings: get().currentComposerSettings,
+            currentAccountContext: readMessageAccount(
+              get().currentComposerSettings,
+              options.hostId,
+            ),
+          },
         );
         // Step (2) of the ordering above: the FALLBACK retractions, reached
         // only because `beginHashOnlyRecovery` declined this ack and returned
@@ -19778,8 +19788,10 @@ function buildChatSessionStore(
               // settle can arrive before any snapshot carries a just-made
               // change - which is precisely when the warning matters.
               currentSettings: state.currentComposerSettings,
-              currentAccountContext:
-                useAccountContextStore.getState().accountContext,
+              currentAccountContext: readMessageAccount(
+                state.currentComposerSettings,
+                options.hostId,
+              ),
               worktreePartition,
               acceptedActions: state.acceptedActions,
               deliveryViewMessageId: deliveryMessageIdOf(state.messageDelivery),
@@ -21601,7 +21613,7 @@ function buildChatSessionStore(
           restoreStaging: putBackStaging,
           clientActionId,
           messageId,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           worktreeIntent,
           resent: false,
@@ -21689,7 +21701,7 @@ function buildChatSessionStore(
           worktreeIntent: null,
           accountContext:
             input.accountContext ??
-            useAccountContextStore.getState().accountContext,
+            readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           pendingUserMessage: null,
           hadOptimisticQueueRow: false,
@@ -21809,7 +21821,7 @@ function buildChatSessionStore(
           settings: input.settings,
           accountContext:
             input.accountContext ??
-            useAccountContextStore.getState().accountContext,
+            readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           deliveryPolicy: input.deliveryPolicy ?? "auto",
           // The handoff's intent rides the frame as well as `epic.create`. On
@@ -21950,7 +21962,7 @@ function buildChatSessionStore(
           content: input.content,
           sender: input.sender,
           settings: input.settings,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           worktreeIntent,
           revertFileChanges: input.revertFileChanges,
@@ -22402,7 +22414,10 @@ function buildChatSessionStore(
           worktreeIntent === null ? input.intent : "save";
         const editActionId = uuidv4();
         const followUpActionId = uuidv4();
-        const accountContext = useAccountContextStore.getState().accountContext;
+        const accountContext = readMessageAccount(
+          input.settings,
+          options.hostId,
+        );
         // The record FIRST. Once the composer clears it is the only copy of
         // the edited text, and an ack must never find an action it does not
         // name yet.
@@ -22673,9 +22688,7 @@ function buildChatSessionStore(
           chatId: options.chatId,
           clientActionId,
           settings,
-          // Account context is GLOBAL, not per-chat: read the live selection at
-          // dispatch as a sibling of the per-chat `settings`.
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(settings, options.hostId),
           excludeQueueItemId,
         };
         sendAction({
@@ -24831,7 +24844,7 @@ function pendingDraftTakeMessage(
   const content = jsonContentRecordV100.schema.safeParse(row?.content);
   if (!content.success) return null;
   const sender = { type: "user" as const, userId: scope.accountId };
-  const accountContext = useAccountContextStore.getState().accountContext;
+  const accountContext = readMessageAccount(settings, scope.hostId);
   const restore: ChatSendRestore = {
     content: content.data,
     browserAnnotations: parseBrowserAnnotationRecords(row?.browserAnnotations),

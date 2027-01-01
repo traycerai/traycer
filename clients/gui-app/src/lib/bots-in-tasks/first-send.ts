@@ -18,7 +18,7 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
@@ -271,7 +271,7 @@ function freeze(
         sender: { type: "user", userId },
         content: withAnchorQuote(draft, input.threadIsAway, content),
         sentFromHostId: readLocalHostIdSnapshot(),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, hostId),
         ...opening,
         ...(browserAnnotations.length === 0 ? {} : { browserAnnotations }),
       },

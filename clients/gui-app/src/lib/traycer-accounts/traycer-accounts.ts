@@ -1,0 +1,216 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import {
+  accountForTraycerProfileId,
+  traycerProfileIdForAccount,
+} from "@traycer/protocol/host/traycer-account-profile";
+import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  resolveAccountContext,
+  useAccountContextStore,
+} from "@/stores/auth/account-context-store";
+import {
+  useAuthStore,
+  type AuthStatus,
+  type EpicShareableTeam,
+} from "@/stores/auth/auth-store";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+
+/**
+ * The accounts that can pay for a Traycer chat on a computer.
+ *
+ * - `older`: the computer reads no account from a chat, so the account chosen
+ *   in Settings pays.
+ * - `pending`: not known yet. Nothing is sent on a guess.
+ * - `listed`: one row per account, in the shape of a provider's login, and the
+ *   one a chat that names none is paid by.
+ */
+export type TraycerAccounts =
+  | { readonly kind: "older" }
+  | { readonly kind: "pending" }
+  | {
+      readonly kind: "listed";
+      readonly rows: readonly ProviderProfile[];
+      readonly defaultId: string;
+    };
+
+export const OLDER_TRAYCER_ACCOUNTS: TraycerAccounts = { kind: "older" };
+export const PENDING_TRAYCER_ACCOUNTS: TraycerAccounts = { kind: "pending" };
+
+/** Who can pay on a computer: the person's accounts, or the team that owns it. */
+export type TraycerPayers =
+  | { readonly kind: "personal-and-seats" }
+  | { readonly kind: "owner-team"; readonly teamId: string };
+
+/** `null` while the computer has answered no handshake. */
+export function namesTraycerAccounts(
+  providersListVersion: SchemaVersion | null,
+): boolean | null {
+  if (providersListVersion === null) return null;
+  const { major, minor } = providersListVersion;
+  return major > 10 || (major === 10 && minor >= 26);
+}
+
+/**
+ * The account a new Traycer chat starts on: the chosen one, a team the person
+ * left reading as Personal. While their teams are not known the choice goes as
+ * it was made, and the server decides whether that team pays.
+ */
+export function defaultTraycerAccount(
+  chosen: AccountContext,
+  status: AuthStatus,
+  teams: readonly EpicShareableTeam[],
+): AccountContext {
+  return status === "signed-in"
+    ? resolveAccountContext(chosen, new Set(teams.map((team) => team.teamId)))
+    : chosen;
+}
+
+/**
+ * The last account picked for a Traycer chat. While none was, the one set in
+ * Settings: it is what paid until now.
+ */
+export function chosenTraycerAccount(
+  picked: string | null | undefined,
+  settings: AccountContext,
+): AccountContext {
+  const account =
+    typeof picked === "string" ? accountForTraycerProfileId(picked) : null;
+  return account ?? settings;
+}
+
+export function traycerAccountRow(
+  account: AccountContext,
+  teams: readonly EpicShareableTeam[],
+): ProviderProfile {
+  return {
+    profileId: traycerProfileIdForAccount(account),
+    label: traycerAccountLabel(account, teams),
+    kind: "managed",
+    authType: "oauth",
+    auth: {
+      status: "authenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    identity: null,
+    usageUpdatedAt: null,
+    rateLimitStatus: "unknown",
+    rateLimitLimitedScopes: null,
+    duplicateOfProfileId: null,
+    ambientDriftNotice: null,
+    accentColor: null,
+    enabled: true,
+  };
+}
+
+/** A team the app cannot name reads "Team", never its id. */
+export function traycerAccountLabel(
+  account: AccountContext,
+  teams: readonly EpicShareableTeam[],
+): string {
+  if (account.type === "PERSONAL") return "Personal";
+  return teams.find((team) => team.teamId === account.teamId)?.slug ?? "Team";
+}
+
+export function listTraycerAccounts(input: {
+  readonly payers: TraycerPayers;
+  readonly chosen: AccountContext;
+  readonly teams: readonly EpicShareableTeam[] | null;
+}): TraycerAccounts {
+  const { payers, teams } = input;
+  if (teams === null) return PENDING_TRAYCER_ACCOUNTS;
+  if (payers.kind === "owner-team") {
+    const row = traycerAccountRow(
+      { type: "TEAM", teamId: payers.teamId },
+      teams,
+    );
+    return { kind: "listed", rows: [row], defaultId: row.profileId };
+  }
+  return {
+    kind: "listed",
+    rows: [
+      traycerAccountRow({ type: "PERSONAL" }, teams),
+      ...teams.map(({ teamId }) =>
+        traycerAccountRow({ type: "TEAM", teamId }, teams),
+      ),
+    ],
+    defaultId: traycerProfileIdForAccount(
+      resolveAccountContext(
+        input.chosen,
+        new Set(teams.map((team) => team.teamId)),
+      ),
+    ),
+  };
+}
+
+/** The account a Traycer chat's settings name; `null` when they name none. */
+export function namedTraycerAccount(
+  settings: {
+    readonly harnessId: GuiHarnessId;
+    readonly profileId?: string | null;
+  } | null,
+): AccountContext | null {
+  const profileId = settings?.profileId ?? null;
+  return settings?.harnessId === "traycer" && profileId !== null
+    ? accountForTraycerProfileId(profileId)
+    : null;
+}
+
+function readNamesTraycerAccounts(hostId: string | null): boolean | null {
+  return namesTraycerAccounts(
+    hostId === null
+      ? null
+      : getNegotiatedHostMethodVersion(hostId, "providers.list"),
+  );
+}
+
+/** {@link defaultTraycerAccount} at a press. */
+export function readDefaultTraycerAccount(): AccountContext {
+  const { status, shareableTeams } = useAuthStore.getState();
+  return defaultTraycerAccount(
+    chosenTraycerAccount(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+      useAccountContextStore.getState().accountContext,
+    ),
+    status,
+    shareableTeams,
+  );
+}
+
+/**
+ * The account a message on `hostId` is stamped with: the one its chat names,
+ * else the default. An older computer is stamped with the Settings account.
+ */
+export function readMessageAccount(
+  settings: {
+    readonly harnessId: GuiHarnessId;
+    readonly profileId?: string | null;
+  } | null,
+  hostId: string | null,
+): AccountContext {
+  const named = namedTraycerAccount(settings);
+  if (named !== null) return named;
+  return readNamesTraycerAccounts(hostId) === false
+    ? useAccountContextStore.getState().accountContext
+    : readDefaultTraycerAccount();
+}
+
+/**
+ * `settings` as `hostId` can read them. An older computer knows no account by
+ * name: there the message's stamp alone says who pays.
+ */
+export function settingsForComputer(
+  settings: ChatRunSettings,
+  hostId: string,
+): ChatRunSettings {
+  return namedTraycerAccount(settings) !== null &&
+    readNamesTraycerAccounts(hostId) === false
+    ? { ...settings, profileId: null }
+    : settings;
+}
