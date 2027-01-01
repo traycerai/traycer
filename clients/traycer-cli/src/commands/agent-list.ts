@@ -7,24 +7,15 @@ import { callAgentHostRpc, toAgentCliError } from "../internal/host-rpc";
 import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { writeStderr } from "../runner/std-write";
 import type { CommandFn } from "../runner/runner";
 
-/**
- * `traycer agent list` - enumerate every agent the epic's Y.Doc sees
- * (`agent.list`). Cross-host agents are included as read-only rows;
- * `local=false` marks them. Pass `--json` (global runner flag) for the
- * structured payload, whose rows carry `archived` since `agent.list@9.2`.
- *
- * `--live` and `--compact` are applied HERE, to the response the host already
- * sent: the request does not change, so both work against any host that can
- * answer `agent.list` at all. There is no paging flag - `--json` is the
- * compact form a script should read, and a person's terminal scrolls.
- */
 export function buildAgentListCommand(opts: {
   readonly epicId: string | null;
   readonly senderAgentId: string | null;
   readonly all: boolean;
-  /** Leave archived agents out of both the text and the JSON payload. */
+  readonly includeArchived: boolean;
+  /** Legacy scripts require a known archive status. */
   readonly live: boolean;
   /** One short line per agent: no folders, model, session or owner host. */
   readonly compact: boolean;
@@ -37,6 +28,7 @@ export function buildAgentListCommand(opts: {
         epicId,
         senderAgentId,
         scope: opts.all ? ("all" as const) : ("user" as const),
+        ...(opts.includeArchived ? {} : { excludeArchived: true }),
       }),
     );
     const response = parseCanonicalHostResponse(
@@ -44,7 +36,9 @@ export function buildAgentListCommand(opts: {
       listAgentsResponseSchema,
       result,
     );
-    const listed = opts.live ? liveAgentsOnly(response) : response;
+    const listed = opts.includeArchived
+      ? response
+      : liveAgentsOnly(response, opts.live);
     return {
       data: listed,
       human: formatAgentListPage(listed, {
@@ -58,17 +52,19 @@ export function buildAgentListCommand(opts: {
   };
 }
 
-/**
- * The listing without its archived rows.
- *
- * REFUSES when any row's `archived` is `null`, which is what a Host older
- * than `agent.list@9.2` answers for every row: it was never asked. Printing
- * every row under a flag that promises live ones only would be a silent wrong
- * answer for exactly the script that passes `--live`, so the command fails
- * and says what to do instead.
- */
-function liveAgentsOnly(response: ListAgentsResponse): ListAgentsResponse {
+// A host can return every row even after negotiating the new request
+// schema. The host also keeps an archived caller in its filtered answer.
+function liveAgentsOnly(
+  response: ListAgentsResponse,
+  requireStatus: boolean,
+): ListAgentsResponse {
   if (response.agents.some((agent) => agent.archived === null)) {
+    if (!requireStatus) {
+      writeStderr(
+        "traycer: this Host does not report archive status. Showing all agents in the selected scope, including archived ones.\n",
+      );
+      return response;
+    }
     throw cliError({
       code: CLI_ERROR_CODES.HOST_UNSUPPORTED,
       message:

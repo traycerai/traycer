@@ -3291,12 +3291,10 @@ function registerAgentCommands(program: Command): void {
   withRunner(
     agent
       .command("list")
-      .description("List every agent in this Task")
-      .option(
-        "-a, --all",
-        "List all agents in this Task, not just agents belonging to this user",
-      )
-      .option("--live", "Hide archived agents")
+      .description("List your non-archived agents in this Task")
+      .option("-a, --all", "Include other people's agents")
+      .option("--include-archived", "Include archived agents, too")
+      .addOption(new Option("--live").hideHelp().conflicts("includeArchived"))
       .option(
         "--compact",
         "One short line per agent, without folders, model or session detail",
@@ -3306,6 +3304,7 @@ function registerAgentCommands(program: Command): void {
         epicId: null,
         senderAgentId: null,
         all: opts.all === true,
+        includeArchived: opts.includeArchived === true,
         live: opts.live === true,
         compact: opts.compact === true,
       }),

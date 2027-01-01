@@ -331,7 +331,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 
 | Command | Purpose |
 | --- | --- |
-| `traycer agent list` | List your agents in the Task. `--all` adds other people's, `--live` hides archived ones, and `--compact` prints one line each. |
+| `traycer agent list` | List your non-archived agents in the Task. `--all` adds other people's agents. `--include-archived` adds archived agents. You can combine both flags. `--compact` prints one line per agent. |
 | `traycer agent create` | Create a child agent. |
 | `traycer agent fork --agent-id <id>` | Copy an agent on this host, from its latest checkpoint. |
 | `traycer agent configure --agent-id <id> --harness <id> --model <id> --profile <profile>` | Change what an agent runs with from its next turn. |

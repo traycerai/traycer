@@ -3,6 +3,7 @@ import { buildAgentListCommand } from "../agent-list";
 import { callAgentHostRpc } from "../../internal/host-rpc";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { writeStderr } from "../../runner/std-write";
 import type { CommandContext } from "../../runner/runner";
 
 const loggerMock = vi.hoisted(() => ({
@@ -25,6 +26,11 @@ vi.mock("../../internal/host-rpc", async () => {
   >("../../internal/host-rpc");
   return { ...actual, callAgentHostRpc: vi.fn() };
 });
+
+vi.mock("../../runner/std-write", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../runner/std-write")>()),
+  writeStderr: vi.fn(),
+}));
 
 const rpcMock = vi.mocked(callAgentHostRpc);
 
@@ -135,24 +141,21 @@ function makeCtx(json: boolean): CommandContext {
   };
 }
 
+const defaultOptions = {
+  epicId: "epic-1",
+  senderAgentId: "agent-parent",
+  all: false,
+  live: false,
+  includeArchived: false,
+  compact: false,
+};
+
 function buildCommand() {
-  return buildAgentListCommand({
-    epicId: "epic-1",
-    senderAgentId: "agent-parent",
-    all: false,
-    live: false,
-    compact: false,
-  });
+  return buildAgentListCommand(defaultOptions);
 }
 
-function buildCommandWith(flags: { live: boolean; compact: boolean }) {
-  return buildAgentListCommand({
-    epicId: "epic-1",
-    senderAgentId: "agent-parent",
-    all: false,
-    live: flags.live,
-    compact: flags.compact,
-  });
+function buildCommandWith(flags: Partial<typeof defaultOptions>) {
+  return buildAgentListCommand({ ...defaultOptions, ...flags });
 }
 
 function listingWith(
@@ -206,6 +209,7 @@ describe("agent list run config", () => {
       epicId: "epic-1",
       senderAgentId: "agent-parent",
       scope: "user",
+      excludeArchived: true,
     });
     expect(result.data).toMatchObject({
       agents: [
@@ -271,7 +275,9 @@ describe("agent list session facet", () => {
       ],
     });
 
-    const result = await buildCommand()(makeCtx(false));
+    const result = await buildCommandWith({ includeArchived: true })(
+      makeCtx(false),
+    );
 
     expect(result.data).toHaveProperty("agents.0.archived", true);
     expect(result.human).toContain("[archived]");
@@ -321,8 +327,16 @@ describe("agent list archived flag in --json", () => {
       ]),
     );
 
-    const result = await buildCommand()(makeCtx(true));
+    const result = await buildCommandWith({ includeArchived: true, all: true })(
+      makeCtx(true),
+    );
 
+    expect(writeStderr).not.toHaveBeenCalled();
+    expect(rpcMock).toHaveBeenCalledWith("agent.list", {
+      epicId: "epic-1",
+      senderAgentId: "agent-parent",
+      scope: "all",
+    });
     expect(result.data).toMatchObject({
       agents: [
         { id: "agent-parent", archived: null },
@@ -447,8 +461,8 @@ describe("agent list run tuple", () => {
   });
 });
 
-describe("agent list --live", () => {
-  it("drops archived rows from both the data and the text, and leaves the request unchanged", async () => {
+describe("agent list archive filtering", () => {
+  it("requests exclusion by default and filters locally even when the host returns archived rows", async () => {
     rpcMock.mockResolvedValue(
       listingWith(false, [
         { id: "gone", archived: true },
@@ -456,19 +470,18 @@ describe("agent list --live", () => {
       ]),
     );
 
-    const result = await buildCommandWith({ live: true, compact: false })(
-      makeCtx(false),
-    );
+    const result = await buildCommand()(makeCtx(false));
 
     expect(rpcMock).toHaveBeenCalledWith("agent.list", {
       epicId: "epic-1",
       senderAgentId: "agent-parent",
       scope: "user",
+      excludeArchived: true,
     });
     expect(result.data).toMatchObject({
       agents: [{ id: "agent-parent" }, { id: "here" }],
     });
-    expect(JSON.stringify(result.data)).not.toContain('"gone"');
+    expect(writeStderr).not.toHaveBeenCalled();
     expect(result.human).toContain("here ");
     expect(result.human).not.toContain("gone");
     expect(result.human).not.toContain("[archived] ");
@@ -516,12 +529,34 @@ describe("agent list --live", () => {
     });
   });
 
-  it("does not reject archived: null rows without --live", async () => {
-    rpcMock.mockResolvedValue(LEGACY_LIST_RESPONSE);
+  it("warns once on stderr and keeps all rows when archive status is unknown", async () => {
+    rpcMock.mockResolvedValue(
+      listingWith(null, [{ id: "peer", archived: null }]),
+    );
+    const result = await buildCommand()(makeCtx(true));
 
-    await expect(
-      buildCommandWith({ live: false, compact: false })(makeCtx(false)),
-    ).resolves.toMatchObject({ exitCode: 0 });
+    expect(result.exitCode).toBe(0);
+    expect(writeStderr).toHaveBeenCalledTimes(1);
+    expect(writeStderr).toHaveBeenCalledWith(
+      expect.stringMatching(/^.*archive status.*\n$/),
+    );
+    expect(result.data).toMatchObject({
+      agents: [{ id: "agent-parent" }, { id: "peer" }],
+    });
+  });
+
+  it("keeps --all filtered even when the host kept the archived caller", async () => {
+    rpcMock.mockResolvedValue(
+      listingWith(true, [{ id: "here", archived: false }]),
+    );
+    const result = await buildCommandWith({ all: true })(makeCtx(true));
+    expect(rpcMock).toHaveBeenCalledWith("agent.list", {
+      epicId: "epic-1",
+      senderAgentId: "agent-parent",
+      scope: "all",
+      excludeArchived: true,
+    });
+    expect(result.data).toMatchObject({ agents: [{ id: "here" }] });
   });
 });
 
@@ -576,7 +611,7 @@ describe("agent list --compact", () => {
     );
 
     expect(result.data).toMatchObject({ agents: [{ id: "agent-parent" }] });
-    expect(JSON.stringify(result.data)).not.toContain('"gone"');
+    expect(writeStderr).not.toHaveBeenCalled();
     expect(result.human).not.toContain("gone");
     expect(result.human).not.toContain("dir:");
     expect(result.human).toContain('agent-parent [self] "Parent" gui/codex');

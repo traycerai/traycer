@@ -123,14 +123,15 @@ echo '[{"name":"tickets.triaged","version":1,"key":"PAY-123/triage","value":1,"o
 
 The same key for the same metric version counts once, so a script can safely publish it again with the entire observation unchanged, including its time, labels and any denominator.
 
-`traycer agent list` takes two flags that shorten its output:
+`traycer agent list` shows your non-archived agents in the Task, including idle agents.
 
-| Flag        | Effect                                                                                                                  |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `--live`    | Leave archived agents out. Against a host too old to report which agents are archived, the command exits 1 and says so. |
-| `--compact` | One short line per agent, without folders, model, or session detail.                                                    |
+| Flag                 | Effect                                                               |
+| -------------------- | -------------------------------------------------------------------- |
+| `-a`, `--all`        | Include other people's agents.                                       |
+| `--include-archived` | Include archived agents. Combine with `--all` for everyone's agents. |
+| `--compact`          | One short line per agent, without folders, model, or session detail. |
 
-With `--json`, each agent carries an `archived` field: `true`, `false`, or `null` when the host is too old to report it.
+If an older Host cannot report archive status, the command shows all agents in the selected scope and warns on stderr. With `--json`, each agent's `archived` field is `true`, `false`, or `null` for unknown status. Scripts that need to fail on unknown status can still use `--live`.
 
 Each agent also carries `profile` and `permissionMode`, the account and permission mode it runs with, in the form `traycer agent configure` takes as `--profile` and `--permission-mode`. Both are `null` when the host cannot say: another person's agent, an unanswered host, or a host too old to report them. The text output shows them as `profile:` and `mode:`, with `unobservable` when it cannot say.
 
