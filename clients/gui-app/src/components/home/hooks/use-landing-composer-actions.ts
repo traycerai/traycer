@@ -1,4 +1,15 @@
 import {
+  hostOwnerAtPress,
+  pressedHostOwner,
+  type HostOwnerRead,
+  type PressedHost,
+} from "@/lib/host/host-owner";
+import {
+  heldBackForNewOwner,
+  stoppedForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
+import {
   awaitsPlacement,
   placementDrain,
   useAwaitsPlacement,
@@ -367,6 +378,8 @@ export interface LandingComposerSubmitArgs {
   /** The exact staged invocation, checked until its create is issued. */
   readonly stagedCurrent?: (() => boolean) | undefined;
   readonly stagedIssueCurrent?: (() => boolean) | undefined;
+  /** The computer Send was pressed for; read at the submission when left out. */
+  readonly pressedHost?: PressedHost | undefined;
 }
 
 /** A dispatch can succeed before the create itself settles. */
@@ -1070,6 +1083,8 @@ function landingDraftOwner(draftId: string): string | null {
 }
 
 interface StartedLandingArgs extends LandingComposerSubmitArgs {
+  /** Who owned the computer this goes to at the press. */
+  readonly hostOwner: HostOwnerRead | null;
   readonly introAtSend: LandingDraftIntro | null;
   readonly accountContext: AccountContext;
   readonly desktopAtPress: boolean;
@@ -1398,6 +1413,8 @@ export function useLandingComposerActions(
       };
       /** The validated placement host - never re-read off a client here. */
       readonly hostId: string;
+      /** Who owned it when the message was pressed; `null` without one. */
+      readonly hostOwner: HostOwnerRead | null;
       readonly title: string;
       readonly initialUserPrompt: string;
       readonly chat:
@@ -1579,6 +1596,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          hostOwner: input.hostOwner,
           restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
@@ -1690,7 +1708,10 @@ export function useLandingComposerActions(
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
-      if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
+      if (
+        refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId) ||
+        stoppedForNewOwner(args.hostOwner, activeHostId)
+      ) {
         args.said?.();
         draftRuntimeRegistry.complete(attempt);
         return;
@@ -2140,6 +2161,12 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
+          if (stoppedForNewOwner(args.hostOwner, activeHostId)) {
+            args.said?.();
+            finish();
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
           return true;
         };
         // A message this device did not save is not sent; the draft stays, and
@@ -2151,6 +2178,7 @@ export function useLandingComposerActions(
           if (
             saveInitialChatHandoff({
               hostId: activeHostId,
+              hostOwner: args.hostOwner,
               userId,
               epicId,
               chatId,
@@ -2492,6 +2520,7 @@ export function useLandingComposerActions(
               },
               epicId,
               hostId: activeHostId,
+              hostOwner: args.hostOwner,
               title: epicTitle,
               initialUserPrompt: text,
               workspaceFolders: workspaceContext.workspaceFolders,
@@ -2648,6 +2677,16 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (heldBackForNewOwner(error, args.hostOwner, activeHostId)) {
+                  runtime.pendingTask.madeNothing(attempt);
+                  keepUnsentLandingContent(attempt);
+                  dropModelStandIn(chatId);
+                  stopUnissued(() => {
+                    args.said?.();
+                    tellHostOwnerChanged();
+                  });
+                  return;
+                }
                 if (unansweredOpening(error)) {
                   keepUnanswered();
                   return;
@@ -3269,6 +3308,7 @@ export function useLandingComposerActions(
         draftId,
         originalEpoch,
         ...storage,
+        hostOwner: pressedHostOwner(args.pressedHost, hostId),
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
@@ -3931,6 +3971,8 @@ export function useLandingComposerActions(
         await createLandingEpic({
           epicId,
           hostId,
+          // This create carries no message: the sandbox send keeps its own.
+          hostOwner: null,
           title: epicTitle,
           issueCurrent: desktop === undefined ? undefined : currentDesktopIssue,
           initialUserPrompt: args.text,
@@ -4013,6 +4055,7 @@ export function useLandingComposerActions(
       )
         return;
       const press = takeWritePress();
+      const hostOwner = hostOwnerAtPress(hostId);
       const lifetime = captureDraftOwnerLifetime();
       const held = (): InitialChatHandoff | null =>
         openingCanSettle(lifetime, userId) &&
@@ -4061,6 +4104,7 @@ export function useLandingComposerActions(
             ...request,
             openingIntent: true,
             openingRetry: true,
+            hostOwner,
             issueCurrent: createIssueCheck(submitClient, hostId, current),
           });
           const live = held();

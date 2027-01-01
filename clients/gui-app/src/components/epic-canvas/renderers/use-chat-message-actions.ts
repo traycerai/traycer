@@ -1,3 +1,5 @@
+import { hostOwnerAtPress, type HostOwnerRead } from "@/lib/host/host-owner";
+import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import {
   useCallback,
   useEffect,
@@ -409,6 +411,8 @@ export interface ChatMessageActionsResult {
 /** The bytes an edit's preparation settled for it. */
 interface SuppliedEditBytes {
   readonly imageBase64ByHash: ReadonlyMap<string, string>;
+  /** Who owned the chat's computer at the press. */
+  readonly hostOwner: HostOwnerRead | null;
   readonly files: SuppliedFiles;
 }
 
@@ -992,6 +996,7 @@ export function useChatMessageActions(
         settings: editSettings,
         revertFileChanges,
         revertArtifacts,
+        hostOwner: supplied.hostOwner,
       });
       if (sent === null) return;
       // A complete Revert sends no result, so retire the old list here.
@@ -1124,6 +1129,7 @@ export function useChatMessageActions(
       }
       // The account this Save is made as, taken at the press before any wait.
       const press = takeWritePress();
+      const hostOwner = hostOwnerAtPress(tabHostId);
       // The images this editor was SEEDED with are the sent message's own, so
       // the epic already holds them and they travel as bare hashes exactly as
       // they always have. Only what the user added since is this client's to
@@ -1175,7 +1181,11 @@ export function useChatMessageActions(
       if (pending.length === 0 && !hasFiles) {
         submitPreparedEdit(
           live,
-          { imageBase64ByHash: NO_DRAFT_IMAGE_BYTES, files: NO_FILES },
+          {
+            imageBase64ByHash: NO_DRAFT_IMAGE_BYTES,
+            files: NO_FILES,
+            hostOwner,
+          },
           revertFileChanges,
           revertArtifacts,
         );
@@ -1242,10 +1252,13 @@ export function useChatMessageActions(
           // A file may have been removed from the edit during the upload.
           const edited = currentLiveInlineEdit();
           if (edited === null || edited.sessionId !== sessionId) return;
-          const files =
+          const supplied =
             messageFiles(edited.content).length > 0
-              ? suppliedOrTold(await supplyFiles(edited.content, press), "edit")
-              : NO_FILES;
+              ? await supplyFiles(edited.content, press)
+              : null;
+          if (stoppedForNewOwner(hostOwner, tabHostId)) return;
+          const files =
+            supplied === null ? NO_FILES : suppliedOrTold(supplied, "edit");
           if (files === null) return;
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
@@ -1287,9 +1300,10 @@ export function useChatMessageActions(
               // byte reads: an edit saved as one account is never sent as the
               // next. It ends here unsent, the edit still open.
               if (writePressEnded(press)) return;
+              if (stoppedForNewOwner(hostOwner, tabHostId)) return;
               submitPreparedEditRef.current(
                 current,
-                { imageBase64ByHash: base64ByHash, files },
+                { imageBase64ByHash: base64ByHash, files, hostOwner },
                 revertFileChanges,
                 revertArtifacts,
               );

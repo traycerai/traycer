@@ -1,3 +1,4 @@
+import type { HostOwnerRead } from "@/lib/host/host-owner";
 import type { StoreApi } from "zustand";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type {
@@ -60,6 +61,13 @@ export interface CallSpeaker {
   ) => ChatRunSettings;
 }
 
+/** What the person said, for the bot. */
+export interface CallWords {
+  readonly said: string;
+  /** Who owned the chat's computer as it was said; absent before it had one. */
+  readonly hostOwner?: HostOwnerRead | null;
+}
+
 /**
  * One call's side of the chat it is in: the person's words go into it, and
  * what the bot says to them comes out, whichever session serves the chat.
@@ -78,10 +86,10 @@ export interface CallConversation {
   /** Whether words said now can go; `false` waits for `onReady`. */
   readonly takesWords: () => boolean;
   /** Sends `said` into the chat; `false` when it could only be kept there. */
-  readonly send: (said: string, speaker: CallSpeaker) => boolean;
+  readonly send: (said: CallWords, speaker: CallSpeaker) => boolean;
   /** Leaves `said` in the chat as "Not sent", without sending it now. */
   readonly keep: (
-    said: string,
+    said: CallWords,
     speaker: CallSpeaker,
     retry: "resume" | "manual",
   ) => void;
@@ -443,7 +451,7 @@ export function createCallConversation(
   /** `said` as the chat's own message box would send it; `null` without settings. */
   const messageOf = (
     state: ChatSessionState,
-    said: string,
+    { said, hostOwner }: CallWords,
     speaker: CallSpeaker,
   ): SendChatSessionMessageInput | null => {
     const chosen = settingsIn(state);
@@ -465,6 +473,7 @@ export function createCallConversation(
       ),
       restore: null,
       spoken: true,
+      hostOwner,
     };
   };
 

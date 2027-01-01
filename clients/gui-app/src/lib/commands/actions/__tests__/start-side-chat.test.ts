@@ -133,6 +133,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     epicId: EPIC_ID,
     tabId: TAB_ID,
     hostId: HOST_ID,
+    hostOwner: null,
     userId: USER_ID,
     sourceChatId: SOURCE_CHAT_ID,
     sourceChatTitle: "",
@@ -197,6 +198,23 @@ describe("startSideChat", () => {
   });
 
   describe("a non-empty question", () => {
+    it.each([null, threadOf("bot-1")])(
+      "keeps the computer's owner with the waiting question and its create",
+      (thread) => {
+        const recorder = createChatRecorder();
+        const hostOwner = { kind: "user", id: USER_ID } as const;
+        startSideChat(
+          baseArgs({ createChat: recorder.createChat, hostOwner, thread }),
+        );
+        const { request } = recorder.calls[0];
+        expect(request.hostOwner).toEqual(hostOwner);
+        expect(
+          selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope)
+            ?.hostOwner,
+        ).toEqual(hostOwner);
+      },
+    );
+
     it("notes no model for a side chat the host refused", () => {
       const recorder = createChatRecorder();
       startSideChat(
@@ -515,6 +533,7 @@ describe("startSideChat", () => {
       expect(request).toEqual({
         epicId: EPIC_ID,
         hostId: HOST_ID,
+        hostOwner: null,
         parentId: BOT_CHAT_ID,
         title: "Side - why is it slow?",
         chatId: request.chatId,

@@ -37,6 +37,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { hostOwnerAtPress } from "@/lib/host/host-owner";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
@@ -464,6 +465,7 @@ type FollowUpInput = Pick<
   | "attachments"
   | "restartConfirmed"
   | "deliveryPolicy"
+  | "hostOwner"
 >;
 
 function refuseOpening(chat: OpeningChat, reason: string): false {
@@ -544,6 +546,10 @@ function tryEnqueueFollowUp(
     return refuseOpening(chat, "draft-address");
   const deliveryPolicy = followUpPolicy(chat, handoff, steer);
   const item: TaskFollowUp = {
+    hostOwner:
+      input.hostOwner === undefined
+        ? hostOwnerAtPress(chat.hostId)
+        : input.hostOwner,
     text,
     ...(handoff.opening === undefined && !draft ? {} : { content }),
     ...(draft ? { settings: input.settings } : {}),

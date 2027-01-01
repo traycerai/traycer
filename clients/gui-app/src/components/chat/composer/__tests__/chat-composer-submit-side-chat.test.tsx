@@ -25,7 +25,12 @@ import {
   fileComputer,
   type DeviceFile,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
-import { sendableContent } from "@/lib/composer/message-files";
+import {
+  NO_FILES,
+  sendableContent,
+  type MessageFilesOutcome,
+} from "@/lib/composer/message-files";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import {
   installHostDirectoryRows,
   sandboxHostEntry,
@@ -46,10 +51,14 @@ import {
 } from "@/stores/chats/pending-queue-moves";
 import { moveToComposer } from "@/components/epic-canvas/renderers/queue-move-to-composer";
 
-const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+const toasts = vi.hoisted(() => ({
+  error: vi.fn(),
+  warning: vi.fn<(line: string) => void>(),
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: toasts.error,
+  reportableWarningToast: toasts.warning,
 }));
 
 interface ChatComposerSubmitInput {
@@ -76,6 +85,7 @@ function mountSubmit(args: {
     | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
     | null;
   readonly supplyFiles: ComposerFilesSupply;
+  readonly targetHostId?: string;
 }) {
   const pickerStore = createComposerPickerStore();
   const toolbarStore = createComposerToolbarStore({
@@ -125,7 +135,7 @@ function mountSubmit(args: {
         attachmentPreparationPending: false,
         onSubmitMessage: args.onSubmitMessage,
         onSideChat: args.onSideChat,
-        targetHostId: null,
+        targetHostId: args.targetHostId ?? null,
         queueEditTargetId: null,
         // Disable the blob bridge to exercise inline delivery.
         supplyFiles: args.supplyFiles,
@@ -606,4 +616,80 @@ describe("useChatComposerSubmit: a side chat's files", () => {
     expect(onSideChat).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
   });
+});
+
+describe("useChatComposerSubmit: the computer changes owner while the files go up", () => {
+  const HOST = "host-owner-change";
+  const PERSONAL = sandboxHostEntry(HOST, null);
+  const TEAM = sandboxHostEntry(HOST, { id: "team-1", name: "Team" });
+  beforeEach(() => {
+    installHostDirectoryRows([PERSONAL]);
+    toasts.warning.mockClear();
+  });
+  afterEach(() => resetHostConnectionRegistryForTest());
+
+  async function submitAcross(text: string, row: typeof PERSONAL) {
+    const file = await deviceFile("a.csv");
+    const clear = vi.fn();
+    const { handle } = createFakeComposerPromptEditorHandle({
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text }] },
+          ...(docOfDeviceFiles([file]).content ?? []),
+        ],
+      },
+      ready: true,
+      selection: null,
+      isEmpty: false,
+      onFocus: null,
+      onClear: clear,
+    });
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    editorRef.current = handle;
+    const files = Promise.withResolvers<MessageFilesOutcome>();
+    const sent = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const asked = vi.fn((_input: ChatComposerSideChatInput) => true);
+    const { result } = mountSubmit({
+      taskId: "task-owner-change",
+      editorRef,
+      onSubmitMessage: sent,
+      onSideChat: asked,
+      supplyFiles: () => files.promise,
+      targetHostId: HOST,
+    });
+    act(() => result.current.submitDraft("enter"));
+    expect(sent.mock.calls.length + asked.mock.calls.length).toBe(0);
+    installHostDirectoryRows([row]);
+    await act(async () => {
+      files.resolve({ kind: "supplied", files: NO_FILES });
+      await files.promise;
+    });
+    return { sent, asked, clear };
+  }
+
+  it.each(["hello", "/btw why is it slow?"])(
+    "keeps %j in the box, and says why once",
+    async (text) => {
+      const { sent, asked, clear } = await submitAcross(text, TEAM);
+      await waitFor(() => expect(toasts.warning).toHaveBeenCalledTimes(1));
+      expect(toasts.warning.mock.calls[0][0]).toBe(HOST_OWNER_CHANGED_MESSAGE);
+      expect(sent).not.toHaveBeenCalled();
+      expect(asked).not.toHaveBeenCalled();
+      expect(clear).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["hello", "/btw why is it slow?"])(
+    "sends %j, with the owner of its press, when the owner is the same",
+    async (text) => {
+      const { sent, asked } = await submitAcross(text, PERSONAL);
+      const calls = text.startsWith("/") ? asked : sent;
+      await waitFor(() => expect(calls).toHaveBeenCalledTimes(1));
+      expect(calls.mock.calls[0][0]).toMatchObject({
+        hostOwner: { kind: "user" },
+      });
+      expect(toasts.warning).not.toHaveBeenCalled();
+    },
+  );
 });

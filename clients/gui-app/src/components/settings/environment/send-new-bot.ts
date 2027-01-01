@@ -48,7 +48,7 @@ export async function sendNewBotInTask(
     if (userId !== undefined) await closeChatDraft(userId, tab.id);
     return false;
   }
-  sendDraftOnceReady(tab.id, message.permission);
+  sendDraftOnceReady(tab.id, message.permission, tab.hostId);
   closeSystemOverlay();
   activateTabIntent(
     navigate,
@@ -75,7 +75,7 @@ export function sendNewBotInNewTask(
     restoreWorkspace: true,
   });
   if (draftId === null) return false;
-  sendDraftOnceReady(draftId, message.permission);
+  sendDraftOnceReady(draftId, message.permission, hostId);
   closeSystemOverlay();
   openHostLandingDraft(navigate, draftId);
   return true;

@@ -1,4 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  closeQueueEditStaging,
+  openQueueEditStaging,
+  queueEditStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 import {
   act,
   cleanup,
@@ -66,6 +82,10 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { NO_FILES } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const CHAT = {
   hostId: mockLocalHostEntry.hostId,
@@ -683,5 +703,131 @@ describe("useEvictedChatSend", () => {
     expect(
       toast.getToasts().map((shown) => ("type" in shown ? shown.type : null)),
     ).toContain("warning");
+  });
+
+  describe("when its computer changes owner while the message waits", () => {
+    const TEAM_A = { id: "team-a", name: "Team A" };
+    const TEAM_B = { id: "team-b", name: "Team B" };
+
+    it("gives the message back instead of handing it over", async () => {
+      const { send } = mount({ served: true, held: true });
+      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+      await parkAndHydrate(send, INPUT);
+      act(() => {
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
+      });
+
+      expect(take(send)).toEqual([]);
+
+      expect(send.result.current.parked).toEqual([]);
+      expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
+      expect(draftOf(CHAT.chatId)?.browserAnnotations).toEqual([ANNOTATION]);
+      expect(
+        await screen.findAllByText(
+          "This computer has a new owner, so your message wasn't sent.",
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("stays in the chat as not sent while a queued message is edited in another pane", async () => {
+      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      const { send } = mount({ served: true, held: true });
+      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+      await parkAndHydrate(send, INPUT);
+      const edit = queueEditStagingKey(CHAT.hostId, CHAT.epicId, CHAT.chatId, {
+        queueItemId: "queued",
+        sessionId: "other-pane",
+      });
+      openQueueEditStaging(edit);
+      act(() => {
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
+      });
+
+      expect(take(send)).toEqual([]);
+      expect(send.result.current.parked).toEqual([]);
+      expect(
+        Object.values(useUnsentMessageStore.getState().messages),
+      ).toMatchObject([{ restoreContent: INPUT.content }]);
+      expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
+      closeQueueEditStaging(edit);
+      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+    });
+
+    describe("with other settings picked since", () => {
+      const notSent = () =>
+        Object.values(useUnsentMessageStore.getState().messages);
+
+      async function movedAfterPick(send: SendRender): Promise<void> {
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+        await parkAndHydrate(send, INPUT);
+        act(() => {
+          useKeptPicksStore.getState().keep(
+            { ...CHAT, userId: SENDER.userId },
+            {
+              agent: null,
+              permissionMode:
+                PICKED_SETTINGS.permissionMode === "auto"
+                  ? "full_access"
+                  : "auto",
+            },
+            null,
+            null,
+          );
+          installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
+        });
+      }
+
+      beforeEach(() => {
+        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      });
+      afterEach(() => {
+        useKeptPicksStore.setState({ byChat: {} });
+        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      });
+
+      it("stays in the chat as not sent, with its own", async () => {
+        const { send } = mount({ served: true, held: true });
+        await movedAfterPick(send);
+
+        expect(take(send)).toEqual([]);
+        expect(send.result.current.parked).toEqual([]);
+        expect(notSent()).toMatchObject([
+          {
+            settings: PICKED_SETTINGS,
+            restoreContent: INPUT.content,
+            browserAnnotations: [ANNOTATION],
+          },
+        ]);
+        expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
+      });
+
+      it("keeps waiting, unsent, while that cannot be saved", async () => {
+        const local = localStorage.setItem.bind(localStorage);
+        const full = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation((key, value) => {
+            if (key.startsWith(persistKey(STORE_KEYS.unsentMessages)))
+              throw new DOMException("full", "QuotaExceededError");
+            local(key, value);
+          });
+        onTestFinished(() => full.mockRestore());
+        const { send } = mount({ served: true, held: true });
+        await movedAfterPick(send);
+
+        expect(take(send)).toEqual([]);
+        expect(send.result.current.parked).toHaveLength(1);
+        expect(notSent()).toEqual([]);
+        full.mockRestore();
+      });
+    });
+
+    it("hands it over when the owner is the same", async () => {
+      const { send } = mount({ served: true, held: true });
+      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+      await parkAndHydrate(send, INPUT);
+      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+
+      expect(take(send).map((entry) => entry.input)).toEqual([INPUT]);
+    });
   });
 });

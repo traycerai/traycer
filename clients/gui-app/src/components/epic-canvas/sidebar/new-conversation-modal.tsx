@@ -1,3 +1,10 @@
+import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  pressedHost,
+  pressedHostOwner,
+  type PressedHost,
+} from "@/lib/host/host-owner";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
@@ -668,6 +675,8 @@ function refuseModalCreate(
 }
 
 interface SuppliedDraftBytes {
+  /** The computer Send was pressed for. */
+  readonly pressed: PressedHost;
   /**
    * Whether the document still carries hash-only image nodes for the host to
    * materialize out of this account's draft-blob tier -
@@ -1328,6 +1337,19 @@ interface SubmitReentry {
   readonly account: ComposerSubmitAccount;
   readonly draftId: string | null;
   readonly press: WritePress;
+  readonly host: PressedHost;
+}
+
+function profileUserId(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
+}
+
+/** An automatic re-entry keeps the host of the press it repeats. */
+function reentryHost(
+  reentry: SubmitReentry | null,
+  hostId: string | null,
+): PressedHost {
+  return reentry === null ? pressedHost(hostId) : reentry.host;
 }
 
 export type NewBotSent =
@@ -2391,6 +2413,15 @@ function ComputerNewConversationModalBody(
         records: browserAnnotations,
         crops,
       } = prepared;
+      const hostOwner = pressedHostOwner(supplied.pressed, activeHostId);
+      if (hostOwnerChanged(hostOwner, activeHostId)) {
+        raiseHostNotice({
+          kind: "refused",
+          message: HOST_OWNER_CHANGED_MESSAGE,
+          action: null,
+        });
+        return;
+      }
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
@@ -2401,8 +2432,7 @@ function ComputerNewConversationModalBody(
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
-      const profile = useAuthStore.getState().profile;
-      const userId = profile?.userId ?? null;
+      const userId = profileUserId();
       // Two presses can reach this point before the mutation observer renders.
       if (
         queryClient.isMutating({
@@ -2452,6 +2482,7 @@ function ComputerNewConversationModalBody(
         );
         const handoff: ModalFirstMessageHandoff = {
           hostId: activeHostId,
+          hostOwner,
           userId,
           epicId,
           chatId,
@@ -2525,6 +2556,7 @@ function ComputerNewConversationModalBody(
           modalDraft: modalDraftIdentity(userId, submittedDraft),
           epicId,
           hostId: activeHostId,
+          hostOwner,
           parentId,
           title: "",
           chatId,
@@ -2831,6 +2863,7 @@ function ComputerNewConversationModalBody(
       const reentry = startingReentry.current;
       startingReentry.current = null;
       if (reentry === null) submitReentryAttempt.current = 0;
+      const pressed = reentryHost(reentry, resolvedHostId);
       const readDraftId = (): string | null =>
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.draftId ?? null;
@@ -2964,7 +2997,7 @@ function ComputerNewConversationModalBody(
       if (pending.length === 0 && messageFiles(captured).length === 0) {
         void submitPreparedDraftRef.current(
           editorContent,
-          { attachmentsByHash: false, files: NO_FILES },
+          { attachmentsByHash: false, files: NO_FILES, pressed },
           lifetime,
           press,
         );
@@ -3128,7 +3161,7 @@ function ComputerNewConversationModalBody(
               }
               void submitPreparedDraftRef.current(
                 inlined,
-                { attachmentsByHash: wireHashes.length > 0, files },
+                { attachmentsByHash: wireHashes.length > 0, files, pressed },
                 lifetime,
                 press,
               );
@@ -3158,6 +3191,7 @@ function ComputerNewConversationModalBody(
             account: submittedAccount,
             draftId: pressedDraftId,
             press,
+            host: pressed,
           };
           setSubmitReentryTick((tick) => tick + 1);
         },

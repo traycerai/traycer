@@ -276,14 +276,17 @@ function returnedDraftSend(
 export interface LostSends {
   /** Still pending: each goes out once more on this connection. */
   readonly resent: readonly PendingChatAction[];
-  /**
-   * Left in the chat as "Not sent": lost again after going out a second time,
-   * or spoken and accepted, and then never recorded.
-   */
+  /** Lost again after going out a second time, so it may have arrived. */
+  readonly unconfirmed: readonly PendingChatAction[];
+  /** Left in the chat as "Not sent": spoken, accepted, and never recorded. */
   readonly unsent: readonly PendingChatAction[];
 }
 
-const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
+const NO_LOST_SENDS: LostSends = {
+  resent: [],
+  unconfirmed: [],
+  unsent: [],
+};
 
 function shouldRetrySpeech(
   pending: PendingChatAction,
@@ -301,6 +304,7 @@ export function joinLostSends(
   if (first === undefined || second === undefined) return first ?? second;
   return {
     resent: [...first.resent, ...second.resent],
+    unconfirmed: [...first.unconfirmed, ...second.unconfirmed],
     unsent: [...first.unsent, ...second.unsent],
   };
 }
@@ -1321,7 +1325,7 @@ export function reconcileSnapshotChange(
           pendingUserMessages: next.pendingUserMessages.filter(
             (message) => message.clientActionId !== pending.clientActionId,
           ),
-          lostSends: { ...lost, unsent: [...lost.unsent, pending] },
+          lostSends: { ...lost, unconfirmed: [...lost.unconfirmed, pending] },
         };
       }
       const handBack = returnedDraftSend(next.returnedDraftSends, {
@@ -1686,7 +1690,7 @@ function lostSpeechIn(
   accepted: ReadonlyArray<AcceptedChatAction>,
 ): LostSends | undefined {
   const unsent = accepted.flatMap(({ spokenSend }) => spokenSend ?? []);
-  return unsent.length === 0 ? undefined : { resent: [], unsent };
+  return unsent.length === 0 ? undefined : { ...NO_LOST_SENDS, unsent };
 }
 
 /**

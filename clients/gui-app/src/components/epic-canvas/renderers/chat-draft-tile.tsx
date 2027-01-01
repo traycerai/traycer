@@ -1,4 +1,11 @@
 import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  pressedHost,
+  pressedHostOwner,
+} from "@/lib/host/host-owner";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
+import {
   currentLandingDeadline,
   holdReservedChat,
   phoneLandingPress,
@@ -329,6 +336,13 @@ const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
   folders: EMPTY_STRINGS,
   folderInfoByPath: {},
 };
+
+/** A retry's first attempt may have gone out, so it is still unconfirmed. */
+function heldBackProblem(draft: ChatDraft): string {
+  return draft.submission === null
+    ? HOST_OWNER_CHANGED_MESSAGE
+    : "Couldn't confirm the send. Try again.";
+}
 
 function draftStagingKey(
   hostId: string,
@@ -2658,6 +2672,7 @@ function DraftEditor(props: {
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
+    const pressedFor = pressedHost(activeHostId);
     // A retry goes to its first press's host: a pin on another is for a later bot.
     const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
     const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
@@ -2743,12 +2758,15 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
-      const files = suppliedOrTold(
-        await supplyMessageFiles(
-          draftFilesToSupply({ current, written, hostClient, epicId, press }),
-        ),
-        "message",
+      const supplied = await supplyMessageFiles(
+        draftFilesToSupply({ current, written, hostClient, epicId, press }),
       );
+      const hostOwner = pressedHostOwner(pressedFor, submitHostId);
+      if (hostOwnerChanged(hostOwner, submitHostId)) {
+        setProblem(heldBackProblem(current));
+        return;
+      }
+      const files = suppliedOrTold(supplied, "message");
       if (files === null) return;
       if (!stillReady()) {
         setProblem("Check the model before sending.");
@@ -2828,10 +2846,21 @@ function DraftEditor(props: {
             throw new FirstSendValidationError(
               "Check the model before sending.",
             );
-          return create.mutateAsync({
-            ...request,
-            initialMessage: { ...request.initialMessage, content },
-          });
+          return create
+            .mutateAsync({
+              ...request,
+              hostOwner,
+              initialMessage: { ...request.initialMessage, content },
+            })
+            .catch((error: unknown) => {
+              // A retry's first attempt may have gone out: still unconfirmed.
+              if (
+                current.submission !== null ||
+                !heldBackForNewOwner(error, hostOwner, targetHostId)
+              )
+                throw error;
+              throw new FirstSendValidationError(HOST_OWNER_CHANGED_MESSAGE);
+            });
         },
       }).finally(() => {
         if (draft.fork === null) {

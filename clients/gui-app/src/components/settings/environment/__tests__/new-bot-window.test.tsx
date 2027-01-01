@@ -758,6 +758,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledWith(
       "bot-draft",
       "full_access",
+      "host-a",
     );
     expect(fakes.world.calls).toEqual(["ask", "close", "task", "bot"]);
     expect(fakes.world.activateTabIntent.mock.calls[0][1]).toEqual({
@@ -979,6 +980,7 @@ describe("NewBotWindow: sending into a new task", () => {
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledWith(
       "landing-draft",
       "auto",
+      "host-a",
     );
     expect(fakes.world.closeSystemOverlay).toHaveBeenCalledOnce();
     expect(fakes.world.openHostLandingDraft.mock.calls[0][1]).toBe(

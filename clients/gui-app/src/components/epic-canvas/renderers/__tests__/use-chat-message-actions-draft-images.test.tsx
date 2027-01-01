@@ -52,6 +52,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const resolveMocks = vi.hoisted(() => ({
@@ -728,6 +733,50 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
 
     expect(editUserMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { owner: "changed", team: { id: "team-1", name: "Team" }, sends: 0 },
+    { owner: "is the same", team: null, sends: 1 },
+  ])(
+    "sends $sends edits when its computer's owner $owner during the read",
+    async ({ team, sends }) => {
+      installHostDirectoryRows([sandboxHostEntry("host-1", null)]);
+      const read = Promise.withResolvers<Uint8Array>();
+      resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
+      const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => ({
+        clientActionId: "ca-1",
+        messageId: "m-1",
+      }));
+      const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+      const { result } = renderHook(
+        () =>
+          useChatMessageActions(
+            baseInput({
+              dispatchUi,
+              activeInlineEdit: inlineEdit({
+                currentContent: docWithImageAndText(ADDED_IMAGE_HASH, "typing"),
+                initialContent: docWithText("typing"),
+              }),
+              chatActions: fakeChatActions(editUserMessage),
+            }),
+          ),
+        { wrapper },
+      );
+      act(() => result.current.revertOnEdit.onDontRevert());
+      dispatchUi.mockClear();
+      installHostDirectoryRows([sandboxHostEntry("host-1", team)]);
+      await act(async () => {
+        read.resolve(IMAGE_BYTES);
+        await read.promise;
+      });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(editUserMessage).toHaveBeenCalledTimes(sends);
+      // Nothing closes the editor, so the text typed there stays.
+      if (sends === 0) expect(dispatchUi).not.toHaveBeenCalled();
+      resetHostDirectoryRows();
+    },
+  );
 
   it("abandons the send when the target message id changes mid-flight", async () => {
     let release: (() => void) | null = null;

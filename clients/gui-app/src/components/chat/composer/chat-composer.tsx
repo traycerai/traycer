@@ -158,6 +158,7 @@ import type { ChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start"
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
+import type { HostOwnerRead } from "@/lib/host/host-owner";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useChatFilesHost } from "@/hooks/sandboxes/use-chat-files-host";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
@@ -494,6 +495,8 @@ export interface ChatComposerSubmitInput {
     readonly clear: () => void;
   };
   readonly submittedAt?: number;
+  /** Who owned the chat's computer at the press; `null` when not known. */
+  readonly hostOwner?: HostOwnerRead | null;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
     subscribe: (clear: () => void) => () => void,

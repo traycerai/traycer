@@ -1,3 +1,9 @@
+import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
+import {
+  stagedSandboxOwner,
+  stagedSandboxOwnerChanged,
+  stageUnderNewOwner,
+} from "@/lib/sandboxes/sandbox-owner-change";
 import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { withListTrigger } from "@/lib/list-reads";
@@ -2513,12 +2519,16 @@ function useAdmission(row: SandboxSummary | null) {
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
 
+/** Claims this window let a transport ask for, so their arrival is not known; cleared with the claim. */
+const mayHaveIssued = new Set<string>();
+
 usePendingSandboxSendStore.subscribe((next, prev) => {
   for (const id of confirmedClaimEpisodes.keys()) {
     const current = Object.hasOwn(next.sends, id) ? next.sends[id] : undefined;
     const hadDispatch = Boolean(prev.sends[id]?.dispatch);
     if (current === undefined || (hadDispatch && !current.dispatch)) {
       confirmedClaimEpisodes.delete(id);
+      mayHaveIssued.delete(id);
     }
   }
 });
@@ -3090,6 +3100,10 @@ function prepareAndDeliverSend(input: {
   const running = usePreparingDeliveries.getState();
   if (running.has(send.id) || !isCurrentHandoff(surfaceKey, input.stage))
     return;
+  if (stagedSandboxOwnerChanged(input.stage)) {
+    returnForNewOwner(send.id);
+    return;
+  }
   // A message to a chat its tile reads as on an older computer is not
   // delivered: that tile takes none. Its line keeps the text, with Retry and
   // give back, and the person is told what the tile says.
@@ -3121,6 +3135,7 @@ function prepareAndDeliverSend(input: {
     true,
   );
   const stillPreparing = () =>
+    !stagedSandboxOwnerChanged(input.stage) &&
     input.opening?.current() !== false &&
     isCurrentHandoff(surfaceKey, input.stage) &&
     preparingSendCurrent(send) &&
@@ -3201,7 +3216,87 @@ function prepareAndDeliverSend(input: {
       const next = new Map(usePreparingDeliveries.getState());
       next.delete(send.id);
       usePreparingDeliveries.setState(next, true);
+      returnForNewOwner(send.id);
     });
+}
+
+/**
+ * Whether the claim is this window's own first one and nothing of it left:
+ * only then is a stop for a new owner known to be unsent. Any other claim
+ * stays uncertain, as today.
+ */
+function claimNeverIssued(send: PendingSandboxSend): boolean {
+  return (
+    confirmedClaimEpisodes.has(send.id) &&
+    send.retryHandledId === undefined &&
+    !mayHaveIssued.has(send.id)
+  );
+}
+
+function sendOwnerChanged(id: string): boolean {
+  return stagedSandboxOwnerChanged(
+    readStagedSandbox(pendingSendSurfaceKey(id)),
+  );
+}
+
+/** Asked as a create leaves: no create goes to a sandbox's new owner. */
+function mayIssueForOwner(id: string): boolean {
+  if (sendOwnerChanged(id)) return false;
+  mayHaveIssued.add(id);
+  return true;
+}
+
+function stoppedForOwnerUnissued(send: PendingSandboxSend): boolean {
+  return (
+    send.request.kind !== "fork" &&
+    sendOwnerChanged(send.id) &&
+    claimNeverIssued(send)
+  );
+}
+
+/**
+ * Gives a message back that waited while its sandbox changed owner: to its
+ * chat's box, or its task's, still on that sandbox. A claimed one is not
+ * touched, and a terminal or a fork carries no message.
+ */
+function returnForNewOwner(id: string): void {
+  const send = readPendingSandboxSend(id);
+  const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+  if (
+    send === null ||
+    stage === null ||
+    send.dispatch ||
+    send.delivery ||
+    !stagedSandboxOwnerChanged(stage)
+  )
+    return;
+  if (Object.hasOwn(send, "landingSource")) {
+    void returnMarkedSendToDrafts(send, stageUnderNewOwner(stage), null).then(
+      (returned) => {
+        if (returned) tellHostOwnerChanged();
+      },
+    );
+    return;
+  }
+  if (send.request.kind === "message") {
+    void returnPendingSandboxMessage(id, false, false).then(
+      (returned) => {
+        if (returned.kind !== "none") tellHostOwnerChanged();
+      },
+      () => undefined,
+    );
+    return;
+  }
+  if (send.request.kind !== "chat") return;
+  const named = stageUnderNewOwner(stage);
+  const returned =
+    named === null
+      ? returnPendingSandboxSend(id)
+      : returnPendingSandboxSendToSandbox(
+          id,
+          returnedSandboxPick(send, named, "awake"),
+        );
+  if (returned.kind !== "none") tellHostOwnerChanged();
 }
 
 /**
@@ -3627,16 +3722,21 @@ function PendingCreateDispatchDriver(props: {
                   executing === client &&
                   sendsAsQueueOwner(executing, send.userId) &&
                   current() &&
-                  settingsReadyNow(),
+                  settingsReadyNow() &&
+                  (send.request.kind === "fork" || mayIssueForOwner(send.id)),
               ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
             refusal: pendingDispatchRefusal,
-            fail: (error, boundary) =>
-              handlePendingDispatchFailure(send, dispatch, error, boundary),
-          });
+            fail: (error, boundary) => {
+              if (stoppedForOwnerUnissued(send))
+                refusePendingDispatch(send, dispatch);
+              else
+                handlePendingDispatchFailure(send, dispatch, error, boundary);
+            },
+          }).then(() => returnForNewOwner(send.id));
         }
       })
       .catch(() => {
@@ -4010,17 +4110,19 @@ function MarkedPendingDispatchDriver(props: {
                 executing === captured &&
                 clientCurrent() &&
                 captured.getActiveHostId() === dispatch.input.hostId &&
-                issueCurrent(),
+                issueCurrent() &&
+                mayIssueForOwner(send.id),
             ),
           register: () => registerDispatchHandoff(send, dispatch),
           finish: (response) =>
             finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-          refusal: pendingDispatchRefusal,
+          refusal: (error) =>
+            stoppedForOwnerUnissued(send) || pendingDispatchRefusal(error),
           reportRefusal: (error, reportNotSent) => {
             if (reportNotSent) reportMarkedDispatchNotSent(send, dispatch);
             if (error !== null) sayPendingDispatchRefusal(send, error);
           },
-        });
+        }).then(() => returnForNewOwner(send.id));
       })
       .catch(() => {
         appLogger.errorWithFields("[pending-send] dispatch did not finish", {
@@ -4233,6 +4335,17 @@ function PendingMessageDispatchSession(props: {
       null
     )
       return;
+    if (sendOwnerChanged(send.id)) {
+      if (claimNeverIssued(send)) {
+        refusePendingDispatch(send, dispatch);
+        returnForNewOwner(send.id);
+      } else
+        usePendingSandboxSendStore
+          .getState()
+          .markDispatchUncertain(send.id, dispatch);
+      return;
+    }
+    mayHaveIssued.add(send.id);
     attempt.current = { handle, epoch: state.connectionEpoch };
     markSandboxDelivery(send.id, "issue");
     if (!sendPendingMessage(state, send, dispatch, message)) {
@@ -4331,6 +4444,7 @@ function settlePendingMessage(input: {
   refusePendingDispatch(send, dispatch);
   sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));
   state.ackRetainedRejectedSend(message.clientActionId);
+  returnForNewOwner(send.id);
   return true;
 }
 
@@ -4423,6 +4537,11 @@ function sendPendingMessage(
   if (send.request.kind !== "message") return false;
   return (
     state.sendSeededUserMessage({
+      hostOwner:
+        stagedSandboxOwner(
+          readStagedSandbox(pendingSendSurfaceKey(send.id)),
+          send.userId,
+        ) ?? undefined,
       draftDeliveries: send.draftDeliveries,
       messageId: message.messageId,
       clientActionId: message.clientActionId,
@@ -4904,6 +5023,10 @@ function registerDispatchHandoff(
   if (initialMessage === undefined || initialMessage === null) return;
   const { chatId, hostId } = dispatch.input;
   const { placement } = send.request;
+  const hostOwner = stagedSandboxOwner(
+    readStagedSandbox(pendingSendSurfaceKey(send.id)),
+    send.userId,
+  );
   // The chat's opening tile leaves its box to the chat's own, never in the
   // middle of a word. A handoff registered before that would open the chat a
   // second time.
@@ -4930,6 +5053,7 @@ function registerDispatchHandoff(
           : { draftDeliveries: send.draftDeliveries }),
         messageId: initialMessage.messageId,
         clientActionId: initialMessage.clientActionId,
+        hostOwner,
         createdAt: Date.now(),
       });
     } finally {

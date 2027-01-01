@@ -872,6 +872,8 @@ import type { NextStepSend } from "@/components/chat/segments/next-steps-action-
 import { UnsentPersonMessagesProvider } from "@/components/chat/segments/unsent-person-messages";
 import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
+import { hostOwnerAtPress, type HostOwnerRead } from "@/lib/host/host-owner";
+import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import { withFileOnDevice } from "@/lib/composer/landing-image-store";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
@@ -6518,6 +6520,7 @@ function useStartSideChatFromComposer(tile: {
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
+        hostOwner: input.hostOwner,
         files: input.files,
         settings: input.settings,
         historyOverride: input.historyOverride,
@@ -8541,6 +8544,9 @@ function useChatTileSessionViewModel(
       if (!canAct) return false;
       if (profile === null) return false;
       if (parked === null && !maySubmit(input, profile.userId)) return false;
+      // A waiting message is given back by the queue that holds it.
+      if (parked === null && stoppedForNewOwner(input.hostOwner, activeHostId))
+        return false;
       const content = sendableOrTold(input.content, input.files);
       if (content === null) return false;
       const sender: UserMessageSender = {
@@ -8567,6 +8573,7 @@ function useChatTileSessionViewModel(
       const sent = chatActions.sendMessage({
         desktopAttempt: input.desktopAttempt,
         submittedAt: parked === null ? input.submittedAt : undefined,
+        hostOwner: parked === null ? input.hostOwner : parked.hostOwner,
         ...(parked?.session === undefined
           ? {}
           : {
@@ -8593,6 +8600,7 @@ function useChatTileSessionViewModel(
       return true;
     },
     [
+      activeHostId,
       canAct,
       chatActions,
       handle.store,
@@ -8774,9 +8782,11 @@ function useChatTileSessionViewModel(
       message: UnsentMessage,
       content: SendableContent,
       dispatch: () => boolean,
+      hostOwner: HostOwnerRead | null,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
         submit: {
+          hostOwner,
           content,
           files: NO_FILES,
           contentText: "",
@@ -9664,6 +9674,7 @@ function useChatTileSessionViewModel(
             )
           : triedEventContent(step.tried, step.prompt);
       const submit: ChatComposerSubmitInput = {
+        hostOwner: hostOwnerAtPress(activeHostId),
         content,
         files: NO_FILES,
         contentText: step.prompt,
@@ -9693,6 +9704,7 @@ function useChatTileSessionViewModel(
       };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
         const outcome = await supplyChatFiles(content, press);
+        if (stoppedForNewOwner(submit.hostOwner, activeHostId)) return false;
         const files = suppliedOrTold(outcome, "message");
         if (files === null) return false;
         const refusal = nextStepSendRefusal();
@@ -9713,6 +9725,7 @@ function useChatTileSessionViewModel(
       });
     },
     [
+      activeHostId,
       accountChangeRefusal,
       canSendNextStep,
       dispatchUserSend,
@@ -9763,6 +9776,7 @@ function useChatTileSessionViewModel(
       slashCatalog,
     );
     const submit: ChatComposerSubmitInput = {
+      hostOwner: hostOwnerAtPress(activeHostId),
       content,
       files: NO_FILES,
       contentText: "Implement the plan above.",
@@ -9783,6 +9797,7 @@ function useChatTileSessionViewModel(
     return outcome.kind === "dispatched" && outcome.accepted;
   }, [
     accountChangeRefusal,
+    activeHostId,
     canSendNextStep,
     dispatchUserSend,
     nextStepSendRefusal,

@@ -1,3 +1,4 @@
+import { hostOwnerAtPress, hostOwnerChanged } from "@/lib/host/host-owner";
 import {
   useCallback,
   useEffect,
@@ -79,6 +80,7 @@ import {
   type CallConversation,
   type CallReply,
   type CallSpeaker,
+  type CallWords,
 } from "@/lib/voice/call-conversation";
 import {
   callVoiceRequest,
@@ -458,7 +460,7 @@ export function CallController(): ReactNode {
     (settings) => settings,
   );
   /** What the person said and is not sent yet, oldest first. */
-  const outboxRef = useRef<string[]>([]);
+  const outboxRef = useRef<CallWords[]>([]);
   /**
    * The account signed in when the call started: only that account's words
    * may leave.
@@ -539,7 +541,7 @@ export function CallController(): ReactNode {
       }
       const said = outboxRef.current.shift();
       if (said === undefined) return;
-      if (!chat.send(said, speakerOf(userId))) {
+      if (!sendWords(chat, said, speakerOf(userId))) {
         unreachableRef.current();
         return;
       }
@@ -552,7 +554,7 @@ export function CallController(): ReactNode {
   }, [pump]);
 
   /** Sends `said` to the bot, after whatever still waits to go. */
-  const sendToBot = useCallback((said: string): void => {
+  const sendToBot = useCallback((said: CallWords): void => {
     outboxRef.current.push(said);
     pumpRef.current();
   }, []);
@@ -804,12 +806,12 @@ export function CallController(): ReactNode {
     const cards = cardsRef.current;
     const kept = cards?.takeBlockedWords() ?? [];
     const words = [...outboxRef.current, ...kept, ...(cards?.close() ?? [])];
-    if (open !== null && !isCallEndPhrase(open)) words.push(open);
+    if (open !== null && !isCallEndPhrase(open)) words.push({ said: open });
     outboxRef.current = [];
     const speaker = speakerOf(userId);
     for (const said of words) {
       if (kept.length > 0) chat.keep(said, speaker, "manual");
-      else if (standing === "live") chat.send(said, speaker);
+      else if (standing === "live") sendWords(chat, said, speaker);
       else chat.keep(said, speaker, "resume");
     }
   }, [auth, speakerOf]);
@@ -946,12 +948,17 @@ export function CallController(): ReactNode {
         endRef.current("unreachable");
       });
     };
-    utteranceRef.current = (utterance) => {
+    utteranceRef.current = (heard) => {
+      const hostId = useVoiceSessionStore.getState().focus?.hostId;
+      const utterance =
+        hostId === undefined
+          ? heard
+          : { ...heard, hostOwner: hostOwnerAtPress(hostId) };
       if (isCallEndPhrase(utterance.said)) {
         if (!closingRef.current) endRef.current("ended");
         return;
       }
-      if (closingRef.current) sendToBot(utterance.said);
+      if (closingRef.current) sendToBot(utterance);
       else {
         cardsRef.current?.hear(utterance);
         lookForAway();
@@ -1814,6 +1821,19 @@ function landingChatReadiness(
     spoken
     ? "ready"
     : "pending";
+}
+
+/** Sends `words`; those said under an earlier owner stay as "Not sent". */
+function sendWords(
+  chat: CallConversation,
+  words: CallWords,
+  speaker: CallSpeaker,
+): boolean {
+  const hostId = useVoiceSessionStore.getState().focus?.hostId;
+  if (hostId === undefined || !hostOwnerChanged(words.hostOwner, hostId))
+    return chat.send(words, speaker);
+  chat.keep(words, speaker, "manual");
+  return true;
 }
 
 function calledName(): string {

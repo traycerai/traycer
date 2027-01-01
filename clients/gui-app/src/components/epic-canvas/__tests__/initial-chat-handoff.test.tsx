@@ -1072,6 +1072,7 @@ describe("initial chat handoff route coordinator", () => {
       epicId: EPIC_ID,
       tabId: EPIC_ID,
       hostId: HOST_ID,
+      hostOwner: null,
       userId: USER_ID,
       sourceChatId: "bot-1",
       sourceChatTitle: "",

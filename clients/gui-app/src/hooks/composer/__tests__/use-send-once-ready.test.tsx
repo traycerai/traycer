@@ -1,5 +1,12 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import type { VoiceDictationState } from "@/hooks/composer/use-voice-dictation";
 import {
@@ -87,7 +94,7 @@ afterEach(() => {
 describe("useSendOnceReady", () => {
   it("sends only once its composer is ready, and only once", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-waits", "auto");
+    sendDraftOnceReady("draft-waits", "auto", "host-1");
     const composer = mountComposer(
       { draftId: "draft-waits", ready: false, dictating: false },
       store,
@@ -123,7 +130,7 @@ describe("useSendOnceReady", () => {
   it("sends under the permission the person chose, not the composer's own", () => {
     const store = toolbar();
     expect(store.getState().permission).toBe("auto");
-    sendDraftOnceReady("draft-permission", "full_access");
+    sendDraftOnceReady("draft-permission", "full_access", "host-1");
     const composer = mountComposer(
       { draftId: "draft-permission", ready: true, dictating: false },
       store,
@@ -140,13 +147,13 @@ describe("useSendOnceReady", () => {
     );
     expect(composer.sent).toEqual([]);
 
-    act(() => sendDraftOnceReady("draft-late-ask", "auto"));
+    act(() => sendDraftOnceReady("draft-late-ask", "auto", "host-1"));
     expect(composer.sent).toEqual(["auto"]);
   });
 
   it("does not send a message asked more than 30 s ago, now or when it is ready later", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-stale", "auto");
+    sendDraftOnceReady("draft-stale", "auto", "host-1");
     vi.advanceTimersByTime(READY_WITHIN_MS + 1);
     const composer = mountComposer(
       { draftId: "draft-stale", ready: true, dictating: false },
@@ -174,7 +181,7 @@ describe("useSendOnceReady", () => {
 
   it("sends a message that is ready exactly at 30 s", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-in-time", "auto");
+    sendDraftOnceReady("draft-in-time", "auto", "host-1");
     vi.advanceTimersByTime(READY_WITHIN_MS);
     const composer = mountComposer(
       { draftId: "draft-in-time", ready: true, dictating: false },
@@ -186,8 +193,8 @@ describe("useSendOnceReady", () => {
 
   it("never sends a changed draft, and still sends another draft's waiting message", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-changed", "auto");
-    sendDraftOnceReady("draft-kept", "full_access");
+    sendDraftOnceReady("draft-changed", "auto", "host-1");
+    sendDraftOnceReady("draft-kept", "full_access", "host-1");
     const changed = mountComposer(
       { draftId: "draft-changed", ready: false, dictating: false },
       store,
@@ -232,7 +239,7 @@ describe("useSendOnceReady", () => {
     "forgets a waiting send as soon as dictation starts, and never sends $outcome",
     ({ steps }) => {
       const store = toolbar();
-      sendDraftOnceReady("draft-dictated", "auto");
+      sendDraftOnceReady("draft-dictated", "auto", "host-1");
       const composer = mountComposer(
         { draftId: "draft-dictated", ready: false, dictating: false },
         store,
@@ -248,7 +255,7 @@ describe("useSendOnceReady", () => {
 
   it("leaves another draft's composer alone", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-asked", "auto");
+    sendDraftOnceReady("draft-asked", "auto", "host-1");
     const other = mountComposer(
       { draftId: "draft-other", ready: true, dictating: false },
       store,
@@ -272,8 +279,8 @@ describe("useSendOnceReady", () => {
 describe("sendDraftOnceReady", () => {
   it("asks for each draft separately", () => {
     const store = toolbar();
-    sendDraftOnceReady("draft-one", "auto");
-    sendDraftOnceReady("draft-two", "full_access");
+    sendDraftOnceReady("draft-one", "auto", "host-1");
+    sendDraftOnceReady("draft-two", "full_access", "host-1");
     const two = mountComposer(
       { draftId: "draft-two", ready: true, dictating: false },
       store,
@@ -314,4 +321,46 @@ describe("hasPendingDictation", () => {
       ).toBe(expected);
     },
   );
+});
+
+describe("useSendOnceReady when its computer changes owner first", () => {
+  const PERSONAL = sandboxHostEntry("host-1", null);
+  const TEAM = sandboxHostEntry("host-1", { id: "team-1", name: "Team" });
+
+  afterEach(() => {
+    resetHostDirectoryRows();
+    toast.dismiss();
+  });
+
+  function readyAfter(draftId: string, row: typeof PERSONAL) {
+    installHostDirectoryRows([PERSONAL]);
+    sendDraftOnceReady(draftId, "auto", "host-1");
+    const composer = mountComposer(
+      { draftId, ready: false, dictating: false },
+      toolbar(),
+    );
+    installHostDirectoryRows([row]);
+    act(() => composer.becomes({ draftId, ready: true, dictating: false }));
+    return composer;
+  }
+
+  it("leaves the message in its draft and says why, also when it is ready again", () => {
+    const warn = vi.spyOn(toast, "warning");
+    const composer = readyAfter("draft-moved", TEAM);
+    expect(composer.sent).toEqual([]);
+    expect(warn.mock.calls.map(([line]) => line)).toEqual([
+      HOST_OWNER_CHANGED_MESSAGE,
+    ]);
+
+    for (const ready of [false, true])
+      act(() =>
+        composer.becomes({ draftId: "draft-moved", ready, dictating: false }),
+      );
+    expect(composer.sent).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends when the owner is the same", () => {
+    expect(readyAfter("draft-same", PERSONAL).sent).toEqual(["auto"]);
+  });
 });

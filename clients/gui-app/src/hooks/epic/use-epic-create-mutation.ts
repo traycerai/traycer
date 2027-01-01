@@ -100,6 +100,8 @@ import {
   analyticsBlockerFromError,
 } from "@/lib/analytics";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { hostOwnerChanged, type HostOwnerRead } from "@/lib/host/host-owner";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
 
 interface CreateEpicMutationContext {
   readonly hostId: string | null;
@@ -120,11 +122,27 @@ type CreateEpicVariables = SendableEpicCreate & {
   readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
   readonly restoreBindingSeed?: () => void;
+  /** Who owned the chat's computer when its message was pressed. */
+  readonly hostOwner?: HostOwnerRead | null;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
     | ((client: HostClient<HostRpcRegistry> | null) => boolean)
     | undefined;
 };
+
+/** Whether the press still holds: its requester, and its computer's owner. */
+function createIssueCurrent(
+  variables: CreateEpicVariables,
+  client: HostClient<HostRpcRegistry> | null,
+): boolean {
+  return (
+    !createOwnerChanged(variables) && (variables.issueCurrent?.(client) ?? true)
+  );
+}
+
+function createOwnerChanged({ chat, hostOwner }: CreateEpicVariables): boolean {
+  return chat ? hostOwnerChanged(hostOwner, chat.hostId) : false;
+}
 
 function createAborted(): HostRequestAbortedError {
   return new HostRequestAbortedError({
@@ -132,6 +150,16 @@ function createAborted(): HostRequestAbortedError {
     requestId: "client-cancelled",
     method: "epic.create",
     mayHaveDispatched: true,
+  });
+}
+
+/** Nothing of this press was created, and nothing more of it is sent. */
+function createNotCurrent(): HostRequestAbortedError {
+  return new HostRequestAbortedError({
+    message: "The original Send is no longer current.",
+    requestId: "client-cancelled",
+    method: "epic.create",
+    mayHaveDispatched: false,
   });
 }
 
@@ -223,7 +251,10 @@ async function reuploadRefusedImages(input: {
   const { variables, hostId, client, press, hashes } = input;
   checkCreateDeadline(variables.deadline);
   // Only the requester that issued the create writes its bytes.
-  const issuing = (): boolean => variables.issueCurrent?.(client) !== false;
+  const issuing = (): boolean => {
+    if (createOwnerChanged(variables)) throw createNotCurrent();
+    return createIssueCurrent(variables, client);
+  };
   if (!issuing()) return false;
   if (variables.deadline === undefined) {
     await putDraftBlobs(
@@ -276,13 +307,8 @@ export function useEpicCreateForClient(
     client,
     method: "epic.create",
     mapVariables: (variables) => {
-      if (variables.issueCurrent?.(client) === false) {
-        throw new HostRequestAbortedError({
-          message: "The original Send is no longer current.",
-          requestId: "client-cancelled",
-          method: "epic.create",
-          mayHaveDispatched: false,
-        });
+      if (!createIssueCurrent(variables, client)) {
+        throw createNotCurrent();
       }
       const clientHostId = client?.getActiveHostId() ?? null;
       const chat = variables.chat ?? null;
@@ -306,6 +332,7 @@ export function useEpicCreateForClient(
         repairSignal: _repairSignal,
         restoreBindingSeed: _restoreBindingSeed,
         issueCurrent: _issueCurrent,
+        hostOwner: _hostOwner,
         ...request
       } = variables;
       return request;
@@ -382,13 +409,14 @@ export function useEpicCreateForClient(
     dispatchSignalFor: (variables) => {
       const deadline = variables.deadline;
       checkCreateDeadline(deadline);
-      const issueCurrent = variables.issueCurrent;
-      return deadline === undefined && issueCurrent === undefined
+      return deadline === undefined &&
+        variables.issueCurrent === undefined &&
+        !variables.hostOwner
         ? undefined
         : guardHostDispatch(
             AbortSignal.any([]),
             () =>
-              (issueCurrent?.(client) ?? true) &&
+              createIssueCurrent(variables, client) &&
               (deadline === undefined ||
                 (!deadline.signal.aborted && !deadline.pastDeadline())),
           );
@@ -454,6 +482,12 @@ export function useEpicCreateForClient(
       },
       onError: (error, variables, ctx) => {
         if (variables.openingIntent === true && createLeftNoAnswer(error))
+          return;
+        // The Start page returns the message, and says why.
+        if (
+          variables.chat &&
+          heldBackForNewOwner(error, variables.hostOwner, variables.chat.hostId)
+        )
           return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",

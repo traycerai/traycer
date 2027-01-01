@@ -7402,7 +7402,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.lackedFiles = [file.hash];
       seed({
         ...SEEDED,
-        target: RESUME_TARGET,
+        target: {
+          ...RESUME_TARGET,
+          configuration: { kind: "team", teamId: "team-1", teamName: "Team" },
+        },
         send: { id: SEND_ID, request: MESSAGE_REQUEST, content },
         phase: "handoff",
         created: true,

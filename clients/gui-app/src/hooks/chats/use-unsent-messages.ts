@@ -28,6 +28,12 @@ import {
   type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerAtPress,
+  hostOwnerChanged,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import {
   unsentFolders,
   useUnsentMessageStore,
   type UnsentMessage,
@@ -77,10 +83,22 @@ interface UnsentSendsInput {
     message: UnsentMessage,
     content: SendableContent,
     dispatch: () => boolean,
+    hostOwner: HostOwnerRead | null,
   ) => boolean | Promise<boolean>;
 }
 
 const NO_UNSENT_MESSAGES: readonly UnsentMessage[] = [];
+
+/** Whether it may have arrived. Words said on a call say so by their action. */
+function deliveryUnknown(message: UnsentMessage): boolean {
+  return (
+    message.reason === null &&
+    (!message.spoken || message.unconfirmedActionId !== undefined)
+  );
+}
+
+const RETRY_UNKNOWN =
+  "Couldn't retry this message. Check the chat before trying again.";
 
 const ACCOUNT_CHANGED = "The account changed. Try again.";
 
@@ -209,32 +227,51 @@ export function useUnsentSends(
         toast(wait);
         return;
       }
+      const hostOwner = hostOwnerAtPress(hostId);
+      // One that may have arrived the first time is never called unsent.
+      const stopped = (): string | null => {
+        if (!hostOwnerChanged(hostOwner, hostId)) return null;
+        return deliveryUnknown(message)
+          ? RETRY_UNKNOWN
+          : HOST_OWNER_CHANGED_MESSAGE;
+      };
+      const toldStopped = (): boolean => {
+        const line = stopped();
+        if (line !== null) toast(line);
+        return line !== null;
+      };
       pressed.current.add(messageId);
       setRetrying(new Set(pressed.current));
       void recover(messageId, {
         kind: "retry",
         prepare: async (dispatch, offer) => {
-          const files = suppliedOrTold(
-            await supplyFiles(offer.content),
-            "message",
-          );
+          if (toldStopped()) return false;
+          const supplied = await supplyFiles(offer.content);
+          if (toldStopped()) return false;
+          const files = suppliedOrTold(supplied, "message");
           if (files === null) return false;
           const inlined = await reinlineRefusedSendContent({
             content: offer.content,
             hostId,
           });
+          if (toldStopped()) return false;
           const content = sendableContent(inlined.content, files);
           const refused: { reason: string | null } = { reason: null };
           const sent =
             content !== null &&
-            latest.current.send(offer, content, () => {
-              const settings = settingsNow();
-              refused.reason = accountRefusal(settings);
-              return (
-                refused.reason === null &&
-                dispatch(content, settings ?? message.settings)
-              );
-            });
+            latest.current.send(
+              offer,
+              content,
+              () => {
+                const settings = settingsNow();
+                refused.reason = stopped() ?? accountRefusal(settings);
+                return (
+                  refused.reason === null &&
+                  dispatch(content, settings ?? message.settings, hostOwner)
+                );
+              },
+              hostOwner,
+            );
           if (sent === false) {
             toast(refused.reason ?? "Message not sent. Try again.");
             return false;
@@ -250,9 +287,7 @@ export function useUnsentSends(
             await chatSendSettled(handle.store, messageId, "retry");
         })
         .catch(() => {
-          toast(
-            "Couldn't retry this message. Check the chat before trying again.",
-          );
+          toast(RETRY_UNKNOWN);
         })
         .finally(() => {
           pressed.current.delete(messageId);
@@ -354,7 +389,7 @@ export function useUnsentSends(
       messages.map((message): [string, UnsentSend] => [
         message.messageId,
         {
-          deliveryUnknown: message.reason === null && !message.spoken,
+          deliveryUnknown: deliveryUnknown(message),
           reason: message.reason,
           retry: canAct && !message.editing ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),

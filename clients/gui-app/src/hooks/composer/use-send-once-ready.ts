@@ -2,12 +2,15 @@ import { useEffect, useEffectEvent } from "react";
 import { create, useStore } from "zustand";
 import type { PermissionMode } from "@/components/home/data/landing-options";
 import type { ComposerDictation } from "@/hooks/composer/use-composer-dictation";
+import { pressedHost, type PressedHost } from "@/lib/host/host-owner";
+import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 /** What a message sent from outside a composer starts its bot with. */
 interface AskedSend {
   readonly permission: PermissionMode;
   readonly askedAt: number;
+  readonly host: PressedHost;
 }
 
 /**
@@ -40,9 +43,12 @@ export function hasPendingDictation({
 export function sendDraftOnceReady(
   draftId: string,
   permission: PermissionMode,
+  hostId: string,
 ): void {
+  const host = pressedHost(hostId);
   useAskedSends.setState(
-    (asked) => new Map(asked).set(draftId, { permission, askedAt: Date.now() }),
+    (asked) =>
+      new Map(asked).set(draftId, { permission, askedAt: Date.now(), host }),
     true,
   );
 }
@@ -85,6 +91,10 @@ export function useSendOnceReady(input: {
     }
     if (!ready) return;
     if (Date.now() - asked.askedAt > READY_WITHIN_MS) {
+      forgetAskedSend(draftId);
+      return;
+    }
+    if (stoppedForNewOwner(asked.host.owner, asked.host.hostId)) {
       forgetAskedSend(draftId);
       return;
     }

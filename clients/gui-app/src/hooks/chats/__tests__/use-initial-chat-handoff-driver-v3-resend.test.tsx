@@ -18,6 +18,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import {
@@ -3100,7 +3101,9 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
         kind: "retry",
         prepare: (dispatch, message) => {
           const prompt = sendableContent(message.content, NO_FILES);
-          return prompt !== null && dispatch(prompt, message.settings);
+          return (
+            prompt !== null && dispatch(prompt, message.settings, undefined)
+          );
         },
       });
     });
@@ -3478,5 +3481,377 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     expect(messageFiles(followUp.content).map(({ hash }) => hash)).toEqual([
       file.hash,
     ]);
+  });
+});
+
+describe("initial-chat-handoff driver: its computer changes owner while a message waits", () => {
+  const LINE = "This computer has a new owner, so your message wasn't sent.";
+  const PERSONAL = {
+    ...sandboxHostEntry(HOST_ID, null),
+    sandbox: null,
+    owner: { kind: "user" as const, id: USER_ID },
+  };
+  const TEAM = {
+    ...PERSONAL,
+    owner: { kind: "team" as const, id: "team-1", name: "Team" },
+  };
+  const UNREADABLE = { ...PERSONAL, owner: null };
+  const TYPED_BEFORE = { kind: "user" as const, id: USER_ID };
+  const TYPED_AFTER = { kind: "team" as const, id: "team-1" };
+  const STANDARD: ChatRunSettings = { ...SETTINGS, permissionMode: "auto" };
+
+  beforeEach(() => {
+    installHostDirectoryRows([PERSONAL]);
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+    vi.mocked(toast.warning).mockClear();
+  });
+  afterEach(() => {
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+    resetHostConnectionRegistryForTest();
+  });
+
+  function actable(): ChatSessionStoreHandle {
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    return handle;
+  }
+
+  const sentIds = (handle: ChatSessionStoreHandle) =>
+    handle.store
+      .getState()
+      .pendingUserMessages.map((message) => message.messageId);
+  const notSent = () =>
+    Object.values(useUnsentMessageStore.getState().messages).map(
+      ({ messageId, settings, reason }) => ({ messageId, settings, reason }),
+    );
+  const linesShown = (handle: ChatSessionStoreHandle) => [
+    ...handle.store.getState().errorNotices.map((notice) => notice.message),
+    ...vi.mocked(toast.warning).mock.calls.map(([line]) => line),
+  ];
+  const quiet = () => act(() => locks.idle());
+
+  describe("the opening", () => {
+    it("is handed back, with its settings, and not sent", async () => {
+      registerWaitingChatHandoff(textDoc("for my own computer"));
+      installHostDirectoryRows([TEAM]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+
+      await waitFor(() => {
+        expect(draftText()).toBe("for my own computer");
+      });
+      expect(linesShown(handle)).toEqual([LINE]);
+      expect(sentIds(handle)).toEqual([]);
+    });
+
+    it("is handed back with what was typed behind it, and says why once", async () => {
+      registerWaitingChatHandoff(textDoc("first"));
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+          {
+            text: "second",
+            messageId: "two",
+            clientActionId: "send-two",
+            hostOwner: TYPED_BEFORE,
+          },
+        ]);
+      installHostDirectoryRows([TEAM]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+
+      await waitFor(() => {
+        expect(draftText()).toContain("second");
+      });
+      await quiet();
+      expect(draftText()).toContain("first");
+      expect(sentIds(handle)).toEqual([]);
+      expect(notSent()).toEqual([]);
+      expect(linesShown(handle)).toEqual([LINE]);
+    });
+
+    it("is handed back after a restart", async () => {
+      registerWaitingChatHandoff(textDoc("for my own computer"));
+      await useInitialChatHandoffStore.persist.rehydrate();
+      installHostDirectoryRows([TEAM]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+
+      await waitFor(() => {
+        expect(draftText()).toBe("for my own computer");
+      });
+      expect(sentIds(handle)).toEqual([]);
+    });
+
+    it.each([
+      { owner: "the same", row: PERSONAL },
+      { owner: "not readable", row: UNREADABLE },
+    ])("is sent when the owner is $owner", async ({ row }) => {
+      registerWaitingChatHandoff(textDoc("for my own computer"));
+      installHostDirectoryRows([row]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+
+      await dispatchedResendContent(handle);
+      expect(handle.store.getState().failedSendRestoration).toBeNull();
+    });
+
+    it("is sent when an older version saved it without an owner", async () => {
+      registerWaitingChatHandoff(textDoc("for my own computer"));
+      useInitialChatHandoffStore.setState((state) => ({
+        handoffs: Object.fromEntries(
+          Object.entries(state.handoffs).map(([key, handoff]) => [
+            key,
+            { ...handoff, hostOwner: undefined },
+          ]),
+        ),
+      }));
+      installHostDirectoryRows([TEAM]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+
+      await dispatchedResendContent(handle);
+    });
+  });
+
+  describe("follow-ups behind an opening the host has", () => {
+    interface FollowUp {
+      readonly id: string;
+      readonly hostOwner?: typeof TYPED_BEFORE | typeof TYPED_AFTER;
+      readonly settings?: ChatRunSettings;
+    }
+
+    function confirmOpening(handle: ChatSessionStoreHandle): void {
+      act(() => {
+        handle.store.setState({
+          messages: [
+            {
+              role: "user",
+              messageId: "msg-1",
+              sender: { type: "user", userId: USER_ID },
+              message: {
+                kind: "user",
+                content: textDoc("first message"),
+                browserAnnotations: [],
+              },
+              timestamp: 1,
+              sessionAnchor: null,
+            },
+          ],
+        });
+      });
+    }
+
+    function waitingBehindOpening(
+      followUps: readonly FollowUp[],
+      queueEditOpen: boolean,
+    ): ChatSessionStoreHandle {
+      registerWaitingChatHandoff(textDoc("first message"));
+      const store = useInitialChatHandoffStore.getState();
+      store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+      store.attachFollowUps(
+        SCOPE,
+        CHAT_ID,
+        "msg-1",
+        followUps.map(({ id, ...rest }) => ({
+          text: `words of ${id}`,
+          messageId: id,
+          clientActionId: `send-${id}`,
+          ...rest,
+        })),
+      );
+      const handle = actable();
+      mountDriver(handle, () => queueEditOpen);
+      return handle;
+    }
+
+    it("go back to the box together, and say why once", async () => {
+      const handle = waitingBehindOpening(
+        [
+          { id: "one", hostOwner: TYPED_BEFORE },
+          { id: "two", hostOwner: TYPED_BEFORE },
+        ],
+        false,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(draftText()).toContain("words of two");
+      });
+      await quiet();
+      expect(draftText()).toContain("words of one");
+      expect(sentIds(handle)).toEqual([]);
+      expect(notSent()).toEqual([]);
+      expect(linesShown(handle)).toEqual([LINE]);
+    });
+
+    it.each([
+      { owner: "the same", hostOwner: TYPED_BEFORE, row: PERSONAL },
+      { owner: "not readable", hostOwner: TYPED_BEFORE, row: UNREADABLE },
+      { owner: "not saved", hostOwner: undefined, row: TEAM },
+    ])("go out when the owner is $owner", async ({ hostOwner, row }) => {
+      const handle = waitingBehindOpening([{ id: "one", hostOwner }], false);
+      installHostDirectoryRows([row]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(sentIds(handle)).toEqual(["one"]);
+      });
+      expect(draftText()).toBe("");
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it("send what was typed after the change, and give back only the rest", async () => {
+      const handle = waitingBehindOpening(
+        [
+          { id: "one", hostOwner: TYPED_BEFORE },
+          { id: "two", hostOwner: TYPED_AFTER },
+        ],
+        false,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(sentIds(handle)).toEqual(["two"]);
+      });
+      expect(draftText()).toContain("words of one");
+      expect(draftText()).not.toContain("words of two");
+    });
+
+    it("give back a later one only at its turn, after those still meant for this owner", async () => {
+      const handle = waitingBehindOpening(
+        [
+          { id: "one", hostOwner: TYPED_AFTER },
+          { id: "two", hostOwner: TYPED_BEFORE },
+        ],
+        false,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(draftText()).toContain("words of two");
+      });
+      expect(sentIds(handle)).toEqual(["one"]);
+      await quiet();
+      // Nothing is left to go, or to come back again, after a restart.
+      await useInitialChatHandoffStore.persist.rehydrate();
+      expect(
+        selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+          ?.followUps ?? [],
+      ).toEqual([]);
+    });
+
+    it("stay in the chat as not sent when other settings were picked since", async () => {
+      const handle = waitingBehindOpening(
+        [{ id: "one", hostOwner: TYPED_BEFORE }],
+        false,
+      );
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, textDoc("being typed"), null);
+      act(() => handle.store.getState().setCurrentComposerSettings(STANDARD));
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(notSent()).toEqual([
+          { messageId: "one", settings: SETTINGS, reason: LINE },
+        ]);
+      });
+      expect(draftText()).toBe("being typed");
+      expect(sentIds(handle)).toEqual([]);
+    });
+
+    it("stay waiting, unsent, while they cannot be saved as not sent", async () => {
+      const handle = waitingBehindOpening(
+        [{ id: "one", hostOwner: TYPED_BEFORE, settings: STANDARD }],
+        false,
+      );
+      const local = localStorage.setItem.bind(localStorage);
+      const session = sessionStorage.setItem.bind(sessionStorage);
+      const refusedWrites: string[] = [];
+      const save = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          if (key.startsWith(persistKey(STORE_KEYS.unsentMessages))) {
+            refusedWrites.push(key);
+            throw new DOMException("full", "QuotaExceededError");
+          }
+          (this === localStorage ? local : session)(key, value);
+        });
+      onTestFinished(() => save.mockRestore());
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+      await waitFor(() => expect(refusedWrites).not.toEqual([]));
+      await quiet();
+      save.mockRestore();
+
+      expect(sentIds(handle)).toEqual([]);
+      expect(draftText()).toBe("");
+      expect(
+        selectInitialChatHandoff(
+          useInitialChatHandoffStore.getState(),
+          SCOPE,
+        )?.followUps?.map(({ messageId }) => messageId),
+      ).toEqual(["one"]);
+    });
+
+    it("keep what the box already holds", async () => {
+      const handle = waitingBehindOpening(
+        [{ id: "one", hostOwner: TYPED_BEFORE }],
+        false,
+      );
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, textDoc("being typed"), null);
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(draftText()).toContain("words of one");
+      });
+      expect(draftText()).toContain("being typed");
+    });
+
+    it("stay in the chat as not sent when the box cannot show their settings", async () => {
+      const handle = waitingBehindOpening(
+        [
+          { id: "one", hostOwner: TYPED_BEFORE },
+          { id: "two", hostOwner: TYPED_BEFORE, settings: STANDARD },
+        ],
+        false,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(notSent()).toEqual([
+          { messageId: "two", settings: STANDARD, reason: LINE },
+        ]);
+      });
+      expect(draftText()).toContain("words of one");
+      expect(sentIds(handle)).toEqual([]);
+    });
+
+    it("stay in the chat as not sent while a queue edit has the box", async () => {
+      const handle = waitingBehindOpening(
+        [{ id: "one", hostOwner: TYPED_BEFORE }],
+        true,
+      );
+      installHostDirectoryRows([TEAM]);
+      confirmOpening(handle);
+
+      await waitFor(() => {
+        expect(notSent()).toEqual([
+          { messageId: "one", settings: SETTINGS, reason: LINE },
+        ]);
+      });
+      expect(draftText()).toBe("");
+      expect(sentIds(handle)).toEqual([]);
+    });
   });
 });

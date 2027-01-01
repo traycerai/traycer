@@ -15,6 +15,7 @@ import {
   endTurn,
   engine,
   hearVoiceWithLevelDetection,
+  HOST_ID,
   remoteSpeaking,
   appendedTexts,
   callbacksOf,
@@ -93,6 +94,12 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
@@ -918,6 +925,53 @@ onBothLists("words said while the chat reconnects ($list)", ({ focused }) => {
     expect(unsent()).toMatchObject([{ spoken: true }]);
     await comeBack(server);
     expect(sentTexts(server)).toEqual(["deploy it"]);
+  });
+
+  describe("when the chat's computer changes owner meanwhile", () => {
+    const PERSONAL = sandboxHostEntry(HOST_ID, null);
+    const TEAM = sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" });
+    beforeEach(() => installHostDirectoryRows([PERSONAL]));
+    afterEach(() => resetHostDirectoryRows());
+
+    it("keeps them as Not sent with the reason, and sends what is said after", async () => {
+      const server = await saidWhileDown("deploy it");
+      installHostDirectoryRows([TEAM]);
+      await comeBack(server);
+      expect(sentMessages(server)).toEqual([]);
+
+      await say("and now this");
+
+      expect(sentTexts(server)).toEqual(["and now this"]);
+      expect(unsent()).toMatchObject([
+        {
+          spoken: true,
+          settings: SETTINGS,
+          reason: HOST_OWNER_CHANGED_MESSAGE,
+        },
+      ]);
+      expect(textsOf(unsent())[0]).toContain("deploy it");
+    });
+
+    it("keeps them as Not sent when the call ended before the chat is back", async () => {
+      const server = await saidWhileDown("deploy it");
+      await endCall();
+      installHostDirectoryRows([TEAM]);
+      await comeBack(server);
+
+      expect(sentMessages(server)).toEqual([]);
+      expect(unsent()).toMatchObject([
+        { spoken: true, reason: HOST_OWNER_CHANGED_MESSAGE },
+      ]);
+    });
+
+    it("sends them when the owner is the same", async () => {
+      const server = await saidWhileDown("deploy it");
+      installHostDirectoryRows([PERSONAL]);
+      await comeBack(server);
+
+      expect(sentTexts(server)).toEqual(["deploy it"]);
+      expect(unsent()).toEqual([]);
+    });
   });
 
   it("counts the bound from the first words that wait", async () => {
