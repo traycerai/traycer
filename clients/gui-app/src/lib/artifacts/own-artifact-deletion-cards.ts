@@ -3,6 +3,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 interface ArtifactDeletionCards {
+  readonly ownsOpenTile: (instanceId: string) => boolean;
   readonly acknowledge: () => readonly string[];
   readonly release: () => void;
 }
@@ -27,7 +28,11 @@ export function beginArtifactDeletionCards(
         : [],
   );
   if (targets.length === 0 && wholeList === null) {
-    return { acknowledge: () => artifactIds, release() {} };
+    return {
+      ownsOpenTile: () => false,
+      acknowledge: () => artifactIds,
+      release() {},
+    };
   }
 
   const marker = Symbol();
@@ -37,7 +42,10 @@ export function beginArtifactDeletionCards(
   if (targets.length > 0) {
     store.setState((state) => {
       const marks = new Map(state.ownArtifactDeletionTabs);
-      for (const tile of targets) marks.set(tile.instanceId, marker);
+      for (const tile of targets) {
+        const owners = marks.get(tile.instanceId) ?? [];
+        marks.set(tile.instanceId, new Set([...owners, marker]));
+      }
       return { ownArtifactDeletionTabs: marks };
     });
   }
@@ -46,13 +54,20 @@ export function beginArtifactDeletionCards(
     if (targets.length === 0) return;
     store.setState((state) => {
       const marks = new Map(state.ownArtifactDeletionTabs);
+      let changed = false;
       for (const tile of targets) {
-        if (marks.get(tile.instanceId) === marker && where(tile.id))
+        const owners = marks.get(tile.instanceId);
+        if (owners?.has(marker) !== true || !where(tile.id)) continue;
+        changed = true;
+        if (owners.size === 1) {
           marks.delete(tile.instanceId);
+        } else {
+          const remaining = new Set(owners);
+          remaining.delete(marker);
+          marks.set(tile.instanceId, remaining);
+        }
       }
-      return marks.size === state.ownArtifactDeletionTabs.size
-        ? state
-        : { ownArtifactDeletionTabs: marks };
+      return changed ? { ownArtifactDeletionTabs: marks } : state;
     });
   }
 
@@ -98,7 +113,7 @@ export function beginArtifactDeletionCards(
 
   function stopWhenCardsClose(): void {
     const marks = store.getState().ownArtifactDeletionTabs;
-    if (targets.some((tile) => marks.get(tile.instanceId) === marker)) return;
+    if (targets.some((tile) => marks.get(tile.instanceId)?.has(marker))) return;
     stopCanvas?.();
     if (acknowledged) stopList?.();
   }
@@ -107,6 +122,11 @@ export function beginArtifactDeletionCards(
     targets.length === 0 ? undefined : store.subscribe(stopWhenCardsClose);
 
   return {
+    // Closing a tile clears its mark, including a tile Back can reopen
+    // under the same instance ID.
+    ownsOpenTile: (instanceId) =>
+      store.getState().ownArtifactDeletionTabs.get(instanceId)?.has(marker) ===
+      true,
     acknowledge() {
       acknowledged = true;
       const artifacts = wholeList?.store.getState().artifacts;

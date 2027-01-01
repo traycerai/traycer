@@ -39,6 +39,8 @@ function ledger(
     summary,
     cost,
     personal: props.personal,
+    // The ledger is of the past, whoever pays now.
+    payerLost: false,
     viewerUserId: props.viewer,
     now: Date.now(),
     wakeString: null,

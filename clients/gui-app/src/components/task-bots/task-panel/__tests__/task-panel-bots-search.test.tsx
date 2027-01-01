@@ -405,18 +405,28 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
   });
 
-  it("shows both empty messages when titles and message search have no matches", async () => {
+  it("shows and announces the empty search as Show workers changes", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
     await user.type(searchInput(), "absent");
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
-    const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(
-      empty.getByText("No bots or threads match your search."),
-    ).toBeTruthy();
-    expect(empty.getByText("…and no messages match.")).toBeTruthy();
-    expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
+    const expectEmpty = (message: string) => {
+      const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
+      expect(empty.getByText(message)).toBeTruthy();
+      expect(
+        screen.getByText(message, { selector: '[role="status"]' }),
+      ).toBeTruthy();
+      expect(empty.getByText("…and no messages match.")).toBeTruthy();
+      expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
+    };
+    expectEmpty("No bots or threads match your search.");
+
+    onTestFinished(() =>
+      useTaskPanelStore.getState().setShowWorkers(tabId, false),
+    );
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expectEmpty("No bots, threads or workers match your search.");
   });
 
   it("renders a chat search handler error in an alert", async () => {

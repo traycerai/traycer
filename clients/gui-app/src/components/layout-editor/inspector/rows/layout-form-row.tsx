@@ -39,6 +39,8 @@ export function LayoutFormRow(props: {
   /** Text, or text carrying an inline link; `null` for none. */
   readonly description: ReactNode;
   readonly control: ReactNode;
+  /** A trailing action in the same gutter as a sortable row's chevron. */
+  readonly endAction?: ReactNode;
   /** Present only while the row differs from what shipped: the revert after its label. */
   readonly onRevert: (() => void) | null;
   readonly revertLabel: string;
@@ -114,6 +116,7 @@ export function LayoutFormRow(props: {
       >
         {control}
       </RowFieldset>
+      {props.endAction}
     </div>
   );
 }

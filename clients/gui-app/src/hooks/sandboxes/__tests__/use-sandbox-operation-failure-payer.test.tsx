@@ -1,8 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -16,8 +20,21 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 
 const HOST_ID = "sandbox-host-failed";
 
+const list = vi.hoisted(() => ({
+  row: undefined as SandboxSummary | undefined,
+}));
+
+// The sandbox list, which says who pays for a sandbox, is a server read.
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  useSandboxRow: () => list.row,
+}));
+
 afterEach(() => {
   cleanup();
+  list.row = undefined;
   resetHostDirectoryRows();
 });
 
@@ -60,8 +77,9 @@ function renderCreditFailureOn(
   );
 }
 
-describe("a failed operation's credit line reads whose sandbox it is from the directory", () => {
-  it("names the person's own credits and offers the top-up when the row names them as the owner", () => {
+describe("a failed operation's credit line reads whose sandbox it is from the directory, and who pays from its row", () => {
+  it("names the person's own credits and offers the top-up when no team pays for their own sandbox", () => {
+    list.row = sandboxSummaryFixture({ hostId: HOST_ID });
     renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)], null);
 
     const alert = screen.getByRole("alert");
@@ -72,16 +90,28 @@ describe("a failed operation's credit line reads whose sandbox it is from the di
   });
 
   it("keeps the top-up for a refusal the server words itself", () => {
+    list.row = sandboxSummaryFixture({ hostId: HOST_ID });
     renderCreditFailureOn(
       [sandboxHostEntry(HOST_ID, null)],
       "Your seat on this team is waiting on payment.",
     );
 
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(
+      "Your seat on this team is waiting on payment.",
+    );
+    expect(alert.textContent).not.toMatch(
+      /not enough credits|credits are short/i,
+    );
     expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
   });
 
   it.each([
     ["no directory row for the host", [] as const],
+    [
+      "their own sandbox before the list says who pays",
+      [sandboxHostEntry(HOST_ID, null)] as const,
+    ],
     [
       "a directory row with no owner",
       [sandboxHostEntryWithoutOwner(HOST_ID)] as const,

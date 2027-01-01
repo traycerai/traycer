@@ -1,5 +1,19 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  atlas,
+  birch,
+  installPayers,
+  seats,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { commitSelection } from "@/stores/composer/commit-selection";
+import { waitFor } from "@testing-library/react";
 import {
   bodySeam,
+  draftComputer,
+  TRAYCER_SETTINGS,
+  traycerCatalog,
   BOT,
   claudeCatalog,
   CLAUDE_SETTINGS,
@@ -375,6 +389,7 @@ describe("ChatDraftTile thread computer and folders", () => {
       rig.draft,
       { permissionMode: "full_access" },
       { ...CLAUDE_SETTINGS, permissionMode: "full_access" },
+      false,
     );
     rig.reload();
 
@@ -415,4 +430,305 @@ describe("ChatDraftTile thread computer and folders", () => {
 
     expect(bodySeam.latestProps?.workspaceControls).toBeNull();
   });
+});
+
+describe("who pays for a new thread", () => {
+  const a = "traycer:team:team-a";
+  const b = "traycer:team:team-b";
+  const named = { ...TRAYCER_SETTINGS, profileId: a };
+  function toolbar() {
+    const store = bodySeam.latestProps?.toolbarStore;
+    if (!store) throw new Error("missing toolbar");
+    return store;
+  }
+  function open(minor: 25 | 26, handlers: MockHandlerMap<HostRpcRegistry>) {
+    return mountThread(
+      () => {
+        installPayers(HOST, birch);
+        draftComputer(HOST, minor);
+        draftComputer(OTHER_HOST, 26);
+        return Promise.resolve();
+      },
+      {
+        ...traycerCatalog(),
+        "epic.getChatRunSettings": () => ({ settings: named }),
+        ...handlers,
+      },
+    ).then(async (rig) => {
+      await screen.findByTestId("draft-box");
+      act(() => {
+        useAuthStore.setState({ shareableTeams: seats });
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("traycer", a);
+      });
+      return rig;
+    });
+  }
+  function held(rig: MountedTileRig) {
+    const button = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(button);
+    expect(bodySeam.latestProps?.canSubmit).toBe(false);
+    expect(screen.getByTestId("draft-box").textContent).toContain("build it");
+    expect(
+      rig.messenger.calls.filter((c) => c.method === "epic.createChat"),
+    ).toEqual([]);
+  }
+  async function ready() {
+    await waitFor(() => expect(bodySeam.latestProps?.canSubmit).toBe(true));
+  }
+  it("holds a thread for the bot settings then inherits its payer", async () => {
+    const read = Promise.withResolvers<{ settings: typeof named }>();
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => read.promise,
+    });
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(true),
+    );
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    held(rig);
+    read.resolve({ settings: named });
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(false),
+    );
+    act(() => useAuthStore.setState({ shareableTeams: seats }));
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    await send();
+    const request = await rig.created;
+    // The computer refuses this stamp once the bot is on another account.
+    expect(request).toMatchObject({
+      thread: { botChatId: BOT },
+      overrideMask: { profileId: false },
+      initialMessage: { accountContext: atlas },
+    });
+    expect(request.settings?.profileId).toBeUndefined();
+  });
+  it("holds a thread after a bot settings failure until Retry answers", async () => {
+    let offline = true;
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => {
+        if (offline)
+          throw new HostRpcError({
+            code: "E_HOST_UNSUPPORTED",
+            message: "offline",
+            requestId: "r",
+            method: "epic.getChatRunSettings",
+            fatalDetails: null,
+          });
+        return { settings: named };
+      },
+    });
+    await screen.findByText(/Bot settings are unavailable/);
+    held(rig);
+    offline = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(false),
+    );
+    act(() => useAuthStore.setState({ shareableTeams: seats }));
+    await ready();
+    await send();
+    expect(await rig.created).toMatchObject({
+      initialMessage: { accountContext: atlas },
+    });
+  });
+  it("names the displayed default in the thread mask and message when the bot names none", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+    });
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    await send();
+    const request = await rig.created;
+    expect(request).toMatchObject({
+      overrideMask: { profileId: true },
+      initialMessage: { settings: { profileId: a }, accountContext: atlas },
+    });
+    // The computer refuses a setting the mask leaves to the bot.
+    expect(request.settings).toEqual({ profileId: a });
+  });
+  it("starts a thread with the Settings stamp while a 10.25 bot is still answering", async () => {
+    const rig = await open(25, {
+      "epic.getChatRunSettings": () => new Promise<never>(() => {}),
+    });
+    await ready();
+    await send();
+    const request = await rig.created;
+    expect(request.settings?.profileId).toBeFalsy();
+    expect(request.initialMessage?.settings?.profileId).toBeFalsy();
+    expect(request.initialMessage?.accountContext).toEqual(birch);
+  });
+  it("retries the frozen thread request after the default changes", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+      "epic.createChat": () => {
+        throw new Error("lost answer");
+      },
+    });
+    await ready();
+    await send();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    fireEvent.click(retry);
+    const sent = () =>
+      rig.messenger.calls
+        .filter((c) => c.method === "epic.createChat")
+        .map((c) => c.params);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[0]).toMatchObject({
+      settings: { profileId: a },
+      initialMessage: { accountContext: atlas },
+    });
+    expect(sent()[1]).toEqual(sent()[0]);
+    expect(toolbar().getState().selection.profileId).toBe(a);
+  });
+
+  it.each(["pending", "listed"])(
+    "names the frozen payer beside Retry until the reloaded box shows it with %s accounts",
+    async (accounts) => {
+      const read = Promise.withResolvers<{
+        settings: typeof TRAYCER_SETTINGS;
+      }>();
+      let reloading = false;
+      const rig = await open(26, {
+        "providers.list": () =>
+          reloading && accounts === "pending"
+            ? new Promise<never>(() => {})
+            : {
+                providers: [],
+                native: null,
+                traycerProfileScope: "personal-and-seats",
+              },
+        "epic.getChatRunSettings": () =>
+          reloading ? read.promise : { settings: TRAYCER_SETTINGS },
+        "epic.createChat": () => {
+          throw new Error("lost answer");
+        },
+      });
+      await ready();
+      await send();
+      await screen.findByRole("button", { name: "Retry" });
+      act(() =>
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("traycer", b),
+      );
+      reloading = true;
+      rig.reload();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => useAuthStore.setState({ shareableTeams: seats }));
+      expect(bodySeam.latestProps?.settingsPending).toBe(true);
+      expect(retry.parentElement?.textContent).toContain("Paid by Atlas.");
+      // The frozen draft does not request settings. Another view can refresh the shared bot query.
+      const query = rig.queryClient.getQueryCache().find({
+        queryKey: ["host", HOST, "epic.getChatRunSettings"],
+        exact: false,
+      });
+      if (!query) throw new Error("missing bot settings query");
+      await act(async () => {
+        const refreshed = query.fetch();
+        read.resolve({ settings: TRAYCER_SETTINGS });
+        await refreshed;
+      });
+      await waitFor(() => {
+        expect(bodySeam.latestProps?.settingsPending).toBe(false);
+        expect(toolbar().getState().catalog.traycerAccounts?.kind).toBe(
+          accounts,
+        );
+      });
+      expect(toolbar().getState().selection.profileId).toBe(a);
+      expect(screen.queryByText(/Paid by/)).toBeNull();
+    },
+  );
+
+  it("follows the new default until the thread actually goes out", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+    });
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    expect(toolbar().getState().selection.profileId).toBe(b);
+    await send();
+    expect(await rig.created).toMatchObject({
+      settings: { profileId: b },
+      initialMessage: { settings: { profileId: b }, accountContext: birch },
+    });
+  });
+
+  it("drops an explicit Claude sign-in when moving the thread", async () => {
+    const rig = await mountThread(
+      (draft) =>
+        recordDraftPick(
+          draft,
+          { profileId: "work" },
+          { ...CLAUDE_SETTINGS, profileId: "work" },
+          true,
+        ),
+      {},
+    );
+    expect(rig.draft.overrides.profileId).toBe("work");
+    await pickComputer(rig.draft, OTHER_HOST);
+    const moved = useChatDrafts.getState().get(rig.draft.id);
+    expect(moved?.overrideMask.profileId).toBe(false);
+    expect(moved?.overrides).not.toHaveProperty("profileId");
+    expect(moved?.settings?.profileId).toBeNull();
+  });
+  it.each(["capable", "lost", "older"])(
+    "keeps a payer picked before moving to a %s computer",
+    async (target) => {
+      const rig = await open(26, {});
+      await ready();
+      act(() => commitSelection(toolbar(), "traycer", named.model, b));
+      await waitFor(() =>
+        expect(
+          useChatDrafts.getState().get(rig.draft.id)?.overrides.profileId,
+        ).toBe(b),
+      );
+      if (target === "older") draftComputer(OTHER_HOST, 25);
+      await pickComputer(rig.draft, OTHER_HOST);
+      await waitFor(() =>
+        expect(toolbar().getState().catalog.hostId).toBe(OTHER_HOST),
+      );
+      expect(useChatDrafts.getState().get(rig.draft.id)).toMatchObject({
+        overrides: { profileId: b },
+        overrideMask: { profileId: true },
+      });
+      if (target === "lost")
+        act(() => useAuthStore.setState({ shareableTeams: seats.slice(0, 1) }));
+      if (target !== "capable") {
+        await waitFor(() =>
+          expect(bodySeam.latestProps?.workspaceDisabledHint).toBe(
+            target === "lost"
+              ? "Choose another account to continue."
+              : "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.",
+          ),
+        );
+        held(rig);
+        return;
+      }
+      await ready();
+      expect(toolbar().getState().selection.profileId).toBe(b);
+      await send();
+      expect(await rig.created).toMatchObject({
+        hostId: OTHER_HOST,
+        settings: { profileId: b },
+        initialMessage: { settings: { profileId: b }, accountContext: birch },
+      });
+    },
+  );
 });

@@ -1,3 +1,18 @@
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  atlas,
+  birch,
+  seats,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import {
+  listTraycerAccounts,
+  OLDER_TRAYCER_ACCOUNTS,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -1151,6 +1166,7 @@ describe("createChatSessionStore", () => {
     // it - a TEAM context set by a billing-drift test would otherwise leak
     // into every case after it.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useAuthStore.setState({ shareableTeams: [] });
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     __resetAppLocalNotificationsStoreForTests();
@@ -2874,6 +2890,152 @@ describe("createChatSessionStore", () => {
       harness.handle.store.getState().interviewDeliveryRetryProtocolSupported,
     ).toBe(true);
     harness.handle.dispose();
+  });
+
+  it.each([birch, { type: "PERSONAL" } as const])(
+    "charges the named Traycer chat for sends, edits and waiting prompts with Settings on $type",
+    (account) => {
+      installPayers("host-a", account);
+      const settings = {
+        ...SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-a",
+      };
+      const sender = { type: "user" as const, userId: OWNER_ID };
+      const session = createHarness();
+      const { handle, sent } = session;
+      emitSnapshotFrame({
+        callbacks: session.callbacks(),
+        access: "owner",
+        messages: [persistedUserMessage("original")],
+        queue: { status: "idle", items: [] },
+        pendingFileEditApprovals: [],
+        settings,
+      });
+      sendTestMessage(handle.store, CONTENT, sender, {
+        settings,
+        deliveryPolicy: "auto",
+      });
+      handle.store.getState().editUserMessage({
+        targetMessageId: "original",
+        content: sendable(SECOND_CONTENT),
+        sender,
+        settings,
+        keptAnnotationIds: undefined,
+        commentsMustStay: false,
+        revertFileChanges: false,
+        revertArtifacts: false,
+      });
+      startTurn(session.callbacks());
+      sendTestMessage(handle.store, SECOND_CONTENT, sender, {
+        settings,
+        deliveryPolicy: "after_turn",
+      });
+      handle.store.getState().queueSettingsUpdate("queue-1", settings);
+      const paid = {
+        settings: { profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      };
+      expect(sent).toMatchObject([
+        { kind: "send", ...paid },
+        { kind: "editUserMessage", ...paid },
+        { kind: "send", deliveryPolicy: "after_turn", ...paid },
+        { kind: "queueSettingsUpdate", ...paid },
+      ]);
+    },
+  );
+
+  function traycerComposerSettings(
+    traycerAccounts: TraycerAccounts,
+    seed: string | null,
+  ) {
+    const toolbar = createComposerToolbarStore({
+      purpose: "run",
+      reasoningFallback: "model-default",
+      seedKey: "unnamed",
+      hostId: "host-a",
+      values: {
+        selection: {
+          harnessId: "traycer",
+          modelSlug: "traycer:gpt-6-1",
+          profileId: seed,
+        },
+        permission: "supervised",
+        reasoning: "",
+        serviceTier: "",
+        ultracode: false,
+      },
+      onSettingsChange: null,
+      chatLineCarriesAutoMode: null,
+      ultracodeCarried: false,
+      traycerAccounts,
+      defaultsSignedOutAccount: seed !== null,
+    });
+    return buildChatRunSettings(toolbar.getState());
+  }
+
+  it("binds an unnamed Traycer chat to the account shown by the composer", () => {
+    installPayers("host-a", birch);
+    const session = createHarness();
+    const { handle, sent } = session;
+    emitSnapshotFrame({
+      callbacks: session.callbacks(),
+      access: "owner",
+      messages: [],
+      queue: { status: "idle", items: [] },
+      pendingFileEditApprovals: [],
+      settings: { ...SETTINGS, harnessId: "traycer" },
+    });
+    const settings = traycerComposerSettings(
+      listTraycerAccounts({
+        payers: { kind: "personal-and-seats" },
+        chosen: birch,
+        teams: seats,
+      }),
+      null,
+    );
+    sendTestMessage(
+      handle.store,
+      CONTENT,
+      { type: "user", userId: OWNER_ID },
+      { settings, deliveryPolicy: "auto" },
+    );
+    expect(sent).toMatchObject([
+      {
+        kind: "send",
+        settings: { profileId: "traycer:team:team-b" },
+        accountContext: birch,
+      },
+    ]);
+  });
+
+  it("uses the last Traycer pick for Codex extras but keeps Settings on an older computer", () => {
+    installPayers("host-a", birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+    const session = createHarness();
+    const { handle, sent } = session;
+    emitSnapshot(session.callbacks(), "owner");
+    const sender = { type: "user" as const, userId: OWNER_ID };
+    sendTestMessage(handle.store, CONTENT, sender, {
+      settings: SETTINGS,
+      deliveryPolicy: "auto",
+    });
+    recordNegotiatedHostManifest("host-a", {
+      "providers.list": { major: 10, minor: 25 },
+    });
+    sendTestMessage(handle.store, SECOND_CONTENT, sender, {
+      settings: traycerComposerSettings(
+        OLDER_TRAYCER_ACCOUNTS,
+        "traycer:team:team-a",
+      ),
+      deliveryPolicy: "auto",
+    });
+    expect(sent).toMatchObject([
+      { kind: "send", settings: SETTINGS, accountContext: atlas },
+      { kind: "send", settings: { profileId: null }, accountContext: birch },
+    ]);
   });
 
   it("tracks send actions until actionAck and accepts host messages", () => {
@@ -6516,6 +6678,9 @@ describe("createChatSessionStore", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-7" },
     });
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-7", slug: "acme", avatarUrl: null }],
+    });
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshotFrame({
@@ -6556,7 +6721,7 @@ describe("createChatSessionStore", () => {
     });
 
     const notice = noticeFor(harness, "seeded-action-1");
-    expect(notice.message).toContain("billing team team-7");
+    expect(notice.message).toContain("billing team acme");
   });
 
   // Delivery is dispatched per send and dies with the action, so

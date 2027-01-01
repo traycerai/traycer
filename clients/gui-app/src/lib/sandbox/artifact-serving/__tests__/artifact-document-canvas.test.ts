@@ -26,6 +26,7 @@ import {
   request,
   runComposedPage,
   scriptsOf,
+  UNMARKED_PAGES,
   type ObserverRecord,
   type Page,
   type Posted,
@@ -221,7 +222,7 @@ describe("a commentable html page", () => {
       ...optionsFor(true),
       canvasLinks: "native",
     });
-    const selection = buildHtmlSelectionPrelude(NONCE);
+    const selection = buildHtmlSelectionPrelude(NONCE, true);
 
     // A board would swap the viewer prelude for the canvas channel and set
     // the bootstrap's canvas flag. A commentable page adds to the plain one.
@@ -635,6 +636,31 @@ describe("the canvas bootstrap in a running page", () => {
     const element = parseCanvasElement(page.canvasPosts()[0].result?.element);
     expect(element).toMatchObject({ marker: null, generated: true });
   });
+
+  it.each(UNMARKED_PAGES)(
+    "names no container for an element of a page $which",
+    ({ rest }) => {
+      // The marker is the file's own, so it says nothing of where this is.
+      const page = runComposedPage(
+        buildArtifactDocument(
+          `<section data-tid="s"><p data-traycer-pos="0">hello</p></section>${rest}`,
+          { ...optionsFor(true), canvasLinks: "native" },
+        ),
+      );
+      loaded(page);
+      const paragraph = page.window.document.querySelector("p");
+      page.window.document.elementFromPoint = () => paragraph;
+      page.deliver(request(1, "hit-test", { x: 3, y: 4 }));
+      page.deliver(request(2, "literal-ancestor", { selector: "p" }));
+
+      const [hit, ancestor] = page.canvasPosts();
+      expect(parseCanvasElement(hit.result?.element)).toMatchObject({
+        marker: null,
+        generated: true,
+      });
+      expect(ancestor.result).toEqual({ element: null, nonce: NONCE });
+    },
+  );
 
   it("answers null for a hit-test that lands on nothing", () => {
     const page = runCanvasPage(MARKUP);

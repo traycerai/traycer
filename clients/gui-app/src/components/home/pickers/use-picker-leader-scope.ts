@@ -45,9 +45,8 @@ interface PickerLeaderScopeInput {
    *  action. */
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
   /** Same admission override the dropdown renders rows with (`profile-
-   *  dropdown.tsx`'s `admissionByProfileId`). A disabled row must
-   *  refuse the digit dispatch the same way it refuses a click; without this
-   *  the shortcut bypasses the exact admission gate the row itself enforces. */
+   *  dropdown.tsx`'s `admissionByProfileId`). A disabled row has no digit, as
+   *  it takes no click. */
   readonly activeProviderProfileAdmission: ReadonlyMap<
     string | null,
     ProfileRowAdmission
@@ -77,6 +76,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
   const eligibleProfileCount = eligibleProfilesForShortcut(
     input.activeProviderProfiles,
     input.profileEnablementPending,
+    input.activeProviderProfileAdmission,
   ).length;
   const stateRef = useRef(input);
   useLayoutEffect(() => {
@@ -161,6 +161,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,
+              stateRef.current.activeProviderProfileAdmission,
             ).length >=
               profileDropdownMinimumRows(
                 guiHarnessIdToProviderId(stateRef.current.activeProviderId),
@@ -170,17 +171,11 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             const profiles = eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,
+              stateRef.current.activeProviderProfileAdmission,
             );
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= profiles.length) return false;
-            const profile = profiles[index];
-            const commitId = profileCommitId(profile);
-            if (
-              stateRef.current.activeProviderProfileAdmission?.get(commitId)
-                ?.disabled === true
-            ) {
-              return false;
-            }
+            const commitId = profileCommitId(profiles[index]);
             // Commit through the same path as a dropdown click.
             stateRef.current.onProfileChange(
               stateRef.current.activeProviderId,

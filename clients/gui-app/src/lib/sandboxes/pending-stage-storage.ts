@@ -1,5 +1,10 @@
 import type { StateStorage } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
+import type { StagedSandboxFailure } from "@/stores/composer/staged-sandbox-store";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import {
   recordMapStorageKey,
   persistKey,
@@ -9,6 +14,7 @@ import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import {
   parseReturnedSandbox,
+  returnedSandboxAccountLost,
   returnedSandboxToJson,
   sameStoredReturnedSandbox,
   type StoredReturnedSandbox,
@@ -34,6 +40,8 @@ export interface PendingStageRetryRequest {
   readonly id: string;
   readonly userId: string | null;
   readonly clientRequestId: string | null;
+  /** Who the press was shown would pay, should its Retry create again. */
+  readonly pressedAccount?: AccountContext;
 }
 
 export interface PendingDispatchRetryRequest {
@@ -65,6 +73,71 @@ function normalizeSavedStage(
   return record(failure) && failure.kind === "agent-not-offered"
     ? { ...stage, failure: { kind: "no-provider" } }
     : stage;
+}
+
+function readableAccount(value: unknown): boolean {
+  return value === undefined || accountContextSchema.safeParse(value).success;
+}
+
+/**
+ * The stage without an account that cannot be read. Nothing says whom its
+ * create named, so a key it may still send goes with it: the stage waits as a
+ * failed create, and only the person's Retry creates again, for the account
+ * that Retry shows. A stage that has its sandbox sends no create.
+ */
+function withoutUnreadableAccount(
+  stage: Record<string, unknown>,
+): Record<string, unknown> {
+  const {
+    createAccount,
+    pressedAccount,
+    createdAccount,
+    chatAccount,
+    ...rest
+  } = stage;
+  const { account, ...destination } = record(stage.target) ? stage.target : {};
+  if (
+    [createAccount, pressedAccount, createdAccount, chatAccount, account].every(
+      readableAccount,
+    )
+  )
+    return stage;
+  const target = readableAccount(account) ? stage.target : destination;
+  const lost =
+    typeof stage.clientRequestId === "string"
+      ? !readableAccount(createAccount)
+      : ![pressedAccount, chatAccount, account].every(readableAccount);
+  if (
+    !lost ||
+    destination.kind !== "new" ||
+    typeof stage.createdSandboxId === "string"
+  )
+    return {
+      ...rest,
+      target,
+      ...(readableAccount(createAccount) ? { createAccount } : {}),
+      ...(readableAccount(pressedAccount) ? { pressedAccount } : {}),
+      ...(readableAccount(createdAccount) ? { createdAccount } : {}),
+      ...(readableAccount(chatAccount) ? { chatAccount } : {}),
+    };
+  const { createTaskId: _task, keptCreateRequestId: _kept, ...waiting } = rest;
+  const now = Date.now();
+  return {
+    ...waiting,
+    target,
+    phase: "creating",
+    clientRequestId: uuidv4(),
+    createAttempt: null,
+    startedAt: now,
+    step: "creating",
+    stepAt: now,
+    failure: {
+      kind: "failed",
+      code: "payer_unreadable",
+      step: "creating",
+      freshCreateKey: true,
+    } satisfies StagedSandboxFailure,
+  };
 }
 
 /**
@@ -99,20 +172,36 @@ function createPendingRetryStorage(
         return null;
       const stages: Record<string, unknown> = {};
       const records = snapshot.state[field];
+      const repaired: Record<string, unknown> = {};
       for (const [key, stored] of Object.entries(records)) {
         if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stored)) continue;
         let stage = stored;
-        if (field === "bySurface") stage = normalizeSavedStage(stored);
-        else if (record(stored.stopStage))
+        if (field === "bySurface") {
+          const readable = withoutUnreadableAccount(stored);
+          if (readable !== stored) repaired[key] = readable;
+          stage = normalizeSavedStage(readable);
+        } else if (record(stored.stopStage))
           stage = {
             ...stored,
-            stopStage: normalizeSavedStage(stored.stopStage),
+            stopStage: normalizeSavedStage(
+              withoutUnreadableAccount(stored.stopStage),
+            ),
           };
         const retry = records[`${RETRY_REGISTER_PREFIX}${key}`];
         stages[key] = matches(stage, retry)
           ? { ...stage, retryRequest: retry }
           : stage;
       }
+      // Saved now: every window must hold the same new key, and a Retry is
+      // checked against the stored one.
+      if (Object.keys(repaired).length > 0)
+        storage.setItem(
+          name,
+          JSON.stringify({
+            ...snapshot,
+            state: { ...snapshot.state, [field]: { ...records, ...repaired } },
+          }),
+        );
       return JSON.stringify({
         ...snapshot,
         state: { ...snapshot.state, [field]: stages },
@@ -221,8 +310,10 @@ export function requestPendingStageRetry(input: {
   readonly clientRequestId: string | null;
   readonly sendId: string;
   readonly action: PendingStageRetryAction;
+  readonly pressedAccount: AccountContext;
 }): string | null {
-  const { name, surfaceKey, userId, clientRequestId, sendId } = input;
+  const { name, surfaceKey, userId, clientRequestId, sendId, pressedAccount } =
+    input;
   if (desktopUndeliveredSends()) {
     const id = uuidv4();
     return writeRetryRequest(
@@ -234,6 +325,7 @@ export function requestPendingStageRetry(input: {
           action: input.action,
           userId,
           clientRequestId,
+          pressedAccount,
         } satisfies PendingStageRetryRequest),
         guard: {
           kind: "stage",
@@ -263,6 +355,7 @@ export function requestPendingStageRetry(input: {
       action: input.action,
       userId,
       clientRequestId,
+      pressedAccount,
     } satisfies PendingStageRetryRequest;
     if (
       !record(send) ||
@@ -403,8 +496,18 @@ async function writeTerminalRequest(input: {
   readonly allow: (() => boolean) | null;
 }): Promise<boolean> {
   const { key, expected, value, allow } = input;
-  const holdsExpected = (raw: string | null): boolean =>
-    sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
+  // A record that cannot be read still stands for a create that may have been
+  // sent, so it is never taken for an empty place. One that only lost its
+  // account is: no press can send its key again.
+  const holdsExpected = (raw: string | null): boolean => {
+    if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE)
+      return expected === null;
+    const value = parse(raw);
+    const saved = parseReturnedSandbox(value);
+    if (saved === null)
+      return expected === null && returnedSandboxAccountLost(value);
+    return sameStoredReturnedSandbox(saved, expected);
+  };
   try {
     if (desktopUndeliveredSends()) {
       if (allow !== null && !allow()) return false;

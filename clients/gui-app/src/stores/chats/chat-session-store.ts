@@ -404,10 +404,18 @@ import type {
   StreamFlushLease,
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
+import { accountContextsEqual } from "@/stores/auth/account-context-store";
+import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
 import {
-  accountContextsEqual,
-  useAccountContextStore,
-} from "@/stores/auth/account-context-store";
+  OLDER_TRAYCER_ACCOUNTS,
+  PENDING_TRAYCER_ACCOUNTS,
+  readMessageAccount,
+  readNamesTraycerAccounts,
+  settingsOnChatAccount,
+  settingsOnShownAccount,
+  settingsPaidNow,
+  TRAYCER_ACCOUNT_MISMATCH_CODE,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
@@ -3118,8 +3126,12 @@ export interface ChatSessionState extends ChatEventFacts {
     action:
       | {
           readonly kind: "retry";
+          /** `settings`: what it goes out on, the account that pays named. */
           readonly prepare: (
-            dispatch: (content: SendableContent) => boolean,
+            dispatch: (
+              content: SendableContent,
+              settings: ChatRunSettings,
+            ) => boolean,
             message: UnsentMessage,
           ) => boolean | Promise<boolean>;
         }
@@ -3730,6 +3742,12 @@ export interface ChatSessionStoreHandle {
    * a published copy, which has no such index.
    */
   readonly setExchangePeers?: (peers: ExchangePeerIds) => void;
+  /**
+   * Tells the chat who an open view of it shows as its payer, until the
+   * returned call: what it sends by itself is charged to that account. Absent
+   * on a published copy, which sends nothing.
+   */
+  readonly followPayer?: (payer: ShownPayer) => () => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4227,16 +4245,15 @@ function rejectionEvidence(
   pending: PendingChatAction | null,
   worktree: WorktreeSweepAccount,
   superseded: boolean,
-  currentSettings: ChatRunSettings | null,
+  current: Pick<DeadSendAccount, "currentSettings" | "currentAccountContext">,
 ): DeadSendAccount | null {
   if (pending === null || pending.action !== "send") return null;
   if (pending.restore === null) return null;
   return {
     worktree: { ...worktree, superseded },
     sentSettings: pending.settings,
-    currentSettings,
     sentAccountContext: pending.accountContext,
-    currentAccountContext: useAccountContextStore.getState().accountContext,
+    ...current,
     sentDeliveryPolicy: pending.deliveryPolicy,
   };
 }
@@ -6253,6 +6270,7 @@ function buildChatSessionStore(
     message.userId === ownerUserId &&
     message.sender.type === "user" &&
     message.sender.userId === ownerUserId;
+  const shownPayers = new Set<ShownPayer>();
   const sendChecks = new UnsentMessageChecks(
     () => streamClient?.sendCheckProtocolSupported?.() === true,
     (message): ChatStreamClientHandle | null => {
@@ -6635,6 +6653,20 @@ function buildChatSessionStore(
       readonly editSettings: ChatRunSettings | null;
     }
   >();
+  /**
+   * Another window moved this chat to the account that pays now, and the host
+   * sends no snapshot for that: the box shows it once one is read.
+   */
+  const readWhoPaysNow = (frame: ChatActionAckFrame): void => {
+    if (frame.code === TRAYCER_ACCOUNT_MISMATCH_CODE)
+      store.getState().checkSendDelivery();
+  };
+  /** A queue edit as the host takes it: on the account the chat is on now. */
+  const onChatAccount = (
+    settings: ChatRunSettings,
+    get: SendActionInput["get"],
+  ): ChatRunSettings =>
+    settingsOnChatAccount(settings, get().chat?.settings ?? null);
   const sendQueueSteerNowFrame = (input: {
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
@@ -6688,7 +6720,7 @@ function buildChatSessionStore(
       clientActionId: input.clientActionId,
       queueItemId: input.queueItemId,
       settings: input.settings,
-      accountContext: useAccountContextStore.getState().accountContext,
+      accountContext: readMessageAccount(input.settings, options.hostId),
     };
     return sendAction({
       set: input.set,
@@ -8950,6 +8982,7 @@ function buildChatSessionStore(
     const sendUnsent = (
       messageId: string,
       content: SendableContent,
+      settings: ChatRunSettings,
       resent: boolean,
     ): boolean => {
       const live = get();
@@ -8983,7 +9016,7 @@ function buildChatSessionStore(
           ...message.browserAnnotations,
         ],
         sender: message.sender,
-        settings: message.settings,
+        settings,
         deliveryPolicy: message.deliveryPolicy,
         ...(message.spoken === true
           ? { spoken: true, restore: null }
@@ -8993,7 +9026,10 @@ function buildChatSessionStore(
                 browserAnnotations: message.browserAnnotations,
               },
             }),
-        accountContext: message.accountContext,
+        accountContext:
+          settings.profileId === message.settings.profileId
+            ? message.accountContext
+            : readMessageAccount(settings, options.hostId),
         sentFromHostId: message.sentFromHostId,
         worktreeIntent: unsentFolders(message, options.hostId),
         resent,
@@ -9080,7 +9116,8 @@ function buildChatSessionStore(
         if (action.kind === "retry") {
           if (saved?.editing) return false;
           return action.prepare(
-            (content) => current() && sendUnsent(messageId, content, true),
+            (content, settings) =>
+              current() && sendUnsent(messageId, content, settings, true),
             offer,
           );
         }
@@ -9141,11 +9178,29 @@ function buildChatSessionStore(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
+    /** {@link settingsPaidNow}, as an open view of this chat shows who pays. */
+    const paidByChatNow = (settings: ChatRunSettings): ChatRunSettings | null =>
+      settingsPaidNow(settings, get().chat?.settings ?? null, {
+        onShownAccount: (kept) =>
+          [...shownPayers]
+            .map((payer) => payer.onShownAccount(kept))
+            .find((shown) => shown !== null) ??
+          settingsOnShownAccount(
+            kept,
+            readNamesTraycerAccounts(options.hostId) === false
+              ? OLDER_TRAYCER_ACCOUNTS
+              : PENDING_TRAYCER_ACCOUNTS,
+          ),
+      });
+
     /**
      * What was said while the chat was away, by message id: until the
      * connection it now has delivers its snapshot, or a held one goes on.
      */
-    const spokenWhileAway = new Map<string, SendableContent>();
+    const spokenWhileAway = new Map<
+      string,
+      Pick<SendChatSessionMessageInput, "content" | "settings">
+    >();
     const keepSpokenMessage = (
       input: SendChatSessionMessageInput,
       retry: "resume" | "manual",
@@ -9159,7 +9214,7 @@ function buildChatSessionStore(
         browserAnnotations: [],
         sender: input.sender,
         settings: input.settings,
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, options.hostId),
         sentFromHostId: sentFromHostIdSnapshot(),
         deliveryPolicy: input.deliveryPolicy,
         worktreeIntent: null,
@@ -9171,12 +9226,15 @@ function buildChatSessionStore(
         retry === "resume" &&
         (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch)
       ) {
-        spokenWhileAway.set(messageId, input.content);
+        spokenWhileAway.set(messageId, input);
       }
     };
     const sendSpokenWhileAway = (): void => {
-      for (const [messageId, content] of spokenWhileAway) {
-        sendUnsent(messageId, content, false);
+      for (const [messageId, said] of spokenWhileAway) {
+        const settings = paidByChatNow(said.settings);
+        // While who pays is not known, it stays for the person to retry.
+        if (settings !== null)
+          sendUnsent(messageId, said.content, settings, false);
       }
       spokenWhileAway.clear();
     };
@@ -9775,6 +9833,10 @@ function buildChatSessionStore(
         const nextComposerSettings = authoritativeSettingsChanged
           ? frame.snapshot.chat.settings
           : state.currentComposerSettings;
+        const nextMessageAccount = readMessageAccount(
+          nextComposerSettings,
+          options.hostId,
+        );
         const now = Date.now();
         // This snapshot is the authority for everything a lost connection
         // left in limbo: pendings dispatched on an earlier connection will
@@ -9795,8 +9857,7 @@ function buildChatSessionStore(
           failedSendRestoration: state.failedSendRestoration,
           connectionEpoch,
           currentSettings: nextComposerSettings,
-          currentAccountContext:
-            useAccountContextStore.getState().accountContext,
+          currentAccountContext: nextMessageAccount,
           worktreePartition,
           acceptedActions: state.acceptedActions,
           deliveryViewMessageId,
@@ -9824,8 +9885,7 @@ function buildChatSessionStore(
             queue: frame.snapshot.queue,
             failedSendRestoration: pending.failedSendRestoration,
             currentSettings: nextComposerSettings,
-            currentAccountContext:
-              useAccountContextStore.getState().accountContext,
+            currentAccountContext: nextMessageAccount,
             worktreePartition,
             acceptedActions: state.acceptedActions,
             deliveryViewMessageId,
@@ -16864,6 +16924,10 @@ function buildChatSessionStore(
      */
     const retryHandoffAccountFor = (action: PendingChatAction): string => {
       const state = get();
+      const currentAccountContext = readMessageAccount(
+        state.currentComposerSettings,
+        options.hostId,
+      );
       return deadSendAccountClauses(
         {
           // Use host evidence because resolving a staging slot clears its
@@ -16874,11 +16938,8 @@ function buildChatSessionStore(
           ),
           sentSettings: action.settings ?? state.currentComposerSettings,
           currentSettings: state.currentComposerSettings,
-          sentAccountContext:
-            action.accountContext ??
-            useAccountContextStore.getState().accountContext,
-          currentAccountContext:
-            useAccountContextStore.getState().accountContext,
+          sentAccountContext: action.accountContext ?? currentAccountContext,
+          currentAccountContext,
           sentDeliveryPolicy: action.deliveryPolicy ?? "auto",
         },
         false,
@@ -17085,12 +17146,16 @@ function buildChatSessionStore(
         ) !== null;
       // Capture the worktree and settings once before the updater so any
       // hand-back, notice or later displacement describes the same send.
+      const currentSettings = get().currentComposerSettings;
       const account: DeadSendAccount = {
         worktree: recoverySweepAccount(recovery),
         sentSettings: recovery.settings,
-        currentSettings: get().currentComposerSettings,
+        currentSettings,
         sentAccountContext: recovery.accountContext,
-        currentAccountContext: useAccountContextStore.getState().accountContext,
+        currentAccountContext: readMessageAccount(
+          currentSettings,
+          options.hostId,
+        ),
         sentDeliveryPolicy: recovery.deliveryPolicy,
       };
       // The `handedBack` axis every other builder of this slot uses: `reason`
@@ -19124,6 +19189,7 @@ function buildChatSessionStore(
           return;
         }
         if (acknowledgedSeparately(frame)) return;
+        readWhoPaysNow(frame);
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame,
@@ -19201,7 +19267,13 @@ function buildChatSessionStore(
           rejectedPending,
           rejectionSweep,
           worktreeSupersededForRejection,
-          get().currentComposerSettings,
+          {
+            currentSettings: get().currentComposerSettings,
+            currentAccountContext: readMessageAccount(
+              get().currentComposerSettings,
+              options.hostId,
+            ),
+          },
         );
         // Run fallback invalidation after the retry return and before the state
         // update deletes the cancel record.
@@ -19647,8 +19719,10 @@ function buildChatSessionStore(
               // settle can arrive before any snapshot carries a just-made
               // change - which is precisely when the warning matters.
               currentSettings: state.currentComposerSettings,
-              currentAccountContext:
-                useAccountContextStore.getState().accountContext,
+              currentAccountContext: readMessageAccount(
+                state.currentComposerSettings,
+                options.hostId,
+              ),
               worktreePartition,
               acceptedActions: state.acceptedActions,
               deliveryViewMessageId: deliveryMessageIdOf(state.messageDelivery),
@@ -21386,7 +21460,7 @@ function buildChatSessionStore(
           restoreStaging: putBackStaging,
           clientActionId,
           messageId,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           worktreeIntent,
           resent: false,
@@ -21472,7 +21546,7 @@ function buildChatSessionStore(
           worktreeIntent: null,
           accountContext:
             input.accountContext ??
-            useAccountContextStore.getState().accountContext,
+            readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           pendingUserMessage: null,
           hadOptimisticQueueRow: false,
@@ -21555,7 +21629,7 @@ function buildChatSessionStore(
           settings: input.settings,
           accountContext:
             input.accountContext ??
-            useAccountContextStore.getState().accountContext,
+            readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           deliveryPolicy: input.deliveryPolicy ?? "auto",
           // The handoff's intent rides the frame as well as `epic.create`. On
@@ -21702,7 +21776,7 @@ function buildChatSessionStore(
           content: input.content,
           sender: input.sender,
           settings: input.settings,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(input.settings, options.hostId),
           sentFromHostId: sentFromHostIdSnapshot(),
           worktreeIntent,
           revertFileChanges: input.revertFileChanges,
@@ -22165,6 +22239,7 @@ function buildChatSessionStore(
         // caller keeps the draft in the composer, which is where it is safe.
         if (row === undefined || row.kind !== "prompt") return null;
         const { messageDelivery, worktreeBinding } = get();
+        const settings = onChatAccount(input.settings, get);
         const editWorkspace = queueEditWorkspaceFor(
           input.queueItemId,
           input.editSessionId,
@@ -22184,7 +22259,7 @@ function buildChatSessionStore(
           worktreeIntent === null ? input.intent : "save";
         const editActionId = uuidv4();
         const followUpActionId = uuidv4();
-        const accountContext = useAccountContextStore.getState().accountContext;
+        const accountContext = readMessageAccount(settings, options.hostId);
         // The record FIRST. Once the composer clears it is the only copy of
         // the edited text, and an ack must never find an action it does not
         // name yet.
@@ -22203,16 +22278,16 @@ function buildChatSessionStore(
               row.message.content,
             ),
             worktreeIntent,
-            settings: input.settings,
+            settings,
             accountContext,
             // A plain save that asks for the settings and account the row
             // already has cannot leave the submission half applied.
             followUpIsNoOp:
               intent === "save" &&
-              chatRunSettingsEqual(row.settings, input.settings) &&
+              chatRunSettingsEqual(row.settings, settings) &&
               accountContextsEqual(row.accountContext, accountContext),
             requestedChanges: namedSettingsChanges({
-              requested: input.settings,
+              requested: settings,
               held: row.settings,
               requestedAccount: accountContext,
               heldAccount: row.accountContext,
@@ -22264,16 +22339,13 @@ function buildChatSessionStore(
                 get,
                 clientActionId: followUpActionId,
                 queueItemId: input.queueItemId,
-                settings: input.settings,
+                settings,
                 intent,
                 steerRestartConfirmed: input.steerRestartConfirmed,
                 steerInitiatorId: input.steerInitiatorId,
-                steerEditSettings: chatRunSettingsEqual(
-                  row.settings,
-                  input.settings,
-                )
+                steerEditSettings: chatRunSettingsEqual(row.settings, settings)
                   ? null
-                  : input.settings,
+                  : settings,
               });
         if (editSent === null || followUpSent === null) {
           // The submission did not go out whole, so the composer is not
@@ -22369,7 +22441,8 @@ function buildChatSessionStore(
           get,
           clientActionId: uuidv4(),
           queueItemId,
-          newSettings,
+          newSettings:
+            newSettings === null ? null : onChatAccount(newSettings, get),
           restartConfirmed,
           initiatorId: origin.initiatorId,
           editSettings: origin.editSettings,
@@ -22470,9 +22543,7 @@ function buildChatSessionStore(
           chatId: options.chatId,
           clientActionId,
           settings,
-          // Account context is GLOBAL, not per-chat: read the live selection at
-          // dispatch as a sibling of the per-chat `settings`.
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(settings, options.hostId),
           excludeQueueItemId,
         };
         sendAction({
@@ -22489,7 +22560,7 @@ function buildChatSessionStore(
           get,
           clientActionId: uuidv4(),
           queueItemId,
-          settings,
+          settings: onChatAccount(settings, get),
         }),
       updateActivePermissionMode: (permissionMode) => {
         const clientActionId = uuidv4();
@@ -23418,6 +23489,12 @@ function buildChatSessionStore(
   }
   const handle: ChatSessionStoreHandle = {
     sendChecks,
+    followPayer: (payer) => {
+      shownPayers.add(payer);
+      return () => {
+        shownPayers.delete(payer);
+      };
+    },
     awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
@@ -24510,7 +24587,7 @@ function pendingDraftTakeMessage(
   const content = jsonContentRecordV100.schema.safeParse(row?.content);
   if (!content.success) return null;
   const sender = { type: "user" as const, userId: scope.accountId };
-  const accountContext = useAccountContextStore.getState().accountContext;
+  const accountContext = readMessageAccount(settings, scope.hostId);
   const restore: ChatSendRestore = {
     content: content.data,
     browserAnnotations: parseBrowserAnnotationRecords(row?.browserAnnotations),

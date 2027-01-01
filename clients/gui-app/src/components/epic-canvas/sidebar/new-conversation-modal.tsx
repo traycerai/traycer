@@ -295,6 +295,7 @@ import {
   captureStagedSend,
   withDraftSendCheck,
   preparingDraft,
+  pressedCreateAccount,
   readStagedSandbox,
   useSandboxPicked,
   useStagedSandbox,
@@ -347,7 +348,10 @@ import {
 } from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  namedTraycerAccount,
+  readMessageAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -1375,6 +1379,9 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
     useStagedSandbox(newConversationSurfaceKey(epicId))?.target.kind ===
     "existing";
   const sandboxOnItsWay = useTaskSandboxOnItsWay(epicId);
+  const draftSettings = useNewConversationModalStore(
+    (state) => state.draftPatchesByEpicId[epicId]?.settings ?? null,
+  );
   if (
     namedUnavailable &&
     hostId !== null &&
@@ -1386,6 +1393,7 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
         <PoolComposerActions
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
+          chatAccount={namedTraycerAccount(draftSettings)}
           releaseNamedHost={props.releaseNamedHost}
           releaseNamedHostOnConnect={props.releaseNamedHost ?? null}
           afterSandboxReady={null}
@@ -1828,12 +1836,14 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
+    const pressedAccount = pressedCreateAccount(staged);
     void handStagedSandbox(
       surfaceKey,
       staged,
       () => {
         const handed = handPendingSandboxSend({
           fromSurfaceKey: surfaceKey,
+          pressedAccount,
           epicId,
           request: { kind: "terminal" },
           content: createEmptyNewConversationContent(),
@@ -2448,7 +2458,7 @@ function ComputerNewConversationModalBody(
           chatId,
           content,
           browserAnnotations: sentAnnotations,
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext: readMessageAccount(settings, activeHostId),
           settings,
           worktreeIntent,
           placement,
@@ -2669,6 +2679,7 @@ function ComputerNewConversationModalBody(
           ?.revision ?? 0;
 
       const stageCurrent = captureStagedSend(stagedKey, staged);
+      const pressedAccount = pressedCreateAccount(staged);
       const startChanged = (): void => {
         if (preparingDraft(staged) && signedInUserId() === account)
           raiseHostNotice({
@@ -2724,6 +2735,7 @@ function ComputerNewConversationModalBody(
               const handed = handPendingSandboxSend({
                 fromSurfaceKey: stagedKey,
                 stageCurrent,
+                pressedAccount,
                 epicId,
                 // The pane this modal was opened for, as the ordinary create takes it.
                 request: {

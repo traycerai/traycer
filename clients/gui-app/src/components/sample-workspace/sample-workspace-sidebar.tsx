@@ -1,3 +1,4 @@
+import { inBotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { railContentWidthPx } from "@/lib/layout/rail-content-width";
 import {
   useLayoutEffect,
@@ -6,6 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/canvas-attributes";
@@ -354,10 +356,26 @@ function SampleAgentsBody(): ReactNode {
   // The real rows' own selector, so "Readings on agent rows" and the Resource
   // monitor's Metrics drive these exactly as they drive the user's.
   const resourceMetrics = useNavigatorResourceMetrics();
+  const showWorkers = useArrangementValue("showWorkers");
+  const ordering = useArrangementValue("botsOrdering");
+  const agents = inBotsOrdering(
+    SAMPLE_SIDEBAR_AGENTS,
+    (agent) => ({
+      title: agent.title,
+      updatedAt: -agent.idleMinutes,
+      createdAt: agent.createdAt,
+    }),
+    ordering,
+  );
   return (
     <SamplePanelList label="Sample workers">
-      {SAMPLE_SIDEBAR_AGENTS.map((agent) => (
-        <SampleTreeItem key={agent.id} nodeId={agent.id} panelId="chats">
+      {agents.map((agent) => (
+        <SampleTreeItem
+          key={agent.id}
+          nodeId={agent.id}
+          panelId="chats"
+          showWorker={showWorkers ? agent === SAMPLE_SIDEBAR_AGENTS[0] : false}
+        >
           <div
             className={chatRowClassName({
               isDragging: false,
@@ -421,6 +439,7 @@ function SampleArtifactsBody(): ReactNode {
           key={artifact.id}
           nodeId={artifact.id}
           panelId="artifacts"
+          showWorker={false}
         >
           <div
             className={artifactRowClassName({
@@ -517,6 +536,7 @@ function SamplePanelList(props: {
 function SampleTreeItem(props: {
   readonly nodeId: string;
   readonly panelId: "chats" | "artifacts";
+  readonly showWorker: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
@@ -531,6 +551,18 @@ function SampleTreeItem(props: {
       >
         {props.children}
       </SidebarReparentRowDropWrapper>
+      {props.showWorker ? (
+        <ul role="group" className="ms-5 border-s ps-3">
+          <li
+            role="treeitem"
+            aria-selected={false}
+            className="flex items-center gap-2 py-1 text-xs"
+          >
+            <WorkerMark className="size-3.5" />
+            Check dependencies
+          </li>
+        </ul>
+      ) : null}
     </li>
   );
 }

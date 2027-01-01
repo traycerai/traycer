@@ -1,3 +1,4 @@
+import { isBotsSort } from "@/lib/bots-in-tasks/bots-ordering";
 import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import {
@@ -142,6 +143,8 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "tabStripPlacement",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "showWorkers",
+  "botsOrdering",
   "taskTitleActions",
   "sideTabView",
   "taskTabLayout",
@@ -234,6 +237,16 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
       typeof stored.sidebarStartCollapsed === "boolean"
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
+    showWorkers:
+      typeof stored.showWorkers === "boolean"
+        ? stored.showWorkers
+        : DEFAULT_ARRANGEMENT.showWorkers,
+    botsOrdering: isBotsSort(stored.botsOrdering)
+      ? {
+          field: stored.botsOrdering.field,
+          direction: stored.botsOrdering.direction,
+        }
+      : DEFAULT_ARRANGEMENT.botsOrdering,
     taskTitleActions: persistedTaskTitleActions(stored.taskTitleActions),
     sideTabView:
       stored.sideTabView === "tabs" || stored.sideTabView === "bots"

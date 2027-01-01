@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import {
+  keepDroppedBotsOrdering,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
   createBotOrderEdits,
@@ -16,6 +20,7 @@ function drop(commandId: string, sorted: boolean): BotOrderSave {
     entries: ["me:b", "me:a"],
     shownBefore: ["me:a", "me:b"],
     sorted,
+    orderingAtDrop: undefined,
   };
 }
 
@@ -49,7 +54,7 @@ function shownEdits(): {
   const edits = createBotOrderEdits();
   edits.shown([TASK]);
   const kept: BotOrderSave[] = [];
-  edits.onSortedDropKept((save) => kept.push(save));
+  edits.onDropKept((save) => kept.push(save));
   return { edits, kept };
 }
 
@@ -126,12 +131,53 @@ describe("a drop on a sorted Bots list", () => {
     expect(kept).toEqual([]);
   });
 
-  it("does nothing of this for a drop on a list in Custom", () => {
+  it.each(["direct save", "late view"])(
+    "keeps another window's newer ordering after a %s",
+    (answer) => {
+      useLeftPanelStore.setState({ botsOrderingByEpicId: {} });
+      const { edits, kept } = shownEdits();
+      edits.onDropKept((saved) =>
+        keepDroppedBotsOrdering(saved.taskId, saved.orderingAtDrop),
+      );
+      const save = drop("custom-drop", false);
+      edits.begin(save);
+      if (answer === "late view") edits.unanswered(save, undefined);
+
+      // Rehydrating another window's choice does not call edits.ordered here.
+      const newer = { field: "name", direction: "desc" } as const;
+      useLeftPanelStore.setState({ botsOrderingByEpicId: { [TASK]: newer } });
+      if (answer === "late view") edits.settle(view("4", save.entries, []));
+      else edits.kept(save);
+
+      expect(kept).toEqual([save]);
+      expect(useLeftPanelStore.getState().botsOrderingByEpicId[TASK]).toEqual(
+        newer,
+      );
+    },
+  );
+
+  it("writes explicit Custom when an inherited-Custom drop is kept", () => {
+    useLeftPanelStore.setState({ botsOrderingByEpicId: {} });
+    const edits = createBotOrderEdits();
+    edits.shown([TASK]);
+    edits.onDropKept((kept) =>
+      keepDroppedBotsOrdering(kept.taskId, kept.orderingAtDrop),
+    );
+    const save = drop("kept-custom-drop", false);
+    edits.begin(save);
+    edits.kept(save);
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, TASK),
+    ).toBe(true);
+    expect(useLeftPanelStore.getState().botsOrderingByEpicId[TASK]).toBeNull();
+  });
+
+  it("keeps the Custom task choice when a drop is saved", () => {
     const { edits, kept } = shownEdits();
     const save = drop("command-a", false);
     edits.begin(save);
     expect(custom(edits)).toBe(false);
     edits.kept(save);
-    expect(kept).toEqual([]);
+    expect(kept).toEqual([save]);
   });
 });

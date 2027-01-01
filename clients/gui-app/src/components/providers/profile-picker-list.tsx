@@ -143,6 +143,8 @@ function searchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
 
 export function ProfilePickerList(props: {
   readonly profiles: readonly ProviderProfile[];
+  /** The rows say who pays. They are no logins, so there is nothing to manage. */
+  readonly listsPayers: boolean;
   readonly selected: ProviderProfile | null;
   readonly renderRow: (
     profile: ProviderProfile,
@@ -162,6 +164,10 @@ export function ProfilePickerList(props: {
   );
   const [showHints, setShowHints] = useState(false);
   const query = text.trim().toLowerCase();
+  const noun = props.listsPayers ? "accounts" : "profiles";
+  const hintsLabel = props.listsPayers
+    ? "Keyboard shortcuts"
+    : "Profile keyboard shortcuts";
   const main: ProviderProfile[] = [];
   const groups: Record<ProfilePickerSection, ProviderProfile[]> = {
     "At limit": [],
@@ -191,8 +197,8 @@ export function ProfilePickerList(props: {
           <InputGroupInput
             ref={focusSearch}
             type="search"
-            aria-label="Search profiles"
-            placeholder="Search profiles"
+            aria-label={`Search ${noun}`}
+            placeholder={`Search ${noun}`}
             value={text}
             onKeyDown={searchKeyDown}
             onFocus={props.clearPreview}
@@ -217,7 +223,7 @@ export function ProfilePickerList(props: {
             role="status"
             className="px-2 py-3 text-ui-sm text-muted-foreground"
           >
-            No matching profiles
+            No matching {noun}
           </div>
         ) : null}
         {visibleGroups.map((section) => (
@@ -261,13 +267,13 @@ export function ProfilePickerList(props: {
         </span>
         {props.hasHints ? (
           <TooltipWrapper
-            label="Profile keyboard shortcuts"
+            label={hintsLabel}
             side="top"
             sideOffset={undefined}
             align={undefined}
           >
             <DropdownMenuItem
-              aria-label="Profile keyboard shortcuts"
+              aria-label={hintsLabel}
               aria-expanded={showHints}
               onSelect={(event) => {
                 event.preventDefault();
@@ -278,19 +284,21 @@ export function ProfilePickerList(props: {
             </DropdownMenuItem>
           </TooltipWrapper>
         ) : null}
-        <TooltipWrapper
-          label="Manage profiles"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuItem
-            aria-label="Manage profiles"
-            onSelect={props.onManageProfiles}
+        {props.listsPayers ? null : (
+          <TooltipWrapper
+            label="Manage profiles"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
           >
-            <Settings />
-          </DropdownMenuItem>
-        </TooltipWrapper>
+            <DropdownMenuItem
+              aria-label="Manage profiles"
+              onSelect={props.onManageProfiles}
+            >
+              <Settings />
+            </DropdownMenuItem>
+          </TooltipWrapper>
+        )}
       </div>
     </div>
   );

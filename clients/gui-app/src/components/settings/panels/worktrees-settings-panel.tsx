@@ -103,6 +103,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-delete-dialog";
+import { WorktreeInsideDeleteDialog } from "@/components/worktree/worktree-inside-delete-dialog";
 import { WorktreePrPills } from "@/components/worktree/worktree-pr-metadata";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
 import {
@@ -136,8 +137,11 @@ import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/inva
 import {
   backgroundForegroundWorktreeDeleteForHost,
   clearSettledWorktreeDeleteSuccessesForHostIfQuiescent,
+  consentWithAnswer,
+  NO_WORKTREE_DELETE_CONSENT,
   summarizeWorktreeDeleteRuns,
   useWorktreeDeleteRun,
+  type WorktreeDeleteConsent,
   type WorktreeDeleteRunState,
 } from "@/components/settings/panels/use-worktree-delete-run";
 import { WorktreeDeleteProgressStrip } from "./worktree-delete-progress-strip";
@@ -147,6 +151,7 @@ import { WorktreeAutoCleanupChip } from "@/components/settings/panels/worktree-a
 import { WorktreeAgentCreateChip } from "@/components/settings/panels/worktree-agent-create-chip";
 import { WorktreeRecoverMissingChip } from "@/components/settings/panels/worktree-recover-missing-chip";
 import { WorktreeCleanupHistory } from "@/components/settings/panels/worktree-cleanup-history";
+import { setBotConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import { WorktreeListRenderProfiler } from "@/components/settings/panels/worktree-list-render-profiler";
 import {
@@ -1720,7 +1725,7 @@ export function WorktreesList(props: {
       start(
         kept[0],
         reviewedScriptsByPath.get(kept[0].worktreePath) ?? null,
-        false,
+        NO_WORKTREE_DELETE_CONSENT,
       );
     } else if (kept.length > 1) {
       startBatchBackgrounded(kept, reviewedScriptsByPath);
@@ -1855,12 +1860,12 @@ export function WorktreesList(props: {
           confirmed={confirmed}
           run={run}
           reviewedScriptsByPath={reviewedScriptsByPath}
-          onForceDelete={(target, scripts) => {
+          onAnswer={(target, scripts, consent) => {
             if (!canEditNow()) return;
             close();
-            start(target, scripts, true);
+            start(target, scripts, consent);
           }}
-          onDismissForceDelete={close}
+          onDismissQuestion={close}
           onCloseProgress={handleCloseModal}
         />
 
@@ -2108,36 +2113,54 @@ function WorktreeDeleteForegroundSurface(props: {
   readonly confirmed: WorktreeHostEntry | null;
   readonly run: WorktreeDeleteRunState | null;
   readonly reviewedScriptsByPath: ReadonlyMap<string, WorktreeEntryScripts>;
-  readonly onForceDelete: (
+  readonly onAnswer: (
     target: WorktreeHostEntry,
     scripts: WorktreeEntryScripts | null,
+    consent: WorktreeDeleteConsent,
   ) => void;
-  readonly onDismissForceDelete: () => void;
+  readonly onDismissQuestion: () => void;
   readonly onCloseProgress: () => void;
 }): ReactNode {
-  const { canEdit, confirmed, run, onDismissForceDelete } = props;
-  const holders = run?.pendingBusyHolders ?? null;
-  const needsConsent = holders !== null && holders.length > 0;
-  // A busy result asks for a new delete that stops holders. Dismiss just
+  const { canEdit, confirmed, run, onDismissQuestion } = props;
+  const viewerId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const question = run?.question ?? null;
+  // A question asks for a new delete with one more consent. Dismiss just
   // that offer from the run store, leaving active streams and progress alone.
   useLayoutEffect(() => {
-    if (needsConsent && !canEdit) onDismissForceDelete();
-  }, [needsConsent, canEdit, onDismissForceDelete]);
+    if (question !== null && !canEdit) onDismissQuestion();
+  }, [question, canEdit, onDismissQuestion]);
   if (confirmed === null || run === null) return null;
-  if (needsConsent) {
+  if (question !== null) {
     if (!canEdit) return null;
+    const answer = (always: boolean): void =>
+      props.onAnswer(
+        confirmed,
+        props.reviewedScriptsByPath.get(confirmed.worktreePath) ?? null,
+        consentWithAnswer(run.consent, question, always),
+      );
+    if (question.kind === "busy")
+      return (
+        <TeardownForceDeleteDialog
+          open
+          worktreeLabel={branchLabel(confirmed)}
+          holders={question.holders}
+          onConfirm={() => answer(false)}
+          onDismiss={onDismissQuestion}
+        />
+      );
     return (
-      <TeardownForceDeleteDialog
-        open
+      <WorktreeInsideDeleteDialog
         worktreeLabel={branchLabel(confirmed)}
-        holders={holders}
-        onConfirm={() => {
-          const scripts =
-            props.reviewedScriptsByPath.get(confirmed.worktreePath) ??
-            confirmed.scripts;
-          props.onForceDelete(confirmed, scripts);
+        refusal={question.refusal}
+        onConfirm={() => answer(false)}
+        onAlwaysAllow={() => {
+          if (viewerId !== null)
+            setBotConfirmSkipped(viewerId, "inner-worktrees", true);
+          answer(true);
         }}
-        onDismiss={onDismissForceDelete}
+        onDismiss={onDismissQuestion}
       />
     );
   }

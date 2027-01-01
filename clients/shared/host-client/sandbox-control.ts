@@ -2,6 +2,7 @@ import {
   LIST_CHECK_HEADER,
   LIST_CHECK_ROUTES,
 } from "@traycer/protocol/common/list-check";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import {
   listVolume,
@@ -966,6 +967,9 @@ export async function openSandboxAutomationViaHttp(
   };
 }
 
+/** The account a request names cannot pay. Nothing was made under its key. */
+export const SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE = "payer_not_available";
+
 /** These create replies follow replay and report a refusal or a failed row. */
 export function createAnswerNeedsFreshKey(
   failure: SandboxControlFailure,
@@ -975,6 +979,7 @@ export function createAnswerNeedsFreshKey(
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
       return failure.status === 402;
     case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
+    case SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE:
       return failure.status === 400;
     case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
       return failure.status === 503;
@@ -1173,8 +1178,9 @@ export async function destroySandboxViaHttp(
 
 /**
  * `PATCH /api/sandboxes/:id`: rename the row and change its idle and resting
- * periods (each `null` in `request` leaves that setting as it is). The answer's
- * row is not read: the sandbox list is what every surface renders from.
+ * periods (each `null` in `request` leaves that setting as it is), and who pays
+ * for it. The answer's row is read only for who pays: the sandbox list is what
+ * every surface renders from.
  */
 export async function patchSandboxViaHttp(
   serverBaseUrl: string,
@@ -1202,7 +1208,34 @@ export async function patchSandboxViaHttp(
       kind: "network-error",
       detail: "The server did not confirm hiding the disk warning.",
     };
-  return { kind: "ok", settled: raw.status !== 202 };
+  const settled = raw.status !== 202;
+  if (request.accountContext === undefined) return { kind: "ok", settled };
+  const sandbox = rowPaidBy(raw.body, sandboxId, request.accountContext);
+  return sandbox === null
+    ? {
+        kind: "network-error",
+        detail: "The server did not confirm who pays for the sandbox.",
+      }
+    : { kind: "ok", settled, sandbox };
+}
+
+/**
+ * A patch's answered row, when it is the sandbox's and names the account asked
+ * to pay. A server before the field ignores it, and its row says nothing about
+ * who pays.
+ */
+function rowPaidBy(
+  body: unknown,
+  sandboxId: string,
+  account: AccountContext,
+): SandboxSummary | null {
+  const parsed = sandboxLifecycleVerbResponseSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { sandbox } = parsed.data;
+  const payerTeamId = account.type === "TEAM" ? account.teamId : null;
+  return sandbox.id === sandboxId && sandbox.payerTeamId === payerTeamId
+    ? sandbox
+    : null;
 }
 
 /**
@@ -1556,6 +1589,10 @@ export type SandboxWakeOutcome =
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly burnMcPerHour: number | null;
+      /** The server's own sentence, for a refusal that is not about a balance. */
+      readonly message?: string;
+      /** The credit check itself failed, so no balance is known to be short. */
+      readonly unverified?: true;
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
@@ -2070,6 +2107,10 @@ function outcomeOfWakeFailure(
       shortfallMc: failure.shortfallMc,
       creditSource: failure.creditSource ?? null,
       burnMcPerHour: failure.currentAwakeBurnMcPerHour,
+      ...(failure.message === null || failure.message.length === 0
+        ? {}
+        : { message: failure.message }),
+      ...(failure.reason === "unverified" ? { unverified: true } : {}),
     };
   }
   return {

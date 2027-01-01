@@ -1,5 +1,6 @@
-// The pot every wake of the team's sandboxes draws; any accepted member may read
-// it. Nothing here logs.
+// The pot every wake of the team's sandboxes draws: its bundles, and what is
+// left of the offers it claimed that pay a sandbox's running time. Any accepted
+// member may read it. Nothing here logs.
 import { z } from "zod";
 import {
   parseSettings,
@@ -9,6 +10,7 @@ import {
 
 const organizationBundleSchema = z.object({
   bundleSummary: z.object({ bundleRemaining: z.number() }).optional(),
+  sandboxOfferRemaining: z.number().nonnegative().optional().catch(undefined),
 });
 
 const teamCreditsSchema = organizationBundleSchema.extend({
@@ -31,8 +33,16 @@ export async function readTeamBundleRemaining(
   providerHandle: string,
 ): Promise<number | null> {
   const answer = await readOrganization(cloud, providerHandle);
-  const parsed = parseSettings(answer, organizationBundleSchema);
-  return parsed.bundleSummary?.bundleRemaining ?? null;
+  return sandboxPotOf(parseSettings(answer, organizationBundleSchema));
+}
+
+function sandboxPotOf({
+  bundleSummary,
+  sandboxOfferRemaining,
+}: z.infer<typeof organizationBundleSchema>): number | null {
+  return bundleSummary === undefined
+    ? null
+    : bundleSummary.bundleRemaining + (sandboxOfferRemaining ?? 0);
 }
 
 /** A slug can be reassigned. Only advertise the selected team's own funds and role. */
@@ -41,10 +51,8 @@ export async function readTeamCredits(
   team: { readonly id: string; readonly slug: string },
 ) {
   const answer = await readOrganization(cloud, team.slug);
-  const { organization, bundleSummary, isOrgAdmin } = parseSettings(
-    answer,
-    teamCreditsSchema,
-  );
-  if (organization.id !== team.id || bundleSummary === undefined) return null;
-  return { remaining: bundleSummary.bundleRemaining, isOrgAdmin };
+  const parsed = parseSettings(answer, teamCreditsSchema);
+  const remaining = sandboxPotOf(parsed);
+  if (parsed.organization.id !== team.id || remaining === null) return null;
+  return { remaining, isOrgAdmin: parsed.isOrgAdmin };
 }

@@ -302,6 +302,7 @@ describe("named preference operations across windows", () => {
 
     first.setBotConfirmSkipped("viewer", "archive", true);
     first.setBotConfirmSkipped("viewer", "delete", true);
+    first.setBotConfirmSkipped("viewer", "inner-worktrees", true);
     await settle();
     expect(second.botConfirmSkipped("viewer", "archive")).toBe(true);
     second.setBotConfirmSkipped("viewer", "archive", false);
@@ -309,8 +310,12 @@ describe("named preference operations across windows", () => {
 
     expect(first.botConfirmSkipped("viewer", "archive")).toBe(false);
     expect(first.botConfirmSkipped("viewer", "delete")).toBe(true);
+    expect(first.botConfirmSkipped("viewer", "inner-worktrees")).toBe(true);
     const state = await reopenedState(main, BOT_CONFIRMS_KEY);
-    expect(state.skipped).toEqual({ "viewer:delete": true });
+    expect(state.skipped).toEqual({
+      "viewer:delete": true,
+      "viewer:inner-worktrees": true,
+    });
   });
 
   it("two windows each adding a folder to the same bucket keep both folders and their metadata", async () => {

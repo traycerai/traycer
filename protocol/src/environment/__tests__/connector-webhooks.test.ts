@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   connectorWebhookCreateSchema,
+  connectorWebhookRequestsResponseSchema,
   connectorWebhookSetRequestSchema,
   connectorWebhookSetResponseReaderSchema,
+  connectorWebhookRequestsResponseReaderSchema,
   connectorWebhooksResponseReaderSchema,
   findWebhookOfCard,
   secondWebhookBindingId,
@@ -145,6 +148,84 @@ describe("what an older computer reads", () => {
         ],
       }),
     ).toEqual({ ...answer, webhooks: [held, { ...held, receiver: "bot" }] });
+  });
+});
+
+describe("paged webhook request reads", () => {
+  const newest = {
+    id: "newer-row",
+    at: "2026-12-31T12:00:00.000Z",
+    title: "newer request",
+    outcome: "paused",
+    reason: null,
+    count: 1,
+    cut: false,
+    landed: null,
+    canSend: true,
+  } as const;
+  const older = {
+    ...newest,
+    id: "older-row",
+    at: "2026-12-31T11:59:00.000Z",
+    title: "older request",
+  } as const;
+
+  it("keeps valid rows when an optional cursor is malformed or absent", () => {
+    expect(
+      connectorWebhookRequestsResponseReaderSchema.parse({
+        requests: [newest],
+        nextCursor: "1798718400000.newer-row",
+      }),
+    ).toEqual({ requests: [newest], nextCursor: "1798718400000.newer-row" });
+    for (const nextCursor of [
+      null,
+      "",
+      "arrival-id",
+      "1.",
+      1,
+      `1.${"x".repeat(37)}`,
+    ]) {
+      expect(
+        connectorWebhookRequestsResponseReaderSchema.parse({
+          requests: [newest],
+          nextCursor,
+        }),
+      ).toEqual({ requests: [newest] });
+    }
+    expect(
+      connectorWebhookRequestsResponseReaderSchema.parse({
+        requests: [newest],
+      }),
+    ).toEqual({ requests: [newest] });
+  });
+
+  it("rejects an invalid cursor from the strict response serializer", () => {
+    expect(
+      connectorWebhookRequestsResponseSchema.safeParse({
+        requests: [newest, older],
+        nextCursor: "1798718340000.older-row",
+      }).success,
+    ).toBe(true);
+    expect(
+      connectorWebhookRequestsResponseSchema.safeParse({
+        requests: [newest, older],
+        nextCursor: "arrival-id",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("projects a strict page for a reader that does not know its cursor", () => {
+    const serialized = connectorWebhookRequestsResponseSchema.parse({
+      requests: [newest, older],
+      nextCursor: "1798718340000.older-row",
+    });
+    const olderReader = z.object({
+      requests: connectorWebhookRequestsResponseReaderSchema.shape.requests,
+    });
+
+    expect(olderReader.parse(serialized)).toEqual({
+      requests: [newest, older],
+    });
   });
 });
 

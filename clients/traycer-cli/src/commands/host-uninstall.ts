@@ -1,4 +1,12 @@
 import {
+  removalRetry,
+  macServiceChoice,
+  serviceRecovery,
+  isRemovalAdvice,
+} from "@traycer-clients/shared/host-lifecycle/removal-messages";
+import { readCrashRun, requestCrashExit } from "../host/crash-removal";
+import { crashServiceRecovery } from "../service/removal-recovery";
+import {
   uninstallHost,
   type UninstallHostOptions,
   type UninstallHostResult,
@@ -10,6 +18,7 @@ import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import {
   announceRemoval,
+  canRequestCrashExit,
   removalSlotEmpty,
   createServiceController,
   serviceLabelFor,
@@ -50,7 +59,7 @@ import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
@@ -312,6 +321,15 @@ export async function runHostUninstallWithAttempt(
   }
 }
 
+function removalBlocked(message: string, recovery: boolean): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message,
+    details: recovery ? { removalAdvice: message } : null,
+    exitCode: 1,
+  });
+}
+
 function hostUninstallDidNotStop(
   args: HostUninstallArgs,
   ctx: RunHostUninstallContext,
@@ -421,7 +439,7 @@ async function removeCheckedHost(
       !current.answered ||
       (current.host !== null &&
         (await observeLiveness(deps, ctx, current.host)) !== "gone") ||
-      !recordedHostSlotIsEmpty(ctx.environment)
+      !removalRecordsClear(ctx.environment)
     )
       throw unconfirmedStop("unknown");
   };
@@ -431,7 +449,42 @@ async function removeCheckedHost(
   if (!entryRead.answered) throw unconfirmedStop("unknown");
   const state =
     published === null ? "gone" : await observeLiveness(deps, ctx, published);
-  if (
+  const crash =
+    !args.requireStopped && state === "gone"
+      ? await readCrashRun(ctx.environment)
+      : null;
+  if (crash !== null) {
+    const recovery = async () =>
+      removalBlocked(
+        await crashServiceRecovery(
+          ctx.environment,
+          crash,
+          args.all || !!args.prepareRemoval,
+          !!args.prepareRemoval,
+        ),
+        true,
+      );
+    if (!crash.supported) throw await recovery();
+    await assertNotInsideHostUnit();
+    if (!(await canRequestCrashExit(ctx.environment, crash.pid)))
+      throw unconfirmedStop("unknown");
+    const outcome = await requestCrashExit(
+      ctx.environment,
+      crash,
+      actuators.verifyMutationCapability,
+      async () => {
+        const current = await readPublishedHostReadOutcome(deps, ctx);
+        return (
+          current.answered &&
+          (current.host === null ||
+            (await observeLiveness(deps, ctx, current.host)) === "gone")
+        );
+      },
+    );
+    if (outcome === "stalled") throw await recovery();
+    if (outcome !== "stopped") throw removalBlocked(removalRetry, true);
+    await actuators.verifyMutationCapability();
+  } else if (
     process.platform === "linux" &&
     state === "gone" &&
     !args.requireStopped &&
@@ -535,8 +588,23 @@ async function removeCheckedHost(
   // Force is consent to stop the identified process only. If it disappeared,
   // no manager call may transfer this consent to a different publisher.
   await ensureStopped();
-  if (!(await removalSlotEmpty(ctx.environment)))
+  let recovery: string | null = null;
+  if (
+    !(await removalSlotEmpty(ctx.environment, {
+      macScheduled: args.prepareRemoval
+        ? serviceRecovery.settings.older
+        : args.all
+          ? serviceRecovery.full.older
+          : macServiceChoice,
+      explain: (message) => {
+        recovery = message;
+      },
+    }))
+  ) {
+    if (recovery !== null)
+      throw removalBlocked(recovery, isRemovalAdvice(recovery));
     throw unconfirmedStop("unknown");
+  }
   if (args.prepareRemoval)
     return { data: { stopped: true }, human: null, exitCode: 0 };
   let retirement: {
@@ -796,7 +864,7 @@ async function removeCheckedHost(
     // exit probes. Re-read last, at each destructive installer edge.
     if (verifyRemovalPublication !== null) await verifyRemovalPublication();
     await ensureStopped();
-    if (!(await removalSlotEmpty(ctx.environment)))
+    if (!(await removalSlotEmpty(ctx.environment, null)))
       throw unconfirmedStop("unknown");
   };
   await verifyRemoval();

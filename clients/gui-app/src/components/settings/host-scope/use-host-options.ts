@@ -1,4 +1,5 @@
 import { useMoveActivities } from "@/stores/settings/move-activity";
+import { signedInTeams } from "@/lib/sandboxes/sandbox-payer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { unavailableHostOption } from "./host-scope-model";
 import { withListTrigger } from "@/lib/list-reads";
@@ -255,6 +256,8 @@ export function useHostOptions(): HostOptions {
   const sandboxes = sandboxListQuery.data ?? null;
   const sandboxListFailed = sandboxListQuery.isError;
 
+  const teams = useAuthStore(signedInTeams);
+
   const listed = useMemo(
     () =>
       sharedHostScopeOptions(
@@ -272,6 +275,7 @@ export function useHostOptions(): HostOptions {
           localHostTerminalRunNote,
           sandboxes,
           sandboxListFailed,
+          teams,
         },
         nowMs,
       ),
@@ -289,6 +293,7 @@ export function useHostOptions(): HostOptions {
       localHostTerminalRunNote,
       sandboxes,
       sandboxListFailed,
+      teams,
       nowMs,
     ],
   );

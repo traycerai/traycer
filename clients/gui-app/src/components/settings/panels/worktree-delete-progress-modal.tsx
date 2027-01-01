@@ -63,6 +63,13 @@ export function WorktreeDeleteProgressModal(
           <p className="text-ui-xs wrap-anywhere text-muted-foreground">
             {subtitleFor(run, branch)}
           </p>
+          {run.deleted && run.consent.allowInside.length > 0 ? (
+            <ul className="max-h-48 space-y-1 overflow-y-auto pt-1 font-mono text-code-xs wrap-anywhere">
+              {run.consent.allowInside.map(({ path }) => (
+                <li key={path}>{path}</li>
+              ))}
+            </ul>
+          ) : null}
         </div>
         <Button
           type="button"
@@ -285,7 +292,10 @@ function resolveStepState(
 
 function titleFor(run: WorktreeDeleteRunState): string {
   if (run.status === "complete") {
-    return run.deleted ? "Worktree deleted" : "Couldn't delete worktree";
+    if (!run.deleted) return "Couldn't delete worktree";
+    return run.consent.allowInside.length === 0
+      ? "Worktree deleted"
+      : "Worktrees deleted";
   }
   if (run.status === "failed") {
     return "Couldn't delete worktree";
@@ -298,7 +308,9 @@ function titleFor(run: WorktreeDeleteRunState): string {
 
 function subtitleFor(run: WorktreeDeleteRunState, branch: string): string {
   if (run.status === "complete" && run.deleted) {
-    return `${branch} was removed.`;
+    const inside = run.consent.allowInside.length;
+    if (inside === 0) return `${branch} was removed.`;
+    return `${branch} and the ${inside === 1 ? "worktree" : `${inside} worktrees`} inside it were removed:`;
   }
   if (run.status === "running") {
     return `Removing ${branch}. Run it in the background to keep working.`;

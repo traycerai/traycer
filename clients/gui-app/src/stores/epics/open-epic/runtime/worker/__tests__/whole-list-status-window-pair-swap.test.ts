@@ -2,12 +2,36 @@
  * A whole-list task whose status stream drops alone, and answers under a new
  * authority epoch that serves the task's artifacts from the index instead.
  */
+import { QueryClient } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostRequestAbortedError,
+  RetryableTransportError,
+  type IHostMessenger,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { createEpicSessionHandle } from "@/lib/registries/epic-session-handle-factory";
+import { createProxiedInProcessEpicRuntimeWorker } from "../../../test-support/in-process-epic-runtime-worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPOCH,
   LEGACY_ROWS,
   OTHER,
   RECORDS,
+  STATUS,
   grantOwner,
   openOn,
   openRecordsWorkerWith,
@@ -119,5 +143,227 @@ describe("a whole-list task that turns paged while its status is down", () => {
     // The rename was queued against the whole list: it is retired unsent.
     expect(queued()).toEqual(["superseded"]);
     expect(worker.writes).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      name: "refuses replay of a sent Delete when paged records replace the whole list",
+      redrive: false,
+    },
+    {
+      name: "refuses a queue re-drive of a Delete whose keyed send may have run",
+      redrive: true,
+    },
+  ])("$name", async ({ redrive }) => {
+    const receivedFirstDelete = Promise.withResolvers<void>();
+    const loseReply = Promise.withResolvers<void>();
+    const retryStarted = Promise.withResolvers<void>();
+    const retry = Promise.withResolvers<void>();
+    const replayChecked = Promise.withResolvers<boolean>();
+    let deleteAttempts = 0;
+    const keys = (): (string | null)[] =>
+      host.calls
+        .filter((call) => call.method === "epic.deleteArtifact")
+        .map((call) => call.idempotencyKey);
+    const host = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "delete-request",
+      handlers: {
+        "epic.deleteArtifact": async () => {
+          if (keys().length === 1) {
+            receivedFirstDelete.resolve();
+            await loseReply.promise;
+            throw new RetryableTransportError({
+              code: "RPC_ERROR",
+              message: "The connection dropped after Delete",
+              requestId: "delete-request",
+              method: "epic.deleteArtifact",
+              fatalDetails: null,
+              replaySafetyFromKey: true,
+            });
+          }
+          return { deleted: true, committedSeq: null };
+        },
+      },
+    });
+    // The socket checks authority at handoff, including a dial for a replay.
+    const transport: IHostMessenger<typeof hostRpcRegistry> = {
+      request: (method, params, options) => {
+        const signal = options.authority.abortSignal;
+        const allowed = !signal.aborted && hostDispatchIsCurrent(signal);
+        if (method === "epic.deleteArtifact" && ++deleteAttempts === 2) {
+          replayChecked.resolve(allowed);
+        }
+        if (!allowed) {
+          return Promise.reject(
+            new HostRequestAbortedError({
+              message: "Dispatch no longer current",
+              requestId: "delete-request",
+              method,
+              mayHaveDispatched: false,
+            }),
+          );
+        }
+        return host.request(method, params, options);
+      },
+      requestWithResponseTimeout: (method, params, timeoutMs, options) =>
+        host.requestWithResponseTimeout(method, params, timeoutMs, options),
+    };
+    const epicId = "worker-records-task";
+    const userId = AUTHENTICATED_USER_FIXTURE_ID;
+    const computer = {
+      hostId: "worker-records-host",
+      kind: "local",
+      label: "Computer",
+      version: "1.5.0",
+      websocketUrl: "ws://127.0.0.1:0",
+      transportDialability: "dialable",
+    } as const;
+    const queries = new QueryClient();
+    const client = new HostClient({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: createHostQueryInvalidator(queries),
+      findHostById: (id) => (id === computer.hostId ? computer : null),
+      messenger: createRetryingMessenger(transport, {
+        ...DEFAULT_TRANSPORT_RETRY_POLICY,
+        maxRetries: redrive ? 0 : DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries,
+        sleep: () => {
+          retryStarted.resolve();
+          return retry.promise;
+        },
+      }),
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "test-token",
+        identity: { userId, username: "owner", providerHandle: null },
+      }),
+    );
+    const requester = client.createRequester(computer);
+    const recording = createRecordingStreamClient();
+    recording.setMethodVersion(STATUS, { major: 1, minor: 4 });
+    recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
+    const worker = createProxiedInProcessEpicRuntimeWorker();
+    __setEpicRuntimeWorkerFactoryForTests(() => worker.createWorker());
+    const handle = createEpicSessionHandle({
+      epicId,
+      hostId: computer.hostId,
+      userId,
+      readRequesterTarget: () => ({
+        targetHostId: computer.hostId,
+        targetHostClient: requester,
+        sessionHostId: null,
+        sessionHostClient: null,
+      }),
+      openTransport: (hostId) => {
+        const base = fakeDurableStreamTransports().opener(hostId);
+        return {
+          ...base,
+          wsStreamClient: {
+            ...base.wsStreamClient,
+            ...recording.client,
+            getMethodSupport: () => "supported",
+          },
+        };
+      },
+      onAuthError: () => undefined,
+      adoptLegacyPersistKey: () => undefined,
+      markHealthy: () => undefined,
+      onRuntimeFatal: () => undefined,
+    });
+    try {
+      await worker.flush();
+      const status = recording.opened().find((lane) => lane.method === STATUS);
+      if (status === undefined) throw new Error("expected a status lane");
+      openOn(status, 1, 4);
+      status.emitFrame(statusSnapshot(EPOCH, "state1"), null);
+      await worker.flush();
+      const records = recording
+        .opened()
+        .find((lane) => lane.method === RECORDS);
+      if (records === undefined) throw new Error("expected a records lane");
+      openOn(records, 1, 7);
+      records.emitFrame(
+        { ...stateSnapshot(EPOCH, "Whole-list task"), ...LEGACY_ROWS },
+        null,
+      );
+      grantOwner(status, 2);
+      await worker.flush();
+      const pressView = handle.store.getState().artifactDeleteView?.id;
+      expect(pressView).toBeTruthy();
+      const commandId = await handle.store.getState().enqueueWriteCommand({
+        kind: "delete-artifact",
+        artifactId: "artifact",
+      });
+      if (commandId === null) throw new Error("expected a queued Delete");
+      await receivedFirstDelete.promise;
+      expect(keys()).toEqual([commandId]);
+
+      if (redrive) {
+        const command = () =>
+          handle.store
+            .getState()
+            .writeCommands.find((entry) => entry.commandId === commandId);
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        await vi.advanceTimersByTimeAsync(29_000);
+        loseReply.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(command()).toMatchObject({
+          attempts: 1,
+          delivery: "queued",
+          mayHaveRun: true,
+        });
+
+        // The queue's own re-drive is due two seconds after the failure.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(command()).toMatchObject({
+          attempts: 2,
+          mayHaveRun: true,
+          delivery: "unknown-outcome",
+        });
+        expect(keys()).toEqual([commandId]);
+        expect(handle.store.getState().artifactDeleteView?.id).toBe(pressView);
+        return;
+      }
+
+      loseReply.resolve();
+      await retryStarted.promise;
+
+      status.emitStatus("reconnecting", null);
+      await worker.flush();
+      openOn(status, 1, 4);
+      status.emitFrame(
+        { ...statusSnapshot(OTHER, "state2Index1"), securityEpoch: 2 },
+        null,
+      );
+      await worker.flush();
+      const paged = recording
+        .opened()
+        .findLast((lane) => lane.method === RECORDS);
+      if (paged === undefined || paged === records)
+        throw new Error("expected a replacement records lane");
+      openOn(paged, 2, 0);
+      paged.emitFrame(stateSnapshot(OTHER, "Paged task"), null);
+      await worker.flush();
+      expect(handle.store.getState().artifactRecordMode).toMatchObject({
+        pair: "state2Index1",
+        authorityEpoch: OTHER,
+      });
+
+      retry.resolve();
+      expect(await replayChecked.promise).toBe(false);
+      expect(keys()).toEqual([commandId]);
+      expect(handle.store.getState().artifactDeleteView).toBeNull();
+    } finally {
+      loseReply.resolve();
+      retry.resolve();
+      handle.dispose();
+      client.dispose();
+      queries.clear();
+      __setEpicRuntimeWorkerFactoryForTests(null);
+      if (redrive) vi.useRealTimers();
+    }
   });
 });

@@ -15,6 +15,7 @@ import {
   sameStoredReturnedSandbox,
   storeReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 
 /** A dismissed dialog keeps its draft and shape, so its next send starts fresh. */
 export function closeNewConversationSandboxStage(
@@ -79,9 +80,7 @@ export function prepareLandingDraftSandboxMove(
   const destination = storeReturnedSandbox({
     target: stage.target,
     clientRequestId: stage.clientRequestId,
-    ...(stage.createTaskId === undefined
-      ? {}
-      : { createTaskId: stage.createTaskId }),
+    ...stagedCreateOrigin(stage),
   });
   const destinationStillCurrent = (): boolean =>
     sameStoredReturnedSandbox(

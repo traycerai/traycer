@@ -39,6 +39,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
+  ownTraycerProfileId,
   settingsFromDerived,
   pickMemoryHost,
   type ComposerToolbarStore,
@@ -66,6 +67,7 @@ import {
   providerPackPreparingByHarnessId,
 } from "@/components/providers/provider-pack-readiness";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   toolbarSeedKey,
@@ -75,7 +77,10 @@ import {
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
+import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
+import { accountsOfSent } from "@/lib/traycer-accounts/traycer-accounts";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -150,10 +155,14 @@ export interface ComposerToolbarCatalogScope {
    * own pick, as it does for a staged sandbox.
    */
   readonly sendsToRestingSandbox: boolean;
+  /** The configuration that sandbox runs in, whose owner says who can pay. */
+  readonly restingConfiguration?: StageConfiguration;
   /** A mounted landing toolbar must reseed when a different account takes it. */
   readonly seedAccountId?: string | null | undefined;
   /** This composer lets an unchosen account follow the new-agent default. */
   readonly defaultsSignedOutAccount?: boolean;
+  /** The Traycer account shown for a message that already went out on it. */
+  readonly sentPayer?: string | null;
 }
 
 /**
@@ -217,6 +226,7 @@ export function useComposerToolbarStore(
     sendsToRestingSandbox,
     seedAccountId,
     defaultsSignedOutAccount,
+    sentPayer,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
   const lists = useListActivity(activityEnabled);
@@ -231,11 +241,23 @@ export function useComposerToolbarStore(
   const seedIsAuthoritative = seedSource.kind === "authoritative";
   const providers = useProvidersListForClient(hostClient, lists);
   const { data: list, dataUpdatedAt: providerUpdatedAt } = providers;
-  const staged = useStagedSandboxStore(
-    (s) =>
-      stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
+  const stagedConfiguration = useStagedSandboxStore((s) =>
+    stagedSurfaceKey === null
+      ? undefined
+      : s.bySurface[stagedSurfaceKey]?.target.configuration,
   );
+  const staged = stagedConfiguration !== undefined;
   const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
+  const payingAccounts = useTraycerAccounts({
+    hostId,
+    list,
+    staged: stagedConfiguration,
+    resting: catalog.restingConfiguration,
+  });
+  const traycerAccounts = useMemo(
+    () => accountsOfSent(payingAccounts, sentPayer ?? null),
+    [payingAccounts, sentPayer],
+  );
   // Every composer launches the saved choice. Only a staged or sleeping
   // sandbox has its own catalog, independent of this host's installation.
   const providerVersion = useHostMethodSchemaVersion(hostId, "providers.list");
@@ -293,6 +315,7 @@ export function useComposerToolbarStore(
       chatLineCarriesAutoMode,
       ultracodeCarried,
       defaultsSignedOutAccount,
+      traycerAccounts,
     }),
   );
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when
@@ -444,6 +467,20 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  // A sandbox started from here is paid by the chat's account. Only the
+  // composer on screen says which: retained drafts share the window's surface.
+  const ownTraycerAccount = useStore(store, ownTraycerProfileId);
+  useLayoutEffect(() => {
+    if (stagedSurfaceKey === null || !paneVisible) return;
+    useStagedSandboxStore
+      .getState()
+      .setChatAccount(
+        stagedSurfaceKey,
+        ownTraycerAccount === null
+          ? null
+          : accountForTraycerProfileId(ownTraycerAccount),
+      );
+  }, [ownTraycerAccount, paneVisible, stagedSurfaceKey]);
   const moving = useMovingHost(hostId);
   useEffect(() => {
     // A restart can empty both catalogs. Keep the same computer's shown
@@ -475,6 +512,7 @@ export function useComposerToolbarStore(
       ultracodeCarried,
       keepsUnavailablePick,
       defaultsSignedOutAccount,
+      traycerAccounts,
     });
   }, [
     store,
@@ -497,6 +535,7 @@ export function useComposerToolbarStore(
     ultracodeCarried,
     keepsUnavailablePick,
     defaultsSignedOutAccount,
+    traycerAccounts,
     // The push re-derives a stage's model hold on its own when only this moved.
     sandboxRunTarget,
   ]);

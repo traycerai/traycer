@@ -44,6 +44,10 @@ export {
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { normalizeDesktopAuthSession } from "../auth/desktop-auth-session";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import type { UpdateHostVersionPolicyInput } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import {
   SANDBOX_VERB_GESTURES,
@@ -684,7 +688,25 @@ export function parseSandboxCreateRequest(
     clientRequestId: nullOr(obj.clientRequestId, (v) =>
       requireNonEmptyString(v, "createSandbox.request.clientRequestId"),
     ),
+    ...accountContextField(
+      obj.accountContext,
+      "createSandbox.request.accountContext",
+    ),
   };
+}
+
+/**
+ * The account a sandbox request names. Left out where the renderer named none,
+ * and refused where it is malformed: dropping it would charge another account.
+ */
+function accountContextField(
+  value: unknown,
+  name: string,
+): { readonly accountContext?: AccountContext } {
+  if (value === undefined) return {};
+  const parsed = accountContextSchema.safeParse(value);
+  if (!parsed.success) throw new Error(`${name} must be an account`);
+  return { accountContext: parsed.data };
 }
 
 /**
@@ -718,6 +740,10 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
         v,
         "patchSandbox.request.destroyAfterRestingMinutes",
       ),
+    ),
+    ...accountContextField(
+      obj.accountContext,
+      "patchSandbox.request.accountContext",
     ),
   };
   // The protocol's bounds too (an idle floor, the name's length), so this

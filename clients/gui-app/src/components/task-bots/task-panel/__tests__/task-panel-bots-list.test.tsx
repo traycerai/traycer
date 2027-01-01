@@ -2796,6 +2796,116 @@ describe("the Bots filter menu", () => {
     expect(filter.getAttribute("aria-label")).toBe("Filter bots");
   });
 
+  it.each([
+    { defaultShowWorkers: false, taskShowWorkers: false, count: "" },
+    { defaultShowWorkers: false, taskShowWorkers: true, count: "1" },
+    { defaultShowWorkers: true, taskShowWorkers: false, count: "1" },
+    { defaultShowWorkers: true, taskShowWorkers: true, count: "" },
+  ])(
+    "counts a task choice only when it differs from the layout default ($defaultShowWorkers, $taskShowWorkers)",
+    ({ defaultShowWorkers, taskShowWorkers, count }) => {
+      mountBotsList(SEED);
+      const tabId = botsListState.tabId;
+      act(() => {
+        useLayoutStore.setState((state) => ({
+          arrangement: {
+            ...state.arrangement,
+            showWorkers: defaultShowWorkers,
+          },
+        }));
+        useTaskPanelStore.getState().setShowWorkers(tabId, taskShowWorkers);
+      });
+
+      expect(trigger().textContent).toBe(count);
+      expect(trigger().getAttribute("aria-label")).toBe(
+        count === "" ? "Filter bots" : "Filter bots, 1 filter active",
+      );
+    },
+  );
+
+  it("keeps a Show workers choice in its tab and out of the layout", async () => {
+    mountBotsList(SEED);
+    const firstTab = botsListState.tabId;
+    const savedLayout = window.localStorage.getItem("traycer-gui-app:layout");
+    let secondTab = "";
+    act(() => {
+      const second = useEpicCanvasStore.getState().duplicateTab(firstTab);
+      if (second === null) throw new Error("task tab could not be duplicated");
+      secondTab = second;
+    });
+
+    const user = await openMenu();
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show workers" }),
+    );
+
+    expect(useTaskPanelStore.getState().showWorkersByTabId[firstTab]).toBe(
+      true,
+    );
+    expect(
+      useTaskPanelStore.getState().showWorkersByTabId[secondTab],
+    ).toBeUndefined();
+    expect(useLayoutStore.getState().arrangement.showWorkers).toBe(false);
+    expect(window.localStorage.getItem("traycer-gui-app:layout")).toBe(
+      savedLayout,
+    );
+  });
+
+  it("lets an untouched task follow the live layout default and keeps explicit off through changes", () => {
+    mountBotsList(SEED);
+    const tabId = botsListState.tabId;
+    const workers = () => screen.queryAllByTestId("task-panel-worker-row");
+    expect(workers()).toHaveLength(0);
+
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, showWorkers: true },
+      }));
+    });
+    expect(workers().length).toBeGreaterThan(0);
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, showWorkers: false },
+      }));
+    });
+    expect(workers()).toHaveLength(0);
+
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, false));
+    expect(workers()).toHaveLength(0);
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, showWorkers: false },
+      }));
+    });
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, showWorkers: true },
+      }));
+    });
+    expect(workers()).toHaveLength(0);
+  });
+
+  it("forgets a menu override on a fresh task-panel store and returns to the layout default", () => {
+    mountBotsList(SEED);
+    const tabId = botsListState.tabId;
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: { ...state.arrangement, showWorkers: true },
+      }));
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+    });
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(0);
+
+    act(() =>
+      useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true),
+    );
+
+    expect(useTaskPanelStore.getState().showWorkersByTabId).toEqual({});
+    expect(
+      screen.queryAllByTestId("task-panel-worker-row").length,
+    ).toBeGreaterThan(0);
+  });
+
   it("counts a status with All threads and Show archived in the filter name and badge", async () => {
     botsListState.unreadReplies = new Set(["botA"]);
     mountBotsList(SEED);

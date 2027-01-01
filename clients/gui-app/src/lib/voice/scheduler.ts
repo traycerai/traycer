@@ -1,4 +1,5 @@
 import { SPEAKING_HANGOVER_MS } from "./audio-level";
+import { hasSpokenWords } from "./said-words";
 import { aroundWhole, type MayPrecede } from "./said-whole";
 import { spokenLength } from "./spoken-length";
 import { ONES, spokenInteger, TENS } from "./spoken-numbers";
@@ -107,7 +108,8 @@ export interface SpeechItem {
   /**
    * Runs once if the item is over without a confirmed delivery: the voice spoke
    * for its last text in words that did not prove it (`heard`), or never did in
-   * all its attempts. Never after `onDelivered`, and not when the session ends.
+   * all its attempts. Text with nothing to say is given up at once with
+   * `heard` false. Never after `onDelivered`, and not when the session ends.
    */
   readonly onGivenUp: ((heard: boolean) => void) | null;
 }
@@ -866,11 +868,19 @@ export function createSpeechScheduler(
   return {
     enqueue(item) {
       if (disposed) return;
+      if (!hasSpokenWords(item.text)) {
+        item.onGivenUp?.(false);
+        return;
+      }
       queue.push(queuedItem(item, false));
       dispatch();
     },
     enqueueFirst(item) {
       if (disposed) return;
+      if (!hasSpokenWords(item.text)) {
+        item.onGivenUp?.(false);
+        return;
+      }
       queue.unshift(queuedItem(item, true));
       dispatch();
     },
@@ -1076,12 +1086,14 @@ function queuedItem(item: SpeechItem, first: boolean): QueuedItem {
   const texts = chunkText(item.text, CHUNK_MAX_CHARS);
   return {
     item,
-    texts: texts.map((text) =>
-      spokenText(
-        text,
-        texts.length === 1 ? item.confirmWords : wordsProving(text),
+    texts: texts
+      .filter(hasSpokenWords)
+      .map((text) =>
+        spokenText(
+          text,
+          texts.length === 1 ? item.confirmWords : wordsProving(text),
+        ),
       ),
-    ),
     done: [],
     transcript: "",
     mayPrecede: { lines: [], text: "" },
@@ -1191,7 +1203,7 @@ function shorterTexts(refused: SpokenText): ReadonlyArray<SpokenText> {
     Math.max(SHORTEST_CUT_CHARS, weightOf(refused.text) / 2),
   );
   if (texts.length === 1) return [refused];
-  return texts.map((text) => ({
+  return texts.filter(hasSpokenWords).map((text) => ({
     ...refused,
     text,
     confirmWords: wordsProving(text),

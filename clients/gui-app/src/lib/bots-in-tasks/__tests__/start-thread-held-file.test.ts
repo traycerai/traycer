@@ -344,6 +344,8 @@ async function refusedThreadDraftSend() {
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
     showsAnotherPick: false,
+    shownPayer: null,
+    chatWasMade: () => Promise.reject(new Error("not asked")),
     threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
