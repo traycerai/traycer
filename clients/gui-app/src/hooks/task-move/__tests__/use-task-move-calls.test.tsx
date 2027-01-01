@@ -191,7 +191,7 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(1);
   });
 
-  it("polls under 'while-moving' only while the move freezes the task, even once starting moves is off", async () => {
+  it("polls every two seconds under 'while-moving' while the move freezes the task, even once starting moves is off", async () => {
     harness.taskMove.mockResolvedValue(answered(moveIn("preparing"), false));
     const view = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
       wrapper,
@@ -208,6 +208,27 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(6_000);
     expect(getCalls()).toHaveLength(3);
+  });
+
+  it("refreshes a pending request each minute until another person answers", async () => {
+    harness.taskMove.mockResolvedValue(answered(moveIn("requested"), true));
+    const view = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
+      wrapper,
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    harness.taskMove.mockResolvedValue(
+      answered(baseMove({ state: "cancelled", endReason: "declined" }), true),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getCalls()).toHaveLength(2);
+    view.rerender();
+    expect(view.result.current.data).toMatchObject({
+      move: { endReason: "declined" },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getCalls()).toHaveLength(2);
   });
 
   it("asks nothing for a task id that is null", async () => {

@@ -875,44 +875,69 @@ const REQUEST_MOVE: TaskMove = {
   expiresAt: REQUEST_EXPIRES_AT,
 };
 
+const requestLines = new Set([
+  "waiting",
+  "sender",
+  "observer",
+  "declined",
+  "expired",
+]);
+
+function RequestLineFixture(): ReactElement {
+  const end = STATE === "declined" || STATE === "expired" ? STATE : null;
+  const viewer =
+    new Map([
+      ["sender", "user-jordan"],
+      ["observer", "user-me"],
+    ]).get(STATE) ?? "user-alex";
+  const waiting = taskMoveRequestLine(
+    end
+      ? {
+          ...REQUEST_MOVE,
+          state: "cancelled",
+          endReason: end,
+          expiresAt: null,
+        }
+      : REQUEST_MOVE,
+    {
+      ...SURROUNDINGS,
+      toName: "Alex Rivera",
+      names: new Map([
+        ["user-alex", "Alex Rivera"],
+        ["user-jordan", "Jordan Lee"],
+        ["env-acme", "Acme Platform"],
+      ]),
+      viewer: {
+        userId: viewer,
+        adminOfEnvironmentIds: new Set(STATE === "sender" ? ["env-acme"] : []),
+      },
+    },
+    "Checkout Flow Redesign",
+  );
+  return (
+    <SampleTask
+      composer={OPEN_COMPOSER}
+      top={
+        <TaskMoveRequestBarView
+          line={waiting?.line ?? ""}
+          action={waiting?.action ?? null}
+          onReview={NO_OP}
+          onCancel={NO_OP}
+          pending={false}
+        />
+      }
+    >
+      {null}
+    </SampleTask>
+  );
+}
+
 function RequestFixture(): ReactElement {
   const [setupOpen, setSetupOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>("user-alex");
   const [acceptChoices, setAcceptChoices] =
     useState<MoveChoices>(INITIAL_MOVE_CHOICES);
-  if (STATE === "waiting") {
-    const waiting = taskMoveRequestLine(
-      REQUEST_MOVE,
-      {
-        ...SURROUNDINGS,
-        toName: "Alex Rivera",
-        names: new Map([
-          ["user-alex", "Alex Rivera"],
-          ["user-jordan", "Jordan Lee"],
-          ["env-acme", "Acme Platform"],
-        ]),
-        viewer: {
-          userId: "user-alex",
-          adminOfEnvironmentIds: new Set(),
-        },
-      },
-      NOW,
-    );
-    return (
-      <SampleTask
-        composer={OPEN_COMPOSER}
-        top={
-          <TaskMoveRequestBarView
-            line={waiting?.line ?? ""}
-            action={{ label: "Open request", primary: true, run: NO_OP }}
-            pending={false}
-          />
-        }
-      >
-        {null}
-      </SampleTask>
-    );
-  }
+  if (requestLines.has(STATE)) return <RequestLineFixture />;
   let dialogContent: ReactElement;
   if (
     STATE === "person" ||
@@ -1180,7 +1205,7 @@ export function Fixture(): ReactElement {
     STATE === "layout-strip" ||
     STATE === "person" ||
     STATE === "person-off" ||
-    STATE === "waiting" ||
+    requestLines.has(STATE) ||
     STATE === "accept" ||
     STATE === "review-return-off" ||
     STATE === "review-return" ||

@@ -204,6 +204,18 @@ afterEach(() => {
 });
 
 describe("TaskMoveSetupStrip", () => {
+  it("keeps unfinished setup available when a later request ends", () => {
+    saveSetup("move-1");
+    useTaskMoveDialogStore.getState().setTaskRequest("task-1", {
+      moveId: "move-2",
+      action: "closed",
+      line: "The request expired.",
+      teamName: "Acme",
+    });
+    mount();
+    expect(screen.getByTestId("task-move-setup-strip")).toBeTruthy();
+  });
+
   it("keeps landed setup through Hide and remount, dismisses persistently, and omits a cancelled move", async () => {
     const user = userEvent.setup();
     saveSetup("move-1");

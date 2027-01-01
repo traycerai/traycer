@@ -689,37 +689,19 @@ function TaskMoveRequestBar(props: {
     if (answer.kind !== "refused") return;
     toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
   });
-  let action: {
-    readonly label: string;
-    readonly primary: boolean;
-    readonly run: () => void;
-  } | null = null;
-  if (request.action === "open") {
-    action = {
-      label: "Open request",
-      primary: true,
-      run: () =>
-        openAccept({
-          taskId: epicId,
-          moveId: request.moveId,
-          taskTitle: null,
-        }),
-    };
-  } else if (request.action === "cancel") {
-    action = {
-      label: "Cancel request",
-      primary: false,
-      run: () =>
-        send.mutate({
-          op: "cancel",
-          body: { taskId: epicId, moveId: request.moveId },
-        }),
-    };
-  }
   return (
     <TaskMoveRequestBarView
       line={request.line}
-      action={action}
+      action={request.action}
+      onReview={() =>
+        openAccept({ taskId: epicId, moveId: request.moveId, taskTitle: null })
+      }
+      onCancel={() =>
+        send.mutate({
+          op: "cancel",
+          body: { taskId: epicId, moveId: request.moveId },
+        })
+      }
       pending={send.isPending}
     />
   );
@@ -733,9 +715,11 @@ function usePublishedRequest(
   const setTaskRequest = useTaskMoveDialogStore(
     (state) => state.setTaskRequest,
   );
-  const now = useSampledNowWhen(move?.state === "requested");
+  const taskTitle = useRegisteredEpicTitle(
+    move?.state === "requested" || move?.state === "cancelled" ? epicId : null,
+  );
   const waiting =
-    move === null ? null : taskMoveRequestLine(move, surroundings, now);
+    move === null ? null : taskMoveRequestLine(move, surroundings, taskTitle);
   const moveId = move?.moveId ?? null;
   const line = waiting?.line ?? null;
   const action = waiting?.action ?? null;

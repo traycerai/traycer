@@ -25,14 +25,14 @@ export interface TaskMoveAcceptTarget {
 }
 
 /**
- * A request waiting on a task, as the task's moving layer last read it: the
+ * The latest request on a task, as the moving layer last read it: the
  * quiet line above its tabs, and what the viewer may do about it.
  */
 export interface WaitingTaskMoveRequest {
   readonly moveId: string;
   readonly line: string;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
-  readonly action: "open" | "cancel" | null;
+  readonly action: "open" | "cancel" | "closed" | null;
   readonly teamName: string;
 }
 

@@ -488,14 +488,36 @@ test("recipient screen enables Decline immediately and guards physical host secr
   await expect(dialog).not.toContainText("Add variable");
 });
 
-test("a waiting request renders the recipient strip", async ({ page }) => {
-  await openTask(page, "waiting");
-  const bar = page.getByTestId("task-move-request-bar");
-  await expect(bar).toContainText(
-    "Jordan Lee asked you to take over this task from Acme Platform",
-  );
-  await expect(bar.getByRole("button", { name: "Open request" })).toBeVisible();
-});
+for (const [role, action] of [
+  ["waiting", "Review"],
+  ["sender", "Cancel request"],
+  ["observer", null],
+  ["declined", null],
+  ["expired", null],
+] as const) {
+  test(`shows the whole request line for ${role} on a phone`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await openTask(page, role);
+    const bar = page.getByTestId("task-move-request-bar");
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    await expect(bar).toContainText(
+      role === "expired" || role === "declined"
+        ? /stays with Acme Platform/
+        : /until \d+ \w+ to accept/,
+    );
+    const text = bar.locator("p");
+    expect(await text.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    if (action)
+      await expect(bar.getByRole("button", { name: action })).toBeInViewport({
+        ratio: 1,
+      });
+    else await expect(bar.getByRole("button")).toHaveCount(0);
+  });
+}
 
 test("a request that ended while open says so cleanly", async ({ page }) => {
   const dialog = await open(page, "request-ended");

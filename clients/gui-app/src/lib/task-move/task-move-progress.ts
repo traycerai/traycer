@@ -5,7 +5,6 @@ import type {
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { displayTitle } from "@/lib/display-title";
 import { displayPersonName } from "@/lib/identity/person-name";
-import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { listWords } from "@/lib/task-move/task-move-overview";
 
 /** Why a task's own controls are off while it moves. */
@@ -224,70 +223,88 @@ export function requestTimeLeftLabel(
   return hours === 1 ? "1 hour left" : `${String(hours)} hours left`;
 }
 
-/** Date/time wording for request bars ("Expires in 6 days", "Expires today at 09:30"). */
-function expiresWords(expiresAt: number | null, now: number): string | null {
-  if (expiresAt === null) return null;
-  const remaining = expiresAt - now;
-  if (remaining >= DAY_MS) {
-    const days = Math.ceil(remaining / DAY_MS);
-    return days === 1 ? "Expires in 1 day" : `Expires in ${String(days)} days`;
-  }
-  const today =
-    new Date(expiresAt).toDateString() === new Date(now).toDateString();
-  return `Expires ${today ? "today at " : ""}${formatSettingsDate(expiresAt, true)}`;
+export function requestDay(timestamp: number): string {
+  return new Date(timestamp).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+  });
 }
 
-/**
- * The quiet line a waiting request shows above the task's tabs, and what
- * the viewer may do: recipient opens the merged review; source Admin cancels.
- */
+function requestName(
+  id: string | null,
+  surroundings: TaskMoveSurroundings,
+): string | null {
+  const name =
+    id === null ? null : displayPersonName(surroundings.names.get(id));
+  return name === id || name?.includes("@") ? null : name;
+}
+
+function requestOutcome(
+  move: TaskMove,
+  who: string | null,
+  task: string | null,
+  team: string,
+): string | null {
+  if (move.endReason !== "declined" && move.endReason !== "expired")
+    return null;
+  if (move.to.kind === "personal" && move.to.userId === move.requestedByUserId)
+    return null;
+  const end =
+    move.endReason === "declined"
+      ? `${who ?? "The member"} declined.`
+      : "The request expired.";
+  return `${end} ${task ?? "This task"} stays with ${team}.`;
+}
+
+function reviewInvitation(
+  asker: string,
+  task: string | null,
+  day: string | null,
+): string {
+  const lead = `${asker} wants to move ${task ?? "this task"} to you.`;
+  return day ? `${lead} You have until ${day} to accept.` : lead;
+}
+
+/** The task stays with the team until a recipient accepts. */
 export function taskMoveRequestLine(
   move: TaskMove,
   surroundings: TaskMoveSurroundings,
-  now: number,
+  taskTitle: string | null,
 ): {
   readonly line: string;
-  readonly action: "open" | "cancel" | null;
+  readonly action: "open" | "cancel" | "closed" | null;
   readonly teamName: string;
 } | null {
-  if (move.state !== "requested") return null;
+  if (move.state !== "requested" && move.state !== "cancelled") return null;
   const teamName = moverName(move, surroundings);
-  const expiry = expiresWords(move.expiresAt, now);
-  if (acceptedByViewer(move, surroundings.viewer)) {
-    const asker =
-      move.requestedByUserId === null
-        ? null
-        : displayPersonName(surroundings.names.get(move.requestedByUserId));
-    const lead =
-      asker !== null
-        ? `${asker} asked you to take over this task from ${teamName}`
-        : `${teamName} asked you to take over this task`;
+  const recipient = acceptedByViewer(move, surroundings.viewer);
+  const task = taskTitle ? `“${taskTitle}”` : null;
+  const name = requestName(
+    move.to.kind === "personal" ? move.to.userId : null,
+    surroundings,
+  );
+  if (move.state === "cancelled") {
+    const line = requestOutcome(move, recipient ? "You" : name, task, teamName);
+    return line ? { line, action: "closed", teamName } : null;
+  }
+  const day = move.expiresAt === null ? null : requestDay(move.expiresAt);
+  if (!recipient) {
     return {
-      line: expiry === null ? lead : `${lead} · ${expiry}`,
-      action: "open",
+      line: day
+        ? `${name ?? "The member"} has until ${day} to accept this task.`
+        : `Waiting for ${name ?? "the member"} to accept.`,
+      action: canCancelTaskMoveRequest(move, surroundings.viewer)
+        ? "cancel"
+        : null,
       teamName,
     };
   }
+  const asker = requestName(move.requestedByUserId, surroundings);
   return {
-    line: [
-      `Waiting for ${recipientName(move, surroundings)} to accept.`,
-      expiry === null ? null : `${expiry}.`,
-    ]
-      .filter((part) => part !== null)
-      .join(" "),
-    action: canCancelTaskMoveRequest(move, surroundings.viewer)
-      ? "cancel"
-      : null,
+    line: reviewInvitation(asker ?? teamName, task, day),
+    action: "open",
     teamName,
   };
-}
-
-function recipientName(
-  move: TaskMove,
-  surroundings: TaskMoveSurroundings,
-): string {
-  if (move.to.kind !== "personal") return "them";
-  return displayPersonName(surroundings.names.get(move.to.userId)) ?? "them";
 }
 
 export interface TaskMoveSlowSteps {

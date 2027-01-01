@@ -273,11 +273,7 @@ function TaskMoveAcceptDialog(props: {
       return;
     }
     onClose();
-    toast(
-      request.selfReturn
-        ? "Nothing was moved."
-        : "You declined the move. Nothing changed.",
-    );
+    if (request.selfReturn) toast("Nothing was moved.");
   });
 
   const closedLine = endedLine ?? request.closedLine;

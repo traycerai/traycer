@@ -105,9 +105,9 @@ function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
 
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
- * shows the move while it is on screen; `"while-moving"` only while the move
- * freezes the task; `"each-minute"` does that too, and otherwise asks once a
- * minute at most. Nothing polls once the window is hidden.
+ * shows the move while it is on screen. `"while-moving"` polls frozen moves
+ * every two seconds and open requests once a minute. `"each-minute"` does
+ * that too, and otherwise asks once a minute at most. Hidden windows do not poll.
  */
 export function useTaskMoveQuery(
   taskId: string | null,
@@ -131,7 +131,11 @@ export function useTaskMoveQuery(
             taskMoveFreezes(query.state.data.move))
         )
           return TASK_MOVE_POLL_MS;
-        return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
+        const waiting =
+          poll === "while-moving" &&
+          query.state.data?.kind === "move" &&
+          query.state.data.move?.state === "requested";
+        return poll === "each-minute" || waiting ? TASK_MOVE_ASK_MS : false;
       },
       refetchIntervalInBackground: false,
       queryFn: async () => {

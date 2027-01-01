@@ -11,7 +11,11 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { formatSingleLine } from "@/lib/text/format-single-line";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { teamPlace } from "@/lib/task-move/task-move-overview";
-import type { TaskMoveDialogTarget } from "@/stores/task-move/task-move-dialog-store";
+import { requestDay } from "@/lib/task-move/task-move-progress";
+import type {
+  TaskMoveDialogTarget,
+  WaitingTaskMoveRequest,
+} from "@/stores/task-move/task-move-dialog-store";
 import { MoveRoute, MoveStrip, TaskMoveFrame } from "./task-move-frame";
 import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
 import { useSampledNow } from "@/lib/relative-time";
@@ -51,10 +55,7 @@ function RequestSummary({
   readonly label: string;
 }): ReactNode {
   const now = useSampledNow();
-  const deadline = new Date(now + 7 * 86_400_000).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "long",
-  });
+  const deadline = requestDay(now + 7 * 86_400_000);
   return (
     <div className="space-y-4">
       <h3 className="text-base font-semibold">If {name} accepts</h3>
@@ -382,42 +383,39 @@ export function TaskMoveRequestClosedView(props: {
   );
 }
 
-/** Top bar shown above the task's tabs while a transfer request awaits a member. */
+/** The request above the task's tabs, including the outcome of a refusal or expiry. */
 export function TaskMoveRequestBarView(props: {
   readonly line: string;
-  readonly action: {
-    readonly label: string;
-    readonly primary: boolean;
-    readonly run: () => void;
-  } | null;
+  readonly action: WaitingTaskMoveRequest["action"];
+  readonly onReview: () => void;
+  readonly onCancel: () => void;
   readonly pending: boolean;
 }): ReactNode {
+  const review = props.action === "open";
   return (
     <div
       role="status"
       className="flex shrink-0 items-center gap-2 border-b bg-background py-1.5 pr-2 pl-4"
       data-testid="task-move-request-bar"
     >
-      <p className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-        {props.line}
-      </p>
-      {props.action === null ? null : (
+      <p className="min-w-0 flex-1 text-sm wrap-anywhere">{props.line}</p>
+      {props.action === null || props.action === "closed" ? null : (
         <Button
           type="button"
-          variant={props.action.primary ? "default" : "ghost"}
-          size={props.action.primary ? "xs" : "sm"}
+          variant={review ? "default" : "ghost"}
+          size="sm"
           disabled={props.pending}
-          onClick={props.action.run}
+          onClick={review ? props.onReview : props.onCancel}
         >
           {props.pending ? (
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
               variant={undefined}
-              tone={props.action.primary ? undefined : "muted"}
+              tone={review ? undefined : "muted"}
             />
           ) : null}
-          {props.action.label}
+          {review ? "Review" : "Cancel request"}
         </Button>
       )}
     </div>

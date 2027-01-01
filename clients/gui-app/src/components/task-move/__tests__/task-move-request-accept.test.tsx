@@ -150,6 +150,14 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
     inputs: {
       ...INPUTS,
       direction: "team-to-person",
+      targets: [
+        ...INPUTS.targets,
+        {
+          ...INPUTS.targets[0],
+          hostId: "host-second",
+          label: "Travel notebook",
+        },
+      ],
       sourceEnvironmentId: "env-acme",
       teamName: "Personal",
       chats: INPUTS.chats
@@ -294,6 +302,23 @@ describe("task move request acceptance", () => {
         (button) => button.textContent,
       ),
     ).toEqual(["Decline", "Accept and move"]);
+  });
+
+  it("accepts the original request on the computer chosen in review", async () => {
+    const user = userEvent.setup();
+    mountAccept();
+    await user.click(await screen.findByRole("combobox", { name: "Computer" }));
+    await user.click(screen.getByRole("option", { name: /Travel notebook/ }));
+    const accept = screen.getByRole("button", { name: "Accept and move" });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    await user.click(accept);
+    await waitFor(() => expect(calls("start")).toHaveLength(1));
+    expect(calls("start")[0]).toMatchObject({
+      body: {
+        moveId: MOVE_ID,
+        plan: { to: { kind: "personal" }, targetHostId: "host-second" },
+      },
+    });
   });
 
   it("opens the server move review after Personal's dropdown menu has unmounted", async () => {

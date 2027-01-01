@@ -63,6 +63,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
       names: new Map([
         ["user-alex", "Alex Rivera"],
         ["user-jordan", "Jordan Lee"],
+        ["env-acme", "Acme"],
       ]),
     });
   },
@@ -168,6 +169,35 @@ afterEach(() => {
 });
 
 describe("task move progress layer", () => {
+  it("opens the right review from the banner and removes its action when the request ends", () => {
+    useTaskMoveDialogStore.getState().reset();
+    const client = new QueryClient();
+    harness.move = baseMove({
+      state: "requested",
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      requestedByUserId: "user-alex",
+      expiresAt: new Date(2027, 0, 9, 12).getTime(),
+    });
+    const view = render(tree(client, true));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
+      taskId: "task-1",
+      moveId: MOVE_ID,
+    });
+    harness.move = {
+      ...harness.move,
+      state: "cancelled",
+      endReason: "expired",
+      expiresAt: null,
+    };
+    view.rerender(tree(client, true));
+    expect(screen.getByTestId("task-move-request-bar").textContent).toBe(
+      "The request expired. This task stays with Acme.",
+    );
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+  });
+
   it("debounces the moving dialog, so a fast completed move never flashes it", async () => {
     vi.useFakeTimers();
     harness.move = moveIn("preparing", null);
