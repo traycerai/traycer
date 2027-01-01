@@ -9,12 +9,12 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import {
   modelMatchIsCovered,
   modelsForHarness,
+  pickDefaultModel,
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
-  findDefaultModel,
   findSelectedModel,
   modelDisplayLabel,
   autoModeOfferableHere,
@@ -163,7 +163,7 @@ interface ComposerToolbarDerived {
   readonly selectionCatalogConfirmed: boolean;
   /**
    * The user's non-empty slug is absent from the loaded catalog, so `selection`
-   * presents the catalog's first row in its place. Display and launch only:
+   * presents the catalog's default model in its place. Display and launch only:
    * the raw sticky slug is never rewritten and no settings emit carries the
    * substitute, so the chat's persisted model survives a catalog that merely
    * failed to list it. A catalog is only as trustworthy as the probe behind it
@@ -332,7 +332,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  *   fork dialogs, the add-node menu). The derived selection is clamped to
  *   what can run here - an unavailable provider is swapped for the first
  *   eligible one, and a slug the loaded catalog does not list is presented as its
- *   first row (`selectionHealedForDisplay`) - and a provider switch is a
+ *   default model (`selectionHealedForDisplay`) - and a provider switch is a
  *   composer `HarnessChanged`.
  * - `"setting"`: the store edits a stored value that is shown back exactly as
  *   stored, with any problem explained beside it rather than silently healed.
@@ -1398,7 +1398,7 @@ function resolveModelSlug(
 ): string {
   if (modelSlug.length === 0) {
     return catalogLoadedForSelection
-      ? (findDefaultModel(models)?.slug ?? "")
+      ? (pickDefaultModel(models)?.slug ?? "")
       : "";
   }
   const match = resolveModelBySlug(
@@ -1407,7 +1407,7 @@ function resolveModelSlug(
   );
   if (modelMatchIsCovered(match)) return modelSlug;
   if (!catalogLoadedForSelection) return modelSlug;
-  return findDefaultModel(models)?.slug ?? "";
+  return pickDefaultModel(models)?.slug ?? "";
 }
 
 // Settings and held models keep a nonempty slug even if delisted.
