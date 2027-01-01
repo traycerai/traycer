@@ -570,13 +570,16 @@ async function runLogin(
     // Ticks stop and a touch still in flight is aborted the moment the wait
     // settles, so no call outlives the outcome and holds the process open.
     const touches = new AbortController();
-    const keepalive = setInterval(() => {
+    const touch = (): void => {
       void callHostRpcWithDispatch(
         "providers.touchLogin",
         { providerId, profileId: heldProfileId },
         { ...PLAIN_DISPATCH, signal: touches.signal },
       ).catch(() => undefined);
-    }, KEEPALIVE_INTERVAL_MS);
+    };
+    // A joined sign-in may expire before the first interval.
+    touch();
+    const keepalive = setInterval(touch, KEEPALIVE_INTERVAL_MS);
     const stopKeepalive = (): void => {
       clearInterval(keepalive);
       touches.abort();

@@ -1974,10 +1974,10 @@ export function useProviderDestinationLoginFlow(
       attemptPasteEvidence?.version ?? null,
     );
 
-  // A link or device code says what to display, not how long the host
-  // will wait. Renew until the sign-in ends or only readers remain.
+  // A second view can join with less than one interval left on the child.
   useEffect(() => {
     if (state.kind !== "waiting" || waitingForReaders) return;
+    touch();
     const intervalId = window.setInterval(touch, LOGIN_KEEPALIVE_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
   }, [state.kind, touch, waitingForReaders]);
