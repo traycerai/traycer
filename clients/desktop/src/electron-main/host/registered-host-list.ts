@@ -141,7 +141,19 @@ export function readDesktopDirectory(options: {
         });
       },
       live: changed
-        ? { current, changed, bearer: () => credential().bearer }
+        ? {
+            current,
+            bearer: () => credential().bearer,
+            changed(view) {
+              // An overlapping window read can leave a blocked row out of
+              // the live slots. Its ID must still prevent a false removal.
+              changed(
+                view.kind === "partial"
+                  ? { ...view, ids: new Set([...view.ids, ...rawIds]) }
+                  : view,
+              );
+            },
+          }
         : undefined,
     },
     async (url, token, base, signal, correction) => {
