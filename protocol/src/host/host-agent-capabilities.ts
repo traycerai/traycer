@@ -1013,7 +1013,7 @@ export type HostAgentCreateFromRemoteSenderRequest = z.infer<
 
 export const hostAgentCreatedRecordSchemaV14 = lazySchema(() =>
   hostAgentCreatedRecordSchemaV13.extend({
-    description: chatDescriptionSchema.nullish(),
+    description: chatDescriptionSchema.optional(),
     creatorUserId: z.string().min(1).nullish(),
   }),
 );

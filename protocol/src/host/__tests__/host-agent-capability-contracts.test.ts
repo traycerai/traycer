@@ -1030,14 +1030,30 @@ describe("host-agent capability contracts", () => {
             warnings: [],
             admission: {
               status: "admitted",
-              record: { ...record, description: null, creatorUserId: null },
+              record: { ...CREATED_RECORD, creatorUserId: null },
             },
           }).admission,
-        ).toMatchObject({
+        ).toEqual({
           status: "admitted",
-          record: { description: null, creatorUserId: null },
+          record: { ...CREATED_RECORD, creatorUserId: null },
         });
       });
+
+      it.each([null, ""])(
+        "refuses an admitted description of %j",
+        (description) => {
+          expect(
+            hostAgentCreateFromRemoteSenderV14.responseSchema.safeParse({
+              agentId: "child-1",
+              warnings: [],
+              admission: {
+                status: "admitted",
+                record: { ...CREATED_RECORD, description },
+              },
+            }).success,
+          ).toBe(false);
+        },
+      );
 
       it("parses an admitted reply with its record and a pending reply", () => {
         const schema = hostAgentCreateFromRemoteSenderV13.responseSchema;
