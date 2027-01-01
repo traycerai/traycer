@@ -431,8 +431,6 @@ export interface StagedSandboxLineage {
   readonly preparation: { preparedHostId: string | null };
   retryEpoch: object;
   draftSendChecks: number;
-  /** Times the stage was cancelled, so a Send can tell Cancel from a replacement. */
-  cancels: number;
 }
 
 const stageLineages = new WeakMap<StagedSandbox, StagedSandboxLineage>();
@@ -518,7 +516,6 @@ export function stagedSandboxLineage(
     preparation: { preparedHostId: null },
     retryEpoch: {},
     draftSendChecks: 0,
-    cancels: 0,
   };
   stageLineages.set(stage, lineage);
   return lineage;
@@ -629,7 +626,6 @@ function withStage(
               preparation: lineage.preparation,
               retryEpoch: lineage.retryEpoch,
               draftSendChecks: 0,
-              cancels: 0,
             },
       );
     }
@@ -1031,7 +1027,6 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         if (remembered !== undefined && !savedAnchorBacked(remembered))
           terminalRequestAnchors.delete(surfaceKey);
         const unused = get().bySurface[surfaceKey];
-        if (unused !== undefined) stagedSandboxLineage(unused).cancels += 1;
         if (
           unused !== undefined &&
           preparingDraft(unused) &&
@@ -1580,6 +1575,22 @@ export function holdHandoffOwner(
 /** A later explicit terminal or send takes over the existing create. */
 export function preparingDraft(stage: StagedSandbox): boolean {
   return stage.draftStart === true && !stage.sendTaken && !stage.openTerminal;
+}
+
+const personCancels = new Map<string, number>();
+
+/** How often the person has cancelled this surface's stage. */
+export function personCancelCount(surfaceKey: string): number {
+  return personCancels.get(surfaceKey) ?? 0;
+}
+
+/**
+ * Cancel, as a control the person pressed. The app's own releases call
+ * `cancel`, so a Send they end still says it was not sent.
+ */
+export function cancelStagedSandboxByPerson(surfaceKey: string): void {
+  personCancels.set(surfaceKey, personCancelCount(surfaceKey) + 1);
+  useStagedSandboxStore.getState().cancel(surfaceKey);
 }
 
 /** The stage a surface holds, or `null`. */

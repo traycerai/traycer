@@ -258,6 +258,7 @@ import {
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
+  personCancelCount,
   stagedSandboxLaunchToken,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -1325,8 +1326,43 @@ const MESSAGE_NOT_SENT_NOTICE = {
 const CHECKING_SEND_NOTICE = {
   kind: "refused" as const,
   message: "Checking whether your message was sent. Please wait.",
+  // A wait, not a refusal: announced politely.
+  role: "status" as const,
   action: null,
 };
+
+/**
+ * Whether the model, permission and account the person pressed Send with still
+ * stand. The raw picks are compared, so a catalog correction of what is shown
+ * is not a change. A pick written as what the press already showed is not one
+ * either.
+ */
+function samePressedPicks(
+  pressed: ComposerToolbarState,
+  now: ComposerToolbarState,
+): boolean {
+  const before = pressed.values;
+  const after = now.values;
+  const kept = <Value,>(value: Value, raw: Value, shown: Value): boolean =>
+    value === raw || value === shown;
+  return (
+    after.selection.harnessId === before.selection.harnessId &&
+    kept(
+      after.selection.modelSlug,
+      before.selection.modelSlug,
+      pressed.selection.modelSlug,
+    ) &&
+    kept(
+      after.selection.profileId,
+      before.selection.profileId,
+      pressed.selection.profileId,
+    ) &&
+    kept(after.permission, before.permission, pressed.permission) &&
+    kept(after.reasoning, before.reasoning, pressed.reasoning) &&
+    kept(after.serviceTier, before.serviceTier, pressed.serviceTier) &&
+    after.ultracode === before.ultracode
+  );
+}
 
 function creatingStageAdmitsSend(stage: StagedSandbox): boolean {
   return stage.phase === "creating" && stage.failure === null;
@@ -2791,7 +2827,7 @@ function ComputerLandingComposer(
       const toolbar = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbar);
       // A later automatic account update leaves this Send's account intact.
-      // Changes to the draft or the person's own pick supersede preparation.
+      // A change to the draft or to the picked values ends this preparation.
       const settingsKey = JSON.stringify(toolbar.values);
       const generation = captureComposerSubmitGeneration(
         () => runtimeStore.getState().contentRevision,
@@ -3715,8 +3751,7 @@ function ComputerLandingComposer(
     ) => {
       const previous = creatingAdmission.current;
       if (previous?.outcome === "placing") return false;
-      const lineage = stagedSandboxLineage(stage);
-      const cancels = lineage.cancels;
+      const cancels = personCancelCount(composerSurfaceKey);
       // A newer press can supersede an outstanding read, never an issue.
       if (previous?.outcome === "checking") stagedSubmitAttempt.current = null;
       const pressedSource = original.stagedSource ?? null;
@@ -3741,12 +3776,24 @@ function ComputerLandingComposer(
         (findLandingDraft(sourceId)?.namedHostId ??
           liveAdmission.current.placementPin.readResolvedHostId()) === hostId;
       const held = () => sourceId !== null && landingDraftHeldBySend(sourceId);
+      const pressedToolbar = toolbarStore.getState();
+      const samePicks = () =>
+        samePressedPicks(pressedToolbar, toolbarStore.getState());
       const sameDraft = () =>
         original.draftCurrent?.() === true &&
         signedInUserId() === original.accountId &&
         !writePressEnded(original.press);
       const unchanged = () =>
-        sameContent() && sameDestination() && sameDraft() && early() && !held();
+        sameContent() &&
+        sameDestination() &&
+        sameDraft() &&
+        samePicks() &&
+        // A second check reads the toolbar anew: an account that moved by
+        // itself would go out on it.
+        toolbarStore.getState().selection.profileId ===
+          pressedToolbar.selection.profileId &&
+        early() &&
+        !held();
       const attempt = (authority: ManualSendAuthority): CreatingAdmission => {
         const pass: CreatingAdmission = {
           authority,
@@ -3763,6 +3810,7 @@ function ComputerLandingComposer(
           const valid =
             creatingAdmission.current === pass &&
             early() &&
+            samePicks() &&
             authority.current();
           if (!valid && pass.outcome === "intro") pass.outcome = "changed";
           return valid;
@@ -3793,7 +3841,7 @@ function ComputerLandingComposer(
           // That send may still deliver the message. Offer no retry.
           recoveringSource.current = sourceId;
           showRecoveryNotice(sourceId);
-        } else if (lineage.cancels === cancels) {
+        } else if (personCancelCount(composerSurfaceKey) === cancels) {
           // Cancel is the person's own answer and needs no notice.
           raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
         }
@@ -3823,7 +3871,13 @@ function ComputerLandingComposer(
         }),
       );
     },
-    [composerSurfaceKey, raiseHostNotice, showRecoveryNotice, stagedOwnerId],
+    [
+      composerSurfaceKey,
+      raiseHostNotice,
+      showRecoveryNotice,
+      stagedOwnerId,
+      toolbarStore,
+    ],
   );
 
   // After an uncertain transfer the stage may already be gone. The same
