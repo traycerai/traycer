@@ -1,4 +1,5 @@
 import type { CliInstallSource } from "@traycer/protocol/config/installation-records";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   CLI_NPM_PACKAGE_NAME,
   isPackageManagerCliSource,
@@ -79,6 +80,8 @@ export interface CliFloorRemedyInput {
   readonly cliBinaryPath: string | null;
   readonly cliVersion: string | null;
   readonly requiredCliVersion: string | null;
+  /** The refusal is about the Traycer app on that computer, not its CLI. */
+  readonly needsNewerApp: boolean;
   readonly desktopUpdate: DesktopAppUpdateSnapshot | null;
   readonly hostName: string;
 }
@@ -87,6 +90,7 @@ export interface CliFloorRemedyInput {
 export function describeCliFloorRemedy(
   input: CliFloorRemedyInput,
 ): CliFloorRemedy {
+  if (input.needsNewerApp) return describeAppFloorRemedy(input);
   // Reject invalid floors before routing. Older projectors can mark them
   // repairable, but no upgrade can satisfy them. Match CliFloor.repairable
   // so the recheck also stops.
@@ -144,6 +148,51 @@ export function describeCliFloorRemedy(
     posixCliUpgradeCommand(input.cliBinaryPath),
     "Copy command",
   );
+}
+
+// Only the app on the host's own computer counts, so how the CLI got there
+// does not matter, and another computer's app can only be updated over there.
+function describeAppFloorRemedy(input: CliFloorRemedyInput): CliFloorRemedy {
+  const { desktopUpdate, hostName } = input;
+  if (!input.isLocalMachine || desktopUpdate === null) {
+    return {
+      sentence: `Update Traycer first. This host update needs a newer version of the Traycer app on ${hostName}: update the app there and open it once. This page rechecks while it is open.`,
+      actions: [],
+    };
+  }
+  if (!lacksNewerAppGeneration(desktopUpdate)) {
+    return describeDesktopRemedy(desktopUpdate, input);
+  }
+  // The updater looks for no other build while it holds one it downloads or
+  // has downloaded, so a check would do nothing then.
+  const canCheck =
+    desktopUpdate.status === "up-to-date" ||
+    desktopUpdate.status === "available";
+  return {
+    sentence:
+      "This host update needs a newer version of Traycer Desktop, and there is none for you yet. Your current host keeps working.",
+    actions: canCheck
+      ? [{ kind: "desktop-check", label: "Check again", checkOnMount: false }]
+      : [],
+  };
+}
+
+// The refusal means that the host needs a higher epoch than this app's. An
+// update that doesn't raise it, or doesn't say, would end in the same refusal.
+function lacksNewerAppGeneration(snapshot: DesktopAppUpdateSnapshot): boolean {
+  switch (snapshot.status) {
+    case "up-to-date":
+      return true;
+    case "available":
+    case "downloading":
+    case "ready":
+      return (
+        snapshot.latestCompatibilityEpoch === null ||
+        snapshot.latestCompatibilityEpoch <= CURRENT_CLIENT_COMPATIBILITY_EPOCH
+      );
+    default:
+      return false;
+  }
 }
 
 function describePackageManagerRemedy(
@@ -213,7 +262,7 @@ function describeDesktopRemedy(
         ],
       };
     case "ready":
-      return describeDesktopReady(snapshot, version);
+      return describeDesktopReady(snapshot, version, input.needsNewerApp);
     case "up-to-date":
       return {
         sentence:
@@ -247,13 +296,19 @@ function describeDesktopRemedy(
 function describeDesktopReady(
   snapshot: DesktopAppUpdateSnapshot,
   version: string | null,
+  needsNewerApp: boolean,
 ): CliFloorRemedy {
+  // A newer app may still be too old for this host: the exact epoch it needs
+  // is not in the release list, so only the next check can tell.
+  const nextStep = needsNewerApp
+    ? "check this host update again"
+    : "this host update can install";
   // Same precedence as the header: a blocked location wins over manual
   // install guidance, and main's in-flight snapshot disarms every surface.
   const showGuidance =
     snapshot.installBlockedReason === null && snapshot.installGuidance !== null;
   return {
-    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then this host update can install.`,
+    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then ${nextStep}.`,
     actions: [
       {
         kind: "desktop-install",
