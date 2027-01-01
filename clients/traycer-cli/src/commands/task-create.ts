@@ -827,7 +827,14 @@ async function withTraycerAccount(
     )
     .then(
       (response) => response.traycerProfileScope,
-      () => undefined,
+      (error: unknown) => {
+        // Sent unnamed, a Task asked to be paid by Personal could be charged to
+        // the team. Only a host known to read no account gets it that way.
+        const failure = toCliError(hostRpcToCliError(error));
+        if (profileNamed && failure.code !== CLI_ERROR_CODES.HOST_INCOMPATIBLE)
+          throw failure;
+        return undefined;
+      },
     );
   if (scope === undefined) return settings;
   if (profileNamed)

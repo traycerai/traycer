@@ -35,6 +35,7 @@ import {
 import {
   HostMethodVersionUnsatisfiedError,
   HostTransportFailureError,
+  RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
@@ -830,14 +831,66 @@ describe("task create --sandbox", () => {
     expect(result.human).toBe(`${epic.id} ${chat?.chatId} sandbox-plan`);
   });
 
-  it("bills the named team and passes the command's harness selection", async () => {
+  function openTeamSandbox() {
     planMock.mockResolvedValue(TEAM_PLAN);
-    const placement = placementFor({
-      hostId: "host-sbx-1",
-      teamId: "team-acme",
-      createdBy: TASK_CLOUD_EMAIL,
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: "team-acme",
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+  }
+
+  it("stops an explicit ambient Traycer task but allows omission when the team sandbox is unreachable", async () => {
+    openTeamSandbox();
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "providers.list")
+        throw new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "dial failed",
+          requestId: "req-providers",
+          method,
+          fatalDetails: null,
+          replaySafetyFromKey: false,
+        });
+      return CREATED;
     });
-    openMock.mockResolvedValue(placement);
+    const flags = { sandbox: true, team: "acme", harness: "traycer" };
+    const error = await rejection(
+      run({ ...flags, profile: "ambient", idempotencyKey: "personal" }),
+    );
+    expect(epicCreateCalls()).toHaveLength(0);
+
+    await run({ ...flags, idempotencyKey: "implicit" });
+    expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+      settings: { profileId: null },
+      accountContext: { type: "TEAM", teamId: "team-acme" },
+    });
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+  });
+
+  it("binds the Traycer opening to the known sandbox owner unless ambient was explicit", async () => {
+    openTeamSandbox();
+    rpcMock.mockImplementation(async (method) =>
+      method === "providers.list"
+        ? { providers: [], traycerProfileScope: "owner-team" }
+        : CREATED,
+    );
+    for (const profile of [null, "ambient"])
+      await run({ sandbox: true, team: "acme", harness: "traycer", profile });
+    expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+      settings: { profileId: "traycer:team:team-acme" },
+      accountContext: { type: "TEAM", teamId: "team-acme" },
+    });
+    expect(sentCreate(1).chat?.initialMessage).toMatchObject({
+      settings: { profileId: "traycer:personal" },
+      accountContext: { type: "PERSONAL" },
+    });
+  });
+
+  it("bills the named team and passes the command's harness selection", async () => {
+    openTeamSandbox();
 
     await run({ sandbox: true, team: "acme" });
     expect(planMock).toHaveBeenCalledWith(
