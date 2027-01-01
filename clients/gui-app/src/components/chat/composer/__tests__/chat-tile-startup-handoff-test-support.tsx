@@ -539,6 +539,7 @@ export function surfaceProps(
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
         readonly awaitsAccess?: ChatAccessWait;
+        readonly providerFallback?: SurfaceProps["providerFallback"];
       }
     | undefined,
 ): SurfaceProps {
@@ -570,7 +571,7 @@ export function surfaceProps(
       sessionSettingsSeed: committedSettings,
       workspaceAvailability: composerReady,
     },
-    providerFallback: noProviderFallback,
+    providerFallback: options?.providerFallback ?? noProviderFallback,
   };
 }
 

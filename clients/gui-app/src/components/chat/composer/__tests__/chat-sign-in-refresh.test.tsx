@@ -1,4 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  chatRunSettings,
+  pendingReturn,
+} from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import * as selection from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { providersListQueryKey } from "@/lib/query-keys";
 import {
   providersAwaitLoginResponseSchema,
   type ProvidersListResponse,
@@ -18,6 +23,41 @@ import {
 } from "./chat-tile-startup-handoff-test-support";
 
 vi.doUnmock("../provider-reauth-banner");
+vi.doMock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ fileDrops: {} }),
+  useRunnerHostOrNull: () => null,
+}));
+vi.doMock("@/hooks/providers/use-providers-cancel-login-mutation", () => ({
+  useProvidersCancelLogin: () => ({ mutateAsync: () => Promise.resolve() }),
+}));
+const advisory = vi.fn<() => object | null>();
+vi.doMock(
+  "@/components/chat/fallback/use-settled-routing-card-offers-switch",
+  () => ({ useComposerRateLimitAdvisory: advisory }),
+);
+vi.doMock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
+  ChatComposerFallbackBanners: ({
+    topBannerKind,
+  }: {
+    topBannerKind: string;
+  }) => <span>{topBannerKind}</span>,
+}));
+vi.doMock(
+  "@/components/epic-canvas/canvas/tab-body-selected-context",
+  () => selection,
+);
+vi.doMock("@/hooks/providers/use-tab-providers-list-query", () => ({
+  useTabProvidersList: () => {
+    const queryKey = providersListQueryKey(answers.tabHostId);
+    const entry = queryClient.getQueryCache().find({ queryKey, exact: true });
+    return {
+      entryHash: entry?.queryHash,
+      data: entry?.state.data,
+      dataUpdatedAt: entry?.state.dataUpdatedAt,
+      isEnabled: true,
+    };
+  },
+}));
 vi.doMock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => false,
   useHostMethodSupport: () => false,
@@ -74,21 +114,25 @@ vi.doMock("@/hooks/providers/use-providers-login-ownership", () => ({
 }));
 installChatTileStartupHandoffHooks();
 
-function chat(initial: "signed-out" | "signed-in", codexSignedOut: boolean) {
+function chat(
+  initial: "signed-out" | "signed-in",
+  codexSignedOut: boolean,
+  harness: "devin" | "claude",
+) {
+  const provider = harness === "claude" ? "claude-code" : "devin";
+  queryClient.clear();
   vi.clearAllMocks();
-  answers.harnesses = [harnessRow("devin", {}), harnessRow("codex", {})];
-  setCommittedSettings({
-    ultracode: false,
-    harnessId: "devin",
-    model: "swe-2-high",
-    permissionMode: "supervised",
-    reasoningEffort: null,
-    serviceTier: null,
-    agentMode: "regular",
+  advisory.mockReturnValue(null);
+  answers.harnesses = [harnessRow(harness, {}), harnessRow("codex", {})];
+  const current = chatRunSettings({
+    harnessId: harness,
+    model: harness === "claude" ? "claude-sonnet-4-6" : "swe-2-high",
     profileId: null,
   });
-  const base = providerRow("devin", null);
-  function tree(
+  setCommittedSettings(current);
+  const base = providerRow(provider, null);
+  let updatedAt = Date.now();
+  function publish(
     status: "signed-out" | "signed-in" | "unchecked" | "unknown" | "configured",
   ) {
     const signedOut = status === "signed-out";
@@ -118,19 +162,19 @@ function chat(initial: "signed-out" | "signed-in", codexSignedOut: boolean) {
       candidates: [
         {
           kind: "bundled",
-          path: "/bin/devin",
+          path: "/bin/" + harness,
           version: "1",
           available: true,
           versionPending: false,
         },
       ],
       loginCapability: {
-        oauthArgs: ["acp"],
+        oauthArgs: harness === "devin" ? ["acp"] : ["auth", "login"],
         token: null,
         codePaste: null,
         terminalLogin: null,
         remoteSafe: null,
-        selfOpensBrowser: {},
+        selfOpensBrowser: harness === "devin" ? {} : null,
       },
     };
     const codex: ProvidersListResponse["providers"][number] = codexSignedOut
@@ -151,14 +195,44 @@ function chat(initial: "signed-out" | "signed-in", codexSignedOut: boolean) {
         }
       : { ...providerRow("codex", null), authPending: true };
     answers.providers = [row, codex];
-    return (
-      <QueryClientProvider client={queryClient}>
-        {tileUi(TILE, true, undefined)}
-      </QueryClientProvider>
+    queryClient.setQueryData(
+      providersListQueryKey(answers.tabHostId),
+      { providers: answers.providers, native: null },
+      { updatedAt: ++updatedAt },
     );
   }
-  const view = render(tree(initial));
-  return (status: Parameters<typeof tree>[0]) => view.rerender(tree(status));
+  function tree(selected: boolean, switchBack: boolean) {
+    const options = switchBack
+      ? {
+          providerFallback: {
+            pending: undefined,
+            pendingReturn: pendingReturn({
+              preferredTuple: chatRunSettings({
+                harnessId: "codex",
+                model: "gpt-6.1-sol",
+                profileId: null,
+              }),
+              fallbackTuple: current,
+              queuedItemsMoving: 0,
+              traversalId: "switch-back",
+              revision: 1,
+            }),
+          },
+        }
+      : undefined;
+    return (
+      <selection.TabBodySelectedContext value={selected}>
+        {tileUi(TILE, true, options)}
+      </selection.TabBodySelectedContext>
+    );
+  }
+  publish(initial);
+  const view = render(tree(true, false));
+  return (status: Parameters<typeof publish>[0] | boolean | "switch-back") => {
+    if (typeof status !== "boolean" && status !== "switch-back")
+      publish(status);
+    view.rerender(tree(status !== false, status === "switch-back"));
+  };
 }
 
 it.each(["starting", "waiting"])(
@@ -168,7 +242,7 @@ it.each(["starting", "waiting"])(
     const timeout = Promise.withResolvers<ProvidersAwaitLoginResponse>();
     start.mockReturnValueOnce(launch.promise);
     wait.mockReturnValueOnce(timeout.promise);
-    const list = chat("signed-out", false);
+    const list = chat("signed-out", false, "devin");
     const press = await screen.findByRole("button", { name: "Sign in" });
     vi.useFakeTimers();
     try {
@@ -199,7 +273,18 @@ it.each(["starting", "waiting"])(
         });
         return timeout.promise.then(() => undefined);
       });
+      list("unchecked");
       expect(screen.getByText("Authentication timed out")).toBeDefined();
+      const offer = phase === "starting" ? "fallback-return" : "rate-limit";
+      if (offer === "fallback-return") list("switch-back");
+      else {
+        advisory.mockReturnValue({});
+        list("unchecked");
+      }
+      expect(screen.getByText(offer)).toBeDefined();
+      advisory.mockReturnValue(null);
+      list("unchecked");
+      expect(screen.queryByText("Authentication timed out")).toBeNull();
       expect(start).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -210,7 +295,7 @@ it.each(["starting", "waiting"])(
 it("announces recovery when the list confirms it before the wait answers", async () => {
   const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
   wait.mockReturnValueOnce(result.promise);
-  const list = chat("signed-out", false);
+  const list = chat("signed-out", false, "devin");
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
   await screen.findByRole("button", { name: "Cancel" });
   list("unchecked");
@@ -233,16 +318,16 @@ it("announces recovery when the list confirms it before the wait answers", async
 });
 
 it("keeps a healthy chat clear while checking", async () => {
-  const list = chat("signed-in", false);
+  const list = chat("signed-in", false, "devin");
   await screen.findByRole("textbox");
   list("unchecked");
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
 });
 
 it.each(["provider", "account", "computer"])(
-  "forgets a sign-out on a change of %s",
+  "ends an open attempt on a change of %s",
   async (change) => {
-    const list = chat("signed-out", false);
+    const list = chat("signed-out", false, "devin");
     const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
     wait.mockReturnValueOnce(result.promise);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -290,41 +375,101 @@ function switchToCodex() {
   expect(toolbar.getState().selection.harnessId).toBe("codex");
 }
 
-it.each(["unchecked", "signed-out"] as const)(
-  "clears the sign-out once when the wait succeeds from %s and the list only says configured",
-  async (before) => {
+function approved(provider: "devin" | "claude-code") {
+  const base = providerRow(provider, null);
+  const { candidates } = answers.providers[0];
+  return providersAwaitLoginResponseSchema.parse({
+    state: {
+      ...base,
+      candidates,
+      auth: { ...base.auth, status: "authenticated" },
+    },
+    existingProfileId: null,
+    codeRejected: false,
+    refusal: null,
+    signInRecordingEnded: null,
+  });
+}
+
+it.each(["devin", "claude"] as const)(
+  "announces %s approval once across tab selection and a configured list",
+  async (harness) => {
     const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
     wait.mockReturnValueOnce(result.promise);
-    const list = chat("signed-out", false);
+    const list = chat("signed-out", false, harness);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByRole("button", { name: "Cancel" });
-    list(before);
+    list("unchecked");
+    list("configured");
     expect(success).not.toHaveBeenCalled();
-    const base = providerRow("devin", null);
-    const answer = providersAwaitLoginResponseSchema.parse({
-      state: { ...base, auth: { ...base.auth, status: "authenticated" } },
-      existingProfileId: null,
-      codeRejected: false,
-      refusal: null,
-      signInRecordingEnded: null,
-    });
     await act(() => {
-      result.resolve(answer);
+      result.resolve(approved(harness === "devin" ? "devin" : "claude-code"));
       return result.promise.then(() => undefined);
     });
     list("configured");
     expect(screen.queryByRole("button", { name: /Sign in/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    expect(success).toHaveBeenCalledWith("Devin reconnected");
+    expect(success).toHaveBeenCalledWith(
+      harness === "devin" ? "Devin reconnected" : "Claude Code reconnected",
+    );
+    list(false);
+    list(true);
+    expect(screen.queryByRole("button", { name: /Sign in/ })).toBeNull();
     list("signed-in");
     expect(success).toHaveBeenCalledTimes(1);
   },
 );
 
+it("honors a newer sign-out during the refresh after approval", async () => {
+  const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+  wait.mockReturnValueOnce(result.promise);
+  const list = chat("signed-out", false, "devin");
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  await screen.findByRole("button", { name: "Cancel" });
+  list("unchecked");
+  const refreshing = vi.fn();
+  const finish = Promise.withResolvers<void>();
+  const invalidate = queryClient.invalidateQueries.bind(queryClient);
+  const spy = vi
+    .spyOn(queryClient, "invalidateQueries")
+    .mockImplementation((filters, options) => {
+      if (filters?.queryKey?.includes("providers.list")) {
+        refreshing();
+        return finish.promise;
+      }
+      return invalidate(filters, options);
+    });
+  try {
+    await act(() => {
+      result.resolve(approved("devin"));
+      return result.promise.then(() => undefined);
+    });
+    expect(refreshing).toHaveBeenCalled();
+    list("signed-out");
+    await act(() => {
+      finish.resolve();
+      return finish.promise;
+    });
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+    expect(success).toHaveBeenCalledTimes(1);
+    list("unchecked");
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  } finally {
+    finish.resolve();
+    spy.mockRestore();
+  }
+});
+
+it("follows the list when nobody pressed Sign in", async () => {
+  const list = chat("signed-out", false, "devin");
+  await screen.findByRole("button", { name: "Sign in" });
+  list("unchecked");
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
 it.each(["directly", "after unchecked"])(
   "ends the original wait on switching to signed-out Codex %s",
   async (when) => {
-    const list = chat("signed-out", true);
+    const list = chat("signed-out", true, "devin");
     wait.mockReturnValueOnce(
       Promise.withResolvers<ProvidersAwaitLoginResponse>().promise,
     );
@@ -348,3 +493,103 @@ it.each(["directly", "after unchecked"])(
     }
   },
 );
+
+it.each(["Cancel", "leaving the tab"])(
+  "closes an unchecked attempt on %s",
+  async (action) => {
+    const list = chat("signed-out", false, "devin");
+    wait.mockReturnValueOnce(
+      Promise.withResolvers<ProvidersAwaitLoginResponse>().promise,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    list("unchecked");
+    if (action === "Cancel") fireEvent.click(cancel);
+    else {
+      const aborted = Promise.withResolvers<void>();
+      wait.mock.calls[0][2].signal.addEventListener(
+        "abort",
+        () => aborted.resolve(),
+        { once: true },
+      );
+      list(false);
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      await aborted.promise;
+      list(true);
+    }
+    expect(wait.mock.calls[0][2].signal.aborted).toBe(true);
+    expect(screen.queryByRole("button", { name: /Sign in|Cancel/ })).toBeNull();
+    expect(success).not.toHaveBeenCalled();
+    list("signed-out");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+  },
+);
+
+it.each(["devin", "claude"] as const)(
+  "does not rearm %s from the same cached sign-out on tab return",
+  async (harness) => {
+    const list = chat("signed-out", false, harness);
+    const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+    wait.mockReturnValueOnce(result.promise);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await screen.findByRole("button", { name: "Cancel" });
+    await act(() => {
+      result.resolve(approved(harness === "devin" ? "devin" : "claude-code"));
+      return result.promise.then(() => undefined);
+    });
+    expect(success).toHaveBeenCalledTimes(1);
+    list(false);
+    list(true);
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+    list("signed-in");
+    expect(success).toHaveBeenCalledTimes(1);
+    list("signed-out");
+    list("signed-in");
+    expect(success).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["devin", "claude"] as const)(
+  "allows a fresh %s press to rearm the notice on a cached sign-out",
+  async (harness) => {
+    const list = chat("signed-out", false, harness);
+    const answer = approved(harness === "devin" ? "devin" : "claude-code");
+    for (const count of [1, 2]) {
+      const press = await screen.findByRole("button", { name: "Sign in" });
+      const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+      wait.mockReturnValueOnce(result.promise);
+      fireEvent.click(press);
+      await screen.findByRole("button", { name: "Cancel" });
+      await act(() => {
+        result.resolve(answer);
+        return result.promise.then(() => undefined);
+      });
+      expect(success).toHaveBeenCalledTimes(count);
+    }
+    list("signed-in");
+    expect(success).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("lets an advisory replace the retry after a wait ends without a verdict", async () => {
+  const list = chat("signed-out", false, "devin");
+  const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+  wait.mockReturnValueOnce(result.promise);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  await screen.findByRole("button", { name: "Cancel" });
+  advisory.mockReturnValue({});
+  list("unchecked");
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+  await act(() => {
+    result.resolve({
+      state: null,
+      installation: null,
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+    });
+    return result.promise.then(() => undefined);
+  });
+  expect(screen.getByText("rate-limit")).toBeDefined();
+  expect(success).not.toHaveBeenCalled();
+});

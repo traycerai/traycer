@@ -67,6 +67,7 @@ vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
     const queryKey = [mocks.entryHash];
     return {
       data: client.getQueryData<{ providers: ProviderCliState[] }>(queryKey),
+      dataUpdatedAt: client.getQueryState(queryKey)?.dataUpdatedAt,
       entryHash: client.defaultQueryOptions({ queryKey }).queryHash,
       isFetching: mocks.isFetching,
       isError: false,
