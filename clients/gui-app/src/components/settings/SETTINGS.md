@@ -125,10 +125,12 @@ changed in old tasks", which opens an example of the lesson and holds the
 no step, so it is in neither number. The page stays in the sidebar when every
 step is done, because it is also where the What's new tour is opened again.
 
-A window whose first address is under `/settings` opens with neither the
-first-run setup nor the What's new tour for that page load
-(`routersOpenedOnSettings`). Neither is recorded as done, so both come on the
-next start that opens elsewhere.
+A window whose first address shows Settings opens with neither the first-run
+setup nor the What's new tour for that page load (`routersOpenedOnSettings`).
+That is an address under `/settings` and, on the website, one that opens
+Settings over another page (`settingsOverlay`), as a reload does. An app that
+comes back to such an overlay starts as usual. Neither is recorded as done, so
+both come on the next start that opens elsewhere.
 
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.

@@ -15,6 +15,7 @@ import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-
 import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { readActiveEpicIdFromPath, readDraftIdFromPath } from "@/lib/routes";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
 import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
@@ -112,6 +113,9 @@ export function RootComponent() {
     select: (state) =>
       state.location.pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   });
+  const isSettingsPage = useRouterState({
+    select: (state) => isSettingsPath(state.location.pathname),
+  });
   const isTaskOrStartPage = useRouterState({
     select: ({ location: { pathname } }) =>
       readDraftIdFromPath(pathname) !== null ||
@@ -139,7 +143,7 @@ export function RootComponent() {
   // launches there came for that.
   const whatsNew = useWhatsNewLaunch({
     admitted: admission.admitted,
-    busy: isHostIndependentRoute || openedOnSettings,
+    busy: isSettingsPage || openedOnSettings,
   });
   const isStandalone = !admission.admitted || inSetup || whatsNew !== "none";
   useWhatsNewEndsWithApp(!isStandalone);

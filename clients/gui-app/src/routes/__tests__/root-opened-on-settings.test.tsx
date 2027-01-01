@@ -1,7 +1,8 @@
 /**
- * A window whose first address is under `/settings` opens with neither the
- * first-run setup nor the What's new tour, and records neither as done. The
- * router is `createAppRouter`'s, under the real root component.
+ * A window whose first address shows Settings, its own page or, on the
+ * website, the overlay over another page, opens with neither the first-run
+ * setup nor the What's new tour, and records neither as done. The router is
+ * `createAppRouter`'s, under the real root component.
  */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +10,7 @@ import { RouterContextProvider } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
 import { createAppRouter } from "@/router";
+import { setMobileApp } from "@/lib/mobile-app";
 import { RootComponent } from "@/routes/root-route-components";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -43,7 +45,16 @@ vi.mock("@/components/settings/move/one-plan/one-plan-move-dialog", () => ({
 
 const FINISHED_AT = 1_700_000_000_000;
 
-function openWindow(firstAddress: string) {
+const OVERLAY_OVER_DRAFT =
+  "/draft/6f9619ff-8b86-4d11-b42d-00cf4fc964ff?settingsOverlay=true";
+
+/** A website reload: the router reads the browser's own address. */
+function openReloadedWindow(address: string) {
+  window.history.replaceState(null, "", address);
+  return openWindow(null);
+}
+
+function openWindow(firstAddress: string | null) {
   const runnerHost = createFakeRunnerHost({ hostLifecycle: null });
   const reported = vi.spyOn(runnerHost, "reportVisibleScreen");
   const router = createAppRouter(firstAddress, null);
@@ -102,6 +113,8 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
+  setMobileApp(false);
+  window.history.replaceState(null, "", "/");
 });
 
 describe("the first-run setup, still due", () => {
@@ -120,6 +133,15 @@ describe("the first-run setup, still due", () => {
       expectNothingRecorded();
     },
   );
+
+  it("waits for a later start when a reload finds Settings open over a page", () => {
+    const opened = openReloadedWindow(OVERLAY_OVER_DRAFT);
+
+    expect(screen.getByTestId("app-is-drawn")).toBeTruthy();
+    expect(opened.screenKind()).not.toBe("onboarding");
+    expect(useOnboardingStore.getState().completedAt).toBeNull();
+    expectNothingRecorded();
+  });
 
   it("shows in a window opened elsewhere, and stays on a later visit to Settings", () => {
     const opened = openWindow("/");
@@ -154,6 +176,32 @@ describe("the What's new tour, still owed", () => {
     expect(screen.getByTestId("app-is-drawn")).toBeTruthy();
     expect(useWhatsNewStore.getState().phase).toBe("closed");
     expectNothingRecorded();
+  });
+
+  it("does not come when a reload finds Settings open over a page", () => {
+    openReloadedWindow(OVERLAY_OVER_DRAFT);
+
+    expect(screen.getByTestId("app-is-drawn")).toBeTruthy();
+    expect(useWhatsNewStore.getState().phase).toBe("closed");
+    expectNothingRecorded();
+  });
+
+  it.each([
+    "/draft/6f9619ff-8b86-4d11-b42d-00cf4fc964ff?historyOverlay=true",
+    "/settings-old",
+  ])("takes the window first when a reload is on %s", (address) => {
+    openReloadedWindow(address);
+
+    expect(screen.queryByTestId("app-is-drawn")).toBeNull();
+    expect(useWhatsNewStore.getState().phase).toBe("undecided");
+  });
+
+  it("takes the window first in an app that restores the Settings overlay", () => {
+    setMobileApp(true);
+    openWindow(OVERLAY_OVER_DRAFT);
+
+    expect(screen.queryByTestId("app-is-drawn")).toBeNull();
+    expect(useWhatsNewStore.getState().phase).toBe("undecided");
   });
 
   it("takes the window first when it opens elsewhere", () => {
