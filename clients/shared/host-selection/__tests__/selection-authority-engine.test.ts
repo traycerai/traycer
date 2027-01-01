@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type AuthorityIdentitySource,
@@ -2628,6 +2636,236 @@ describe("SelectionAuthorityEngineImpl - fleet shift", () => {
     });
 
     authority.dispose();
+  });
+});
+
+function controllableOutage(): {
+  readonly signal: LocalHostOutageSignal;
+  set(inExpectedOutage: boolean): void;
+} {
+  let state = false;
+  const listeners = new Set<(inExpectedOutage: boolean) => void>();
+  return {
+    signal: {
+      inExpectedOutage: () => state,
+      onChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    set: (inExpectedOutage) => {
+      state = inExpectedOutage;
+      for (const listener of Array.from(listeners)) listener(state);
+    },
+  };
+}
+
+describe("SelectionAuthorityEngineImpl - why a failover gave a host up", () => {
+  const START_REFUSED: LocalHostEnsurePort = {
+    ensureReady: () =>
+      Promise.resolve({ ok: false, reason: "no start", deferred: false }),
+  };
+
+  function lostHost(localHostEnsure: LocalHostEnsurePort): {
+    readonly authority: TestAuthority;
+    readonly outage: { set(inExpectedOutage: boolean): void };
+    readonly report: (evidence: SelectionEvidenceReport) => void;
+    readonly establishH: () => void;
+    readonly losses: () => readonly unknown[];
+  } {
+    const outage = controllableOutage();
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local"), fleetHost("R", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+      localHostEnsure,
+      localHostOutage: outage.signal,
+    });
+    onTestFinished(() => authority.dispose());
+    const incarnation = attachReporter(authority.engine, "window");
+    return {
+      authority,
+      outage,
+      report: (evidence) =>
+        authority.engine.ingestEvidence("window", incarnation, evidence),
+      establishH: () => establish(authority, incarnation, "H", "first"),
+      losses: () =>
+        authority.events.flatMap((event) =>
+          event.kind === "selection" &&
+          event.change.previousEffectiveHostId === "H" &&
+          event.change.effectiveHostId !== "H"
+            ? [event.change.previousEffectiveLoss]
+            : [],
+        ),
+    };
+  }
+
+  it("names a refused version", () => {
+    const { establishH, report, losses } = lostHost(readyLocalHostEnsurePort());
+    establishH();
+    report(compatIncompatible("H", "first", INCOMPAT_DETAIL));
+    expect(losses()).toEqual(["version_refused"]);
+  });
+
+  it("names a connection that did not come back in time", () => {
+    const { authority, establishH, report, losses } = lostHost(
+      readyLocalHostEnsurePort(),
+    );
+    establishH();
+    report(sessionEvidence("H", "first", "lost", 0));
+    authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(losses()).toEqual(["connection_lost"]);
+  });
+
+  it("names a host that announced its final stop", async () => {
+    const { establishH, report, losses } = lostHost(START_REFUSED);
+    establishH();
+    report({ kind: "final-stop", hostId: "H", hostInstanceId: "first", at: 0 });
+    report(sessionEvidence("H", "first", "lost", 0));
+    await vi.waitFor(() => expect(losses()).toEqual(["host_stopped"]));
+  });
+
+  it("names a local host that could not be started", async () => {
+    const { losses } = lostHost(START_REFUSED);
+    await vi.waitFor(() => expect(losses()).toEqual(["local_start_failed"]));
+  });
+
+  it("names an announced restart that took too long", () => {
+    const { authority, establishH, report, losses } = lostHost(
+      readyLocalHostEnsurePort(),
+    );
+    establishH();
+    report(restartIntent("H", "restart-1", null, 0));
+    report(sessionEvidence("H", "first", "lost", 0));
+    authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(losses()).toEqual(["restart_overran"]);
+  });
+
+  it("names a restart by this app that took too long", async () => {
+    const start = Promise.resolve({ ok: true } as const);
+    const { authority, outage, establishH, report, losses } = lostHost({
+      ensureReady: () => start,
+    });
+    establishH();
+    // The engine's own start at launch is over before the restart begins.
+    await start;
+    await Promise.resolve();
+    outage.set(true);
+    report(sessionEvidence("H", "first", "lost", 0));
+    authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(losses()).toEqual(["restart_overran"]);
+  });
+
+  it("does not take the engine's own start of a lost host for a restart", () => {
+    const starts: Array<() => void> = [];
+    const { authority, outage, establishH, report, losses } = lostHost({
+      ensureReady: () => {
+        starts.push(() => outage.set(true));
+        return new Promise(() => undefined);
+      },
+    });
+    establishH();
+    report(sessionEvidence("H", "first", "lost", 0));
+    for (const start of starts) start();
+    authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(losses()).toEqual(["connection_lost"]);
+  });
+
+  /** Two remote computers, none of which has answered yet. */
+  function unprovenRemote(): {
+    readonly authority: TestAuthority;
+    readonly lost: string;
+    readonly other: string;
+    readonly report: (evidence: SelectionEvidenceReport) => void;
+    readonly lastChange: () => SelectionChange | null;
+  } {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    onTestFinished(() => authority.dispose());
+    const incarnation = attachReporter(authority.engine, "window");
+    const lost = authority.engine.snapshot().effectiveHostId;
+    if (lost === null) throw new Error("expected a selected host");
+    return {
+      authority,
+      lost,
+      other: lost === "A" ? "B" : "A",
+      report: (evidence) =>
+        authority.engine.ingestEvidence("window", incarnation, evidence),
+      lastChange: () =>
+        parseSelectionChange(lastSelectionChange(authority.events)),
+    };
+  }
+
+  it("names refused connections", () => {
+    const { lost, other, report, lastChange } = unprovenRemote();
+    for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+      report(dialRefusal(lost, `refused-${i}`, i));
+    }
+    expect(lastChange()).toMatchObject({
+      previousEffectiveHostId: lost,
+      effectiveHostId: other,
+      previousEffectiveLoss: "connections_refused",
+    });
+  });
+
+  it("names a restart that a computer which never answered doesn't come back from", () => {
+    const { authority, lost, other, report, lastChange } = unprovenRemote();
+    report(restartIntent(lost, "restart-1", null, 0));
+    authority.clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS);
+    expect(lastChange()).toMatchObject({
+      previousEffectiveHostId: lost,
+      effectiveHostId: other,
+      previousEffectiveLoss: "restart_overran",
+    });
+  });
+
+  it("names a computer nobody is signed in on", () => {
+    const { lost, other, report, lastChange } = unprovenRemote();
+    report({ kind: "nobody-signed-in", hostId: lost, at: 0 });
+    expect(lastChange()).toMatchObject({
+      previousEffectiveHostId: lost,
+      effectiveHostId: other,
+      previousEffectiveLoss: "signed_out",
+    });
+  });
+
+  it("does not call a usable computer lost when a better one replaces it", () => {
+    const { lost, other, report, lastChange } = unprovenRemote();
+    report(compatCompatible(other, null));
+    expect(lastChange()).toMatchObject({
+      previousEffectiveHostId: lost,
+      effectiveHostId: other,
+      previousEffectiveLoss: "replaced",
+    });
+  });
+
+  it("carries no reason when no failover gave a host up", () => {
+    const { losses, authority } = lostHost(readyLocalHostEnsurePort());
+    authority.fleet.publish(0, null, [fleetHost("R", "remote")]);
+    expect(losses()).toEqual([undefined]);
+  });
+
+  it("reads a reason it does not know as other", () => {
+    expect(
+      parseSelectionChange({
+        targetHostId: null,
+        effectiveHostId: null,
+        previousEffectiveHostId: "H",
+        previousEffectiveLoss: "a newer reason",
+        cause: "failover",
+      }),
+    ).toMatchObject({ previousEffectiveLoss: "other" });
   });
 });
 
@@ -8967,27 +9205,6 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
 });
 
 describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local computer starts or restarts", () => {
-  function controllableOutage(): {
-    readonly signal: LocalHostOutageSignal;
-    set(inExpectedOutage: boolean): void;
-  } {
-    let state = false;
-    const listeners = new Set<(inExpectedOutage: boolean) => void>();
-    return {
-      signal: {
-        inExpectedOutage: () => state,
-        onChanged: (listener) => {
-          listeners.add(listener);
-          return { dispose: () => listeners.delete(listener) };
-        },
-      },
-      set: (inExpectedOutage) => {
-        state = inExpectedOutage;
-        for (const listener of Array.from(listeners)) listener(state);
-      },
-    };
-  }
-
   async function ownComputerAuthority(input: {
     readonly poolConfigured: boolean;
     readonly remotes: readonly string[];

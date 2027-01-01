@@ -33,6 +33,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostFleetEntry,
+  type HostLeaseSnapshot,
+  type HostLossReason,
   type SelectionAuthorityClient,
   type SelectionChange,
   type SelectionReattachRequired,
@@ -269,7 +271,11 @@ describe("mountSelectionAuthorityBridge", () => {
       log: silentAuthorityLog,
     });
     await kernel.start();
-    const bridge = mountSelectionAuthorityBridge({ client, kernel });
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostVersionOf: () => null,
+    });
     const host = remoteEntry("host-legacy", null);
 
     expect(client.attach).toHaveBeenCalledWith(
@@ -353,6 +359,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
 
     // Kernel already started; the opening bind is subscribe-time
@@ -378,9 +385,11 @@ describe("mountSelectionAuthorityBridge", () => {
       identityKey: "acct-1",
     });
     const kernel = await startKernel(authority.client);
+    let directoryVersion = "2.0.0";
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: (hostId) => (hostId === "L" ? directoryVersion : null),
     });
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     const observed: Array<{
@@ -403,6 +412,8 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
     kernel.sessionEstablished("R", "remote-ready", "remote-relay", null);
     kernel.sessionEstablished("L", "local-first", "local-ws", null);
+    // An update starts another version before the app gives the host up.
+    directoryVersion = "2.0.1";
     kernel.sessionLost("L", "local-first", "local-ws");
     authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("R");
@@ -415,7 +426,7 @@ describe("mountSelectionAuthorityBridge", () => {
     ]);
     expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.HostFailover,
-      null,
+      { reason: "connection_lost", host_version: "2.0.0" },
     );
 
     trackSpy.mockClear();
@@ -429,7 +440,7 @@ describe("mountSelectionAuthorityBridge", () => {
     });
     expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.HostRecovered,
-      null,
+      { host_version: "2.0.1" },
     );
 
     trackSpy.mockClear();
@@ -479,6 +490,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: fakeClient,
       kernel,
+      hostVersionOf: () => null,
     });
     expect(selectionListeners.length).toBeGreaterThanOrEqual(2);
     const emit = (event: SelectionRevisioned<SelectionChange>): void => {
@@ -578,7 +590,11 @@ describe("mountSelectionAuthorityBridge", () => {
       },
     };
     const kernel = await startKernel(client);
-    const bridge = mountSelectionAuthorityBridge({ client, kernel });
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostVersionOf: () => null,
+    });
     const resets: Array<Parameters<FollowingSurfaceResetListener>[0]> = [];
     const unsubscribe = subscribeFollowingSurfaceReset((event) =>
       resets.push(event),
@@ -600,7 +616,7 @@ describe("mountSelectionAuthorityBridge", () => {
     ]);
   });
 
-  it("tracks recovery after a fleet shift without interrupting the user", async () => {
+  it("tracks no recovery for a computer that no failover gave up", async () => {
     const listeners: Array<
       (event: SelectionRevisioned<SelectionChange>) => void
     > = [];
@@ -631,7 +647,11 @@ describe("mountSelectionAuthorityBridge", () => {
     const toastSpy = vi.spyOn(toast, "info");
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     const kernel = await startKernel(client);
-    const bridge = mountSelectionAuthorityBridge({ client, kernel });
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostVersionOf: () => null,
+    });
     onTestFinished(() => {
       bridge.dispose();
       kernel.dispose();
@@ -668,11 +688,196 @@ describe("mountSelectionAuthorityBridge", () => {
       },
     });
     expect(toastSpy).not.toHaveBeenCalled();
-    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
-      AnalyticsEvent.HostRecovered,
-      null,
-    );
+    expect(trackSpy).not.toHaveBeenCalled();
   });
+
+  /** A bridge over a client the test drives, on a computer `L` it never proved. */
+  async function drivenBridge(
+    hostVersionOf: (hostId: string) => string | null,
+  ): Promise<{
+    readonly tracked: () => readonly unknown[];
+    readonly lose: (reason: HostLossReason) => void;
+    readonly select: (accountId: string) => void;
+    readonly selectWithLateEvent: () => void;
+    readonly lease: (status: "connecting" | "ready") => void;
+  }> {
+    const selectionListeners: Array<
+      (event: SelectionRevisioned<SelectionChange>) => void
+    > = [];
+    const leaseListeners: Array<
+      (event: SelectionRevisioned<readonly HostLeaseSnapshot[]>) => void
+    > = [];
+    const noSub: SelectionSubscription = { dispose: () => undefined };
+    const client: SelectionAuthorityClient = {
+      attach: () =>
+        Promise.resolve({
+          ok: true,
+          incarnationId: "inc-driven",
+          snapshot: {
+            contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            revision: 0,
+            targetHostId: "L",
+            effectiveHostId: "L",
+            servingPeer: { kind: "computer", hostId: "L" },
+            noPeerPresentation: null,
+            leases: [],
+          },
+        }),
+      reportEvidence: () => Promise.resolve(),
+      onSelectionChanged: (listener) => {
+        selectionListeners.push(listener);
+        return noSub;
+      },
+      onLeasesChanged: (listener) => {
+        leaseListeners.push(listener);
+        return noSub;
+      },
+      onReattachRequired: () => noSub,
+    };
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const kernel = await startKernel(client);
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostVersionOf,
+    });
+    onTestFinished(() => {
+      bridge.dispose();
+      kernel.dispose();
+    });
+    let revision = 0;
+    const lost = (
+      reason: HostLossReason,
+    ): SelectionRevisioned<SelectionChange> => ({
+      revision: (revision += 1),
+      change: {
+        targetHostId: "L",
+        previousEffectiveHostId: "L",
+        effectiveHostId: null,
+        servingPeer: null,
+        previousServingPeer: null,
+        noPeerPresentation: null,
+        cause: "failover",
+        previousEffectiveLoss: reason,
+      },
+    });
+    const selected = (
+      accountId: string,
+    ): SelectionRevisioned<SelectionChange> => ({
+      revision: (revision += 1),
+      change: {
+        targetHostId: "L",
+        previousEffectiveHostId: null,
+        effectiveHostId: "L",
+        servingPeer: { kind: "computer", hostId: "L" },
+        previousServingPeer: null,
+        noPeerPresentation: null,
+        cause: "recovery",
+        fleetMembership: { accountId, complete: true, hostIds: ["L"] },
+      },
+    });
+    const emit = (event: SelectionRevisioned<SelectionChange>): void => {
+      for (const listener of selectionListeners) listener(event);
+    };
+    const lease = (status: "connecting" | "ready"): void => {
+      revision += 1;
+      for (const listener of leaseListeners) {
+        listener({ revision, change: [{ hostId: "L", status, dead: null }] });
+      }
+    };
+    return {
+      tracked: () => trackSpy.mock.calls,
+      lose: (reason) => emit(lost(reason)),
+      select: (accountId) => emit(selected(accountId)),
+      selectWithLateEvent: () => {
+        // The kernel listens first. It has the loss and the return before the
+        // bridge gets the event that says why.
+        const [kernelListener, bridgeListener] = selectionListeners;
+        const loss = lost("host_stopped");
+        kernelListener(loss);
+        kernelListener(selected("acct-1"));
+        bridgeListener(loss);
+      },
+      lease,
+    };
+  }
+
+  it("tracks a recovery only once the lost computer is ready, not each time it is selected again", async () => {
+    const { tracked, lose, select, lease } = await drivenBridge(
+      () => "/Users/someone/build",
+    );
+
+    // The computer can't start: the app selects it at every try.
+    select("acct-1");
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      lose("local_start_failed");
+      lease("connecting");
+      select("acct-1");
+    }
+    const failover = [
+      AnalyticsEvent.HostFailover,
+      { reason: "local_start_failed", host_version: "other" },
+    ];
+    expect(tracked()).toEqual([failover, failover, failover]);
+
+    lease("ready");
+    lease("connecting");
+    lease("ready");
+    expect(tracked().slice(3)).toEqual([
+      [AnalyticsEvent.HostRecovered, { host_version: "other" }],
+    ]);
+  });
+
+  it("tracks a recovery that came before the event of its failover", async () => {
+    const { tracked, selectWithLateEvent, lease } = await drivenBridge(
+      () => "2.0.0",
+    );
+    lease("ready");
+
+    selectWithLateEvent();
+
+    expect(tracked()).toEqual([
+      [
+        AnalyticsEvent.HostFailover,
+        { reason: "host_stopped", host_version: "2.0.0" },
+      ],
+      [AnalyticsEvent.HostRecovered, { host_version: "2.0.0" }],
+    ]);
+  });
+
+  it("names the version that refused the app, not the one it replaced", async () => {
+    let directoryVersion = "1.5.4";
+    const { tracked, lose, lease } = await drivenBridge(() => directoryVersion);
+    lease("ready");
+    directoryVersion = "2.0.0";
+
+    lose("version_refused");
+
+    expect(tracked()).toEqual([
+      [
+        AnalyticsEvent.HostFailover,
+        { reason: "version_refused", host_version: "2.0.0" },
+      ],
+    ]);
+  });
+
+  it.each([
+    ["was only replaced", "replaced", "acct-1"],
+    ["was lost under another account", "host_stopped", "acct-2"],
+  ] as const)(
+    "tracks no recovery for a computer that %s",
+    async (_name, reason, returnsUnder) => {
+      const { tracked, lose, select, lease } = await drivenBridge(() => null);
+      select("acct-1");
+      lose(reason);
+      select(returnsUnder);
+      lease("ready");
+
+      expect(tracked()).toEqual([
+        [AnalyticsEvent.HostFailover, { reason, host_version: "unknown" }],
+      ]);
+    },
+  );
 
   it("(e) a replayed/stale revision is tracked at most once", async () => {
     // A real engine never redelivers a revision. Deliver the same event
@@ -713,6 +918,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: fakeClient,
       kernel,
+      hostVersionOf: () => null,
     });
     expect(selectionListeners.length).toBe(2);
     const change: SelectionChange = {
@@ -721,8 +927,9 @@ describe("mountSelectionAuthorityBridge", () => {
       servingPeer: { kind: "computer", hostId: "H" },
       previousServingPeer: null,
       noPeerPresentation: null,
-      previousEffectiveHostId: null,
-      cause: "recovery",
+      previousEffectiveHostId: "G",
+      previousEffectiveLoss: "host_stopped",
+      cause: "failover",
     };
     const emit = (event: SelectionRevisioned<SelectionChange>): void => {
       for (const listener of selectionListeners) listener(event);
@@ -736,8 +943,8 @@ describe("mountSelectionAuthorityBridge", () => {
     emit({ revision: 3, change });
     expect(g4Events.length).toBe(1);
     expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
-      AnalyticsEvent.HostRecovered,
-      null,
+      AnalyticsEvent.HostFailover,
+      { reason: "host_stopped", host_version: "unknown" },
     );
 
     unsubscribeG4();
@@ -779,6 +986,7 @@ describe("mountSelectionAuthorityBridge", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       const toastSpy = vi.spyOn(toast, "info");
       const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
@@ -836,7 +1044,10 @@ describe("mountSelectionAuthorityBridge", () => {
         dead: null,
       });
       expect(toastSpy).not.toHaveBeenCalled();
-      expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostFailover, null);
+      expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostFailover, {
+        reason: "connections_refused",
+        host_version: "unknown",
+      });
       if (poolConfigured) {
         expect(onReset).not.toHaveBeenCalled();
       } else {
@@ -867,6 +1078,7 @@ describe("mountSelectionAuthorityBridge", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
       const toastSpy = vi.spyOn(toast, "info");
@@ -919,7 +1131,9 @@ describe("mountSelectionAuthorityBridge", () => {
         status: "ready",
         dead: null,
       });
-      expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostRecovered, null);
+      expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostRecovered, {
+        host_version: "unknown",
+      });
       expect(toastSpy).not.toHaveBeenCalled();
     },
   );
@@ -953,6 +1167,7 @@ describe("mountSelectionAuthorityBridge", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       const toastSpy = vi.spyOn(toast, "info");
       const { relay, session } = makeReturnRelay(kernel);
@@ -1049,6 +1264,7 @@ describe("mountSelectionAuthorityBridge", () => {
         const otherBridge = mountOtherBridge({
           client: other.client,
           kernel: otherKernel,
+          hostVersionOf: () => null,
         });
         closeOther = () => {
           otherBridge.dispose();
@@ -1131,6 +1347,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
     const toastSpy = vi.spyOn(toast, "info");
     const { relay, session } = makeReturnRelay(kernel);
@@ -1209,6 +1426,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
     const toastSpy = vi.spyOn(toast, "info");
     const { relay, session } = makeReturnRelay(kernel);
@@ -1304,6 +1522,7 @@ describe("mountSelectionAuthorityBridge", () => {
       const bridge = mountSelectionAuthorityBridge({
         client,
         kernel,
+        hostVersionOf: () => null,
       });
       return { client, kernel, bridge, store: useSelectionAuthorityStore };
     }
@@ -1398,6 +1617,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
     const toastSpy = vi.spyOn(toast, "info");
     const relay = new FakeRelayHost();
@@ -1508,6 +1728,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
     const toastSpy = vi.spyOn(toast, "info");
     const relay = new FakeRelayHost();
@@ -1638,6 +1859,7 @@ describe("mountSelectionAuthorityBridge", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       const selectionEvents: SelectionRevisioned<SelectionChange>[] = [];
       const eventSubscription = authority.client.onSelectionChanged((event) => {
@@ -1830,7 +2052,11 @@ describe("mountSelectionAuthorityBridge", () => {
       const resetSpy = vi.fn<FollowingSurfaceResetListener>();
       const unsubscribeReset = subscribeFollowingSurfaceReset(resetSpy);
       const kernel = await startKernel(client);
-      const bridge = mountSelectionAuthorityBridge({ client, kernel });
+      const bridge = mountSelectionAuthorityBridge({
+        client,
+        kernel,
+        hostVersionOf: () => null,
+      });
       resetSpy.mockClear();
       onTestFinished(() => {
         bridge.dispose();
@@ -1918,6 +2144,7 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
+      hostVersionOf: () => null,
     });
     await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().attached).toBe(true);

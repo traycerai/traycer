@@ -30,6 +30,7 @@ import {
   type HostFleetSource,
   type EditorRecovery,
   type HostLeaseSnapshot,
+  type HostLossReason,
   type HostSignIn,
   type LiveSessionAnnouncement,
   type LocalHostEnsurePort,
@@ -3585,6 +3586,46 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
+   * Why a failover gave this host up. Read from the evidence, not the lease:
+   * a local host under the engine's own ensure has a `connecting` lease that
+   * hides what it was lost to.
+   */
+  private lossReason(
+    hostId: string,
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): HostLossReason {
+    const evidence = this.evidence.get(hostId) ?? emptyHostEvidence();
+    const isLocal = hostId === this.fleet.localHostId;
+    const notLost = this.isUsable(hostId, leases) ? "replaced" : "other";
+    if ((evidence.compat?.incompatibility ?? null) !== null) {
+      return "version_refused";
+    }
+    if (this.hasLiveSession(hostId)) return notLost;
+    if (evidence.finalStop) return "host_stopped";
+    if (evidence.nobodySignedIn) return "signed_out";
+    if (isLocal && this.localEnsureFailedAt(now)) return "local_start_failed";
+    // Both marks outlive the hold they start: only the host answering again,
+    // or the local restart ending, clears them. The engine's own ensure also
+    // sets the local one, and that is no restart.
+    if (
+      evidence.restartEpisodeEndsAt !== null ||
+      (isLocal &&
+        this.localOutageStartedAt !== null &&
+        this.localEnsureToken === null)
+    ) {
+      return "restart_overran";
+    }
+    if (evidence.sessionDeadline !== null && now >= evidence.sessionDeadline) {
+      return "connection_lost";
+    }
+    if (evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK) {
+      return "connections_refused";
+    }
+    return notLost;
+  }
+
+  /**
    * No evidence has ever been reported for this host - nothing dialed it, no
    * session announced, no compat verdict. Distinct from "reported nothing
    * bad": a successful dial creates a record with a zero streak, so a host
@@ -3978,6 +4019,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     };
     if (!selectionEquals(selection, this.selection)) {
       const previousEffectiveHostId = this.selection.effectiveHostId;
+      const resolvedCause =
+        returning === null ? resolveCause(cause, selection) : "recovery";
       this.selection = selection;
       this.noteEffective(selection.effectiveHostId);
       if (returning !== null && this.failoverRemoteOrder !== null) {
@@ -3990,11 +4033,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           change: {
             ...selection,
             previousEffectiveHostId,
+            ...(resolvedCause === "failover" &&
+            previousEffectiveHostId !== null &&
+            previousEffectiveHostId !== selection.effectiveHostId
+              ? {
+                  previousEffectiveLoss: this.lossReason(
+                    previousEffectiveHostId,
+                    leases,
+                    now,
+                  ),
+                }
+              : {}),
             servingPeer: selection.servingPeer,
             previousServingPeer: previous.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
-            cause:
-              returning === null ? resolveCause(cause, selection) : "recovery",
+            cause: resolvedCause,
             ...(returning === null ? {} : { returnedToDepartedHost: true }),
           },
         },
