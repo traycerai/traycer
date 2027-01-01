@@ -10,6 +10,7 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   laterTextAfterRemoval,
@@ -46,6 +47,11 @@ interface DraftBody {
   crops: AnnotationImageAtom[];
   files: LocalDraftFile[];
   settings: ChatRunSettings | null;
+  /**
+   * Whether the person picked the account the draft is on. Absent for one
+   * shown by default, and in a draft saved by an earlier build.
+   */
+  accountPicked?: boolean;
   workspace: LandingDraftWorkspaceSnapshot | null;
   overrides: ChatRunSettingsOverrideValues;
   overrideMask: ChatSettingsOverrideMask;
@@ -279,6 +285,7 @@ export async function recordDraftPick(
   draft: ChatDraft,
   pick: Partial<ChatRunSettings>,
   settings: ChatRunSettings,
+  accountPicked: boolean,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
     if (current.submission !== null || current.destination !== null) {
@@ -290,6 +297,7 @@ export async function recordDraftPick(
         ...current,
         revision: current.revision + 1,
         settings,
+        accountPicked,
         issue: null,
       };
     }
@@ -302,11 +310,25 @@ export async function recordDraftPick(
       revision: current.revision + 1,
       // What the toolbar shows again when the bot has no settings to give.
       settings,
+      accountPicked,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
       issue: null,
     };
   });
+}
+
+/** Whether the person picked who pays for the draft's Traycer chat. */
+export function picksTraycerPayer(draft: ChatDraft): boolean {
+  const { profileId } =
+    draft.thread === null
+      ? (draft.settings ?? { profileId: null })
+      : draft.overrides;
+  return (
+    draft.accountPicked === true &&
+    typeof profileId === "string" &&
+    accountForTraycerProfileId(profileId) !== null
+  );
 }
 
 /** An account is one computer's, so a pick of one is not kept across a move. */

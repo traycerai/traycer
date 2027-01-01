@@ -388,6 +388,7 @@ describe("ChatDraftTile thread computer and folders", () => {
       rig.draft,
       { permissionMode: "full_access" },
       { ...CLAUDE_SETTINGS, permissionMode: "full_access" },
+      false,
     );
     rig.reload();
 

@@ -1,3 +1,8 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installPayers,
+  seats,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import {
   HOST_B,
   HOST_C,
@@ -18,6 +23,10 @@ import {
 } from "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
 import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import {
+  BOT,
+  draftComputer,
+  traycerCatalog,
+  TRAYCER_SETTINGS,
   claudeCatalog,
   CLAUDE_SETTINGS,
   doc,
@@ -32,7 +41,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { File as NodeFile } from "node:buffer";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -65,6 +74,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  useChatDrafts,
   changeChatDraft,
   editChatDraft,
   recordDraftPick,
@@ -605,7 +615,7 @@ describe("ChatDraftTile New bot draft", () => {
     {
       source: "the draft's own saved pick",
       choose: (created: ChatDraft): Promise<void> =>
-        recordDraftPick(created, {}, settingsFor("chosen-model")),
+        recordDraftPick(created, {}, settingsFor("chosen-model"), false),
     },
   ])(
     "takes $source without reading the latest conversation's run settings",
@@ -862,4 +872,97 @@ describe("ChatDraftTile New bot draft", () => {
       await screen.findByRole("button", { name: "Wake Sleepy Box" }),
     ).toBeTruthy();
   });
+});
+
+describe("who pays after reopening a draft", () => {
+  it.each(["new bot", "thread", "default", "legacy"])(
+    "reopens a %s after the team leaves the roster",
+    async (kind) => {
+      const picked = kind === "new bot" || kind === "thread";
+      const team = "traycer:team:team-a";
+      const rig = await mountDraftTileRig({
+        thread:
+          kind === "thread"
+            ? { botChatId: BOT, anchorMessageId: null, anchorAt: null }
+            : null,
+        remoteHosts: [],
+        rows:
+          kind === "thread"
+            ? [
+                chatProjection(BOT, {
+                  hostId: HOST,
+                  userId: USER,
+                  ownedByViewer: true,
+                  chatKind: "bot",
+                  title: "Builder",
+                }),
+              ]
+            : [],
+        prepareDraft: async (created) => {
+          installPayers(HOST, { type: "PERSONAL" });
+          draftComputer(HOST, 26);
+          await editChatDraft(created, { content: doc("build it") });
+          if (!picked) {
+            await recordDraftPick(
+              created,
+              {},
+              { ...TRAYCER_SETTINGS, profileId: team },
+              false,
+            );
+            if (kind === "legacy")
+              await changeChatDraft(created, (current) => {
+                const saved = { ...current };
+                delete saved.accountPicked;
+                return saved;
+              });
+          }
+        },
+        handlers: {
+          ...traycerCatalog(),
+          "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+        },
+      });
+      await screen.findByTestId("draft-box");
+      act(() => useAuthStore.setState({ shareableTeams: seats }));
+      await waitFor(() => expect(composerBody().canSubmit).toBe(true));
+      const selection = () =>
+        composerBody().toolbarStore.getState().selection.profileId;
+      if (picked) {
+        act(() =>
+          commitSelection(
+            composerBody().toolbarStore,
+            "traycer",
+            TRAYCER_SETTINGS.model,
+            team,
+          ),
+        );
+        await waitFor(() =>
+          expect(
+            useChatDrafts.getState().get(rig.draft.id)?.accountPicked,
+          ).toBe(true),
+        );
+      }
+      expect(selection()).toBe(team);
+      act(() => useAuthStore.setState({ shareableTeams: seats.slice(1) }));
+      rig.reload();
+      await screen.findByTestId("draft-box");
+      if (picked) {
+        await waitFor(() =>
+          expect(composerBody().workspaceDisabledHint).toBe(
+            "Choose another account to continue.",
+          ),
+        );
+        expect(selection()).toBe(team);
+        expect(composerBody().toolbarStore.getState().accountChosen).toBe(true);
+        expect(composerBody().canSubmit).toBe(false);
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        expect(
+          rig.messenger.calls.filter((c) => c.method === "epic.createChat"),
+        ).toEqual([]);
+      } else {
+        await waitFor(() => expect(composerBody().canSubmit).toBe(true));
+        await waitFor(() => expect(selection()).toBe("traycer:personal"));
+      }
+    },
+  );
 });

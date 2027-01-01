@@ -168,6 +168,7 @@ async function rig(): Promise<Rig> {
             draft,
             pick,
             buildChatRunSettings(toolbar.getState()),
+            toolbar.getState().accountChosen,
           ),
         ),
       );

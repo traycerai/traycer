@@ -284,6 +284,7 @@ import {
   editChatDraft,
   editedDraft,
   readChatDraft,
+  picksTraycerPayer,
   recordDraftPick,
   saveChatDraftLater,
   setChatDraftChatId,
@@ -1956,7 +1957,7 @@ function useDraftToolbar(input: {
     hostClient,
   });
   const handleBotSettingsChange = useCallback(
-    (settings: ChatRunSettings): void => {
+    (settings: ChatRunSettings, accountPicked: boolean): void => {
       const latest = useChatDrafts.getState().get(initial.id);
       if (
         latest !== undefined &&
@@ -1965,7 +1966,9 @@ function useDraftToolbar(input: {
         return;
       }
       setPendingBotSettings(settings);
-      void recordDraftPick(initial, {}, settings).catch(saveFailed);
+      void recordDraftPick(initial, {}, settings, accountPicked).catch(
+        saveFailed,
+      );
     },
     [initial, saveFailed],
   );
@@ -1986,6 +1989,11 @@ function useDraftToolbar(input: {
       defaultsSignedOutAccount: defaultsAccount,
     },
   );
+  // A payer the person picked is asked about when it is gone, never replaced.
+  const payerPicked = picksTraycerPayer(draft);
+  useLayoutEffect(() => {
+    if (payerPicked) toolbarStore.getState().setAccountChosen(true);
+  }, [payerPicked, toolbarStore]);
   const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
     defaultsAccount && active,
@@ -2012,6 +2020,7 @@ function useDraftToolbar(input: {
           initial,
           pick,
           withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
+          toolbar.accountChosen,
         ).catch(saveFailed);
       },
     });

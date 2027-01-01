@@ -678,6 +678,7 @@ describe("the computer of a thread draft", () => {
       draft,
       { model: pick.model, profileId: pick.profileId },
       pick,
+      true,
     );
 
     await r.store.setChatDraftHost(draft, "other-host", "person");
