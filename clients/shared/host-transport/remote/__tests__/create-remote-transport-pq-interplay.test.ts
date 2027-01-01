@@ -55,7 +55,12 @@ import {
   type HostKeyPinStore,
 } from "../../../host-client/host-key-pin";
 import { memoryRegistrations } from "../../../host-client/host-registration";
-import { hostRegistryUrl } from "../../../host-client/remote-fetcher";
+import { HostBindingAuthorityRegistry } from "../../../host-client/host-binding-authority-registry";
+import { HostRequestCoordinator } from "../../../host-client/host-request-coordinator";
+import {
+  hostListItemToDirectoryEntry,
+  hostRegistryUrl,
+} from "../../../host-client/remote-fetcher";
 import {
   hasReadyRemoteSession,
   subscribeRemoteSessionReadiness,
@@ -435,7 +440,13 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         expect(started).toEqual(expected);
       },
     );
-    it.each(["abort-first", "replace-first", "replace-only"] as const)(
+    it.each([
+      "abort-first",
+      "replace-first",
+      "replace-only",
+      "caller-cancel",
+      "refused-then-back",
+    ] as const)(
       "borrower checks withdrawal independently of replacement %s",
       async (order) => {
         const {
@@ -458,6 +469,11 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         });
         const borrow = tryAcquireReadyRemoteSession<HostRpcRegistry>(hostId);
         if (!borrow) throw new Error("borrow unavailable");
+        const caller = new AbortController();
+        const bindings = new HostBindingAuthorityRegistry();
+        const row = keyedRow(relay, hostId);
+        const host = hostListItemToDirectoryEntry(row, input.relayAttachUrl);
+        const binding = bindings.capture(host, host);
         const send = RemoteSession.prototype.sendUnary;
         vi.spyOn(RemoteSession.prototype, "sendUnary").mockImplementation(
           async function (
@@ -489,11 +505,27 @@ describe("createRemoteHostTransport old and new handshakes", () => {
             );
             if (changed.hosts.length !== 1) throw new Error("no successor");
             if (order === "replace-first") control.abort();
+            if (order === "caller-cancel") caller.abort();
+            if (order === "refused-then-back") {
+              const next = { ...host, websocketUrl: SECOND_ROUTE };
+              bindings.capture(next, next);
+              const offline = hostListItemToDirectoryEntry(
+                { ...row, status: { ...row.status, connectivity: "offline" } },
+                input.relayAttachUrl,
+              );
+              bindings.capture(offline, offline);
+              bindings.capture(host, host);
+            }
             return result;
           },
         );
         try {
-          const reply = borrow.sendUnary("host.status", {}, null, undefined);
+          const reply = borrow.sendUnary(
+            "host.status",
+            {},
+            order === "refused-then-back" ? binding.abortSignal : caller.signal,
+            undefined,
+          );
           if (order === "replace-only")
             await expect(reply).resolves.toEqual({ ready: true });
           else
@@ -503,6 +535,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
           expect(relay.unaryResponses.length).toBe(1);
           expect(held.session.isClosed()).toBe(true);
         } finally {
+          bindings.dispose();
           borrow.release();
         }
       },
@@ -653,22 +686,147 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         expect(changed).not.toHaveBeenCalled();
       },
     );
-    it.each(["deadline", "cancel"] as const)(
+    it.each([
+      "version",
+      "route",
+      "before send",
+      "cancel first",
+      "cancel last",
+      "sign out",
+      "removed",
+      "stale request",
+      "removed then back",
+      "dispose",
+    ] as const)(
+      "checks FIFO reply delivery across a binding change (%s)",
+      async (change) => {
+        const registry = new HostBindingAuthorityRegistry();
+        const coordinator = new HostRequestCoordinator({
+          registry: statusRegistry,
+          schedulingPolicy: {
+            modeFor: () => "fifo",
+            joinResponseTimeoutMs: () => null,
+          },
+        });
+        const { input, relay, hostId, owner } = registrationFixture();
+        relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+        const view = await ready({ ...input, rpcRegistry: statusRegistry });
+        const host = hostListItemToDirectoryEntry(
+          keyedRow(relay, hostId),
+          input.relayAttachUrl,
+        );
+        const binding = registry.capture(host, host);
+        const context = new AbortController();
+        const dispatch = new AbortController();
+        const replace = () => {
+          const next =
+            change === "version"
+              ? { ...host, version: "2.0.1" }
+              : { ...host, websocketUrl: SECOND_ROUTE };
+          registry.capture(next, next);
+        };
+        relay.unaryResponseFor = () => {
+          if (change === "cancel first")
+            dispatch.abort("host-binding-replaced");
+          if (change === "removed")
+            expect(() => registry.capture(host, null)).toThrow();
+          else replace();
+          if (
+            change === "stale request" ||
+            change === "removed then back" ||
+            change === "dispose"
+          ) {
+            const latest = { ...host, version: "2.0.2" };
+            registry.capture(latest, latest);
+            if (change === "dispose") registry.dispose();
+            else if (change === "removed then back") {
+              expect(() => registry.capture(latest, null)).toThrow();
+              registry.capture(host, host);
+            } else expect(() => registry.capture(host, latest)).toThrow();
+          }
+          if (change === "cancel last") dispatch.abort();
+          if (change === "sign out") context.abort("auth-signed-out");
+          return { result: { ready: true }, error: null };
+        };
+        try {
+          const requested = coordinator.request({
+            hostId,
+            userId: owner.id,
+            method: "host.status",
+            params: {},
+            signal: undefined,
+            authorityDomain: {
+              bindingToken: binding.token,
+              requestContext: context,
+            },
+            lifetimes: { context: context.signal, dispatch: dispatch.signal },
+            authority: {
+              endpoint: binding.endpoint,
+              bearer: input.bearerSource,
+              abortSignal: binding.abortSignal,
+              cloudAuthorized: () => true,
+            },
+            execute: ({ abortSignal }) => {
+              if (change === "before send") replace();
+              return view.session.sendUnary(
+                "host.status",
+                {},
+                null,
+                abortSignal,
+                null,
+                30000,
+                false,
+                null,
+              );
+            },
+          });
+          if (
+            change === "version" ||
+            change === "route" ||
+            change === "stale request"
+          )
+            await expect(requested).resolves.toEqual({ ready: true });
+          else if (change === "before send")
+            await expect(requested).rejects.toMatchObject({
+              mayHaveDispatched: false,
+            });
+          else
+            await expect(requested).rejects.toThrow("Remote session is closed");
+          expect(relay.unaryResponses).toHaveLength(
+            change === "before send" ? 0 : 1,
+          );
+        } finally {
+          coordinator.dispose();
+          registry.dispose();
+        }
+      },
+    );
+    it.each(["deadline", "cancel", "deadline then sign out"] as const)(
       "settles a served request after a dispatch %s",
       async (reason) => {
         const { input, relay } = registrationFixture();
         relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
         const stop = new AbortController();
+        const lifetime = new AbortController();
         relay.unaryResponseFor = () => {
-          stop.abort(
-            reason === "deadline"
-              ? new DOMException("deadline", "TimeoutError")
-              : undefined,
-          );
+          if (reason === "cancel") stop.abort();
+          else stop.abort(new DOMException("deadline", "TimeoutError"));
+          if (reason === "deadline then sign out") lifetime.abort();
           return { result: { ready: true }, error: null };
         };
-        const view = await ready({ ...input, rpcRegistry: statusRegistry });
-        const signal = AbortSignal.any([input.mintSignal, stop.signal]);
+        const view = await ready({
+          ...input,
+          rpcRegistry: statusRegistry,
+          mintSignal: lifetime.signal,
+          bearerSource: {
+            ...input.bearerSource,
+            getBearerToken: () => {
+              lifetime.signal.throwIfAborted();
+              return input.bearerSource.getBearerToken();
+            },
+          },
+        });
+        const signal = AbortSignal.any([lifetime.signal, stop.signal]);
         const result = view.session.sendUnary(
           "host.status",
           {},
