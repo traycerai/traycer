@@ -30,7 +30,7 @@ import {
   listeningVolume,
 } from "@/components/chat/segments/request-card-text";
 import { relayedPermissionPlace } from "@/lib/chats/relayed-permission-place";
-import { wereSaid } from "@/lib/voice/said-words";
+import { hasSpokenWords, wereSaid } from "@/lib/voice/said-words";
 import { canBeHeardWhole } from "@/lib/voice/spoken-length";
 import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
 import {
@@ -132,8 +132,6 @@ const LEAVE_WORDS = "Leave it on screen";
 /** The most of a card's own words read in one go; the rest is on screen. */
 const SPOKEN_WORDS_MAX_CHARS = 300;
 const SPOKEN_PATHS_MAX = 3;
-/** Something to say, and so to be heard. */
-const HAS_WORDS_RE = /[\p{L}\p{N}]/u;
 
 type CardState = Pick<
   ChatSessionState,
@@ -304,7 +302,7 @@ function approvalCard(approval: ChatApprovalState): SpokenCard {
 
 /** An approval that can be heard whole, or one that is only announced. */
 function sayableApproval(card: ApprovalCard): SpokenCard {
-  return HAS_WORDS_RE.test(card.asks) && canBeHeardWhole(card.asks)
+  return hasSpokenWords(card.asks) && canBeHeardWhole(card.asks)
     ? card
     : { kind: "onScreen", key: card.key, line: APPROVAL_ON_SCREEN_LINE };
 }
@@ -322,7 +320,7 @@ function readCall(
   const command = oneLine(detail.command);
   const isSayable = SAYABLE_COMMAND_RE.test(detail.command.trim());
   const purpose = clipped(purposeOf(described, command, isSayable));
-  const isDescribed = HAS_WORDS_RE.test(purpose);
+  const isDescribed = hasSpokenWords(purpose);
   if (!isSayable) {
     return joined([
       isDescribed ? purpose : COMMAND_ASKS,
@@ -565,9 +563,9 @@ function questionCard(card: QuestionCard): SpokenCard {
 
 function isSpeakable(field: CardField): boolean {
   return (
-    HAS_WORDS_RE.test(field.label) &&
+    hasSpokenWords(field.label) &&
     field.options.length <= VOICE_ANSWER_LIMITS.options &&
-    field.options.every((option) => HAS_WORDS_RE.test(option.label)) &&
+    field.options.every((option) => hasSpokenWords(option.label)) &&
     (field.options.length > 0 ||
       field.type === "text" ||
       field.allowsCustomAnswer)
@@ -894,7 +892,7 @@ function answeredValue(
   const text = answer.text?.trim() ?? "";
   const takesText =
     (field.type === "text" || field.allowsCustomAnswer) &&
-    HAS_WORDS_RE.test(text) &&
+    hasSpokenWords(text) &&
     isOwnText(field, said, text);
   if (
     optionIds.length !== answer.optionIds.length ||

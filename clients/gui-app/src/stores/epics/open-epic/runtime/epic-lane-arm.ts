@@ -74,13 +74,13 @@ import {
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
 
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 
 type MatchedArtifactRecords = Omit<ArtifactRecordMode, "replicaGeneration">;
 
 export interface EpicLaneArmSources {
   readonly onArtifactRecordMode?: (mode: MatchedArtifactRecords | null) => void;
-  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactIndexNotice) => void;
   readonly hasFreshStatusSnapshot?: () => boolean;
   readonly needsLegacyRecordsProof?: () => boolean;
   readonly onLegacyRecordsResumed?: (authorityEpoch: string) => void;
@@ -195,6 +195,8 @@ export interface EpicLaneArm {
   observedAuthorityEpoch(): string | null;
   /** The records lane's applied watermark - what a resume may offer. */
   appliedCursor(): LaneCursor | null;
+  /** The whole-list view being applied, or the latest one already applied. */
+  artifactDeleteViewId(): string | null;
   requiresMatchedArtifactMode(): boolean;
   /** The records lane's populations, as last recomputed. */
   stateSlices(): EpicLaneStateSlices;
@@ -811,10 +813,19 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     isDisposed,
   });
 
+  let artifactDeleteViewId: string | null = null;
+
   function attachState(): void {
     stateAdapter.attach({
       environment,
       emit: (event: EpicStateLaneEvent) => {
+        if (event.kind === "record-snapshot") {
+          // Applying rows can settle writes and advance the queue synchronously.
+          artifactDeleteViewId =
+            event.watermark.lane === EPIC_STATE_V2_LANE_ID
+              ? null
+              : crypto.randomUUID();
+        }
         const outcome = stateReplica.apply(event);
         // The adapter detects epoch changes on snapshots. On an open
         // stream the replica drops foreign-epoch transactions until a
@@ -1150,6 +1161,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
     observedAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     appliedCursor: () => stateReplica.appliedCursor(),
+    artifactDeleteViewId: () => artifactDeleteViewId,
     stateSlices: () => stateReplica.slices(),
     artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 

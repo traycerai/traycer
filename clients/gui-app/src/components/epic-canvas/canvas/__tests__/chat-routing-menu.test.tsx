@@ -1,4 +1,9 @@
 import {
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
   act,
   cleanup,
   fireEvent,
@@ -36,7 +41,22 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSchemaVersion: () => hoisted.schemaVersion,
+  useHostMethodSchemaVersion: (_host: string, method: string) =>
+    method === "providers.list"
+      ? { major: 10, minor: 26 }
+      : hoisted.schemaVersion,
+}));
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersListForClient: () => ({
+    data: { providers: [], traycerProfileScope: "personal-and-seats" },
+  }),
 }));
 vi.mock("@/hooks/agent/use-configure-agent-mutation", () => ({
   useAgentConfigure: () => ({ mutate: hoisted.mutate, isPending: false }),
@@ -302,6 +322,31 @@ describe("the setting for an open chat", () => {
       permissionMode: null,
       routing: "hold",
     });
+  });
+
+  it("restates the shown payer when changing routing in an unnamed Traycer chat", async () => {
+    installPayers("host-1", birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+    openSession("owner", {
+      ...SETTINGS,
+      harnessId: "traycer",
+      profileId: null,
+    });
+    openMenu();
+    fireEvent.keyDown(await screen.findByText("On a usage limit or error"), {
+      key: "ArrowRight",
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Wait it out here" }),
+    );
+    expect(hoisted.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        routing: "hold",
+        profileSelection: { kind: "profile", profileId: "traycer:team:team-a" },
+      }),
+    );
   });
 
   it("hides the setting when 7.1 cannot preserve a named tier", () => {

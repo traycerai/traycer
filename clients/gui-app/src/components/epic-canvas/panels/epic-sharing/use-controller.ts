@@ -38,6 +38,7 @@ import {
 } from "@/lib/epic-collaborator-roles";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { owningTeamIdOf } from "@/lib/sandboxes/task-sandbox-scope";
 import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
 import { useTaskMoveTeams } from "@/hooks/task-move/use-task-move-teams";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
@@ -596,9 +597,8 @@ function useTaskMoveEntry(
 } {
   const openOverview = useTaskMoveDialogStore((state) => state.openOverview);
   const teams = useTaskMoveTeams(isOwner);
-  const ownerTeam = collaborators?.ownerTeam ?? null;
   const owningTeamId =
-    ownerTeam !== null && ownerTeam.role === "owner" ? ownerTeam.teamId : null;
+    collaborators === undefined ? null : owningTeamIdOf(collaborators);
   const mayMove =
     isOwner && (owningTeamId === null ? true : teams.adminOf.has(owningTeamId));
   const candidates = mayMove
@@ -624,9 +624,8 @@ function useTaskMoveEntry(
 }
 
 /**
- * The "Teams" section's rows. The team that OWNS the task (`ownerTeamId`) is
- * not among them: it is the Owner row of "People with access", and offering
- * to share the task with its owner would be a control that cannot apply.
+ * The environment team already has a row in "People with access". A team
+ * that owns the task without an environment row stays in "Teams".
  */
 function buildTeamRows(
   teams: ReadonlyArray<EpicTeamCollaboratorView>,

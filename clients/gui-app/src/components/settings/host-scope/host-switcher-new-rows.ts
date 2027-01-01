@@ -6,6 +6,8 @@ export interface HostSwitcherNewRow {
   readonly configurationKey: string;
   /** `New Acme sandbox`, or `New Acme sandbox · needs credits`. */
   readonly label: string;
+  /** Who pays, in a few words; `null` while nothing can be created. */
+  readonly payer: string | null;
   /** Shape · price · whose credits. */
   readonly subLine: string;
   /** The sub-line as labelled facts; empty when it is a status, not terms. */

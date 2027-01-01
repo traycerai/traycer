@@ -1,4 +1,5 @@
 import { markdownToProseBlocks } from "@/lib/markdown/markdown-to-plain-text";
+import { hasSpokenWords } from "./said-words";
 
 /** What the voice says in place of a part of a reply that can only be seen. */
 export const MORE_ON_SCREEN_LINE = "There's more on screen.";
@@ -14,5 +15,6 @@ export function spokenReply(markdown: string): string {
     (block, index) =>
       block !== MORE_ON_SCREEN_LINE || blocks[index - 1] !== block,
   );
-  return said.join("\n").trim() || MORE_ON_SCREEN_LINE;
+  const text = said.join("\n").trim();
+  return hasSpokenWords(text) ? text : MORE_ON_SCREEN_LINE;
 }

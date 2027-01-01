@@ -264,7 +264,7 @@ describe("<EpicWriteCommandsDialog />", () => {
     ).toBe(presentEpicWriteCommand(command).statusLabel);
   });
 
-  it("shows unknown-outcome copy on an unknown-outcome record", () => {
+  it("shows an unconfirmed Delete without a Retry button", () => {
     const command = unknownOutcomeCommand("cmd-unknown");
     renderDialog([command]);
     const row = rowFor(command.commandId);
@@ -272,6 +272,7 @@ describe("<EpicWriteCommandsDialog />", () => {
     expect(
       within(row).getByTestId("epic-write-command-status").textContent,
     ).toBe(presentEpicWriteCommand(command).statusLabel);
+    expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
   });
 
   it("shows an expired result as Outcome unknown and lets the user dismiss it without retry", async () => {
@@ -350,9 +351,12 @@ describe("<EpicWriteCommandsDialog />", () => {
     expect(mocks.discardWriteCommand).toHaveBeenCalledWith(rejected.commandId);
   });
 
-  it("offers retry on an unknown-outcome record without ever calling it automatically, then retries by commandId on click", async () => {
+  it("offers retry on an unknown rename and retries it only on click", async () => {
     const user = userEvent.setup();
-    const unknown = unknownOutcomeCommand("cmd-unknown");
+    const unknown = {
+      ...unknownOutcomeCommand("cmd-unknown"),
+      intent: sendingCommand("cmd-unknown").intent,
+    };
     renderDialog([unknown]);
     const row = rowFor(unknown.commandId);
     const retryButton = within(row).getByTestId("epic-write-command-retry");

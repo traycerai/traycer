@@ -1,3 +1,4 @@
+import { hasSpokenWords } from "./said-words";
 import { spokenInteger } from "./spoken-numbers";
 
 /**
@@ -43,12 +44,11 @@ export function createTextReading(text: string): TextReading {
 
   return {
     hear: (piece) => {
-      const heard = unfinished + piece;
-      const said = spokenWords(heard);
-      unfinished = /[\p{L}\p{M}\p{N}'’]$/u.test(heard)
-        ? (said.pop() ?? "")
-        : "";
-      place = said.reduce(after, place);
+      const heard = normalizeReadingText(unfinished + piece);
+      const said = wordTokens(heard);
+      // Keep an unfinished token even if it needs the next delta to contain a word.
+      unfinished = /[\p{L}\p{M}\p{N}]$/u.test(heard) ? (said.pop() ?? "") : "";
+      place = said.filter(hasSpokenWords).reduce(after, place);
     },
     wordsRead,
     // A text of no words has nothing to follow.
@@ -82,7 +82,15 @@ export function countSpokenWords(text: string): number {
   return spokenWords(text).length;
 }
 
-/** A text's words: lowercased, with no apostrophe or dash. */
 function spokenWords(text: string): string[] {
-  return text.toLowerCase().replace(/['’]/gu, "").match(SPOKEN_WORD_RE) ?? [];
+  return wordTokens(normalizeReadingText(text)).filter(hasSpokenWords);
+}
+
+function wordTokens(text: string): string[] {
+  return text.match(SPOKEN_WORD_RE) ?? [];
+}
+
+/** Apostrophes, variation selectors and keycap marks add nothing to a word. */
+function normalizeReadingText(text: string): string {
+  return text.toLowerCase().replace(/['’]|\uFE0E|\uFE0F|\u20E3/gu, "");
 }

@@ -576,12 +576,17 @@ function WorkspaceFileTileLive(props: {
   const supportsWrite = useHostSupportsMethod(tabHostId, "workspace.writeFile");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
-  const query = useWorkspaceReadFile(
-    tabHostClient,
-    node.workspacePath,
-    node.filePath,
-    undefined,
+  const editIdentity = useMemo(
+    () => ({
+      userId,
+      hostId: tabHostId,
+      workspacePath: node.workspacePath,
+      filePath: node.filePath,
+    }),
+    [node.filePath, node.workspacePath, tabHostId, userId],
   );
+  const query = useWorkspaceReadFile(tabHostClient, editIdentity);
+  const acceptDiskRead = useAcceptWorkspaceFileRead(query);
   const rawContent = readFileContent(query.data);
   const payloadError = readFilePayloadError(query.data);
   const displayError = readFileDisplayError(
@@ -610,15 +615,6 @@ function WorkspaceFileTileLive(props: {
   );
   const [viewMode, setViewMode] = useState<WorkspaceFileViewMode>("source");
   const { wordWrap, setWordWrap } = useWorkspaceFileWordWrap();
-  const editIdentity = useMemo(
-    () => ({
-      userId,
-      hostId: tabHostId,
-      workspacePath: node.workspacePath,
-      filePath: node.filePath,
-    }),
-    [node.filePath, node.workspacePath, tabHostId, userId],
-  );
   const editSurfaceId = `${props.viewTabId}:workspace-file:${node.instanceId}`;
   // A later payload error must never yank ownership away from a surface that
   // already owns this file's runtime (an active or dirty draft) - only gate
@@ -649,6 +645,7 @@ function WorkspaceFileTileLive(props: {
     client: tabHostClient,
     identity: editIdentity,
     diskContent: sessionDiskContent,
+    acceptDiskRead,
     surfaceId: editSurfaceId,
     autoAttach: editEnabled,
   });
@@ -801,7 +798,13 @@ function WorkspaceFileTileLive(props: {
     if (conflictDiskContent !== null && conflictDiskContent !== undefined) {
       return conflictDiskContent;
     }
-    const refreshed = await query.refetch();
+    let refreshed = await query.refetch();
+    if (
+      refreshed.error === null &&
+      refreshed.data?.isCurrentRead?.() === false
+    ) {
+      refreshed = await query.refetch();
+    }
     if (refreshed.error !== null) {
       throw new Error(transportErrorMessage(refreshed.error));
     }
@@ -1111,6 +1114,26 @@ function WorkspaceFileSettingsMenu(props: {
       </PopoverContent>
     </Popover>
   );
+}
+
+function useAcceptWorkspaceFileRead(query: {
+  readonly data?: { readonly isCurrentRead?: () => boolean };
+  readonly refetch: (options: {
+    readonly cancelRefetch: boolean;
+  }) => Promise<unknown>;
+}): () => boolean {
+  const isCurrentRead = query.data?.isCurrentRead;
+  const { refetch } = query;
+  const acceptDiskRead = useCallback(() => {
+    if (isCurrentRead?.() !== false) return true;
+    // A detached writer can finish without a mounted tile to invalidate the read.
+    void refetch({ cancelRefetch: false });
+    return false;
+  }, [isCurrentRead, refetch]);
+  useEffect(() => {
+    acceptDiskRead();
+  }, [acceptDiskRead]);
+  return acceptDiskRead;
 }
 
 function readFileContent(

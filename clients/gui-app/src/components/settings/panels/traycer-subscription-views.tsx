@@ -6,8 +6,9 @@
  * uses for the host-RPC providers, so the card and the popover can never
  * disagree.
  *
- * Both callers supply their own surrounding controls. The shared body
- * needs no variants because Traycer has no per-model rows to omit.
+ * `TraycerSubscriptionView` shows the credit left on a plan that uses credits,
+ * which the caller renders for its own size (`credit-left-views.tsx`). When the
+ * server does not say what is left, it shows a consumed/total bar per bucket.
  *
  * One thing this body reads from outside its props: `isMobileApp()`, which
  * decides whether credit amounts are denominated in `$` (desktop, browser) or
@@ -93,17 +94,25 @@ export function TraycerAccountSelect({
 export function TraycerSubscriptionView({
   subscription,
   accountContext,
+  creditLeft,
 }: {
   readonly subscription: TraycerSubscription;
   readonly accountContext: AccountContext;
+  /** The credit left, drawn for the caller's size; null when the server does not say. */
+  readonly creditLeft: ReactNode;
 }): ReactNode {
-  return usesCreditView(subscription) ? (
-    <CreditBreakdownView breakdown={creditBreakdown(subscription)} />
-  ) : (
-    <RateLimitView
-      subscription={subscription}
-      accountContext={accountContext}
-    />
+  if (!usesCreditView(subscription)) {
+    return (
+      <RateLimitView
+        subscription={subscription}
+        accountContext={accountContext}
+      />
+    );
+  }
+  return (
+    creditLeft ?? (
+      <CreditBreakdownView breakdown={creditBreakdown(subscription)} />
+    )
   );
 }
 

@@ -297,7 +297,7 @@ function useA2aReviewQueueNames(args: {
   return {
     environmentLabels,
     teamLabel: environmentLabels.get(args.environmentId) ?? null,
-    settingsHint: session !== null && role === "admin",
+    settingsHint: session !== null && (role === "admin" || role === "editor"),
     naming: {
       viewerId: args.viewerId,
       teamLabels: a2aReviewTeamLabels(environments),
@@ -477,7 +477,7 @@ function stateCopy(
       return "Update Traycer on this computer to review messages.";
     case "refused":
       return view.reason === "not_admin"
-        ? "You're not an admin of this environment."
+        ? "You're not an admin or editor of this environment."
         : "This is a team computer. Open the queue on your own computer to review messages.";
   }
 }

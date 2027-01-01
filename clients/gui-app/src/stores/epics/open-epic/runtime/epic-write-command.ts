@@ -7,6 +7,7 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
+  WriteCommandSendContext,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
@@ -189,6 +190,8 @@ export type EpicWriteCommandIntent =
       readonly kind: "delete-artifact";
       readonly artifactId: string;
       readonly fromSelection?: true;
+      /** Whole-list view at the press, or null if that press had no view. */
+      readonly artifactDeleteView?: string | null;
       readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
@@ -380,7 +383,13 @@ function readDeleteWriteIntent(
     ...(selection === true ? { fromSelection: true as const } : {}),
   } as const;
   const supplied: unknown = Reflect.get(value, "confirmedWitness");
-  if (supplied === undefined) return base;
+  if (supplied === undefined) {
+    const view: unknown = Reflect.get(value, "artifactDeleteView");
+    if (view === undefined) return base;
+    return view === null || (typeof view === "string" && view.length > 0)
+      ? { ...base, artifactDeleteView: view }
+      : null;
+  }
   if (supplied === null) return { ...base, confirmedWitness: null };
   const witness = readEpicWriteAdoptionBaseline(supplied);
   return witness?.kind === kind && witness.artifact.id === artifactId
@@ -631,7 +640,7 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    fieldValues: readonly (string | number | null)[] | null,
+    context: WriteCommandSendContext,
   ): Promise<EpicWriteCommandSent>;
 }
 

@@ -530,11 +530,60 @@ export function shouldGenerateChatTitleForSubmittedMessage(input: {
   return userRowPresence(input.transcriptWindow) === "absent";
 }
 
-const RESTORE_DETAILS_TOAST_ID = "restore-details";
+// Sonner keeps a dismissed message mounted during its exit animation.
+// A fast Revert result must not inherit the previous message’s removal timer.
+let detailsSequence = 0;
+function restoreDetailsId(): string {
+  return "restore-details-" + String(detailsSequence);
+}
 
 /** "Restore details" has no time limit, so it goes with its chat and its undo. */
 export function closeRestoreDetails(): void {
-  toast.dismiss(RESTORE_DETAILS_TOAST_ID);
+  toast.dismiss(restoreDetailsId());
+  detailsSequence += 1;
+}
+
+/** Revert is part of submitting the edit. Only exceptions need a notice. */
+export function showEditRevertDetails(
+  results: ReadonlyArray<RestoreResultEntry>,
+  root: string | null,
+): void {
+  const left = results.filter((entry) => entry.status !== "restored");
+  if (left.length === 0) {
+    closeRestoreDetails();
+    return;
+  }
+  if (!left.every((entry) => entry.reason === "kept_only_copy")) {
+    showRestoreDetails(restoreResultDetails(left), false);
+    return;
+  }
+  const prefix = root === null ? null : root.replace(/[\\/]$/, "");
+  showRestoreDetails(
+    left.map(({ filePath }) => ({
+      outcome:
+        prefix !== null &&
+        (filePath.startsWith(prefix + "/") ||
+          filePath.startsWith(prefix + "\\"))
+          ? filePath.slice(prefix.length + 1)
+          : filePath,
+      reason: "",
+    })),
+    true,
+  );
+}
+
+function showRestoreDetails(
+  details: readonly RestoreDetail[],
+  onlyCopies: boolean,
+): void {
+  toast.info("Restore details", {
+    id: restoreDetailsId(),
+    duration: Infinity,
+    description: createElement(RestoreDetailsDescription, {
+      details,
+      onlyCopies,
+    }),
+  });
 }
 
 export function showRestoreResultToast(
@@ -561,11 +610,7 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", {
-          id: RESTORE_DETAILS_TOAST_ID,
-          duration: Infinity,
-          description: createElement(RestoreDetailsDescription, { details }),
-        });
+        showRestoreDetails(details, false);
       },
     },
   };

@@ -613,6 +613,40 @@ describe("a bot whose sandbox was removed", () => {
     });
   });
 
+  it("closes recent requests when the sandbox is removed and keeps it closed after restore", async () => {
+    taskHosts.view = listed(SANDBOX);
+    const server = createServer({
+      channels: [],
+      webhooks: webhookServer([ALERTS]),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("region", { name: "Alerts: recent requests" });
+
+    await removeSandbox();
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: "Alerts: recent requests" }),
+      ).toBeNull(),
+    );
+    taskHosts.view = listed(SANDBOX);
+    await act(async () => {
+      await dialogState.queryClient.invalidateQueries();
+    });
+
+    expect(
+      screen.queryByRole("region", { name: "Alerts: recent requests" }),
+    ).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    ).not.toBeNull();
+  });
+
   it("keeps the line and offers nothing when a refresh fails", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const server = connectedServer();

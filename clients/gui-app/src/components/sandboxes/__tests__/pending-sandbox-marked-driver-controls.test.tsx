@@ -1,5 +1,11 @@
 // The harness installs the desktop bridge before the stores load: keep it first.
 import {
+  LANDING_SOURCE,
+  readStagedSandbox,
+  useStagedSandboxStore,
+  stageKeyOf,
+  stageRetryKeyOf,
+  pendingSendSurfaceKey,
   CODEX_READY,
   SANDBOX_HOST,
   SEEDED,
@@ -32,6 +38,86 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
+
+describe("a desktop owner taking up a pending Retry", () => {
+  it.each(["refused", "lost account"])(
+    "sends the pressed payer after a %s create",
+    async (kind) => {
+      const id = "retry-payer-" + kind;
+      const surface = pendingSendSurfaceKey(id);
+      const key = stageKeyOf(id);
+      seed({
+        ...SEEDED,
+        phase: "creating",
+        created: false,
+        send: { id, landingSource: LANDING_SOURCE },
+      });
+      const stage = readStagedSandbox(surface);
+      if (!stage?.clientRequestId) throw new Error("missing create");
+      if (kind === "lost account") {
+        main.setRaw(
+          key,
+          JSON.stringify({ ...stage, createAccount: { type: "TEAM" } }),
+        );
+        await reloadFromMain();
+        expect(readStagedSandbox(surface)?.clientRequestId).not.toBe(
+          stage.clientRequestId,
+        );
+        expect(JSON.parse(main.raw(key) ?? "null")).toMatchObject({
+          clientRequestId: readStagedSandbox(surface)?.clientRequestId,
+        });
+      } else
+        useStagedSandboxStore.getState().report(surface, {
+          failure: { kind: "unavailable", freshCreateKey: true },
+        });
+      mocks.createSandbox.mockResolvedValue({
+        kind: "network-error",
+        detail: "offline",
+      });
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const release = locks.holdGrants();
+      onTestFinished(release);
+      chooseAcme();
+      mount();
+      expect(
+        (await screen.findByTestId("sandbox-retry-payer")).textContent,
+      ).toBe("Retry uses Acme's credits.");
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: kind === "refused" ? "Retry" : "Retry creation",
+        }),
+      );
+      expect(main.raw(stageRetryKeyOf(id))).not.toBeNull();
+      await act(() =>
+        useAccountContextStore.setState({
+          accountContext: { type: "PERSONAL" },
+        }),
+      );
+      release();
+      await waitFor(() => {
+        expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+        expect(stagedRunActive(surface)).toBe(false);
+      });
+      const request = mocks.createSandbox.mock.calls[0][0];
+      expect(request.accountContext).toEqual(ACME_ACCOUNT);
+      expect(request.clientRequestId).not.toBe(stage.clientRequestId);
+      expect(JSON.parse(main.raw(key) ?? "null")).toMatchObject({
+        clientRequestId: request.clientRequestId,
+        createAccount: ACME_ACCOUNT,
+      });
+    },
+  );
+});
 
 /** Every create the host saw for this row's chat, in order. */
 function createsOf(row: MarkedRow) {

@@ -1781,7 +1781,7 @@ describe("epic sidebar selection mode", () => {
     ).toBe("true");
     expect(screen.queryByTestId("confirm-action")).toBeNull();
     expect(submittedDeletes).toEqual([
-      { epicId: EPIC_ID, artifactId: "spec-root" },
+      { epicId: EPIC_ID, artifactId: "spec-root", artifactDeleteView: null },
     ]);
 
     act(() => reply.resolve({ deleted: true }));
@@ -1825,7 +1825,13 @@ describe("epic sidebar selection mode", () => {
       );
       fireEvent.click(button);
       expect(testState.deleteArtifactMutateAsync.mock.calls).toEqual([
-        [{ epicId: EPIC_ID, artifactId: "spec-root" }],
+        [
+          {
+            epicId: EPIC_ID,
+            artifactId: "spec-root",
+            artifactDeleteView: null,
+          },
+        ],
       ]);
 
       act(() =>
@@ -2400,6 +2406,7 @@ describe("epic sidebar selection mode", () => {
     expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       artifactId: "spec-root",
+      artifactDeleteView: null,
     });
     expect(toastError.mock.calls[0]?.[0]).toBe(
       "You don't have permission to do that.",

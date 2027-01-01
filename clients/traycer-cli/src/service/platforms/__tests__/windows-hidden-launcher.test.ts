@@ -1,3 +1,4 @@
+import * as spool from "@traycer/protocol/config/crash-report-spool";
 import { describe, expect, it, vi } from "vitest";
 
 await vi.hoisted(async () => {
@@ -18,27 +19,15 @@ vi.mock("../../../host/pid-metadata", () => ({
 /**
  * The Windows Scheduled Task launcher, decoded the way Windows decodes it.
  *
- * WHAT THIS FILE CANNOT DO: it never runs `cscript`. Darwin has no Windows
- * Script Host, so the VBScript is not executed anywhere in CI or here, and no
- * claim below should be read as "this ran on Windows". What it DOES do is
- * execute the two decode steps the OS performs before any process starts -
- * VBScript string-literal un-doubling, then `CommandLineToArgvW` - and assert
- * the resulting argv exactly. That is the layer the blocker lived in.
+ * WHAT THIS FILE CANNOT DO: it never runs the script, because Linux and macOS
+ * have no Windows Script Host. What it DOES do is execute the two decode steps
+ * the OS performs before any process starts - VBScript string-literal
+ * un-doubling, then `CommandLineToArgvW` - and assert the resulting argv
+ * exactly.
  *
- * The blocker: the capability probe used to be a `cmd.exe /d /s /c` line
- * quoted with `quoteWindowsArg`, i.e. MSVCRT argv rules (`"` -> `\"`).
- * cmd.exe does not honour `\"`; it saw a leading literal backslash, could not
- * resolve the command token, and returned non-zero. The `If` was therefore
- * always false and the task started the host UNLABELLED at every login,
- * permanently and silently. The fix drops cmd.exe from the probes - `shell.Run`
- * takes CreateProcess argv rules, the same dialect as the line beside it.
- *
- * The one cmd.exe line left is the adoption-nonce read, which needs a
- * redirect: `shell.Exec` is the only call with a stdout stream and, from
- * `wscript.exe`, it opens a visible console window. It is a hidden `shell.Run`
- * of `cmd.exe /d /s /c "<plain-quoted argv> > "<file>" 2>NUL"` whose output
- * file the launcher then reads and deletes, and the tests below decode it the
- * way cmd.exe does.
+ * Every line the launcher runs is a hidden `shell.Run` of the CLI itself, which
+ * takes those argv rules. `cmd.exe` takes others, and where the `DisableCMD`
+ * policy is set it waits for a key that nobody can press.
  */
 
 /**
@@ -132,110 +121,7 @@ function label(id: string): ServiceLabel {
   };
 }
 
-/** The RHS of `<name> = <vbs-string-literal>` in the emitted script. */
-function assignmentLiteral(script: string, statement: string): string {
-  const line = script
-    .split("\r\n")
-    .find((candidate) => candidate.trimStart().startsWith(statement));
-  if (line === undefined) {
-    throw new Error(`no statement starting with ${statement}:\n${script}`);
-  }
-  return line.slice(line.indexOf("=") + 1).trim();
-}
-
-/**
- * Evaluates a VBScript string expression the launcher emits, with VBScript's
- * semantics for the pieces it uses: `&` concatenation, string literals,
- * `Chr(n)`, nested `Trim(...)` / `Replace(s, a, b)` calls, the `vbCr` / `vbLf`
- * constants, and the variables named in `bindings` (`nonceStream.ReadAll`
- * among them). The one semantic that matters is pinned rather than assumed:
- * VBScript `Trim` strips SPACES only - not CR, not LF - which is exactly why
- * `Trim` alone never yielded a nonce the pattern accepted.
- */
-function evaluateVbsStringExpression(
-  expression: string,
-  bindings: Readonly<Record<string, string>>,
-): string {
-  let index = 0;
-  const peek = (): string => expression[index] ?? "";
-  const skipSpaces = (): void => {
-    while (peek() === " ") index += 1;
-  };
-  const parseTerm = (): string => {
-    skipSpaces();
-    if (peek() === '"') {
-      const start = index;
-      index += 1;
-      while (index < expression.length) {
-        if (expression[index] === '"') {
-          if (expression[index + 1] === '"') {
-            index += 2;
-            continue;
-          }
-          index += 1;
-          break;
-        }
-        index += 1;
-      }
-      return decodeVbsStringLiteral(expression.slice(start, index));
-    }
-    const start = index;
-    while (/[A-Za-z0-9_.]/.test(peek())) index += 1;
-    const name = expression.slice(start, index);
-    skipSpaces();
-    if (peek() !== "(") {
-      if (/^[0-9]+$/.test(name)) return name;
-      if (name === "vbCr") return "\r";
-      if (name === "vbLf") return "\n";
-      const bound = bindings[name];
-      if (bound !== undefined) return bound;
-      throw new Error(`unknown VBScript identifier: ${name}`);
-    }
-    index += 1;
-    const args: string[] = [];
-    for (;;) {
-      args.push(parse());
-      skipSpaces();
-      if (peek() === ",") {
-        index += 1;
-        continue;
-      }
-      if (peek() === ")") {
-        index += 1;
-        break;
-      }
-      throw new Error(`unterminated call in: ${expression}`);
-    }
-    if (name === "Trim" && args.length === 1) {
-      return (args[0] ?? "").replace(/^ +/, "").replace(/ +$/, "");
-    }
-    if (name === "Replace" && args.length === 3) {
-      const [subject, find, replacement] = args;
-      return (subject ?? "").split(find ?? "").join(replacement ?? "");
-    }
-    if (name === "Chr" && args.length === 1) {
-      return String.fromCharCode(Number(args[0]));
-    }
-    throw new Error(`unsupported VBScript call: ${name}/${args.length}`);
-  };
-  const parse = (): string => {
-    let value = parseTerm();
-    skipSpaces();
-    while (peek() === "&") {
-      index += 1;
-      value += parseTerm();
-      skipSpaces();
-    }
-    return value;
-  };
-  const value = parse();
-  if (index !== expression.length) {
-    throw new Error(`trailing input in: ${expression}`);
-  }
-  return value;
-}
-
-/** The single argument of the `shell.Run(<literal>, 0, True)` call in `line`. */
+/** The single argument of the `shell.Run(<literal>, 0, True)` call matching `marker`. */
 function shellRunLiteral(script: string, marker: string): string {
   const line = script
     .split("\r\n")
@@ -254,10 +140,20 @@ function trimmedLines(script: string): readonly string[] {
   return script.split("\r\n").map((line) => line.trim());
 }
 
-function indexOfLine(lines: readonly string[], prefix: string): number {
-  const found = lines.findIndex((line) => line.startsWith(prefix));
-  if (found < 0) throw new Error(`no line starting with ${prefix}`);
-  return found;
+/** Evaluates a `commandLine = ...` RHS (string literal or `commandLine & <literal>`). */
+function evaluateCommandLineRhs(
+  rhs: string,
+  currentCommandLine: string,
+): string {
+  const trimmed = rhs.trim();
+  const prefix = "commandLine & ";
+  if (trimmed.startsWith(prefix)) {
+    return (
+      currentCommandLine +
+      decodeVbsStringLiteral(trimmed.slice(prefix.length).trim())
+    );
+  }
+  return decodeVbsStringLiteral(trimmed);
 }
 
 describe("reference CommandLineToArgvW", () => {
@@ -281,36 +177,12 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
   };
   const serviceLabel = label("ai.traycer.host.prod");
 
-  it("hands the capability probe an argv Windows can actually resolve", () => {
+  it("probes host-start-finds-adoption and service-label directly via shell.Run(..., 0, True)", () => {
     const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    const probe = commandLineToArgv(
-      decodeVbsStringLiteral(shellRunLiteral(script, "probeStatus =")),
-    );
-
-    expect(probe).toEqual([
-      "C:\\Users\\Traycer Dev\\.traycer\\cli\\bin\\traycer.exe",
-      "host",
-      "capabilities",
-      "--has",
-      "service-label",
-    ]);
-  });
-
-  it("keeps cmd.exe, findstr and help parsing out of the capability probes", () => {
-    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    const probes = script
-      .split("\r\n")
-      .filter((line) =>
-        /(probeStatus|adoptionCapabilityStatus|retryCapabilityStatus) = shell/.test(
-          line,
-        ),
-      );
-    expect(probes).toHaveLength(3);
-    for (const probe of probes) expect(probe).not.toContain("cmd.exe");
     expect(
       commandLineToArgv(
         decodeVbsStringLiteral(
-          shellRunLiteral(script, "retryCapabilityStatus ="),
+          shellRunLiteral(script, "findsAdoptionStatus ="),
         ),
       ),
     ).toEqual([
@@ -318,320 +190,146 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       "host",
       "capabilities",
       "--has",
-      "host-start-retry",
+      "host-start-finds-adoption",
     ]);
+    expect(
+      commandLineToArgv(
+        decodeVbsStringLiteral(shellRunLiteral(script, "probeStatus =")),
+      ),
+    ).toEqual([cli.command, "host", "capabilities", "--has", "service-label"]);
+  });
+
+  it("keeps cmd.exe, shell.Exec, nonce files, FileSystemObject, findstr and --help out of personal launchers", () => {
+    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
+    expect(script).not.toMatch(/cmd\.exe/i);
+    expect(script).not.toMatch(/\.Exec\b/);
+    expect(script).not.toContain("host-start-nonce-");
+    expect(script).not.toContain("Scripting.FileSystemObject");
     expect(script).not.toContain("findstr");
     expect(script).not.toContain("--help");
   });
 
-  it("never calls shell.Exec, which opens a visible console window from wscript.exe", () => {
+  it("preserves commandLine = '<cli> host start' as the first commandLine assignment inside Do", () => {
     const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    expect(script).not.toMatch(/\.Exec\b/);
-  });
+    const lines = trimmedLines(script);
+    const doIndex = lines.indexOf("Do");
+    const firstProbeIndex = lines.findIndex((line) =>
+      line.startsWith("findsAdoptionStatus ="),
+    );
+    const firstCommandLineIndex = lines.findIndex((line) =>
+      line.startsWith("commandLine ="),
+    );
+    expect(doIndex).toBeGreaterThan(-1);
+    expect(firstCommandLineIndex).toBeGreaterThan(doIndex);
+    expect(firstCommandLineIndex).toBeLessThan(firstProbeIndex);
 
-  it("decodes the unlabelled start line to the exact argv", () => {
-    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    expect(
-      commandLineToArgv(
-        decodeVbsStringLiteral(assignmentLiteral(script, "commandLine =")),
-      ),
-    ).toEqual([
-      "C:\\Users\\Traycer Dev\\.traycer\\cli\\bin\\traycer.exe",
+    const firstLine = lines[firstCommandLineIndex] ?? "";
+    const rhs = firstLine.slice(firstLine.indexOf("=") + 1).trim();
+    expect(commandLineToArgv(decodeVbsStringLiteral(rhs))).toEqual([
+      cli.command,
       "host",
       "start",
     ]);
   });
 
-  it("reads a fresh nonce on each bounded retry", () => {
+  it("selects --find-adoption-nonce when findsAdoptionStatus = 0 and appends --launcher-retry when attempts < 2 inside the bounded retry loop", () => {
     const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
     const loopStart = script.indexOf("\r\nDo\r\n");
-    const run = script.indexOf("exitCode = shell.Run(commandLine");
+    const run = script.indexOf("exitCode = shell.Run(commandLine, 0, True)");
     const loopEnd = script.indexOf(
       "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
     );
     expect(loopStart).toBeGreaterThan(-1);
-    for (const statement of [
-      "adoption-nonce",
-      "adoptionCapabilityStatus = shell.Run",
-      "commandLine =",
-    ]) {
-      const position = script.indexOf(statement, loopStart);
-      expect(position).toBeGreaterThan(loopStart);
-      expect(position).toBeLessThan(run);
-    }
+    expect(run).toBeGreaterThan(loopStart);
     expect(loopEnd).toBeGreaterThan(run);
-    const initialization = script.indexOf("attempts = 0");
-    const increment = script.indexOf("attempts = attempts + 1", run);
-    expect(initialization).toBeGreaterThan(-1);
-    expect(initialization).toBeLessThan(loopStart);
-    expect(increment).toBeGreaterThan(run);
-    expect(increment).toBeLessThan(loopEnd);
-    expect(script).toContain("If attempts < 2 Then");
-    const retryProbe = script.indexOf(
-      "retryCapabilityStatus = shell.Run",
+
+    const attemptsInit = script.indexOf("attempts = 0");
+    const attemptsInc = script.indexOf("attempts = attempts + 1", run);
+    expect(attemptsInit).toBeGreaterThan(-1);
+    expect(attemptsInit).toBeLessThan(loopStart);
+    expect(attemptsInc).toBeGreaterThan(run);
+    expect(attemptsInc).toBeLessThan(loopEnd);
+
+    const retryReset = script.indexOf("retryAllowed = False", loopStart);
+    const findsProbe = script.indexOf(
+      "findsAdoptionStatus = shell.Run(",
       loopStart,
     );
-    const retryFlag = script.indexOf(
+    const findsBranch = script.indexOf(
+      "If findsAdoptionStatus = 0 Then",
+      findsProbe,
+    );
+    const elseBranch = script.indexOf("\r\nElse\r\n", findsBranch);
+    const labelProbe = script.indexOf("probeStatus = shell.Run(", elseBranch);
+    const endIf = script.indexOf("\r\nEnd If\r\n", labelProbe);
+
+    expect(retryReset).toBeGreaterThan(loopStart);
+    expect(findsProbe).toBeGreaterThan(retryReset);
+    expect(findsBranch).toBeGreaterThan(findsProbe);
+    expect(elseBranch).toBeGreaterThan(findsBranch);
+    expect(labelProbe).toBeGreaterThan(elseBranch);
+    expect(endIf).toBeGreaterThan(labelProbe);
+    expect(run).toBeGreaterThan(endIf);
+
+    const retryGuard = script.indexOf("If attempts < 2 Then", findsBranch);
+    const retryAppend = script.indexOf(
       'commandLine = commandLine & " --launcher-retry"',
-      retryProbe,
+      retryGuard,
     );
-    const fallback = script.indexOf(
-      "\r\n  Else\r\n",
-      script.indexOf("If noncePattern.Test"),
-    );
-    expect(fallback).toBeGreaterThan(loopStart);
-    expect(retryProbe).toBeGreaterThan(fallback);
-    expect(retryProbe).toBeGreaterThan(
-      script.indexOf("If attempts < 2 Then", loopStart),
-    );
-    expect(retryFlag).toBeGreaterThan(retryProbe);
-    expect(retryFlag).toBeLessThan(run);
-    expect(script.indexOf("retryAllowed = False", loopStart)).toBeGreaterThan(
-      loopStart,
-    );
-    const retryAllowed = script.indexOf("retryAllowed = True", retryFlag);
-    expect(retryAllowed).toBeGreaterThan(retryFlag);
-    expect(retryAllowed).toBeLessThan(run);
-    for (const reset of [
-      'nonceFile = ""',
-      "Set nonceStream = Nothing",
-      'adoptionNonce = ""',
-    ]) {
-      expect(script.indexOf(reset, loopStart)).toBeLessThan(
-        script.indexOf("nonceStatus = shell.Run", loopStart),
-      );
-      expect(script.indexOf(reset, loopStart)).toBeGreaterThan(loopStart);
-    }
+    const retryAllow = script.indexOf("retryAllowed = True", retryAppend);
+    expect(retryGuard).toBeGreaterThan(findsBranch);
+    expect(retryGuard).toBeLessThan(elseBranch);
+    expect(retryAppend).toBeGreaterThan(retryGuard);
+    expect(retryAllow).toBeGreaterThan(retryAppend);
+    expect(retryAllow).toBeLessThan(elseBranch);
   });
 
-  it("decodes the labelled start line to the exact argv, including leading invocation args", () => {
-    const script = buildWindowsHiddenHostLauncher(
-      {
-        command: "C:\\Program Files\\Traycer\\traycer.exe",
-        args: ["--entry=cli-entry.js"],
-      },
-      serviceLabel,
+  it("decodes every commandLine branch to the exact argv, including leading invocation args", () => {
+    const leadingCli = {
+      command: "C:\\Program Files\\Traycer\\traycer.exe",
+      args: ["--entry=cli-entry.js"],
+    };
+    const script = buildWindowsHiddenHostLauncher(leadingCli, serviceLabel);
+    const directAssignments = trimmedLines(script).filter(
+      (line) =>
+        line.startsWith("commandLine =") && !line.includes("commandLine &"),
     );
-    const labelled = script
-      .split("\r\n")
-      .filter(
-        (line) =>
-          line.trimStart().startsWith("commandLine =") &&
-          !line.includes("commandLine &"),
+    // Three direct assignments: unlabelled default, --find-adoption-nonce, and
+    // the < 2.0.0 Else fallback (--service-label without --find-adoption-nonce).
+    expect(directAssignments).toHaveLength(3);
+    const decodeDirect = (line: string | undefined): readonly string[] => {
+      if (line === undefined) throw new Error("missing commandLine assignment");
+      return commandLineToArgv(
+        decodeVbsStringLiteral(line.slice(line.indexOf("=") + 1).trim()),
       );
-    // Three assignments: the unlabelled default, the nonce-bearing current
-    // path, and the labelled/no-nonce compatibility fallback.
-    expect(labelled).toHaveLength(3);
-    expect(labelled[1]).toContain("--adoption-nonce");
-    expect(labelled[2]).toContain("--service-label");
-    const inner = labelled[2] ?? "";
-    expect(
-      commandLineToArgv(
-        decodeVbsStringLiteral(inner.slice(inner.indexOf("=") + 1).trim()),
-      ),
-    ).toEqual([
-      "C:\\Program Files\\Traycer\\traycer.exe",
+    };
+
+    expect(decodeDirect(directAssignments[0])).toEqual([
+      leadingCli.command,
+      "--entry=cli-entry.js",
+      "host",
+      "start",
+    ]);
+    expect(decodeDirect(directAssignments[1])).toEqual([
+      leadingCli.command,
+      "--entry=cli-entry.js",
+      "host",
+      "start",
+      "--service-label",
+      "ai.traycer.host.prod",
+      "--find-adoption-nonce",
+    ]);
+    expect(decodeDirect(directAssignments[2])).toEqual([
+      leadingCli.command,
       "--entry=cli-entry.js",
       "host",
       "start",
       "--service-label",
       "ai.traycer.host.prod",
     ]);
-    expect(script).toContain("adoption-nonce");
-    expect(script).toContain("noncePattern.Pattern");
-  });
-
-  it("still passes the nonce to the pattern when the nonce file ends in LF or CRLF", () => {
-    // `traycer host adoption-nonce` writes `${nonce}\n`. VBScript `Trim`
-    // removes spaces only, and `noncePattern` is anchored with `$` on a
-    // single-line RegExp, which does not match before a trailing LF - so a
-    // `Trim(...)`-only read failed the pattern on EVERY launch and the task
-    // started the host without `--adoption-nonce`; the supervisor then
-    // refused the pending grant until it aged out (~60 s) and every
-    // task-managed start reported failure while the host came up late.
-    // Falsification recipe (this file cannot run cscript): on Windows,
-    // `cscript //nologo t.vbs` with
-    //   s = "0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac" & vbLf
-    //   Set r = New RegExp : r.Pattern = "^[0-9A-Fa-f-]{36}$"
-    //   WScript.Echo Len(Trim(s)) & " " & r.Test(Trim(s))
-    // prints `37 False`; with the Replace pair it prints `36 True`
-    // (observed 2026-09-06 on Windows 11 26200).
-    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    const readLine = script
-      .split("\r\n")
-      .map((line) => line.trim())
-      .find((line) => line.includes("nonceStream.ReadAll"));
-    const prefix = "adoptionNonce = ";
-    expect(readLine?.startsWith(prefix)).toBe(true);
-    const expression = (readLine ?? "").slice(prefix.length);
-    // A JS RegExp without the `m` flag and a VBScript RegExp without
-    // `Multiline` agree on `$`: only the very end of the string, never before
-    // a trailing LF. The pattern is taken from the script, not restated.
-    const pattern = new RegExp(
-      decodeVbsStringLiteral(
-        assignmentLiteral(script, "noncePattern.Pattern ="),
-      ),
-    );
-    expect(script).not.toContain("noncePattern.Multiline");
-    const nonce = "0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac";
-    for (const stdout of [
-      `${nonce}\n`,
-      `${nonce}\r\n`,
-      `${nonce} \r\n`,
-      nonce,
-    ]) {
-      expect(
-        pattern.test(
-          evaluateVbsStringExpression(expression, {
-            "nonceStream.ReadAll": stdout,
-          }),
-        ),
-      ).toBe(true);
-    }
-    // Control for the evaluator: with the pre-fix expression the same input
-    // must FAIL the same pattern, or `Trim` above would be stripping the
-    // newline and this test would be passing for the wrong reason.
-    expect(
-      pattern.test(
-        evaluateVbsStringExpression("Trim(nonceStream.ReadAll)", {
-          "nonceStream.ReadAll": `${nonce}\n`,
-        }),
-      ),
-    ).toBe(false);
-    // The strip must not widen what the pattern accepts.
-    expect(
-      pattern.test(
-        evaluateVbsStringExpression(expression, {
-          "nonceStream.ReadAll": "not a nonce\n",
-        }),
-      ),
-    ).toBe(false);
-  });
-
-  describe("the adoption nonce read", () => {
-    const nonce = "0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac";
-    const nonceFile =
-      "C:\\Users\\Traycer Dev\\.traycer\\cli\\host-start-nonce-rad1.tmp";
-    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    const lines = trimmedLines(script);
-
-    it("runs the nonce command hidden through cmd.exe, redirected to the nonce file", () => {
-      const line = lines[indexOfLine(lines, "nonceStatus = shell.Run(")] ?? "";
-      const end = line.lastIndexOf(", 0, True)");
-      expect(end).toBeGreaterThan(0);
-      const commandLine = evaluateVbsStringExpression(
-        line.slice("nonceStatus = shell.Run(".length, end),
-        { nonceFile },
-      );
-      // The `, 0, True)` above is the hidden window style and the wait; the
-      // command is cmd.exe's own `/s` form: the outer quotes are stripped and
-      // the plain-quoted argv inside is left alone.
-      const match = /^"([^"]*\\cmd\.exe)" \/d \/s \/c "(.*)"$/.exec(
-        commandLine,
-      );
-      expect(match).not.toBeNull();
-      expect(match?.[2]).toBe(
-        `"${cli.command}" "host" "adoption-nonce" "--service-label" "ai.traycer.host.prod" > "${nonceFile}" 2>NUL`,
-      );
-    });
-
-    it("puts a unique nonce file beside the launcher", () => {
-      const line =
-        lines.find((candidate) =>
-          candidate.includes("nonceFile = fileSystem.BuildPath"),
-        ) ?? "";
-      expect(line).toContain("GetParentFolderName(WScript.ScriptFullName)");
-      expect(line).toContain('"host-start-nonce-" & fileSystem.GetTempName');
-    });
-
-    it("reads the file only when the command succeeded, and deletes it on both paths", () => {
-      const run = indexOfLine(lines, "nonceStatus = shell.Run(");
-      const guard = indexOfLine(
-        lines,
-        "If Err.Number = 0 And nonceStatus = 0 Then",
-      );
-      const open = indexOfLine(
-        lines,
-        "Set nonceStream = fileSystem.OpenTextFile(nonceFile",
-      );
-      const read = lines.findIndex((line) =>
-        line.includes("nonceStream.ReadAll"),
-      );
-      const openGuard = lines.indexOf("If Err.Number = 0 Then", open);
-      const closeGuard = lines.indexOf(
-        "End If",
-        lines.indexOf("End If", openGuard) + 1,
-      );
-      const remove = indexOfLine(lines, "fileSystem.DeleteFile nonceFile");
-      expect(run).toBeLessThan(guard);
-      expect(guard).toBeLessThan(open);
-      expect(open).toBeLessThan(openGuard);
-      expect(openGuard).toBeLessThan(read);
-      expect(open).toBeLessThan(read);
-      expect(read).toBeLessThan(closeGuard);
-      // After the guard's own `End If`, so a non-zero status deletes it too.
-      expect(closeGuard).toBeLessThan(remove);
-      const raw = script.split("\r\n");
-      expect(raw[remove]?.startsWith("    fileSystem.DeleteFile")).toBe(true);
-    });
-
-    it("passes a nonce it read as --adoption-nonce", () => {
-      const line = lines.find((candidate) =>
-        candidate.includes('" --adoption-nonce "'),
-      );
-      const expression = (line ?? "")
-        .slice((line ?? "").indexOf("=") + 1)
-        .trim();
-      expect(
-        commandLineToArgv(
-          evaluateVbsStringExpression(expression, { adoptionNonce: nonce }),
-        ),
-      ).toEqual([
-        cli.command,
-        "host",
-        "start",
-        "--service-label",
-        "ai.traycer.host.prod",
-        "--adoption-nonce",
-        nonce,
-      ]);
-    });
-
-    it("starts labelled with no nonce when the command fails", () => {
-      // A non-zero status skips the read, so `adoptionNonce` keeps the empty
-      // string it was given before the block; the pattern rejects that and the
-      // `Else` start carries no nonce.
-      const declared = indexOfLine(lines, 'adoptionNonce = ""');
-      expect(declared).toBeLessThan(
-        indexOfLine(lines, "nonceStatus = shell.Run("),
-      );
-      const pattern = new RegExp(
-        decodeVbsStringLiteral(
-          assignmentLiteral(script, "noncePattern.Pattern ="),
-        ),
-      );
-      expect(pattern.test("")).toBe(false);
-      const elseLine =
-        lines[indexOfLine(lines, "If noncePattern.Test") + 3] ?? "";
-      expect(
-        commandLineToArgv(
-          decodeVbsStringLiteral(
-            elseLine.slice(elseLine.indexOf("=") + 1).trim(),
-          ),
-        ),
-      ).toEqual([
-        cli.command,
-        "host",
-        "start",
-        "--service-label",
-        "ai.traycer.host.prod",
-      ]);
-    });
   });
 
   describe("which program each start line runs", () => {
-    const nonce = "0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac";
-
     /** Every command line the launcher can start the host with, as its argv. */
     function startArgs(id: string): readonly (readonly string[])[] {
       const script = buildWindowsHiddenHostLauncher(cli, label(id));
@@ -639,9 +337,9 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       return trimmedLines(script)
         .filter((line) => line.startsWith("commandLine ="))
         .map((line) => {
-          commandLine = evaluateVbsStringExpression(
-            line.slice("commandLine =".length).trim(),
-            { adoptionNonce: nonce, commandLine },
+          commandLine = evaluateCommandLineRhs(
+            line.slice("commandLine =".length),
+            commandLine,
           );
           return commandLineToArgv(commandLine).slice(1);
         });
@@ -651,47 +349,56 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       "ai.traycer.host",
       "ai.traycer.host.staging",
       "ai.traycer.host.dev.slot-1",
-    ])("runs the supervisor for every labelled start (%s)", (id) => {
-      const labelled = ["host", "start", "--service-label", id];
-      const starts = startArgs(id);
+    ])(
+      "runs the supervisor for attempts < 2, attempts = 2, and the < 2.0.0 Else fallback (%s)",
+      (id) => {
+        const labelled = ["host", "start", "--service-label", id];
+        const findsAdoption = [...labelled, "--find-adoption-nonce"];
+        const findsAdoptionRetry = [...findsAdoption, "--launcher-retry"];
+        const starts = startArgs(id);
 
-      expect(starts).toEqual([
-        ["host", "start"],
-        [...labelled, "--adoption-nonce", nonce],
-        labelled,
-        [...labelled, "--launcher-retry"],
-      ]);
-      // The first is what an older program without labels is started with.
-      expect(starts.map((args) => startsSupervisor(args))).toEqual([
-        false,
-        true,
-        true,
-        true,
-      ]);
-    });
+        expect(starts).toEqual([
+          ["host", "start"],
+          findsAdoption,
+          findsAdoptionRetry,
+          labelled,
+        ]);
+        // The first is the unlabelled pre-capability fallback. The remaining
+        // three are attempts = 2, attempts < 2, and the < 2.0.0 Else branch.
+        expect(starts.map((args) => startsSupervisor(args))).toEqual([
+          false,
+          true,
+          true,
+          true,
+        ]);
+      },
+    );
   });
 
-  it("degrades to the unlabelled start when the probe cannot even be launched", () => {
+  it("wraps both capability probes in On Error Resume Next so unlaunchable images degrade to the unlabelled start", () => {
     const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    // `Option Explicit` with no handler makes a `shell.Run` failure a fatal
-    // runtime error, which would abort the script BEFORE the fallback start.
-    // The probe is therefore wrapped, and any error forced to a non-zero
-    // status so the fallback is what runs.
-    const lines = script.split("\r\n");
-    const guardStart = lines.indexOf("On Error Resume Next");
-    const probeLine = lines.findIndex((line) =>
-      line.startsWith("probeStatus ="),
+    const lines = trimmedLines(script);
+    const firstCommandLine = lines.findIndex((line) =>
+      line.startsWith("commandLine ="),
     );
-    const guardEnd = lines.indexOf("On Error Goto 0");
-    expect(guardStart).toBeGreaterThanOrEqual(0);
-    expect(probeLine).toBeGreaterThan(guardStart);
-    expect(guardEnd).toBeGreaterThan(probeLine);
-    expect(lines).toContain("If Err.Number <> 0 Then probeStatus = 1");
-    // The unlabelled default is assigned before the probe ever runs, so the
-    // fallback holds no matter how the probe fails.
-    expect(
-      lines.findIndex((line) => line.startsWith("commandLine =")),
-    ).toBeLessThan(guardStart);
+
+    const assertGuardedProbe = (
+      statusVar: "findsAdoptionStatus" | "probeStatus",
+    ): void => {
+      const probeLine = lines.findIndex((line) =>
+        line.startsWith(`${statusVar} = shell.Run(`),
+      );
+      expect(probeLine).toBeGreaterThan(firstCommandLine);
+      expect(lines[probeLine - 1]).toBe("On Error Resume Next");
+      expect(lines[probeLine + 1]).toBe(
+        `If Err.Number <> 0 Then ${statusVar} = 1`,
+      );
+      expect(lines[probeLine + 2]).toBe("Err.Clear");
+      expect(lines[probeLine + 3]).toBe("On Error Goto 0");
+    };
+
+    assertGuardedProbe("findsAdoptionStatus");
+    assertGuardedProbe("probeStatus");
   });
 
   it("emits CRLF-terminated VBScript with a trailing newline", () => {
@@ -701,22 +408,27 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
     expect(script).not.toMatch(/[^\r]\n/);
   });
 
-  it("declares every variable it assigns, so Option Explicit cannot reject the script", () => {
-    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
-    const lines = script.split("\r\n");
-    const declared = new Set(
-      lines
+  it.each([
+    ["personal", false],
+    ["sandbox", true],
+  ])(
+    "declares every variable the %s launcher assigns, so Option Explicit cannot reject the script",
+    (_name, sandbox) => {
+      const marker = vi
+        .spyOn(spool, "isSandboxHostDataDir")
+        .mockReturnValue(sandbox);
+      const lines = buildWindowsHiddenHostLauncher(cli, serviceLabel).split(
+        "\r\n",
+      );
+      marker.mockRestore();
+      const declared = lines
         .filter((line) => line.startsWith("Dim "))
-        .map((line) => line.slice("Dim ".length).trim()),
-    );
-    const assigned = lines
-      .map((line) => /^\s*([A-Za-z][A-Za-z0-9_]*)\s*=/.exec(line.trimStart()))
-      .filter((match): match is RegExpExecArray => match !== null)
-      .map((match) => match[1])
-      .filter((name): name is string => name !== undefined);
-    for (const name of assigned) {
-      expect(declared).toContain(name);
-    }
-    expect(declared).toContain("probeStatus");
-  });
+        .flatMap((line) => line.slice("Dim ".length).split(", "));
+      const assigned = lines.flatMap(
+        (line) => /^\s*(?:Set )?(\w+) = /.exec(line)?.slice(1) ?? [],
+      );
+      expect([...new Set(assigned)].sort()).toEqual([...declared].sort());
+      expect(declared.includes("fileSystem")).toBe(sandbox);
+    },
+  );
 });

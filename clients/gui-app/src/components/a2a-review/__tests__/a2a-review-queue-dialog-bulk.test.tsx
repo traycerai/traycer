@@ -308,7 +308,9 @@ describe("deciding more than 100 messages", () => {
     expect(screen.queryByTestId("a2a-review-queue-receipt")).toBeNull();
     expect(screen.queryByTestId("a2a-review-queue-comment")).toBeNull();
     expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
-    expect(dialogText()).toContain("You're not an admin of this environment.");
+    expect(dialogText()).toContain(
+      "You're not an admin or editor of this environment.",
+    );
     expect(dialogText()).not.toMatch(
       /SECRET-BODY|my note|r-\d{3}|user-r-|agent-r-|task-r-|bot-r-|env_sender/,
     );

@@ -13,6 +13,7 @@ export interface UnlabelledClosedDriver {
   readonly runsOlder: () => void;
   readonly runsCurrent: () => void;
   readonly sent: () => ReadonlyArray<string>;
+  readonly editWithRevert: (results: ReadonlyArray<RestoreResultEntry>) => void;
   readonly restoreCompleted: (
     results: ReadonlyArray<RestoreResultEntry>,
   ) => void;

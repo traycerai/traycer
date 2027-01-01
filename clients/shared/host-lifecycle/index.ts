@@ -138,13 +138,14 @@ export {
 } from "./macos/types";
 export {
   parseLaunchctlPrintFields,
+  parseLaunchctlDisabledServices,
   isSmAppServiceLaunchAgentPath,
   classifyLabelOwnership,
   extractProgramArgumentsFromPrint,
   parseLaunchdRunState,
   parseLwcrEvidence,
   classifyLaunchctlPrintResult,
-  launchdJobIsIdle,
+  launchdJobRemovalState,
   isLaunchctlNotFoundOutput,
   isLaunchctlPermissionOutput,
 } from "./macos/launchctl-print";

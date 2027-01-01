@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "@traycer-clients/shared/host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
 import { refusedFrozenSandboxFatal } from "@traycer-clients/shared/test-fixtures/frozen-sandbox-fatal";
 import {
   installHostDirectoryRows,
@@ -27,7 +24,7 @@ describe("the chat stream-error notification on a refused frozen sandbox", () =>
     [
       "the reader's own sandbox",
       sandboxHostEntry(HOST_ID, null),
-      SANDBOX_FROZEN_MESSAGE,
+      SANDBOX_OUT_OF_CREDITS,
     ],
   ])(
     "prints the reason the fatal carries for %s",

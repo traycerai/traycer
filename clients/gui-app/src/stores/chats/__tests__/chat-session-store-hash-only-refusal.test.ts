@@ -581,7 +581,8 @@ describe("a resent message refused for its missing image", () => {
         .getState()
         .recoverUnsentMessage(original.messageId, {
           kind: "retry",
-          prepare: (dispatch) => dispatch(sendable(hashOnlyContent(hash))),
+          prepare: (dispatch, { settings }) =>
+            dispatch(sendable(hashOnlyContent(hash)), settings),
         }),
     ).toBe(true);
     expect(target.sent).toHaveLength(2);
@@ -715,7 +716,8 @@ describe("a resent message refused for its missing image", () => {
         .getState()
         .recoverUnsentMessage(original.messageId, {
           kind: "retry",
-          prepare: (dispatch) => dispatch(sendable(inline.content)),
+          prepare: (dispatch, { settings }) =>
+            dispatch(sendable(inline.content), settings),
         }),
     ).toBe(true);
     expect(target.sent[2]).toMatchObject({
@@ -753,7 +755,8 @@ describe("a resent message refused for its missing image", () => {
     expect(
       await target.handle.store.getState().recoverUnsentMessage(messageId, {
         kind: "retry",
-        prepare: (dispatch) => dispatch(sendable(unsent)),
+        prepare: (dispatch, { settings }) =>
+          dispatch(sendable(unsent), settings),
       }),
     ).toBe(true);
     reconnect(target);
@@ -764,7 +767,8 @@ describe("a resent message refused for its missing image", () => {
     expect(
       await target.handle.store.getState().recoverUnsentMessage(messageId, {
         kind: "retry",
-        prepare: (dispatch) => dispatch(sendable(unsent)),
+        prepare: (dispatch, { settings }) =>
+          dispatch(sendable(unsent), settings),
       }),
     ).toBe(true);
 

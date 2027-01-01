@@ -486,8 +486,8 @@ export interface EpicCanvasStore {
     Record<string, ReadonlyArray<EpicNodeRecord> | undefined>
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
-  /** The artifact tabs awaiting this window's own close, for the card only. */
-  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+  /** Delete presses attached to an open tile for its notice and close. */
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
    * slot is the canvas's own activation (`selectMobileTile`); this is the second,
@@ -2305,7 +2305,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         mostRecentTabIdByEpicId: {},
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
-        ownArtifactDeletionTabs: new Map<string, symbol>(),
+        ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
         mobileSecondaryTileByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),

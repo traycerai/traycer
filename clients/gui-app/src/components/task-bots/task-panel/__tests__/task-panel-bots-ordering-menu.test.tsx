@@ -176,6 +176,7 @@ describe("Bots filter menu ordering", () => {
         shownBefore: ["me:a", "me:b"],
         commandId: "drop",
         sorted: true,
+        orderingAtDrop: { field: "name", direction: "desc" },
       });
     });
     expect(button.getAttribute("aria-label")).toBe("Filter bots");

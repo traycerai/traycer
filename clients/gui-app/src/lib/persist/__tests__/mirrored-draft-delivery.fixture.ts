@@ -435,6 +435,7 @@ async function dispatchSandboxFallback(
     messageId,
     content: sendable(MESSAGE_CONTENT),
     settings: PICKED_SETTINGS,
+    accountContext: { type: "PERSONAL" as const },
     worktreeIntent: null,
   };
   expect(
@@ -828,6 +829,7 @@ function registerResumedOpenings(
       const messageId = crypto.randomUUID();
       const sentAt = 1_000_000;
       const handoff = {
+        accountContext: { type: "PERSONAL" as const },
         hostId: target.hostId,
         userId: target.accountId,
         epicId: address.epicId,

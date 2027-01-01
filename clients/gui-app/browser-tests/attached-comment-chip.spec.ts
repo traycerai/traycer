@@ -1,13 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
-  boxOf,
-  fixture,
-  pageDrawn,
-  wheelsDelivered,
-  type Box,
-  type Point,
-} from "./support/fixtures.ts";
+  canvasPane,
+  chatInput,
+  isInside,
+  openAttachedCommentPage,
+  panAway,
+  writeInChat,
+  type ProbeWindow,
+} from "./support/attached-comment.ts";
+import { boxOf, pageDrawn, type Box, type Point } from "./support/fixtures.ts";
 import {
   PHONE,
   SIDEWAYS,
@@ -16,10 +18,6 @@ import {
   centreOfBox,
 } from "./support/phone-artifact.ts";
 import { edgeApart } from "./support/selection-outline.ts";
-import {
-  serveArtifactFiles,
-  type ServedFile,
-} from "./support/serve-artifacts.ts";
 
 // Browser regression: the chip that stands for a comment attached to a message
 // opens the artifact and shows what was commented on. Where a board, a
@@ -32,19 +30,6 @@ const TYPED = "Please look at this";
 const COMMENT = "Say this more simply";
 const DRAFT = "Half a thought";
 const FAR_PARAGRAPH = "section:nth-of-type(12) p";
-/** Enough 80px wheel events to take the first board far out of the pane. */
-const PAN_AWAY_EVENTS = 30;
-
-interface ProbeWindow extends Window {
-  __attachedCommentProbe?: {
-    readonly serve: (url: string) => Promise<ServedFile>;
-    readonly openArtifact: (id: string) => void;
-    readonly removeArtifact: (id: string) => void;
-    readonly swapApprovers: () => Promise<void>;
-    readonly commentSays: (text: string) => void;
-  };
-  __photograph?: (clip: Box) => Promise<string>;
-}
 
 /** An element of the frame titled `title`. */
 interface Framed {
@@ -58,10 +43,6 @@ type PressOn = (target: Locator) => Promise<void>;
 const click: Press = (page, at) => page.mouse.click(at.x, at.y);
 const tap: Press = (page, at) => page.touchscreen.tap(at.x, at.y);
 
-// A phone's chat input names the bot instead.
-const chatInput = (page: Page) =>
-  page.getByRole("textbox", { name: /^(Ask anything|Message Release helper)/ });
-
 const card = (page: Page) => page.getByTestId("browser-annotation-card");
 
 const chip = (page: Page, artifactTitle: string) =>
@@ -72,9 +53,6 @@ const commentBox = (page: Page) =>
 
 const commentsButton = (page: Page) =>
   page.getByRole("button", { name: "Comments" });
-
-const canvasPane = (page: Page) =>
-  page.getByRole("application", { name: "Canvas", exact: true });
 
 const startBoard = (page: Page) =>
   page.locator('.react-flow__node[data-id="board:boards/start.html"]');
@@ -87,18 +65,6 @@ const approver = (page: Page, place: number) =>
 
 const pageSelection = (page: Page) =>
   page.locator("[data-canvas-selection-outline].ring-1");
-
-async function open(page: Page, query: string): Promise<void> {
-  await serveArtifactFiles(page, (url) =>
-    page.evaluate(
-      (requested) =>
-        (window as ProbeWindow).__attachedCommentProbe?.serve(requested),
-      url,
-    ),
-  );
-  await page.goto(`${fixture("attached-comment-chip")}${query}`);
-  await expect(chatInput(page)).toBeVisible();
-}
 
 /** A desktop window, which Send to photographs the element through. */
 async function openDesktop(page: Page, query: string): Promise<void> {
@@ -121,13 +87,7 @@ async function openDesktop(page: Page, query: string): Promise<void> {
       },
     });
   });
-  await open(page, query);
-}
-
-async function writeInChat(page: Page): Promise<void> {
-  await chatInput(page).click();
-  await page.keyboard.insertText(TYPED);
-  await expect(chatInput(page)).toHaveText(TYPED);
+  await openAttachedCommentPage(page, query);
 }
 
 async function openArtifact(page: Page, id: "canvas" | "page"): Promise<void> {
@@ -171,7 +131,7 @@ async function sendToChat(page: Page): Promise<void> {
 
 /** Writes in the chat, then sends it a comment on the first board's words. */
 async function attachFromCanvas(page: Page, press: Press): Promise<void> {
-  await writeInChat(page);
+  await writeInChat(page, TYPED);
   await openArtifact(page, "canvas");
   await expect(page.locator('iframe[title="Start"]')).toBeVisible();
   await commentsButton(page).click();
@@ -193,7 +153,7 @@ async function openRollback(page: Page): Promise<string> {
 
 /** Writes in the chat, then sends it a comment far down the second page. */
 async function attachFromPage(page: Page): Promise<string> {
-  await writeInChat(page);
+  await writeInChat(page, TYPED);
   const title = await openRollback(page);
   await commentsButton(page).click();
   await commentOn(page, { title, selector: FAR_PARAGRAPH }, click, COMMENT);
@@ -206,16 +166,6 @@ async function commentsOff(page: Page): Promise<void> {
   if ((await button.getAttribute("aria-pressed")) === "true")
     await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "false");
-}
-
-/** Whether `inner` lies wholly inside `outer`. */
-function isInside(inner: Box, outer: Box): boolean {
-  return (
-    inner.x >= outer.x &&
-    inner.y >= outer.y &&
-    inner.x + inner.width <= outer.x + outer.width &&
-    inner.y + inner.height <= outer.y + outer.height
-  );
 }
 
 /** The commented words are selected on their board, inside `within`. */
@@ -248,35 +198,13 @@ async function expectFarParagraphShown(
     .toBe(true);
 }
 
-/** Wheels the canvas until the first board is out of its pane. */
-async function panAway(page: Page): Promise<void> {
-  const pane = await boxOf(canvasPane(page));
-  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
-  await wheelsDelivered(
-    page,
-    Array.from({ length: PAN_AWAY_EVENTS }, () => ({
-      deltaX: 80,
-      deltaY: 60,
-    })),
-    0,
-  );
-  // A board far enough out is not drawn at all.
-  await expect
-    .poll(async () => {
-      if ((await startBoard(page).count()) === 0) return true;
-      const board = await boxOf(startBoard(page));
-      return board.x + board.width < pane.x;
-    })
-    .toBe(true);
-}
-
 test("on a canvas the chip brings the commented element back into view, by click and by Enter, and leaves the chat as it was", async ({
   page,
 }) => {
   await openDesktop(page, "");
   await attachFromCanvas(page, click);
   await commentsOff(page);
-  await panAway(page);
+  await panAway(page, startBoard(page));
   await chatInput(page).click();
   await expect(chatInput(page)).toBeFocused();
   const pane = () => boxOf(canvasPane(page));
@@ -290,7 +218,7 @@ test("on a canvas the chip brings the commented element back into view, by click
   await page.keyboard.insertText(" again");
   await expect(chatInput(page)).toHaveText(`${TYPED} again`);
 
-  await panAway(page);
+  await panAway(page, startBoard(page));
   await chip(page, "Sign-up flow").focus();
   await page.keyboard.press("Enter");
 
@@ -353,7 +281,7 @@ async function showApprover(
   selector: string,
 ): Promise<void> {
   await openDesktop(page, query);
-  await writeInChat(page);
+  await writeInChat(page, TYPED);
   await openArtifact(page, "page");
   await expect(approver(page, 1)).toHaveText("Ada Open");
   await commentsButton(page).click();
@@ -379,9 +307,7 @@ test("a button without an id is not outlined once its row changes places with on
   await expect(pageSelection(page)).toHaveCount(0);
   await chip(page, "Release plan").click();
 
-  await expect(
-    page.getByText("This element was changed or removed"),
-  ).toBeVisible();
+  await expect(page.getByText("Couldn't find this element")).toBeVisible();
   await expect(pageSelection(page)).toHaveCount(0);
 });
 
@@ -493,7 +419,7 @@ test.describe("on a phone", () => {
   test("the chip fills the screen with the commented element, and the chat is a tab switch away", async ({
     page,
   }) => {
-    await open(page, "?phone=1");
+    await openAttachedCommentPage(page, "?phone=1");
     await attachFromCanvas(page, tap);
 
     await chip(page, "Sign-up flow").tap();
@@ -517,7 +443,7 @@ test.describe("on a phone", () => {
   test("a comment that changes while it is edited shows its newer text over what was typed", async ({
     page,
   }) => {
-    await open(page, "?phone=1");
+    await openAttachedCommentPage(page, "?phone=1");
     await openArtifact(page, "page");
     await commentsButton(page).tap();
     await editListedComment(page, (target) => target.tap());
@@ -535,7 +461,7 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await page.setViewportSize(SIDEWAYS);
-    await open(page, "?phone=1");
+    await openAttachedCommentPage(page, "?phone=1");
     await attachFromCanvas(page, tap);
 
     await chip(page, "Sign-up flow").tap();

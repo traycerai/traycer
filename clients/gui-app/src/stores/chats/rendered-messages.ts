@@ -1890,10 +1890,8 @@ export function useRenderedMessages(
   input: RenderedMessagesInput,
   displayContext: RenderedMessagesDisplayContext,
 ): ReadonlyArray<ChatMessageModel> {
-  // The store assigns a fresh `activeTurn` object on every snapshot, so depend
-  // on its stable primitive fields (not the object identity) to avoid busting
-  // this memo each frame. These are all set at turn-start and never rewritten
-  // per delta, so they make safe, churn-free deps.
+  // The `activeTurn` object changes when any part of it does (its status, its
+  // settings), so a memo that needs only these depends on them alone.
   const {
     turnId: activeTurnId,
     userMessageId: activeTurnUserMessageId,

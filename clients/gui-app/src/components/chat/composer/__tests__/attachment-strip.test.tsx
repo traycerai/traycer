@@ -165,7 +165,7 @@ describe("AttachmentStrip", () => {
             remove: () => () => undefined,
             imageFetcher: FETCHER,
             sessionObjectUrl: () => null,
-            opensIn: { epicId: "epic-1", onOpen: null },
+            opensIn: { epicId: "epic-1", covers: [] },
           }}
         />
       </TooltipProvider>,
@@ -253,7 +253,7 @@ function Box(props: {
           },
           imageFetcher: FETCHER,
           sessionObjectUrl: () => null,
-          opensIn: { epicId: "epic-1", onOpen: null },
+          opensIn: { epicId: "epic-1", covers: [] },
         }}
       />
     </TooltipProvider>

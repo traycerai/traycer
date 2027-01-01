@@ -20,7 +20,7 @@ export function copiedPrQuotesAttribute(
 }
 
 /** A group of quotes is a button whose words are its own. */
-const NOT_COPIED_SELECTOR = `button:not([${COPIED_PR_QUOTES_ATTRIBUTE}]), .sr-only, [data-attachment-image-badge]`;
+const NOT_COPIED_SELECTOR = `button:not([${COPIED_PR_QUOTES_ATTRIBUTE}]), .sr-only, [aria-hidden="true"], [data-attachment-image-badge]`;
 
 /**
  * What `range` takes in of the cards above a sent message's text, in their

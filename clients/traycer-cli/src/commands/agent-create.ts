@@ -36,12 +36,10 @@ import type { CommandFn } from "../runner/runner";
  *
  * Profile selection (`--profile`, see `internal/profile-selection.ts`):
  * `ambient` selects the ambient account and a profile ID selects that account.
- * Omission uses the selected host's default account with `--host`, or ambient
- * on the ordinary local path. Against a host too old to speak
- * `agent.create@2.0`, an `ambient` selection has no
- * representable v1.0 wire value and the transport's downgrade fails the call
- * with upgrade guidance rather than silently falling back to the sender's
- * profile.
+ * On Traycer they say who pays: `ambient` is Personal, and an ID is an
+ * account's. Omission uses the selected host's default account with `--host`.
+ * On the ordinary local path it is the sender's paying account for a Traycer
+ * agent, and the ambient sign-in for any other.
  *
  * GUI permission selection (`--permission-mode`) defaults to `full_access`.
  * Callers pass a more restrictive mode only when the user's agent selection

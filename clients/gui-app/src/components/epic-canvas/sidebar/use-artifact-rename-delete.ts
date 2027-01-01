@@ -20,10 +20,7 @@ import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  findOpenArtifactInTab,
-  useEpicCanvasStore,
-} from "@/stores/epics/canvas/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /** An artifact row's inline rename and delete. */
@@ -57,9 +54,6 @@ export function useArtifactRenameDelete(args: {
 }): ArtifactRenameDelete {
   const { epicId, tabId, nodeId, nodeName, canMutate, rowBaseline } = args;
   const navigateNested = useEpicNestedFocusNavigation();
-  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
-    (s) => s.prepareCloseCanvasTabFocusTarget,
-  );
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const epicHandle = useOpenEpicHandle();
@@ -178,21 +172,7 @@ export function useArtifactRenameDelete(args: {
     epicId,
     tabId,
     artifactId: nodeId,
-    onDeleted: () => {
-      const found = findOpenArtifactInTab(tabId, nodeId);
-      if (found === null) return;
-      navigateNested(
-        epicId,
-        tabId,
-        () =>
-          prepareCloseCanvasTabFocusTarget(
-            tabId,
-            found.paneId,
-            found.instanceId,
-          ),
-        "user",
-      );
-    },
+    navigateNested,
   });
 
   return {

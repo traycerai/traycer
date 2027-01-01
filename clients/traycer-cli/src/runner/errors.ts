@@ -436,6 +436,12 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
   ]);
 
 export interface CliErrorInit {
+  readonly verification?: {
+    readonly diagnosis: string;
+    readonly rpcStep: string;
+    readonly observations: number;
+    readonly longestGapMs: number;
+  };
   readonly code: CliErrorCode;
   readonly message: string;
   readonly details: Record<string, unknown> | null;
@@ -443,6 +449,7 @@ export interface CliErrorInit {
 }
 
 export class CliError extends Error {
+  readonly verification: CliErrorInit["verification"];
   readonly code: CliErrorCode;
   readonly details: Record<string, unknown> | null;
   readonly exitCode: number;
@@ -452,6 +459,7 @@ export class CliError extends Error {
     this.name = "CliError";
     this.code = init.code;
     this.details = init.details;
+    this.verification = init.verification;
     this.exitCode = init.exitCode;
   }
 }

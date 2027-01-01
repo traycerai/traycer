@@ -1,3 +1,4 @@
+import { sameBotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   DEFAULT_ARRANGEMENT,
   isAutomaticLimitSelection,
@@ -191,6 +192,8 @@ export type ArrangementField =
   | "highlightUnread"
   | "sidebarSide"
   | "sidebarStartCollapsed"
+  | "showWorkers"
+  | "botsOrdering"
   | "taskTitleActions"
   | "minimapSide"
   | "usageHost"
@@ -208,6 +211,8 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "highlightUnread",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "showWorkers",
+  "botsOrdering",
   "taskTitleActions",
   "minimapSide",
   "usageHost",
@@ -222,6 +227,8 @@ function fieldChanged(
   b: LayoutArrangement,
   field: ArrangementField,
 ): boolean {
+  if (field === "botsOrdering")
+    return !sameBotsOrdering(a.botsOrdering, b.botsOrdering);
   return field === "taskTitleActions"
     ? taskTitleActionsChanged(a, b)
     : a[field] !== b[field];

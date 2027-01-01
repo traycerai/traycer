@@ -162,8 +162,10 @@ afterEach(() => {
 });
 
 describe("--profile parsing", () => {
-  it("maps omission to ambient and keeps an explicit managed id distinguishable", () => {
-    expect(parseCreateProfileSelection(null)).toEqual({ kind: "ambient" });
+  it("keeps omission, ambient and a managed id distinguishable", () => {
+    expect(parseCreateProfileSelection(null)).toEqual({
+      kind: "inherit_sender",
+    });
     expect(parseCreateProfileSelection("ambient")).toEqual({ kind: "ambient" });
     expect(parseCreateProfileSelection("prof_work")).toEqual({
       kind: "profile",
@@ -184,6 +186,24 @@ describe("--profile parsing", () => {
 });
 
 describe("agent create profile selection", () => {
+  it("inherits the Traycer sender’s account only without an explicit choice", async () => {
+    rpcMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
+    for (const profile of [null, "ambient", "traycer:team:acme"]) {
+      await buildAgentCreateCommand({
+        ...createOpts(profile),
+        harness: "traycer",
+      })(makeCtx());
+    }
+    expect(rpcMock.mock.calls.map(([, request]) => request)).toMatchObject([
+      { harnessId: "traycer", profileSelection: { kind: "inherit_sender" } },
+      { harnessId: "traycer", profileSelection: { kind: "ambient" } },
+      {
+        harnessId: "traycer",
+        profileSelection: { kind: "profile", profileId: "traycer:team:acme" },
+      },
+    ]);
+  });
+
   it("defaults permission mode to full access and forwards an override", async () => {
     rpcMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
 
@@ -206,14 +226,14 @@ describe("agent create profile selection", () => {
     );
   });
 
-  it("sends ambient when --profile is omitted", async () => {
+  it("leaves the account to the host when --profile is omitted", async () => {
     rpcMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
 
     await buildAgentCreateCommand(createOpts(null))(makeCtx());
 
     expect(rpcMock).toHaveBeenCalledWith(
       "agent.create",
-      expect.objectContaining({ profileSelection: { kind: "ambient" } }),
+      expect.objectContaining({ profileSelection: { kind: "inherit_sender" } }),
     );
   });
 

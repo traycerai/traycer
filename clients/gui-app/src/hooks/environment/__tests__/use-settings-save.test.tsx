@@ -4,8 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
-  configure,
-  getConfig,
   fireEvent,
   render,
   renderHook,
@@ -1127,16 +1125,7 @@ function expectNothingSent(harness: SaveHarness): void {
 const ENV_FAILED_TOAST = "Couldn't save the variable.";
 const ENV_FAILED_LINE = "Couldn't save this variable.";
 
-// Testing Library's waits give up after one second unless told otherwise, so a
-// slow machine could fail an arrival the test would still have seen. Every
-// `findBy` and `waitFor` here waits this long instead: under the test's own
-// limit, so it still fails with its own error.
-const ELEMENT_WAIT_MS = 15_000;
-const elementWait = { priorMs: getConfig().asyncUtilTimeout };
-
 beforeEach(() => {
-  elementWait.priorMs = getConfig().asyncUtilTimeout;
-  configure({ asyncUtilTimeout: ELEMENT_WAIT_MS });
   authIdentityGeneration = 1;
   window.localStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -1144,7 +1133,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  configure({ asyncUtilTimeout: elementWait.priorMs });
   cleanup();
   keptProviderSaves.store.setState([], true);
   keptVariableSaves.store.setState([], true);
