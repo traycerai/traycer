@@ -195,13 +195,21 @@ function matchingBotOrderDropPreviewEqual(
       ? right.type === "thread"
       : right.type === "bot" &&
         left.beforeRowKey === right.beforeRowKey &&
+        left.afterRowKey === right.afterRowKey &&
         left.canSave === right.canSave &&
         left.rowKeys === right.rowKeys &&
-        left.offsets.size === right.offsets.size &&
-        [...left.offsets].every(
-          ([key, offset]) => right.offsets.get(key) === offset,
-        ))
+        sameOffsets(left.offsets, right.offsets))
   );
+}
+
+function sameOffsets(
+  left: ReadonlyMap<string, number>,
+  right: ReadonlyMap<string, number>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [key, offset] of left) if (right.get(key) !== offset) return false;
+  return true;
 }
 
 export function epicCanvasDropPreviewEqual(

@@ -353,6 +353,7 @@ export interface TaskBotLift {
   readonly rowKey: string;
   readonly rowKeys: readonly string[];
   readonly beforeRowKey: string | null;
+  readonly afterRowKey: string | null;
   readonly offsets: ReadonlyMap<string, number>;
   readonly canSave: boolean;
 }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  projectBotLift,
+  createBotLiftProjector,
   type BotOrderListBlock,
 } from "../task-bots-order-drop";
+
+const projectBotLift = createBotLiftProjector();
 
 function list(rows: readonly BotOrderListBlock[], heights: readonly number[]) {
   const boxes = new Map<string, { top: number; bottom: number }>();
@@ -159,4 +161,32 @@ describe("projectBotLift", () => {
       );
     },
   );
+});
+
+it("sweeps C over each shared rank once in the displayed order", () => {
+  const first = { rankKey: "t:x", createdAt: 1, rowKeys: ["x1"] };
+  const second = { ...first, createdAt: 3, rowKeys: ["x2"] };
+  const drag = {
+    ...list([first, b, second, c], [20, 20, 20, 20, 20, 20]),
+    rowKey: "c",
+  };
+  let previous: import("@/components/epic-canvas/dnd/dnd").TaskBotLift | null =
+    null;
+  const sweep = (top: number) => {
+    const next = projectBotLift({ ...drag, previous, y: top + 30 });
+    if (!next) throw new Error("C left the list");
+    previous = next.drop;
+    return next.entries;
+  };
+  expect([59, 49, 29, 19, 9, 19, 29, 49, 59].map(sweep)).toEqual([
+    null,
+    ["t:x", "me:c", "me:b"],
+    ["t:x", "me:c", "me:b"],
+    ["me:c", "t:x", "me:b"],
+    ["me:c", "t:x", "me:b"],
+    ["me:c", "t:x", "me:b"],
+    ["t:x", "me:c", "me:b"],
+    ["t:x", "me:c", "me:b"],
+    null,
+  ]);
 });

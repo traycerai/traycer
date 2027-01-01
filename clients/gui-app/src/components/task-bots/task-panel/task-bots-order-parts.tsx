@@ -35,13 +35,13 @@ export function BotOrderRow(props: {
     <>
       {props.head ? (
         <BotLiftContext value={state === "parent" ? null : state}>
-          {lifted && (
+          {lifted ? (
             <div
               aria-hidden
               data-testid="task-panel-bot-order-slot"
               className="pointer-events-none absolute inset-0 rounded-lg bg-primary/14 ring-1 ring-inset ring-primary/45"
             />
-          )}
+          ) : null}
           <div
             data-testid={lifted ? "task-panel-bot-lift" : undefined}
             className={cn(

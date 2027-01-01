@@ -22,38 +22,67 @@ interface Block extends BotOrderListBlock {
   readonly height: number;
 }
 
-/**
- * Cross neighbours from the current gap. After removing the grabbed block
- * the preceding middles are already in place, the following ones still
- * need the gap's height. Only the lifted head crosses a middle.
- */
-function place(
-  others: readonly Block[],
-  grabbed: Block,
-  home: number,
-  lift: { top: number; bottom: number; previous: TaskBotLift | null },
-): number {
-  const middle = (block: Block) =>
-    block.top +
-    block.height / 2 -
-    (block.top > grabbed.top ? grabbed.height : 0);
-  const { top, bottom, previous } = lift;
-  let index = home;
-  if (previous) {
-    const next =
-      previous.beforeRowKey === null
-        ? others.length
-        : others.findIndex(
-            (block) => block.rowKeys[0] === previous.beforeRowKey,
-          );
-    if (next >= 0) index = next;
+interface Neighbour {
+  readonly key: string;
+  readonly rankKey: string;
+  readonly middle: number;
+}
+
+/** A rank has one destination. Its rows occupy one span in the order
+ * a save would draw, even if they were apart before the first move. */
+function neighbours(blocks: readonly Block[], grabbed: Block) {
+  const groups = new Map<string, { key: string; height: number }>();
+  for (const block of blocks) {
+    const group = groups.get(block.rankKey);
+    if (group) group.height += block.height;
+    else
+      groups.set(block.rankKey, {
+        key: block.rowKeys[0],
+        height: block.height,
+      });
   }
-  while (
-    index < others.length &&
-    bottom > middle(others[index]) + grabbed.height
-  )
+  const others: Neighbour[] = [];
+  let home = 0;
+  let rankHeight = 0;
+  let cursor = blocks[0].top;
+  for (const [rankKey, group] of groups) {
+    if (rankKey === grabbed.rankKey) {
+      home = others.length;
+      rankHeight = group.height;
+      continue;
+    }
+    others.push({ key: group.key, rankKey, middle: cursor + group.height / 2 });
+    cursor += group.height;
+  }
+  return { others, home, rankHeight };
+}
+
+/** If the following bot left, keep the gap after the last bot crossed. */
+function currentGap(
+  others: readonly Neighbour[],
+  home: number,
+  previous: TaskBotLift | null,
+) {
+  if (!previous) return home;
+  if (previous.beforeRowKey === null) return others.length;
+  const next = others.findIndex((n) => n.key === previous.beforeRowKey);
+  if (next >= 0) return next;
+  const prior = others.findIndex((n) => n.key === previous.afterRowKey);
+  return prior < 0 ? home : prior + 1;
+}
+
+/** Middles exclude the dragged rank. Only following neighbours need the
+ * space occupied by its block. Cross them with the head alone. */
+function place(
+  others: readonly Neighbour[],
+  gap: number,
+  height: number,
+  lift: { top: number; bottom: number },
+) {
+  let index = gap;
+  while (index < others.length && lift.bottom > others[index].middle + height)
     index++;
-  while (index > 0 && top < middle(others[index - 1])) index--;
+  while (index > 0 && lift.top < others[index - 1].middle) index--;
   return index;
 }
 
@@ -92,7 +121,7 @@ function projectOrder(
   return { slot, offsets };
 }
 
-export function projectBotLift(input: {
+interface LiftInput {
   readonly blocks: readonly BotOrderListBlock[];
   readonly layout: BotOrderLayout;
   readonly rowKey: string;
@@ -103,56 +132,101 @@ export function projectBotLift(input: {
   readonly previous: TaskBotLift | null;
   readonly entries: readonly string[];
   readonly sorted: boolean;
-}): {
-  readonly drop: TaskBotLift;
-  readonly translate: number;
+}
+
+interface Projection {
+  readonly slot: number;
+  readonly offsets: ReadonlyMap<string, number>;
   readonly entries: readonly string[] | null;
-  readonly moved: string;
-} | null {
-  const { layout, rowKey, y, viewTop, viewBottom, previous } = input;
-  const head = layout.row(rowKey);
-  if (!head || y < viewTop || y >= viewBottom) return null;
+  readonly index: number;
+}
+
+function prepare(input: LiftInput) {
+  const { layout, rowKey } = input;
   const blocks = measureBlocks(input.blocks, layout);
-  if (!blocks) return null;
-  const home = blocks.findIndex((block) => block.rowKeys[0] === rowKey);
-  if (home < 0) return null;
-  const grabbed = blocks[home];
-  const others = blocks.filter((block) => block !== grabbed);
+  const grabbed = blocks?.find((block) => block.rowKeys[0] === rowKey);
+  const head = layout.row(rowKey);
+  if (!blocks || !grabbed || !head) return null;
   const height = head.bottom - head.top;
-  const top = Math.max(
-    0,
-    viewTop,
-    Math.min(y - input.grab, Math.min(layout.height, viewBottom) - height),
-  );
-  const index = place(others, grabbed, home, {
-    top,
-    bottom: top + height,
-    previous,
-  });
-  const move = {
-    entries: input.entries,
-    shown: blocks.map((block) => block.rankKey),
-    moved: grabbed.rankKey,
-    before: others.at(index)?.rankKey ?? null,
-  };
+  const { others, home, rankHeight } = neighbours(blocks, grabbed);
+  const shown = blocks.map((block) => block.rankKey);
   const reorder = input.sorted ? sortedDropBotOrder : movedBotOrder;
-  const entries = index === home ? null : reorder(move);
-  const { slot, offsets } = projectOrder(blocks, grabbed, entries);
-  const visible = (edge: number) => edge >= viewTop && edge <= viewBottom;
-  return {
-    drop: {
-      type: "bot",
-      rowKey,
-      rowKeys: grabbed.rowKeys,
-      beforeRowKey: others.at(index)?.rowKeys[0] ?? null,
-      offsets,
-      canSave:
-        entries !== null &&
-        y >= 0 &&
-        (visible(slot) || visible(slot + grabbed.height)),
-    },
-    translate: top - slot,
-    entries,
-    moved: grabbed.rankKey,
+  let cached: Projection | null = null;
+  const project = (index: number) => {
+    if (cached?.index === index) return cached;
+    const entries =
+      index === home
+        ? null
+        : reorder({
+            entries: input.entries,
+            shown,
+            moved: grabbed.rankKey,
+            before: others.at(index)?.rankKey ?? null,
+          });
+    cached = { index, entries, ...projectOrder(blocks, grabbed, entries) };
+    return cached;
+  };
+  return (point: LiftInput) => {
+    const { y, viewTop, viewBottom, previous } = point;
+    if (y < viewTop || y >= viewBottom) return null;
+    const top = Math.max(
+      0,
+      viewTop,
+      Math.min(y - point.grab, Math.min(layout.height, viewBottom) - height),
+    );
+    const gap =
+      previous && cached?.offsets === previous.offsets
+        ? cached.index
+        : currentGap(others, home, previous);
+    const index =
+      top === grabbed.top && gap === home
+        ? home
+        : place(others, gap, rankHeight, { top, bottom: top + height });
+    const { slot, offsets, entries } = project(index);
+    const visible = (edge: number) => edge >= viewTop && edge <= viewBottom;
+    return {
+      drop: {
+        type: "bot" as const,
+        rowKey,
+        rowKeys: grabbed.rowKeys,
+        beforeRowKey: others.at(index)?.key ?? null,
+        afterRowKey: index > 0 ? others[index - 1].key : null,
+        offsets,
+        canSave:
+          entries !== null &&
+          y >= 0 &&
+          (visible(slot) || visible(slot + grabbed.height)),
+      },
+      translate: top - slot,
+      entries,
+      moved: grabbed.rankKey,
+    };
+  };
+}
+
+/** One cache per list. A committed layout replaces the geometry, a pointer
+ * within the same gap only moves the head and rechecks the visible edges. */
+export function createBotLiftProjector() {
+  let previous: LiftInput | null = null;
+  let project:
+    | ((point: LiftInput) => {
+        drop: TaskBotLift;
+        translate: number;
+        entries: readonly string[] | null;
+        moved: string;
+      } | null)
+    | null = null;
+  return (input: LiftInput) => {
+    if (
+      previous?.layout !== input.layout ||
+      previous.blocks !== input.blocks ||
+      previous.rowKey !== input.rowKey ||
+      previous.entries !== input.entries ||
+      previous.sorted !== input.sorted
+    ) {
+      previous = input;
+      project = prepare(input);
+    }
+    return project?.(input) ?? null;
   };
 }

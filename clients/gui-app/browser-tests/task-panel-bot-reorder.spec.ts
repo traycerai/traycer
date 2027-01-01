@@ -38,11 +38,7 @@ interface PanelProbe {
   ) => void;
   readonly setPending: (
     status:
-      | "queued"
-      | "delivering"
-      | "retrying"
-      | "authentication-required"
-      | null,
+      "queued" | "delivering" | "retrying" | "authentication-required" | null,
   ) => void;
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
@@ -1047,3 +1043,65 @@ test("a drag on a list sorted by name keeps what is on screen and turns the orde
   await expect(await openFilterMenu(reopened)).toHaveText("OrderingCustom");
   await reopened.close();
 });
+
+for (const exit of ["leave", "Escape"] as const) {
+  test(`the grabbed block returns immediately on ${exit} while neighbours slide`, async () => {
+    const page = getPage();
+    await serveDefaultOrder(page);
+    const source = botRow(page, BOT_A);
+    const start = await centreOf(source);
+    const bottom = await centreOf(teammateRow(page));
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 15, start.y + 4);
+    await page.mouse.move(bottom.x, bottom.y, { steps: 10 });
+    await expect(page.getByTestId("task-panel-bot-order-slot")).toBeVisible();
+    const region = list(page).first();
+    const returning = await region.evaluateHandle((element) => {
+      const shells = [
+        ...element.querySelectorAll<HTMLElement>("[data-row-key]"),
+      ];
+      const shifted = shells.filter((row) => row.style.transform);
+      const grabbed = shifted.filter(
+        (row) =>
+          row.dataset.rowKey === "bot:bot-reorder-a" ||
+          row.dataset.rowKey?.startsWith("thread:"),
+      );
+      return {
+        done: new Promise<{ grabbed: number; sliding: string[] }>((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (
+              element.querySelector('[data-testid="task-panel-bot-order-slot"]')
+            )
+              return;
+            observer.disconnect();
+            resolve({
+              grabbed: grabbed.length,
+              sliding: shifted
+                .filter((row) =>
+                  row
+                    .getAnimations()
+                    .some(
+                      (a) =>
+                        a instanceof CSSTransition &&
+                        a.transitionProperty === "transform",
+                    ),
+                )
+                .map((row) => row.dataset.rowKey ?? ""),
+            });
+          });
+          observer.observe(element, { subtree: true, childList: true });
+        }),
+      };
+    });
+    if (exit === "leave") await page.mouse.move(bottom.x + 400, bottom.y);
+    else await page.keyboard.press("Escape");
+    const result = await returning.evaluate((value) => value.done);
+    await returning.dispose();
+    expect(result.grabbed).toBeGreaterThan(1);
+    expect(result.sliding).toContain(`bot:${BOT_B}`);
+    expect(result.sliding).not.toContain(`bot:${BOT_A}`);
+    expect(result.sliding.some((key) => key.startsWith("thread:"))).toBe(false);
+    await page.mouse.up();
+  });
+}

@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import type { TaskBotLift } from "@/components/epic-canvas/dnd/dnd";
 import { TASK_BOT_ORDER_DROP_TARGET_TYPE } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -166,6 +167,13 @@ function coversDestination(
     items,
     atEnd ? withWindowOverscan(window, count) : window,
   );
+}
+
+/** Keep the returning block transition-free until another bot is grabbed. */
+function useCarriedRows(lift: TaskBotLift | null) {
+  const [keys, setKeys] = useState<readonly string[]>([]);
+  if (lift && lift.rowKeys !== keys) setKeys(lift.rowKeys);
+  return keys;
 }
 
 function liftWindows(
@@ -725,6 +733,7 @@ export function TaskPanelVirtualList(props: {
       ? drop
       : null;
   });
+  const carried = useCarriedRows(lift);
   const normalItems = virtualizer.getVirtualItems();
   const items = includeWindows(virtualizer, normalItems, [
     plannedWindow,
@@ -732,19 +741,21 @@ export function TaskPanelVirtualList(props: {
     ...liftWindows(virtualizer, indexByKey, lift),
   ]);
   const totalSize = virtualizer.getTotalSize();
-  useLayoutEffect(() => {
-    props.botOrder?.onLayout({
+  const measurements = virtualizer.measurementsCache;
+  const layout = useMemo<BotOrderLayout>(
+    () => ({
       height: totalSize,
       row: (key) => {
         const index = indexByKey.get(key);
-        const item =
-          index === undefined
-            ? undefined
-            : virtualizer.measurementsCache.at(index);
+        const item = index === undefined ? undefined : measurements.at(index);
         if (item?.key !== key) return undefined;
         return { top: item.start - margin, bottom: item.end - margin };
       },
-    });
+    }),
+    [indexByKey, margin, measurements, totalSize],
+  );
+  useLayoutEffect(() => {
+    props.botOrder?.onLayout(layout);
   });
   // A size commit can change the end without a scroller resize or scroll.
   useLayoutEffect(() => {
@@ -912,6 +923,8 @@ export function TaskPanelVirtualList(props: {
   );
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
+    top: item.start - margin,
+    bottom: item.end - margin,
     node: (
       <VirtualPanelItem
         key={item.key}
@@ -919,7 +932,10 @@ export function TaskPanelVirtualList(props: {
         index={item.index}
         top={item.start - margin}
         lift={lift}
-        sortable={props.botOrder !== undefined}
+        slide={
+          props.botOrder !== undefined &&
+          !carried.includes(rows[item.index].key)
+        }
         measure={virtualizer.measureElement}
         pin={pins.pin}
         onLostFocus={clearFocusedKey}
@@ -953,6 +969,7 @@ export function TaskPanelVirtualList(props: {
           </span>
           {workers || ordering !== null ? (
             <WorkerListPosition
+              mounted={mounted}
               lifting={lift !== null}
               ordering={ordering}
               requested={() => focus.requested}
@@ -976,6 +993,7 @@ export function TaskPanelVirtualList(props: {
 }
 
 interface PositionProps {
+  mounted: readonly { key: string; top: number; bottom: number }[];
   lifting: boolean;
   ordering: BotsOrdering;
   requested: () => boolean;
@@ -989,6 +1007,7 @@ function survivingAnchor(
   scroller: HTMLElement,
   region: HTMLElement,
   indexes: ReadonlyMap<string, number>,
+  mounted: PositionProps["mounted"],
 ): WidthAnchor | null {
   if (!scroller.scrollTop) return null;
   const view = scroller.getBoundingClientRect();
@@ -996,14 +1015,15 @@ function survivingAnchor(
     scroller
       .querySelector('[data-testid="task-panel-bots-search-bar"]')
       ?.getBoundingClientRect().bottom ?? view.top;
-  for (const row of region.querySelectorAll<HTMLElement>("[data-row-key]")) {
-    const key = row.dataset.rowKey;
-    if (!key || !indexes.has(key)) continue;
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom > top && rect.top < view.bottom)
+  // A neighbour can still be sliding back. Anchor its previous virtual
+  // position, which is independent of the current frame of its transform.
+  const origin = region.getBoundingClientRect().top;
+  for (const row of mounted) {
+    if (!indexes.has(row.key)) continue;
+    if (origin + row.bottom > top && origin + row.top < view.bottom)
       return {
-        key,
-        offset: view.top + scroller.clientTop - rect.top,
+        key: row.key,
+        offset: view.top + scroller.clientTop - (origin + row.top),
         atEnd: false,
       };
   }
@@ -1075,10 +1095,16 @@ class WorkerListPosition extends Component<
       old.rows.every((row, i) => row.key === rows[i]?.key)
     )
       return null;
-    if (ordering === null) return survivingAnchor(scroller, region, indexes);
+    if (ordering === null)
+      return survivingAnchor(scroller, region, indexes, old.mounted);
     // A sort just picked replaces every row: there is no place to keep.
     if (old.ordering !== ordering) return null;
-    return survivingAnchor(scroller, region, unmovedRows(old.rows, indexes));
+    return survivingAnchor(
+      scroller,
+      region,
+      unmovedRows(old.rows, indexes),
+      old.mounted,
+    );
   }
   override componentDidUpdate(
     _old: PositionProps,
@@ -1094,7 +1120,7 @@ class WorkerListPosition extends Component<
 
 function VirtualPanelItem(props: {
   readonly lift: TaskBotLift | null;
-  readonly sortable: boolean;
+  readonly slide: boolean;
   readonly row: PanelVirtualRow;
   readonly index: number;
   readonly top: number;
@@ -1108,7 +1134,7 @@ function VirtualPanelItem(props: {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const { pin, row, index, top, measure, lift } = props;
   const offset = lift?.offsets.get(row.key);
-  const slide = props.sortable && !lift?.rowKeys.includes(row.key);
+
   const hold = useCallback(() => pin(row.key), [pin, row.key]);
   const { onLostFocus } = props;
   const armFocus = useCallback(
@@ -1153,16 +1179,16 @@ function VirtualPanelItem(props: {
       ref={bindShell}
       data-index={index}
       data-row-key={row.key}
-      className={
-        slide
-          ? "absolute left-0 w-full motion-safe:transition-transform motion-safe:duration-(--bot-slide) motion-safe:ease-out"
-          : "absolute left-0 w-full"
-      }
+      className={cn(
+        "absolute left-0 w-full",
+        lift?.rowKey === row.key && "z-5",
+        props.slide &&
+          "motion-safe:transition-transform motion-safe:duration-(--bot-slide) motion-safe:ease-out",
+      )}
       style={{
         top,
         transform:
           offset === undefined ? undefined : `translateY(${String(offset)}px)`,
-        zIndex: lift?.rowKey === row.key ? 5 : undefined,
       }}
       onFocus={(event) => {
         if (event.currentTarget.contains(event.target))

@@ -31,9 +31,10 @@ import {
   ownBotRankKey,
   teammateBotRankKey,
 } from "@/lib/bots-in-tasks/bot-order";
+import { useMotionPreference } from "@/lib/animation/use-motion-enabled";
 import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
-  projectBotLift,
+  createBotLiftProjector,
   type BotOrderListBlock,
   type BotOrderLayout,
 } from "./task-bots-order-drop";
@@ -48,6 +49,8 @@ export interface BotOrderTargetBlock extends BotOrderListBlock {
   readonly movable: boolean;
 }
 
+export const BotLiftContext = createContext<"lift" | "dim" | null>(null);
+
 /**
  * What a row of a Bots list knows of the list: whether it takes reorders
  * now, and how it says a reorder dragged from it was cancelled.
@@ -56,8 +59,6 @@ export interface BotOrderListValue {
   readonly reorders: boolean;
   readonly announceCancelled: () => void;
 }
-
-export const BotLiftContext = createContext<"lift" | "dim" | null>(null);
 
 export const BotOrderListContext = createContext<BotOrderListValue>({
   reorders: false,
@@ -142,10 +143,13 @@ export function useBotOrderDropTarget(input: {
 } {
   const { epicId, tabId, listId } = input;
   const [region, setRegionElement] = useState<HTMLDivElement | null>(null);
-  const layout = useRef<BotOrderLayout | null>(null);
-  const latest = useRef({ ...input, region });
-  useLayoutEffect(() => {
-    latest.current = { ...input, region };
+  const motion = useMotionPreference();
+  const [projectBotLift] = useState(createBotLiftProjector);
+  const latest = useRef({
+    ...input,
+    region,
+    motion,
+    layout: null as BotOrderLayout | null,
   });
   const [said, setSaid] = useState<BotOrderSaid | null>(null);
   const say = useCallback((text: string) => {
@@ -193,13 +197,13 @@ export function useBotOrderDropTarget(input: {
       const current = latest.current;
       const grab = movableRow(source);
       const list = current.region;
-      if (!grab || !current.edit || !list || !layout.current) return null;
+      if (!grab || !current.edit || !list || !current.layout) return null;
       const view = listViewport(list);
       if (!view || !insideRect(point, view)) return null;
       const origin = list.getBoundingClientRect().top;
       return projectBotLift({
         blocks: current.blocks,
-        layout: layout.current,
+        layout: current.layout,
         rowKey: grab.rowKey,
         grab: grab.offset,
         viewTop: view.top - origin,
@@ -210,7 +214,7 @@ export function useBotOrderDropTarget(input: {
         sorted: current.ordering !== null,
       });
     },
-    [movableRow],
+    [movableRow, projectBotLift],
   );
   const preview = useCallback(
     (
@@ -226,7 +230,10 @@ export function useBotOrderDropTarget(input: {
         if (!next) return null;
         const style = latest.current.region?.style;
         style?.setProperty("--bot-lift-y", `${String(next.translate)}px`);
-        if (!previous) style?.setProperty("--bot-slide", "160ms");
+        style?.setProperty(
+          "--bot-slide",
+          latest.current.motion ? "160ms" : "0ms",
+        );
         return next.drop;
       }
       const { region, threadDrop } = latest.current;
@@ -347,23 +354,12 @@ export function useBotOrderDropTarget(input: {
           },
     );
   }, [preview, listId, tabId]);
-  const onLayout = useCallback(
-    (next: BotOrderLayout) => {
-      layout.current = next;
-      if (
-        over.current?.source.kind === SIDEBAR_NODE_DND_TYPE &&
-        over.current.source.botGrab
-      )
-        refresh();
-    },
-    [refresh],
-  );
-  useLayoutEffect(refresh, [
-    input.blocks,
-    input.liveEdit,
-    input.threadDrop,
-    refresh,
-  ]);
+  // The child's layout effect runs before the parent's. Publish its geometry
+  // and the inputs that rendered those rows together, then refresh once.
+  const onLayout = (layout: BotOrderLayout) => {
+    latest.current = { ...input, region, motion, layout };
+    refresh();
+  };
   useLayoutEffect(() => {
     const scroller = region?.parentElement;
     if (!scroller) return;

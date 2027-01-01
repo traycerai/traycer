@@ -675,7 +675,9 @@ function startCanvasDrag(
       });
     }
   }
-  useEpicDndStore.getState().canvasDragStarted(source, resolveOverlayTileForSource(source));
+  useEpicDndStore
+    .getState()
+    .canvasDragStarted(source, resolveOverlayTileForSource(source));
   bot?.seed(reparentRefs);
   return source;
 }
@@ -693,7 +695,16 @@ function grabBot(source: EpicCanvasDragSourceData, event: Event) {
   if (!shell?.dataset.rowKey || !scroller) return null;
   const target = botOrderTargets.get(scroller);
   if (!target) return null;
-  const press = grabPoint(event);
+  // A long press opens the row menu with a synthetic pointerdown at (0, 0).
+  // The touch sensor still has the finger's original press.
+  const touch =
+    typeof TouchEvent !== "undefined" && event instanceof TouchEvent
+      ? event.changedTouches.item(0)
+      : null;
+  const press = touch
+    ? { x: touch.clientX, y: touch.clientY }
+    : grabPoint(event);
+  if (touch) latestPointer = press;
   const grabbed = {
     ...source,
     botGrab: {
