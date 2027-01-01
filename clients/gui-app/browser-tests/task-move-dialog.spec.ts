@@ -141,6 +141,119 @@ for (const viewport of [
   });
 }
 
+test("scroll handoff preserves Details keyboard navigation across layout switches", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const details = dialog.getByRole("group", { name: "Details", exact: true });
+  await expect(dialog.getByRole("heading")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(flow).toBeFocused();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() =>
+      flow.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+    )
+    .toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(details).toBeFocused();
+  await expect
+    .poll(() =>
+      details.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
+  await page.keyboard.press("Home");
+  await expect.poll(() => details.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 350 });
+  await expect(flow).toBeFocused();
+  await expect.poll(() => flow.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.keyboard.press("End");
+  await expect
+    .poll(() => flow.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+});
+
+for (const change of ["inset", "resize"]) {
+  test(`scroll handoff preserves the reading position through ${change} changes`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 390 });
+    const dialog = await open(page, "review-rich");
+    await page.addStyleTag({ content: "html {font-size:20px !important}" });
+    await settledLayer(page, dialog);
+    const details = dialog.getByRole("group", { name: "Details", exact: true });
+    const flow = dialog.locator('[data-slot="move-flow"]');
+    for (const [from, to, offset, inset] of [
+      [details, flow, 400, 40],
+      [flow, details, 720, 0],
+    ] as const) {
+      await expect(from).toHaveAttribute("tabindex", "0");
+      await from.evaluate((el, value) => {
+        el.scrollTop = value;
+      }, offset);
+      await expect(dialog.getByRole("heading")).toBeFocused();
+      if (change === "inset")
+        await page.evaluate(
+          (value) =>
+            document.documentElement.style.setProperty(
+              "--spacing-safe-bottom",
+              value + "px",
+            ),
+          inset,
+        );
+      else await page.setViewportSize({ width: 390, height: 390 - inset });
+      await expect(to).toHaveAttribute("tabindex", "0");
+      await expect.poll(() => to.evaluate((el) => el.scrollTop)).toBe(offset);
+    }
+  });
+}
+
+test("scroll handoff reveals a focused warning after restoring the reading position", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const details = dialog.getByRole("group", { name: "Details", exact: true });
+  const checkbox = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  const label = dialog
+    .locator("label")
+    .filter({ hasText: /newer messages are lost for good/ });
+  await checkbox.focus();
+  await page.keyboard.press("Space");
+  await expect(label).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(details).toHaveAttribute("tabindex", "0");
+  await settledLayer(page, dialog);
+  await expect
+    .poll(() =>
+      details.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
+  await expect(checkbox).toBeFocused();
+  await expect(label).toBeInViewport({ ratio: 1 });
+  await details.evaluate((el) => {
+    el.scrollTop = 400;
+  });
+  await page.setViewportSize({ width: 390, height: 350 });
+  await expect(flow).toHaveAttribute("tabindex", "0");
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+  await expect(label).toBeInViewport({ ratio: 1 });
+});
+
 test("the setup disclosure names what will need setup and links to Slack", async ({
   page,
 }) => {

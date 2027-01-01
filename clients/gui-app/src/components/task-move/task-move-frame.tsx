@@ -121,7 +121,7 @@ function observeMiddle(area: HTMLDivElement) {
   const strip = area.querySelector<HTMLElement>(
     '[data-slot="task-move-strip"]',
   );
-  const shared = () => getComputedStyle(flow).overflowY === "auto";
+  const shared = () => area.hasAttribute("data-shared-scroll");
   const pane = body.closest<HTMLElement>('[data-overlay-scope="task"]');
   let visible: Element | null = null;
   // Intersection updates follow resize delivery. Use the previous intersection
@@ -150,12 +150,23 @@ function observeMiddle(area: HTMLDivElement) {
   };
   area.addEventListener("focusin", trackFocus);
   const resize = new ResizeObserver(() => {
-    const together = shared();
+    const together =
+      getComputedStyle(flow).getPropertyValue("--move-scroll").trim() ===
+      "shared";
+    const scroller = together ? flow : body;
+    if (together !== shared()) {
+      const previous = together ? body : flow;
+      const offset = previous.scrollTop;
+      const active = document.activeElement;
+      area.toggleAttribute("data-shared-scroll", together);
+      scroller.scrollTop = offset;
+      if (active === previous || (together && active === warnings))
+        scroller.focus({ preventScroll: true });
+    }
     setScrollTabIndex(flow, together);
     setScrollTabIndex(body, !together);
     setScrollTabIndex(warnings, !together);
     if (strip) setScrollTabIndex(strip, true);
-    revealWarning(document.activeElement);
     if (pane) {
       const gap = Math.max(
         0,
@@ -164,8 +175,10 @@ function observeMiddle(area: HTMLDivElement) {
       pane.style.setProperty("--move-bottom-gap", String(gap) + "px");
     }
     if (visible && visible === document.activeElement)
-      revealControl(together ? flow : body, visible, null);
+      revealControl(scroller, visible, null);
+    revealWarning(document.activeElement);
   });
+  resize.observe(area);
   resize.observe(flow);
   resize.observe(warnings);
   resize.observe(body);

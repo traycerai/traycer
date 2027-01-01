@@ -47,6 +47,14 @@
    without replacing any controls when the footer or safe area grows. */
 @container move-review (height < 10.25rem) {
   [data-slot="move-flow"] {
+    --move-scroll: shared;
+  }
+}
+
+/* Let the resize observer read the outgoing pane's offset before the
+   change to overflow removes its scroll range. */
+:where([data-shared-scroll]) {
+  [data-slot="move-flow"] {
     display: block;
     overflow-y: auto;
     scroll-timeline: --move-content block;
