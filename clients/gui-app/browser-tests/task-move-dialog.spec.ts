@@ -538,39 +538,6 @@ test("keeps breadcrumb step and footer controls fitted at large text size", asyn
   ).toBe(true);
 });
 
-test("leaves task move header and footer as neutral slot containers", async ({
-  page,
-}) => {
-  const dialog = await open(page, "moving");
-  await expect(dialog.locator('[data-slot="dialog-header"]')).toHaveJSProperty(
-    "tagName",
-    "DIV",
-  );
-  await expect(dialog.locator('[data-slot="dialog-footer"]')).toHaveJSProperty(
-    "tagName",
-    "DIV",
-  );
-});
-
-test("keeps the finishing live strip mounted as progress changes", async ({
-  page,
-}) => {
-  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
-  await page.goto(`${fixture("task-move-dialog")}?state=walk&theme=dark`);
-  const start = page.getByTestId("task-move-start");
-  await start.click();
-  await expect(page.getByTestId("task-move-cancel")).toBeVisible();
-  const strip = page
-    .getByRole("dialog")
-    .locator('[aria-live="polite"]:not([data-testid="task-move-moved-count"])');
-  expect(await strip.count()).toBe(1);
-  await strip.evaluate((el) => el.setAttribute("data-before-handover", ""));
-  for (let step = 0; step < 3; step += 1) await page.clock.runFor(1_100);
-  await expect(strip).toContainText("Finishing the move");
-  await expect(strip).toHaveAttribute("data-before-handover", "");
-});
-
 test("preserves deliberate middle scrolling and keeps a focused control visible after resize", async ({
   page,
 }) => {

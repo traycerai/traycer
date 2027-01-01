@@ -273,18 +273,31 @@ describe("task move progress layer", () => {
     expect(header?.querySelector("svg")).toBeNull();
   });
 
-  it("returns focus to the title when Cancel move disappears after handover", async () => {
+  it("returns focus to the title and announces handover in the same live strip", async () => {
     vi.useFakeTimers();
     harness.move = moveIn("preparing", null);
     const client = new QueryClient();
     const view = render(tree(client, true));
     await act(() => vi.advanceTimersByTimeAsync(250));
+    const liveStrip = () => {
+      const strips = screen
+        .getByRole("dialog")
+        .querySelectorAll(
+          '[aria-live="polite"]:not([data-testid="task-move-moved-count"])',
+        );
+      expect(strips).toHaveLength(1);
+      return strips[0];
+    };
+    const strip = liveStrip();
+    expect(strip.textContent).not.toContain("Finishing the move");
     const cancel = screen.getByRole("button", { name: "Cancel move" });
     cancel.focus();
     harness.move = moveIn("committed", null);
     view.rerender(tree(client, true));
     expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading"));
+    expect(liveStrip()).toBe(strip);
+    expect(strip.textContent).toContain("Finishing the move");
   });
 
   it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {

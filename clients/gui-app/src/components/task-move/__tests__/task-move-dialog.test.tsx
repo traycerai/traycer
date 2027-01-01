@@ -147,6 +147,8 @@ describe("task move review", () => {
     const strip = screen.getByTestId("task-move-choices-left");
     const footer = dialog.querySelector('[data-slot="dialog-footer"]');
     if (!header || !footer) throw new Error("Missing move dialog bands");
+    expect(header.tagName).toBe("DIV");
+    expect(footer.tagName).toBe("DIV");
     expect(screen.getByRole("heading").textContent).toBe(
       "Move “Checkout latency”",
     );
