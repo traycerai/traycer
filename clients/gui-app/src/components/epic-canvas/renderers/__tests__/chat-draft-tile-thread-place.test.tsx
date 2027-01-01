@@ -7,6 +7,7 @@ import {
   seats,
 } from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { commitSelection } from "@/stores/composer/commit-selection";
 import { waitFor } from "@testing-library/react";
 import {
   bodySeam,
@@ -589,4 +590,66 @@ describe("who pays for a new thread", () => {
     });
     expect(sent()[1]).toEqual(sent()[0]);
   });
+
+  it("drops an explicit Claude sign-in when moving the thread", async () => {
+    const rig = await mountThread(
+      (draft) =>
+        recordDraftPick(
+          draft,
+          { profileId: "work" },
+          { ...CLAUDE_SETTINGS, profileId: "work" },
+          true,
+        ),
+      {},
+    );
+    expect(rig.draft.overrides.profileId).toBe("work");
+    await pickComputer(rig.draft, OTHER_HOST);
+    const moved = useChatDrafts.getState().get(rig.draft.id);
+    expect(moved?.overrideMask.profileId).toBe(false);
+    expect(moved?.overrides).not.toHaveProperty("profileId");
+    expect(moved?.settings?.profileId).toBeNull();
+  });
+  it.each(["capable", "lost", "older"])(
+    "keeps a payer picked before moving to a %s computer",
+    async (target) => {
+      const rig = await open(26, {});
+      await ready();
+      act(() => commitSelection(toolbar(), "traycer", named.model, b));
+      await waitFor(() =>
+        expect(
+          useChatDrafts.getState().get(rig.draft.id)?.overrides.profileId,
+        ).toBe(b),
+      );
+      if (target === "older") draftComputer(OTHER_HOST, 25);
+      await pickComputer(rig.draft, OTHER_HOST);
+      await waitFor(() =>
+        expect(toolbar().getState().catalog.hostId).toBe(OTHER_HOST),
+      );
+      expect(useChatDrafts.getState().get(rig.draft.id)).toMatchObject({
+        overrides: { profileId: b },
+        overrideMask: { profileId: true },
+      });
+      if (target === "lost")
+        act(() => useAuthStore.setState({ shareableTeams: seats.slice(0, 1) }));
+      if (target !== "capable") {
+        await waitFor(() =>
+          expect(bodySeam.latestProps?.workspaceDisabledHint).toBe(
+            target === "lost"
+              ? "Choose another account to continue."
+              : "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.",
+          ),
+        );
+        held(rig);
+        return;
+      }
+      await ready();
+      expect(toolbar().getState().selection.profileId).toBe(b);
+      await send();
+      expect(await rig.created).toMatchObject({
+        hostId: OTHER_HOST,
+        settings: { profileId: b },
+        initialMessage: { settings: { profileId: b }, accountContext: birch },
+      });
+    },
+  );
 });

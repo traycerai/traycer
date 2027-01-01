@@ -331,16 +331,25 @@ export function picksTraycerPayer(draft: ChatDraft): boolean {
   );
 }
 
-/** An account is one computer's, so a pick of one is not kept across a move. */
-function withoutAccountPick(
+/**
+ * A sign-in is one computer's, so a pick of one is not kept across a move. Who
+ * pays for a Traycer chat is the same on each, so that pick is.
+ */
+function withoutSignInPick(
   draft: ChatDraft,
 ): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  if (picksTraycerPayer(draft))
+    return {
+      settings: draft.settings,
+      overrides,
+      overrideMask: draft.overrideMask,
+    };
   const settings =
     draft.thread === null || draft.settings === null
       ? draft.settings
       : { ...draft.settings, profileId: null };
-  const overrides = { ...draft.overrides };
-  delete overrides.profileBinding;
   // Another provider's thread cannot take the bot's account in its place.
   if (draft.overrideMask.harnessId)
     return {
@@ -393,7 +402,7 @@ export async function setChatDraftHost(
         : { ...current, hostChosenBy: chosenBy };
     return {
       ...current,
-      ...withoutAccountPick(current),
+      ...withoutSignInPick(current),
       hostChosenBy: chosenBy,
       botHostId:
         current.thread === null
