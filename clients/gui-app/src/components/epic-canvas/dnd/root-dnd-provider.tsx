@@ -346,6 +346,10 @@ function trackPointer(event: PointerEvent | Touch): PointLike {
 let lastPointerDown: PointLike | null = null;
 
 function trackPointerDown(event: PointerEvent): void {
+  // Closing the hold menu dispatches another pointerdown on its trigger.
+  // That synthetic press must not replace the moving finger's coordinates.
+  const source = useEpicDndStore.getState().activeSource;
+  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.botGrab) return;
   lastPointerDown = { x: event.clientX, y: event.clientY };
   latestPointer = lastPointerDown;
 }
