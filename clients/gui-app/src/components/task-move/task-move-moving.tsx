@@ -1335,7 +1335,13 @@ function retirePreviousMove(userId: string, epicId: string, moveId: string) {
   const previous = store.results.get(epicId);
   const review = store.reviews.get(epicId);
   const marker = rememberedMove(userId, epicId);
-  if (!review && !previous && marker && marker !== moveId)
+  if (
+    !review &&
+    !previous &&
+    marker &&
+    marker !== moveId &&
+    !store.attempts.has(epicId)
+  )
     store.forgetMove(userId, epicId, marker);
   if (previous && previous.moveId !== moveId)
     store.forgetMove(previous.viewerId, epicId, previous.moveId);

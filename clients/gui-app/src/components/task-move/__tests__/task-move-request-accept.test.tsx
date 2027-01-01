@@ -1,3 +1,4 @@
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
 import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -778,6 +779,15 @@ it("clears a lost acceptance when a later read still shows the request", async (
     kind: "move",
     move: { state: "requested" },
   });
+  expect(harness.toastError).not.toHaveBeenCalled();
+  expect(rememberedMove("user-me", "task-1")).toBe(MOVE_ID);
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  clock.mockRestore();
   await waitFor(() =>
     expect(harness.toastError).toHaveBeenCalledWith(
       "Couldn't start the move. Try again.",

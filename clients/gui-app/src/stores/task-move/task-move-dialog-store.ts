@@ -124,7 +124,8 @@ export interface StartAttempt {
   readonly taskId: string;
   readonly moveId: string;
   readonly previousMoveId: string | undefined;
-  readonly state: "starting" | "checking" | "settled";
+  readonly pressedAt: number;
+  readonly state: "starting" | "checking";
   readonly delay: number;
 }
 
@@ -176,6 +177,7 @@ interface TaskMoveDialogState extends TaskMoveDialogData {
     taskId: string,
     request: WaitingTaskMoveRequest | null,
   ) => void;
+  readonly settleStart: (taskId: string, moveId: string) => void;
   readonly setAttempt: (attempt: StartAttempt) => void;
   readonly captureStart: (review: ReviewedMove) => void;
   readonly setWaiting: (
@@ -467,6 +469,13 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       if (request === null) next.delete(taskId);
       else next.set(taskId, request);
       return { requests: next };
+    }),
+  settleStart: (taskId, moveId) =>
+    set((state) => {
+      if (state.attempts.get(taskId)?.moveId !== moveId) return state;
+      const attempts = new Map(state.attempts);
+      attempts.delete(taskId);
+      return { attempts };
     }),
   setAttempt: (attempt) =>
     set((state) => ({

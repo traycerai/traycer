@@ -9,7 +9,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { rememberedMove } from "@/stores/task-move/task-move-window";
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
+import { rememberedStart } from "@/stores/task-move/task-move-window";
 import type {
   TaskMoveCall,
   TaskMoveResult,
@@ -119,16 +120,19 @@ async function readTaskMove(
 
 const moves = useTaskMoveDialogStore.getState;
 
-function attemptForRead(viewerId: string, taskId: string) {
+function attemptForRead(client: QueryClient, viewerId: string, taskId: string) {
   const store = moves();
   const attempt = store.attempts.get(taskId);
   if (attempt) return attempt;
-  const moveId = rememberedMove(viewerId, taskId);
-  if (!moveId || store.reviews.has(taskId) || store.results.has(taskId)) return;
-  // Reload restores only the id. The first successful read owns the decision.
+  const marker = rememberedStart(viewerId, taskId);
+  if (!marker || store.reviews.has(taskId) || store.results.has(taskId)) return;
+  const cached = client.getQueryData<TaskMoveRead>(
+    taskMoveQueryKeys.move(viewerId, taskId),
+  );
+  if (cached?.kind === "move" && accepted(cached.move, marker.moveId)) return;
   const restored: StartAttempt = {
+    ...marker,
     taskId,
-    moveId,
     previousMoveId: undefined,
     state: "checking",
     delay: TASK_MOVE_POLL_MS,
@@ -137,28 +141,54 @@ function attemptForRead(viewerId: string, taskId: string) {
   return restored;
 }
 
+function backOff(attempt: StartAttempt) {
+  moves().setAttempt({ ...attempt, delay: Math.min(attempt.delay * 2, 30000) });
+}
+
+function unchanged(attempt: StartAttempt, move: TaskMove | null) {
+  if (!move) return true;
+  if (move.state === "requested") return move.moveId === attempt.moveId;
+  // Without a baseline (including reload), a finished row may predate Start.
+  return (
+    (move.state === "done" || move.state === "cancelled") &&
+    move.moveId !== attempt.moveId &&
+    (!attempt.previousMoveId || move.moveId === attempt.previousMoveId)
+  );
+}
+
 function settleRead(
   viewerId: string,
   attempt: StartAttempt,
   read: TaskMoveRead,
+  readAt: number,
 ) {
-  const { taskId, moveId, previousMoveId, state } = attempt;
+  const { taskId, moveId } = attempt;
+  if (attempt.state === "starting") return;
+  if (read.kind === "refused" && read.code === "UNKNOWN")
+    return backOff(attempt);
+  const failed = read.kind === "move" && unchanged(attempt, read.move);
+  // Start can still be evaluating before it writes its first row. Even a
+  // response received after the deadline may have been read before it.
+  if (failed && readAt <= attempt.pressedAt + TASK_MOVE_TIMEOUT_MS)
+    return backOff(attempt);
+  moves().settleStart(taskId, moveId);
+  if (read.kind === "move" && accepted(read.move, moveId)) return;
+  moves().forgetMove(viewerId, taskId, moveId);
+  if (failed) overMenu(() => toast.error(WRITE_FAILURE_LINES.start));
+}
+
+function retireMissingProgress(
+  viewerId: string,
+  taskId: string,
+  read: TaskMoveRead,
+) {
   const store = moves();
-  if (state === "starting" || store.results.has(taskId)) return;
-  if (state === "checking") store.setAttempt({ ...attempt, state: "settled" });
-  const move = read.kind === "move" ? read.move : null;
-  if (accepted(move, moveId)) return;
-  if (
-    rememberedMove(viewerId, taskId) === moveId ||
-    store.reviews.get(taskId)?.moveId === moveId
-  )
+  if (store.results.has(taskId)) return;
+  const moveId =
+    store.reviews.get(taskId)?.moveId ??
+    rememberedStart(viewerId, taskId)?.moveId;
+  if (moveId && (read.kind === "refused" || !accepted(read.move, moveId)))
     store.forgetMove(viewerId, taskId, moveId);
-  if (
-    state === "checking" &&
-    read.kind === "move" &&
-    (!move || move.moveId === previousMoveId || move.moveId === moveId)
-  )
-    overMenu(() => toast.error(WRITE_FAILURE_LINES.start));
 }
 
 // Keep the history only as long as the shared query. A delayed terminal
@@ -197,7 +227,8 @@ async function readAndSettleStart(
 ) {
   if (!taskId) throw new Error(UNAVAILABLE);
   const { viewerId } = session;
-  const attempt = attemptForRead(viewerId, taskId);
+  const attempt = attemptForRead(client, viewerId, taskId);
+  const readAt = Date.now();
   let answer: TaskMoveRead;
   try {
     answer = await readTaskMove(session.auth, taskId);
@@ -207,16 +238,15 @@ async function readAndSettleStart(
       attempt?.state === "checking" &&
       moves().attempts.get(taskId) === attempt
     )
-      moves().setAttempt({
-        ...attempt,
-        delay: Math.min(attempt.delay * 2, 30000),
-      });
+      backOff(attempt);
     throw error;
   }
   if (signal.aborted) return answer;
   const read = currentRead(client, viewerId, taskId, answer);
-  if (read === answer && attempt && moves().attempts.get(taskId) === attempt)
-    settleRead(viewerId, attempt, read);
+  if (read === answer && moves().attempts.get(taskId) === attempt) {
+    if (attempt) settleRead(viewerId, attempt, read, readAt);
+    else retireMissingProgress(viewerId, taskId, read);
+  }
   return read;
 }
 
@@ -244,7 +274,6 @@ export function useTaskMoveQuery(
         const attempt = taskId ? moves().attempts.get(taskId) : null;
         if (attempt?.state === "checking") return attempt.delay;
         if (
-          attempt &&
           query.state.data?.kind === "refused" &&
           query.state.data.code !== "UNKNOWN"
         )
@@ -476,12 +505,6 @@ function accepted(move: TaskMove | null, moveId: string) {
   return move?.moveId === moveId && move.state !== "requested";
 }
 
-function settleStart(taskId: string, moveId: string) {
-  const attempt = moves().attempts.get(taskId);
-  if (attempt?.moveId === moveId && attempt.state !== "settled")
-    moves().setAttempt({ ...attempt, state: "settled" });
-}
-
 function observedStart(taskId: string, moveId: string) {
   const state = useTaskMoveDialogStore.getState();
   return (
@@ -525,10 +548,11 @@ function useTaskMoveWrite(
     answer: TaskMoveRead,
     disposition: WriteDisposition,
   ) {
-    if (disposition !== "verify") settleStart(taskId, moveId);
+    const seen = observedStart(taskId, moveId);
+    if (disposition !== "verify" || seen) moves().settleStart(taskId, moveId);
     const started = answer.kind === "move" && accepted(answer.move, moveId);
     // A poll already accepted this start. A late refusal cannot undo it.
-    if (observedStart(taskId, moveId) || disposition === "follow")
+    if (seen || disposition === "follow")
       return !started || disposition !== "follow";
     if (!started || disposition === "ignore")
       useTaskMoveDialogStore
@@ -545,6 +569,8 @@ function useTaskMoveWrite(
           taskId,
           moveId,
           previousMoveId: cachedMove(taskId)?.moveId,
+          pressedAt:
+            rememberedStart(session.viewerId, taskId)?.pressedAt ?? Date.now(),
           state: "starting",
           delay: TASK_MOVE_POLL_MS,
         });
@@ -601,7 +627,7 @@ function useTaskMoveWrite(
             currentRead(queryClient, session.viewerId, taskId, checked),
           );
         }
-        settleStart(taskId, moveId);
+        moves().settleStart(taskId, moveId);
         if (accepted(cachedMove(taskId), moveId))
           overMenu(() => onAnswer?.(answer, call));
         else
@@ -633,7 +659,7 @@ function useTaskMoveWrite(
         observedStart(taskId, moveId) ||
         accepted(cachedMove(taskId), moveId)
       ) {
-        settleStart(taskId, moveId);
+        moves().settleStart(taskId, moveId);
         return;
       }
       return verifyLostStart(taskId, moveId);

@@ -6,14 +6,26 @@ function windowKey() {
   return "task-move-window-" + getWindowLineageId().split(".")[0];
 }
 
-export function rememberedMove(viewerId: string, taskId: string) {
+export function rememberedStart(viewerId: string, taskId: string) {
   try {
-    return window.sessionStorage.getItem(
+    const marker = window.sessionStorage.getItem(
       scopedPersistKey(windowKey(), viewerId, taskId),
     );
+    if (!marker) return null;
+    const split = marker.indexOf(":");
+    // Older windows stored only the id. Give them a full verification window.
+    if (split < 0) return { moveId: marker, pressedAt: Date.now() };
+    const pressedAt = Number(marker.slice(0, split));
+    return Number.isFinite(pressedAt)
+      ? { moveId: marker.slice(split + 1), pressedAt }
+      : null;
   } catch {
     return null;
   }
+}
+
+export function rememberedMove(viewerId: string, taskId: string) {
+  return rememberedStart(viewerId, taskId)?.moveId ?? null;
 }
 
 export function rememberMove(
@@ -24,7 +36,7 @@ export function rememberMove(
   try {
     const key = scopedPersistKey(windowKey(), viewerId, taskId);
     if (moveId === null) window.sessionStorage.removeItem(key);
-    else window.sessionStorage.setItem(key, moveId);
+    else window.sessionStorage.setItem(key, Date.now() + ":" + moveId);
   } catch {
     // The in-memory attempt still works when storage is denied.
   }

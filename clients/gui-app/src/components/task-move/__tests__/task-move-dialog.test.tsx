@@ -1,3 +1,4 @@
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
 import { toast as notification } from "sonner";
 import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
@@ -2537,11 +2538,15 @@ it("a failed refresh then a successful empty read retires the failed start", asy
   failRead = true;
   pending.reject(new Error("offline"));
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
   failRead = false;
   const key = taskMoveQueryKeys.move("user-me", "task-1");
   await act(async () => {
     await queryClient.refetchQueries({ queryKey: key });
   });
+  clock.mockRestore();
   expect(queryClient.getQueryState(key)?.status).toBe("success");
   await waitFor(() =>
     expect(screen.getByTestId("task-move-start")).toHaveProperty(
@@ -2654,6 +2659,7 @@ it.each([
   "unavailable",
   "refusal",
   "delayed-verification",
+  "unknown-previous",
 ] as const)("settles a lost start with %s", async (mode) => {
   const spy = vi.spyOn(notification, "error").mockClear();
   const prev = baseMove({
@@ -2675,6 +2681,7 @@ it.each([
     if (stage === "verify") {
       if (mode === "unavailable") throw new Error("offline");
       if (mode === "delayed-verification") return fresh.promise;
+      if (mode === "unknown-previous") return { ...read, move: prev };
       if (mode === "refusal") return { kind: "refused", code: "NOT_OWNER" };
     }
     return read;
@@ -2723,6 +2730,22 @@ it.each([
     );
     expect(screen.queryByTestId("task-move-start")).toBeNull();
   } else {
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "This move couldn't be checked",
+      ),
+    );
+    expect(start()).toHaveProperty("disabled", true);
+    expect(spy).not.toHaveBeenCalled();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+      });
+    });
+    clock.mockRestore();
     await waitFor(() =>
       expect(spy).toHaveBeenCalledWith("Couldn't start the move. Try again."),
     );

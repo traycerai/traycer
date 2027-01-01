@@ -1,3 +1,4 @@
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
 import {
   rememberedMove,
   rememberMove,
@@ -160,8 +161,6 @@ afterEach(() => {
 
 describe("useTaskMoveQuery polling", () => {
   it.each([
-    answered(null, true),
-    answered(moveIn("requested"), true),
     { kind: "refused", code: "NOT_OWNER" } as const,
     answered(baseMove({ moveId: "newer" }), false),
   ])("retires a reloaded attempt on a conclusive read %j", async (answer) => {
@@ -172,6 +171,41 @@ describe("useTaskMoveQuery polling", () => {
     expect(rememberedMove("user-me", "task-1")).toBeNull();
   });
 
+  it.each([
+    null,
+    moveIn("requested"),
+    baseMove({ moveId: "older", state: "done" }),
+  ])(
+    "retains a reload until a read started after the original deadline for %j",
+    async (move) => {
+      const key = taskMoveQueryKeys.move("user-me", "task-1");
+      rememberMove("user-me", "task-1", MOVE_ID);
+      const pressedAt = Date.now();
+      vi.setSystemTime(pressedAt + TASK_MOVE_TIMEOUT_MS - 100);
+      const slow = Promise.withResolvers<TaskMoveRead>();
+      harness.taskMove
+        .mockReturnValueOnce(slow.promise)
+        .mockResolvedValue(answered(move, true));
+      const view = renderHook(
+        () => useTaskMoveQuery("task-1", "while-moving"),
+        { wrapper },
+      );
+      vi.setSystemTime(pressedAt + TASK_MOVE_TIMEOUT_MS + 1);
+      slow.resolve(answered(move, true));
+      await waitForMoveQuery("success", true);
+      expect(queryClient.getQueryData(key)).toEqual(answered(move, true));
+      expect(rememberedMove("user-me", "task-1")).toBe(MOVE_ID);
+      expect(harness.toastError).not.toHaveBeenCalled();
+      await act(async () => {
+        await view.result.current.refetch();
+      });
+      expect(rememberedMove("user-me", "task-1")).toBeNull();
+      expect(useTaskMoveDialogStore.getState().attempts.size).toBe(0);
+      await act(() => vi.advanceTimersByTimeAsync(60000));
+      expect(harness.toastError).toHaveBeenCalledTimes(1);
+      expect(getCalls()).toHaveLength(2);
+    },
+  );
   it("reads every 2 seconds while polled, and stops when the view stops polling", async () => {
     const view = renderHook(
       (props: { poll: boolean }) => useTaskMoveQuery("task-1", props.poll),
@@ -294,6 +328,80 @@ describe("useTaskMoveSendMutation", () => {
     },
   };
 
+  it.each(["reload-first-move", "reload-accept", "lost-reply"] as const)(
+    "follows a start that appears after the first read for %s",
+    async (mode) => {
+      const viewerId = "user-me",
+        taskId = "task-1",
+        moveId = MOVE_ID;
+      const key = taskMoveQueryKeys.move(viewerId, taskId);
+      const pre =
+        mode === "reload-accept"
+          ? baseMove({
+              from: { kind: "team", environmentId: "env-acme" },
+              to: { kind: "personal", userId: viewerId },
+              requestedByUserId: "user-dana",
+              state: "requested",
+              targetHostId: null,
+              expiresAt: Date.now() + 86400000,
+            })
+          : null;
+      let server = answered(pre, true);
+      harness.taskMove.mockImplementation((call) =>
+        Promise.resolve(call.op === "get" ? server : { kind: "unavailable" }),
+      );
+      const store = useTaskMoveDialogStore.getState;
+      if (mode !== "lost-reply") rememberMove(viewerId, taskId, moveId);
+      renderHook(() => useTaskMoveQuery(taskId, "while-moving"), { wrapper });
+      await waitForMoveQuery("success", true);
+      if (mode === "lost-reply") {
+        store().captureStart({
+          viewerId,
+          taskId,
+          moveId,
+          facts: buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES),
+          taskTitle: "Test",
+        });
+        const send = renderHook(() => useTaskMoveSendMutation(null), {
+          wrapper,
+        });
+        await act(async () => {
+          await expect(
+            send.result.current.mutateAsync({ op: "start", body: startBody }),
+          ).rejects.toThrow();
+        });
+      }
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      server = answered(
+        baseMove({
+          ...pre,
+          expiresAt: null,
+          state: "preparing",
+          moveId,
+          targetHostId: "host-2",
+        }),
+        false,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      server = answered(
+        baseMove({
+          ...pre,
+          expiresAt: null,
+          state: "done",
+          moveId,
+          endReason: "moved",
+          targetHostId: "host-2",
+        }),
+        true,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(90000));
+      const status = queryClient.getQueryData<TaskMoveRead>(key);
+      expect(store().attempts.size).toBe(0);
+      expect.soft(harness.toastError).not.toHaveBeenCalled();
+      expect.soft(rememberedMove(viewerId, taskId)).toBe(moveId);
+      expect(status).toEqual(server);
+    },
+  );
   it("retries a reload marker after the first read fails", async () => {
     rememberMove("user-me", "task-1", MOVE_ID);
     const done = answered(moveIn("done"), true);
