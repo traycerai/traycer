@@ -45,6 +45,8 @@ export const ShareExtension =
  * `clear` rejects: a login has not ended while the extension can still use it.
  */
 export class MobileSharedSignIn implements IShareExtensionHost {
+  /** Whose login this is, `null` once it has ended. */
+  private account: string | null = null;
   private choices: ShareChoices | null = null;
   private choicesShared = false;
   private lastWrite: Promise<void> = Promise.resolve();
@@ -63,6 +65,7 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   }
 
   async publish(credentials: StoredCredentials): Promise<void> {
+    this.account = credentials.user.id;
     await this.attempt("sharing the sign-in", () =>
       this.plugin.set({
         key: SHARED_CREDENTIALS_KEY,
@@ -73,6 +76,10 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   }
 
   clear(): Promise<void> {
+    this.account = null;
+    // A donation under way may end after the plugin's own clear. The next
+    // login's wait for this, and a sign-out does not.
+    void this.suggest(() => this.plugin.withdrawTracy());
     return this.inTurn(async () => {
       this.choicesShared = false;
       await this.plugin.clear();
@@ -113,6 +120,7 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   async rotatedFrom(
     current: StoredCredentials,
   ): Promise<StoredCredentials | null> {
+    this.account = current.user.id;
     const read = await this.attempt("reading the shared sign-in", () =>
       this.plugin.get({ key: SHARED_CREDENTIALS_KEY }),
     );
@@ -141,7 +149,9 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   }
 
   messagedTracy(userId: string): Promise<void> {
-    return this.suggest(() => this.plugin.donateTracy({ userId }));
+    return this.suggest(async () => {
+      if (this.account === userId) await this.plugin.donateTracy({ userId });
+    });
   }
 
   /** In order among themselves, and never holding back a saved choice. */

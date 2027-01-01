@@ -56,6 +56,8 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
   beforeChoicesWrite: () => Promise<void> = () => Promise.resolve();
   /** Runs before the suggestion is withdrawn. */
   beforeWithdraw: () => Promise<void> = () => Promise.resolve();
+  /** Runs before the suggestion is donated. */
+  beforeDonate: () => Promise<void> = () => Promise.resolve();
   /** Runs before a `replace`. */
   beforeReplace: () => Promise<void> = () => Promise.resolve();
 
@@ -104,6 +106,7 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
 
   async donateTracy({ userId }: { readonly userId: string }) {
     this.check();
+    await this.beforeDonate();
     this.suggestion = userId;
   }
 
@@ -604,6 +607,35 @@ describe("the choices a share follows", () => {
     await Promise.all([off, on, messaged]);
 
     expect(extension.suggestion).toBe(ME);
+  });
+
+  it("leave no suggestion of an account that signed out while it was waiting", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached = (): void => undefined;
+    const donating = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    extension.beforeDonate = () => {
+      extension.beforeDonate = () => Promise.resolve();
+      reached();
+      return held;
+    };
+    const first = app.shareExtension?.messagedTracy(ME);
+    await donating;
+    const second = app.shareExtension?.messagedTracy(ME);
+
+    await app.tokenStore.delete(undefined);
+    expect(extension.shared()).toBeNull();
+    release();
+    await Promise.all([first, second]);
+    await app.shareExtension?.messagedTracy(ME);
+
+    expect(extension.suggestion).toBeNull();
   });
 
   it("are tried again on resume when saving them failed", async () => {
