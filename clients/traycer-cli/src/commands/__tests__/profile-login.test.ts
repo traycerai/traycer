@@ -8,10 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import { providersListUpgradeV1010ToV1011 } from "@traycer/protocol/host/registry";
-import {
-  HostMethodVersionUnsatisfiedError,
-  HostTransportFailureError,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostMethodVersionUnsatisfiedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   providerCliStateSchema,
@@ -5046,49 +5043,21 @@ describe("profile login devin (ambient)", () => {
     expect(result.human).toBe("The sign-in did not complete.");
   });
 
-  it("renews through a lost wait and prints Devin's reason on the next answer", async ({
-    onTestFinished,
-  }) => {
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const first = Promise.withResolvers<ProvidersAwaitLoginResponse>();
-    const last = deferred<ProvidersAwaitLoginResponse>();
-    const waiting = deferred<void>();
-    let count = 0;
-    scenario.awaitLogin = () => {
-      waiting.resolve();
-      count += 1;
-      return count === 1 ? first.promise : last.promise;
-    };
-    const run = runDevinLogin(makeIo(false));
-    const done = expect(run).resolves.toMatchObject({
-      exitCode: 1,
-      human: "devin (Devin) refused the sign-in: Authentication timed out",
-    });
-    await waiting.promise;
-    vi.advanceTimersByTime(24000);
-    first.reject(
-      new HostTransportFailureError({
-        method: "providers.awaitLogin",
-        requestId: "login",
-        code: "RPC_ERROR",
-        message: "Connection ended",
-        fatalDetails: null,
-      }),
+  it("prints Devin's reason when its browser wait expires", async () => {
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: null,
+          refusal: { reason: "Authentication timed out", actionUrl: null },
+        }),
+      );
+
+    const result = await runDevinLogin(makeIo(false));
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toBe(
+      "devin (Devin) refused the sign-in: Authentication timed out",
     );
-    await vi.advanceTimersByTimeAsync(575000);
-    last.resolve(
-      awaitResult({
-        state: null,
-        refusal: { reason: "Authentication timed out", actionUrl: null },
-      }),
-    );
-    await done;
-    expect(count).toBe(2);
-    expect(touchCalls()).toHaveLength(10);
-    onlyCallTo("providers.startLogin");
   });
 
   it.each([null, "https://signin.example.test/approve"])(

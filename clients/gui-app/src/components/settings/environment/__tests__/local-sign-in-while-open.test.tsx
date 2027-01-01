@@ -1,5 +1,4 @@
 import {
-  act,
   configure,
   fireEvent,
   screen,
@@ -120,23 +119,8 @@ describe("a sign-in on a computer, while its dialog waits", () => {
     });
   });
 
-  it("keeps renewing after a lost request and shows Devin's reason when its browser wait expires", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { dialog, refuse, loseWait, harness } =
-      await openSignInDialog("devin");
-    await act(() => vi.advanceTimersByTimeAsync(24000));
-    await act(() => {
-      loseWait();
-      return Promise.resolve();
-    });
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(2);
-    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
-    await act(() => vi.advanceTimersByTimeAsync(570000));
-    expect(harness.paramsOf("providers.touchLogin")).toHaveLength(10);
-    expect(
-      within(dialog).getByRole("button", { name: "Cancel sign-in" }),
-    ).toBeDefined();
+  it("shows Devin's reason and a retry when its browser wait expires", async () => {
+    const { dialog, refuse } = await openSignInDialog("devin");
 
     refuse("Authentication timed out");
 

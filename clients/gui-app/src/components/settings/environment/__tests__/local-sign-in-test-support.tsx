@@ -1,4 +1,3 @@
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import "./team-provider-profiles-test-support";
 import {
   render,
@@ -85,7 +84,6 @@ export interface OpenSignIn {
   readonly acceptCode: () => void;
   /** The host's answer that the sign-in worked. */
   readonly finish: () => void;
-  readonly loseWait: () => void;
   readonly refuse: (reason: string) => void;
 }
 
@@ -247,18 +245,6 @@ export async function openSignInDialog(
         },
         refusal: null,
       });
-    },
-    loseWait: () => {
-      ended.reject(
-        new HostTransportFailureError({
-          method: "providers.awaitLogin",
-          requestId: "lost-wait",
-          code: "RPC_ERROR",
-          message: "Connection ended",
-          fatalDetails: null,
-        }),
-      );
-      ended = Promise.withResolvers<Answer>();
     },
     refuse: (reason) => {
       ended.resolve({ state: null, refusal: { reason, actionUrl: null } });

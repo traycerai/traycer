@@ -609,29 +609,7 @@ export interface ProviderProfileLoginFlowCodePaste {
   readonly touch: () => void;
 }
 
-export interface AmbientLoginWait {
-  readonly start: ProviderStartLoginAnswer;
-  readonly holderId: string | null;
-  readonly controller: AbortController;
-  readonly answer: Promise<AwaitLoginAnswer>;
-}
-
-function loginHolder(
-  resume: AmbientLoginWait | null,
-  supportsLoginOwnership: boolean,
-): string | null {
-  if (resume !== null) return resume.holderId;
-  return supportsLoginOwnership ? crypto.randomUUID() : null;
-}
-
-export interface AmbientLoginOwner {
-  readonly attach: () => AmbientLoginWait | null;
-  readonly detach: (controller: AbortController) => boolean;
-  readonly hold: (wait: AmbientLoginWait) => void;
-}
-
 interface UseProviderProfileLoginFlowInput {
-  readonly ambientOwner?: AmbientLoginOwner | null;
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
   readonly startLoginHostId?: string | null;
@@ -677,7 +655,6 @@ interface UseProviderProfileLoginFlowInput {
 }
 
 export interface ProviderProfileLoginFlow {
-  readonly resumed: boolean;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly state: ProviderProfileLoginFlowState;
   readonly busy: boolean;
@@ -752,7 +729,6 @@ export function useProviderDestinationLoginFlow(
     hostBlock,
     supportsLoginOwnership,
     startLoginHostId,
-    ambientOwner,
     retainAwaitOnUnmount,
     mode,
     providerId,
@@ -790,7 +766,6 @@ export function useProviderDestinationLoginFlow(
   // stays the source of truth for the async "is this callback stale"
   // comparisons inside mutation callbacks, which run outside render.
   const [attemptId, setAttemptId] = useState(0);
-  const [resumed, setResumed] = useState(false);
   const cancelRequestedRef = useRef(false);
   // Latches once `cancelProfile` sends a release for this attempt - a boolean
   // rather than the cancelled profile id itself, since the ambient case's
@@ -895,7 +870,6 @@ export function useProviderDestinationLoginFlow(
       },
       notice: string | null,
       retryPackFirst: boolean,
-      resume: AmbientLoginWait | null,
     ) => void
   >(() => {});
   // Same shape for `settleOwedReleases`: the unmount cleanup below must call
@@ -913,10 +887,10 @@ export function useProviderDestinationLoginFlow(
     }
   }, []);
 
-  const detach = ambientOwner?.detach;
-  // A new chat composer can resume the outstanding request with its original
-  // holder. Only the mounted flow may renew it or start another poll.
-  // Clearing the timer alone is not enough:
+  // Unmount-only cleanup: callers conditionally unmount to discard the flow
+  // (the Settings panel's reauth section, and the in-chat banner the moment
+  // its reauth gate clears), and a re-poll surviving that would keep
+  // re-awaiting a discarded attempt. Clearing the timer alone is not enough:
   // an already-dispatched `awaitOnce` resolves after unmount, and a
   // still-pending verdict would arm a fresh timer on a dead hook - so the
   // unmount is latched into `attemptAbandoned` too. Reset on every effect run
@@ -935,7 +909,6 @@ export function useProviderDestinationLoginFlow(
       releaseLeaveOnUnmountRef.current();
       settleOwedReleasesRef.current();
       const wait = awaitAbortRef.current;
-      if (wait !== null && detach?.(wait)) return;
       queueMicrotask(() => {
         if (!unmountedRef.current || wait === null) return;
         if (retainAwaitOnUnmount === true && retainPendingAmbientAwait(wait))
@@ -943,7 +916,7 @@ export function useProviderDestinationLoginFlow(
         wait.abort();
       });
     };
-  }, [clearRepollTimer, detach, retainAwaitOnUnmount]);
+  }, [clearRepollTimer, retainAwaitOnUnmount]);
 
   const oweRelease = useCallback(
     (holderId: string, profileId: string | null): void => {
@@ -1161,7 +1134,6 @@ export function useProviderDestinationLoginFlow(
         lastStartOptionsRef.current,
         CODE_PASTE_RESTART_NOTICES[cause],
         false,
-        null,
       );
     },
     [fail, failureMessages, finishCancellation],
@@ -1308,16 +1280,14 @@ export function useProviderDestinationLoginFlow(
       },
       notice: string | null,
       retryPackFirst: boolean,
-      resume: AmbientLoginWait | null,
     ): void => {
       lastStartOptionsRef.current = options;
       clearRepollTimer();
       attemptIdRef.current += 1;
       const thisAttemptId = attemptIdRef.current;
-      setResumed(resume !== null);
-      const holderId = loginHolder(resume, supportsLoginOwnership);
+      const holderId = supportsLoginOwnership ? crypto.randomUUID() : null;
       holderIdRef.current = holderId;
-      const awaitAbort = resume?.controller ?? new AbortController();
+      const awaitAbort = new AbortController();
       awaitAbortRef.current = awaitAbort;
       attemptProfileRef.current = mode === "reauth" ? existingProfileId : null;
       cancelledRef.current = false;
@@ -1389,10 +1359,7 @@ export function useProviderDestinationLoginFlow(
             ? { antigravityMethod: options.antigravityMethod }
             : {}),
         },
-        startLogin: (request) =>
-          resume === null
-            ? startLogin.mutateAsync(request)
-            : Promise.resolve(resume.start),
+        startLogin: (request) => startLogin.mutateAsync(request),
         ensurePack: () => ensurePack.mutateAsync({ providerId }),
         retryPackFirst,
         onProgress: (progress, answer) => {
@@ -1689,33 +1656,20 @@ export function useProviderDestinationLoginFlow(
             awaitOutcomeRef.current = "notAuthenticated";
             settleAttempt(thisAttemptId);
           };
-          let resumedAnswer = resume?.answer;
           const awaitOnce = (): void => {
-            const variables: AwaitLoginVariables = {
-              request: {
-                providerId,
-                profileId: awaitProfileId,
-                lastSeenReaderCount,
+            awaitLogin.mutate(
+              {
+                request: {
+                  providerId,
+                  profileId: awaitProfileId,
+                  lastSeenReaderCount,
+                },
+                signal: awaitAbort.signal,
+                readsProfileOutcome:
+                  profileOutcomes !== null || target !== null,
               },
-              signal: awaitAbort.signal,
-              readsProfileOutcome: profileOutcomes !== null || target !== null,
-            };
-            if (ambientOwner) {
-              const answer = resumedAnswer ?? awaitLogin.mutateAsync(variables);
-              resumedAnswer = undefined;
-              ambientOwner.hold({
-                start: data,
-                holderId,
-                controller: awaitAbort,
-                answer,
-              });
-              void answer.then(handleAwaitSuccess, handleAwaitError);
-            } else {
-              awaitLogin.mutate(variables, {
-                onSuccess: handleAwaitSuccess,
-                onError: handleAwaitError,
-              });
-            }
+              { onSuccess: handleAwaitSuccess, onError: handleAwaitError },
+            );
           };
           awaitOnce();
         },
@@ -1756,7 +1710,6 @@ export function useProviderDestinationLoginFlow(
       );
     },
     [
-      ambientOwner,
       awaitLogin,
       cancelProfile,
       clearRepollTimer,
@@ -1797,13 +1750,6 @@ export function useProviderDestinationLoginFlow(
         cancelProfile(attemptProfileRef.current);
     };
   });
-
-  const attach = ambientOwner?.attach;
-  useEffect(() => {
-    const wait = attach?.();
-    if (wait && attemptIdRef.current === 0)
-      beginLoginRef.current(lastStartOptionsRef.current, null, false, wait);
-  }, [attach]);
 
   const start = useCallback(
     (options: {
@@ -1857,7 +1803,6 @@ export function useProviderDestinationLoginFlow(
         options,
         null,
         providerLoginAnswerWantsPackRetry(lastAnswerRef.current),
-        null,
       );
     },
     [
@@ -2048,7 +1993,6 @@ export function useProviderDestinationLoginFlow(
   return {
     mode,
     state,
-    resumed,
     busy: state.kind === "starting" || awaitLogin.isPending,
     startPending: state.kind === "starting",
     startingCopy:

@@ -1,16 +1,8 @@
-import { ChatSignInContext } from "./chat-sign-in";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  useContext,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
@@ -152,8 +144,10 @@ const BANNER_HEADER_ICON = (
 interface ProviderReauthBannerProps {
   readonly providerId: ProviderId;
   /**
-   * The tab's provider row. An active browser sign-in retains the capabilities
-   * it started with while the host checks the account again.
+   * Live provider state from the composer's tab-scoped re-auth gate
+   * (`useProviderReauthGate`). The banner reads its reconnect capability from
+   * here rather than owning a second subscription; the gate unmounts the banner
+   * the instant the provider flips back to `authenticated`.
    */
   readonly state: ProviderCliState | null;
   readonly reason: ProviderReauthReason;
@@ -422,8 +416,9 @@ function deriveBlockedSignIn(
 
 /**
  * Composer-level re-authentication banner for a provider whose CLI is signed
- * out on the tab's host. A pending sign-in survives an inconclusive check.
- * The gate announces a confirmed reconnection and the composer hides the bar.
+ * out on the tab's host. Rendered (and unmounted) by `useProviderReauthGate`
+ * purely from live auth state - there is no "reconnected" success state here,
+ * because reconnecting simply clears the gate and removes the banner.
  *
  * The banner addresses the tab's host, not the app-wide active host: it
  * re-provides `HostRuntimeContext` bound to the tab client so the `providers.*`
@@ -751,7 +746,6 @@ function OAuthReauthForm({
     // No profile picker yet - re-auth always targets the ambient login, not
     // a Traycer-managed profile.
     existingProfileId: null,
-    ambientOwner: useContext(ChatSignInContext),
     retainAwaitOnUnmount: providerId === "antigravity",
     loginCapability,
     startLogin,
@@ -777,7 +771,6 @@ function OAuthReauthForm({
   if (flow.state.kind === "waiting") {
     return (
       <OAuthWaitingRow
-        resumed={flow.resumed}
         loginUrl={flow.state.url}
         userCode={flow.state.userCode}
         loginCapability={loginCapability}
@@ -949,7 +942,6 @@ function OAuthWaitingDetails(props: {
 }
 
 function OAuthWaitingRow({
-  resumed,
   loginUrl,
   userCode,
   loginCapability,
@@ -965,7 +957,6 @@ function OAuthWaitingRow({
   readonly isLocalHost: boolean;
   readonly codePaste: ProviderProfileLoginFlow["codePaste"];
   readonly cancelPending: boolean;
-  readonly resumed: boolean;
   readonly cancelDisabled: boolean;
   readonly onCancel: () => void;
 }) {
@@ -976,7 +967,7 @@ function OAuthWaitingRow({
     loginUrl,
     codePaste,
     onOpen: (url) => {
-      if (!resumed) void openLink(url, "auth", null);
+      void openLink(url, "auth", null);
     },
   });
   const processingCode = codePaste.phase !== "idle";
