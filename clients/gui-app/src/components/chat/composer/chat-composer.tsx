@@ -40,7 +40,6 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -50,8 +49,7 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
-import { isPlainEnter } from "@/lib/keybindings/plain-enter";
-import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
+import { guardComposerEnter } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
@@ -1829,7 +1827,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={consumeHeldSubmit}
+            onKeyDownCapture={guardComposerEnter}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1975,21 +1973,6 @@ function ChatComposerImpl(
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
   return where === "tooltip" ? tooltip : null;
-}
-
-// Capture before the picker or Markdown rules can act on a held key in
-// a freshly focused editor. Phone Return and Shift+Enter still write lines.
-function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
-  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
-    return;
-  if (
-    !(event.target instanceof HTMLElement) ||
-    !event.target.closest("[data-composer-editor]")
-  )
-    return;
-  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
-  event.preventDefault();
-  event.stopPropagation();
 }
 
 /**
