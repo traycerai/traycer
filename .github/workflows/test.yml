@@ -824,7 +824,7 @@ jobs:
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
-            /^scripts\/(vitest-run-temp|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
+            /^scripts\/(vitest-run-temp|vitest-cache-inputs|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
             /^clients\/desktop\/src\/electron-main\/browser-view\/storage\/browser-(desktop-identity|saved-logins)\.ts$/ ||
             /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store|logger)\.ts$/ ||
             /^protocol\/src\/(crypto\/ml-dsa65|host\/browser\/contracts)\.ts$/ ||
@@ -1100,7 +1100,7 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/.*\/__tests__\// { next }
-            /^scripts\/(vitest-run-temp|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
+            /^scripts\/(vitest-run-temp|vitest-cache-inputs|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||

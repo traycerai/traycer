@@ -38,6 +38,7 @@ const VITEST_SETUP = [
   "scripts/test-worker-environment.ts",
   "scripts/test-poll-lasts-its-test.ts",
   "scripts/vitest-run-temp.ts",
+  "scripts/vitest-cache-inputs.ts",
   "scripts/test-home.ts",
   "scripts/check-scratch-base.ts",
   "scripts/run-root-key.ts",
