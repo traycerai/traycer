@@ -73,8 +73,6 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import {
   composerShowsHandBack,
-  forgetArrivedCanvasComments,
-  noteSentCanvasComments,
   removeConfirmedDraftPrompts,
   useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
@@ -5617,11 +5615,6 @@ function buildChatSessionStore(
     const claim = draftRestoreClaim("message-delivery", messageId);
     if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   };
-  /** The chat has these messages, so nothing of their drafts is kept. */
-  const noteArrivedMessages = (messageIds: string[]): void => {
-    observeDesktopChatDraftSends(chatDraftScope, messageIds);
-    forgetArrivedCanvasComments(options, ownerUserId, messageIds);
-  };
   const noteSendAck = (
     action: PendingChatAction | null,
     frame: ChatActionAckFrame,
@@ -5654,7 +5647,7 @@ function buildChatSessionStore(
         item.kind === "prompt" ? [item.messageId] : [],
       ),
     ];
-    noteArrivedMessages(shown);
+    observeDesktopChatDraftSends(chatDraftScope, shown);
     dropUnsentMessages(shown);
     removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
       shown.includes(id),
@@ -6390,26 +6383,6 @@ function buildChatSessionStore(
     };
   };
 
-  /** Main holds the draft until the message arrives; `false` is its refusal. */
-  const holdSentDraft = (
-    frame: Extract<ChatOwnerActionFrame, { kind: "send" }>,
-    restore: ChatSendRestore | null,
-    attempt: { readonly retriesActionId: string | undefined },
-  ): boolean => {
-    const held = trackDesktopChatDraftSend(
-      chatDraftScope,
-      frame.messageId,
-      restore?.draftDeliveries,
-      { ...frame, ...attempt },
-    );
-    if (held)
-      noteSentCanvasComments(
-        frame.messageId,
-        restore?.browserAnnotations ?? [],
-      );
-    return held;
-  };
-
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input)) return null;
     const client = streamClient;
@@ -6427,9 +6400,12 @@ function buildChatSessionStore(
       if (
         // A message sent again from its saved copy has no draft to hold.
         input.pending.resent !== true &&
-        !holdSentDraft(input.frame, input.pending.restore, {
-          retriesActionId: input.retriesActionId,
-        })
+        !trackDesktopChatDraftSend(
+          chatDraftScope,
+          input.frame.messageId,
+          input.pending.restore?.draftDeliveries,
+          { ...input.frame, retriesActionId: input.retriesActionId },
+        )
       ) {
         input.desktopAttempt?.onRefused();
         return null;
@@ -9144,7 +9120,7 @@ function buildChatSessionStore(
         epicId: options.epicId,
         chatId: options.chatId,
       });
-      if (saved) noteArrivedMessages([send.messageId]);
+      if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
     /**
@@ -16670,7 +16646,8 @@ function buildChatSessionStore(
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
-      if (phase === "started") noteArrivedMessages([delivery.messageId]);
+      if (phase === "started")
+        settleDesktopChatDraftSend(chatDraftScope, delivery.messageId, true);
       if (phase === "pending" || phase === "preparing") {
         watchedMessageDeliveryIds.add(delivery.messageId);
         return;
@@ -19428,7 +19405,11 @@ function buildChatSessionStore(
         }
         noteQueueEditContent([frame.message], null);
         sendTimings.mark(frame.message.messageId, "acceptance_received");
-        noteArrivedMessages([frame.message.messageId]);
+        settleDesktopChatDraftSend(
+          chatDraftScope,
+          frame.message.messageId,
+          true,
+        );
         dropUnsentMessages([frame.message.messageId]);
         removeConfirmedDraftPrompts(
           options,

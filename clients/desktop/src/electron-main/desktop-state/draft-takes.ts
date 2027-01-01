@@ -135,9 +135,33 @@ function draftPayloadFingerprint(
     returnedDraftDeliveries: _returnedDraftDeliveries,
     chatTitle: _chatTitle,
     epicTitle: _epicTitle,
+    canvasWindowId: _canvasWindowId,
     ...userPayload
   } = row;
-  return landingDraftContentFingerprint(userPayload);
+  // Only the row of a sent message has canvas comments.
+  const { comments } = commentsOf(row);
+  return landingDraftContentFingerprint(
+    comments === undefined
+      ? userPayload
+      : { ...userPayload, browserAnnotations: comments },
+  );
+}
+
+/** A row's comments, those of a window's canvases apart from the others. */
+function commentsOf(row: Readonly<Record<string, unknown>>): {
+  readonly comments: readonly unknown[] | undefined;
+  readonly canvas: readonly unknown[];
+} {
+  if (!Array.isArray(row.browserAnnotations))
+    return { comments: undefined, canvas: [] };
+  const isCanvas = (comment: unknown): boolean =>
+    isFieldRecord(comment) &&
+    isFieldRecord(comment.source) &&
+    comment.source.kind === "canvas";
+  return {
+    comments: row.browserAnnotations.filter((comment) => !isCanvas(comment)),
+    canvas: row.browserAnnotations.filter(isCanvas),
+  };
 }
 
 function hasNewerHostDraft(
@@ -296,6 +320,14 @@ function joinOverSlot(
   return {
     ...row,
     ...joined,
+    // This edit was made before its window saw the message come back.
+    ...(held?.canvasWindowId !== undefined && {
+      browserAnnotations: [
+        ...(commentsOf(row).comments ?? []),
+        ...commentsOf(held).canvas,
+      ],
+      canvasWindowId: held.canvasWindowId,
+    }),
     ownerHostId: held?.ownerHostId ?? null,
     origin: held?.origin ?? null,
     numberedBy: held?.numberedBy,

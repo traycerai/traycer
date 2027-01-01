@@ -1,103 +1,47 @@
 import { expect, it, vi } from "vitest";
-import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import {
-  MESSAGE_CONTENT,
-  PICKED_SETTINGS,
-} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
-import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
-import {
-  DesktopStateTestAuthSession,
-  DesktopStateTestMain,
-} from "./desktop-state-test-bridge";
+import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { canvasNote } from "./filled-after-send.fixture";
-import { LandingSendsTestMain } from "./landing-sends-test-main";
-import {
-  unrelatedTailMessage,
-  windowedProofSnapshot,
-} from "./mirrored-draft-delivery.fixture";
 import {
   address,
   base,
   composerDoc,
-  createMirroredDraftDeliveryHarness,
   identity,
   publishDraftProjection,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
+import {
+  EMPTY_BOX,
+  FIRST,
+  SECOND,
+  actionOf,
+  attach,
+  attachRecord,
+  box,
+  dispatchBox,
+  draw,
+  harness,
+  holding,
+  keptCopy,
+  neverArrives,
+  openBeforeSnapshot,
+  openWindow,
+  pageNote,
+  pressSend,
+  refuse,
+  reload,
+  restartApp,
+  sendBox,
+  sendWithComment,
+  start,
+  takeOff,
+  takeOffAndUndo,
+  type,
+  typeWithComment,
+} from "./sent-canvas-comments.fixture";
 import { lose } from "./unsent-window-test-support";
-import { ManualSendsClock } from "./undelivered-sends-test-main";
-
-const harness = createMirroredDraftDeliveryHarness();
-
-/** The box's text and the ids of the comments attached to it. */
-function box({ composer }: Renderer) {
-  const { content, browserAnnotations } =
-    composer.readComposerDraftSnapshot(address);
-  return {
-    content,
-    comments: browserAnnotations.map(({ annotationId }) => annotationId),
-  };
-}
-
-const EMPTY_BOX = {
-  content: { type: "doc", content: [{ type: "paragraph" }] },
-  comments: [],
-};
-
-function attach(renderer: Renderer, annotationId: string): void {
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .addBrowserAnnotation(address, canvasNote(annotationId));
-  renderer.composer.recordComposerAuthoredEdit(address);
-}
-
-/** Types the message and attaches comment "one". */
-async function typeWithComment(
-  main: DesktopStateTestMain,
-  renderer: Renderer,
-): Promise<void> {
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  attach(renderer, "one");
-  await main.flush();
-}
-
-function pressSend(renderer: Renderer) {
-  return renderer.session.handle.store.getState().sendMessage({
-    content: sendable(MESSAGE_CONTENT),
-    sender: { type: "user", userId: target.accountId },
-    settings: PICKED_SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: {
-      content: MESSAGE_CONTENT,
-      browserAnnotations: [canvasNote("one")],
-      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
-    },
-  });
-}
-
-/** Sends the box as the composer does, leaving its writes on their way. */
-function dispatchBox(renderer: Renderer): string {
-  const dispatched = pressSend(renderer);
-  if (dispatched === null) throw new Error("expected a chat send");
-  renderer.composer.detachComposerDraftAfterDispatch(address);
-  return dispatched.messageId;
-}
-
-async function sendWithComment(
-  main: DesktopStateTestMain,
-  renderer: Renderer,
-): Promise<string> {
-  await typeWithComment(main, renderer);
-  const messageId = dispatchBox(renderer);
-  await main.flush();
-  return messageId;
-}
 
 function acceptMessage(renderer: Renderer, messageId: string): void {
   renderer.session.callbacks().onMessageAccepted({
@@ -118,20 +62,8 @@ function acceptMessage(renderer: Renderer, messageId: string): void {
   });
 }
 
-async function reload(
-  main: DesktopStateTestMain,
-  ledger: LandingSendsTestMain,
-  renderer: Renderer,
-  windowId: string,
-): Promise<Renderer> {
-  await main.flush();
-  renderer.session.handle.dispose();
-  ledger.closeWindow(windowId);
-  return harness.openRenderer(main, ledger, windowId);
-}
-
 it("keeps a sent comment out of the box after a reload once its message arrived", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
   acceptMessage(renderer, messageId);
 
@@ -141,7 +73,7 @@ it("keeps a sent comment out of the box after a reload once its message arrived"
 });
 
 it("keeps a sent comment out of the box when main's emptied row is read back", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   await sendWithComment(main, renderer);
 
   await publishDraftProjection(harness, main, ledger, "w2");
@@ -156,106 +88,21 @@ it("keeps a sent comment out of the box when main's emptied row is read back", a
 });
 
 it("returns the text and the comment of a message that never arrived", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
-  await ledger.close();
-  await main.quit();
-  const restarted = await DesktopStateTestMain.createIn(
-    main.directory,
-    new DesktopStateTestAuthSession(),
-    nodeDesktopStateFs,
-  );
-  harness.preferences = restarted;
-  const reopened = await LandingSendsTestMain.attach(
-    restarted.service,
-    restarted.directory,
-    new ManualSendsClock(),
-  );
-  harness.retirements = reopened;
-  const reader = await harness.openRendererBeforeSnapshot(
-    restarted,
-    reopened,
-    "w1",
-    null,
-  );
-  const deadline = reopened.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  harness.cleanup.push(() => vi.useRealTimers());
-  vi.setSystemTime(deadline - 1);
-  const callbacks = reader.session.callbacks();
-  reader.session.handle.store
-    .getState()
-    .bindComposerRestoreTarget(() => address);
-  callbacks.onConnectionStatus("open", null, null, null);
-  callbacks.onWindowedSnapshot(
-    windowedProofSnapshot({
-      rowCount: 2,
-      tailFromOrdinal: 1,
-      tailMessages: [unrelatedTailMessage],
-      queue: { status: "idle", items: [] },
-    }),
-  );
-  expect(
-    reader.session.handle.store.getState().pendingUserMessages,
-  ).toMatchObject([{ messageId }]);
-  await vi.advanceTimersByTimeAsync(1);
-  // A complete index without the message is the proof it never arrived.
-  callbacks.onSkeletonChunk({
-    ...base,
-    kind: "skeletonChunk",
-    chunk: {
-      epoch: 1,
-      fromOrdinal: 0,
-      isFinal: true,
-      entries: [
-        {
-          rowId: "unrelated-earlier-message",
-          createdAt: 1,
-          role: "user",
-          byteLength: 64,
-          bodyDigest: "1",
-        },
-        {
-          rowId: unrelatedTailMessage.messageId,
-          createdAt: unrelatedTailMessage.timestamp,
-          role: "user",
-          byteLength: 64,
-          bodyDigest: "1",
-        },
-      ],
-    },
-  });
-  await restarted.flush();
-  reopened.clock.advance(1_000);
-  await vi.advanceTimersByTimeAsync(0);
-  await restarted.flush();
+  const again = await restartApp(main, ledger);
+  const reader = await openBeforeSnapshot(again.main, again.ledger);
 
-  expect(box(reader)).toEqual({ content: MESSAGE_CONTENT, comments: ["one"] });
+  await neverArrives(again.main, again.ledger, reader, messageId);
+
+  expect(box(reader)).toEqual(holding(MESSAGE_CONTENT, "one"));
 });
 
 it("returns the text and the comment of a refused send, also after a reload", async () => {
-  const { main, ledger, renderer } = await harness.start();
-  renderer.session.handle.store
-    .getState()
-    .bindComposerRestoreTarget(() => address);
+  const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
-  const action = Object.values(
-    renderer.session.handle.store.getState().pendingActions,
-  ).find((pending) => pending.messageId === messageId);
-  if (action === undefined) throw new Error("expected a pending send");
-  renderer.session.callbacks().onActionAck({
-    ...base,
-    kind: "actionAck",
-    clientActionId: action.clientActionId,
-    action: "send",
-    status: "rejected",
-    reason: "host refused the message",
-    code: "SEND_REFUSED",
-    backgroundStopTaskIds: [],
-    token: null,
-  });
-  await main.flush();
-  const returned = { content: MESSAGE_CONTENT, comments: ["one"] };
+  await refuse(main, renderer, messageId);
+  const returned = holding(MESSAGE_CONTENT, "one");
   expect(box(renderer)).toEqual(returned);
 
   const again = await reload(main, ledger, renderer, "w1");
@@ -275,7 +122,7 @@ it.each([
 ])(
   "keeps a comment attached after the send, $writes, and not the sent one",
   async ({ settle }) => {
-    const { main, ledger, renderer } = await harness.start();
+    const { main, ledger, renderer } = await start();
     await typeWithComment(main, renderer);
     const messageId = dispatchBox(renderer);
     await settle(main);
@@ -292,7 +139,7 @@ it.each([
 );
 
 it("keeps the text and the comment of a send main refuses to hold", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   await typeWithComment(main, renderer);
   // Main cannot take the draft, so it answers that it does not hold the send.
   const refusal = vi
@@ -314,9 +161,9 @@ it("keeps the text and the comment of a send main refuses to hold", async () => 
 });
 
 it("leaves another window's comment on the same chat", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
-  const other = await harness.openRenderer(main, ledger, "w2");
+  const other = await openWindow(main, ledger, "w2");
   attach(other, "other");
   await main.flush();
   confirmTaskMessage(renderer, messageId);
@@ -329,7 +176,7 @@ it("leaves another window's comment on the same chat", async () => {
 });
 
 it("leaves no comment in the box for a message kept in the chat as not sent", async () => {
-  const { main, ledger, renderer } = await harness.start();
+  const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
   lose(renderer);
   const { readUnsentMessage } =
@@ -340,4 +187,243 @@ it("leaves no comment in the box for a message kept in the chat as not sent", as
   const again = await reload(main, ledger, renderer, "w1");
 
   expect(box(again)).toEqual(EMPTY_BOX);
+});
+
+it.each([
+  {
+    then: "left attached",
+    change: () => undefined,
+    comments: ["one", "two"],
+  },
+  {
+    then: "taken off again",
+    change: (renderer: Renderer) => takeOff(renderer, "two"),
+    comments: ["one"],
+  },
+  {
+    then: "taken off and undone",
+    change: (renderer: Renderer) => takeOffAndUndo(renderer, "two"),
+    comments: ["one", "two"],
+  },
+])(
+  "returns a refused message's comment beside one attached while it waited and $then",
+  async ({ change, comments }) => {
+    const { main, ledger, renderer } = await start();
+    const messageId = await sendWithComment(main, renderer);
+    attach(renderer, "two");
+    await main.flush();
+    change(renderer);
+    await main.flush();
+
+    await refuse(main, renderer, messageId);
+
+    expect(box(renderer)).toEqual(holding(MESSAGE_CONTENT, ...comments));
+    const again = await reload(main, ledger, renderer, "w1");
+    expect(box(again)).toEqual(holding(MESSAGE_CONTENT, ...comments));
+  },
+);
+
+it("returns a refused browser-page comment beside a canvas one attached while it waited", async () => {
+  const { main, ledger, renderer } = await start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  attachRecord(renderer, pageNote("one"));
+  await main.flush();
+  const messageId = await sendBox(main, renderer);
+  attach(renderer, "two");
+  await main.flush();
+
+  await refuse(main, renderer, messageId);
+
+  const both = holding(MESSAGE_CONTENT, "one", "two");
+  expect(box(renderer)).toEqual(both);
+  const again = await reload(main, ledger, renderer, "w1");
+  expect(box(again)).toEqual(both);
+});
+
+it("returns both comments when the app restarts before a message that never arrived", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  attach(renderer, "two");
+  await main.flush();
+  const restarted = await restartApp(main, ledger);
+  const reader = await openBeforeSnapshot(restarted.main, restarted.ledger);
+
+  await neverArrives(restarted.main, restarted.ledger, reader, messageId);
+
+  expect(box(reader)).toEqual(holding(MESSAGE_CONTENT, "one", "two"));
+  const again = await reload(restarted.main, restarted.ledger, reader, "w1");
+  expect(box(again)).toEqual(holding(MESSAGE_CONTENT, "one", "two"));
+});
+
+it("never returns a comment taken off before the send", async () => {
+  const { main, ledger, renderer } = await start();
+  await typeWithComment(main, renderer);
+  attach(renderer, "three");
+  await main.flush();
+  takeOff(renderer, "three");
+  await main.flush();
+  const messageId = await sendBox(main, renderer);
+
+  await refuse(main, renderer, messageId);
+
+  expect(box(renderer)).toEqual(holding(MESSAGE_CONTENT, "one"));
+  const again = await reload(main, ledger, renderer, "w1");
+  expect(box(again)).toEqual(holding(MESSAGE_CONTENT, "one"));
+});
+
+it("keeps a returned comment off once the person takes it off", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  await refuse(main, renderer, messageId);
+  takeOff(renderer, "one");
+
+  const again = await reload(main, ledger, renderer, "w1");
+
+  expect(box(again)).toEqual(holding(MESSAGE_CONTENT));
+});
+
+it("leaves the box empty once a returned message is sent again and arrives", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  await refuse(main, renderer, messageId);
+  const secondId = await sendBox(main, renderer);
+  confirmTaskMessage(renderer, secondId);
+  await main.flush();
+  expect(box(renderer)).toEqual(EMPTY_BOX);
+
+  const again = await reload(main, ledger, renderer, "w1");
+
+  expect(box(again)).toEqual(EMPTY_BOX);
+});
+
+/** Sends FIRST with comment "one", then SECOND with "two", neither answered. */
+async function sendTwo() {
+  const started = await start();
+  const { main, renderer } = started;
+  type(renderer, "first message");
+  attach(renderer, "one");
+  await main.flush();
+  const first = await sendBox(main, renderer);
+  type(renderer, "second message");
+  attach(renderer, "two");
+  await main.flush();
+  const second = await sendBox(main, renderer);
+  return { ...started, first, second };
+}
+
+it.each([
+  {
+    refused: "the first",
+    arrived: "the second",
+    returned: holding(FIRST, "one"),
+    pick: ({ first, second }: { first: string; second: string }) => ({
+      no: first,
+      yes: second,
+    }),
+  },
+  {
+    refused: "the second",
+    arrived: "the first",
+    returned: holding(SECOND, "two"),
+    pick: ({ first, second }: { first: string; second: string }) => ({
+      no: second,
+      yes: first,
+    }),
+  },
+])(
+  "returns only $refused of two messages on their way when $arrived arrives",
+  async ({ returned, pick }) => {
+    const { main, ledger, renderer, first, second } = await sendTwo();
+    const { no, yes } = pick({ first, second });
+
+    await refuse(main, renderer, no);
+    await draw(renderer, async () => {
+      confirmTaskMessage(renderer, yes);
+      await main.flush();
+    });
+
+    expect(box(renderer)).toEqual(returned);
+    const again = await reload(main, ledger, renderer, "w1");
+    expect(box(again)).toEqual(returned);
+  },
+);
+
+it.each([
+  { order: "first", back: holding(FIRST, "one"), copy: SECOND, id: "two" },
+  { order: "second", back: holding(SECOND, "two"), copy: FIRST, id: "one" },
+])(
+  "loses neither comment when both messages are refused, the $order one first",
+  async ({ order, back, copy, id }) => {
+    const { main, ledger, renderer, first, second } = await sendTwo();
+    const [early, late] = order === "first" ? [first, second] : [second, first];
+    const lateAction = actionOf(renderer, late);
+
+    for (const messageId of [early, late])
+      await refuse(main, renderer, messageId);
+
+    const kept = [{ where: "lastCopyPrompts", content: copy, comments: [id] }];
+    expect(box(renderer)).toEqual(back);
+    expect(await keptCopy(renderer, late, lateAction)).toEqual(kept);
+    const again = await reload(main, ledger, renderer, "w1");
+    expect(box(again)).toEqual(back);
+    expect(await keptCopy(again, late, lateAction)).toEqual(kept);
+  },
+);
+
+it("keeps a refused message's text and comment in a copy when the box has new text", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  const actionId = actionOf(renderer, messageId);
+  type(renderer, "second message");
+  attach(renderer, "two");
+  await main.flush();
+
+  await refuse(main, renderer, messageId);
+
+  expect(box(renderer)).toEqual(holding(SECOND, "two"));
+  const copies = await keptCopy(renderer, messageId, actionId);
+  expect(copies).toContainEqual({
+    where: "lastCopyPrompts",
+    content: MESSAGE_CONTENT,
+    comments: ["one"],
+  });
+  const again = await reload(main, ledger, renderer, "w1");
+  expect(box(again)).toEqual(holding(SECOND, "two"));
+});
+
+it("still has the refused message's copy after the app restarts", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  const actionId = actionOf(renderer, messageId);
+  type(renderer, "second message");
+  attach(renderer, "two");
+  await main.flush();
+  await refuse(main, renderer, messageId);
+
+  const restarted = await restartApp(main, ledger);
+  const reader = await openWindow(restarted.main, restarted.ledger, "w1");
+
+  expect(box(reader)).toEqual(holding(SECOND, "two"));
+  expect(await keptCopy(reader, messageId, actionId)).toContainEqual({
+    where: "lastCopyPrompts",
+    content: MESSAGE_CONTENT,
+    comments: ["one"],
+  });
+});
+
+it("keeps a pending comment out of a reloaded box, and returns it if the message never arrives", async () => {
+  const { main, ledger, renderer } = await start();
+  const messageId = await sendWithComment(main, renderer);
+  renderer.session.handle.dispose();
+  ledger.closeWindow("w1");
+  const reader = await openBeforeSnapshot(main, ledger);
+  expect(box(reader)).toEqual(EMPTY_BOX);
+
+  await neverArrives(main, ledger, reader, messageId);
+
+  expect(box(reader)).toEqual(holding(MESSAGE_CONTENT, "one"));
+  const again = await reload(main, ledger, reader, "w1");
+  expect(box(again)).toEqual(holding(MESSAGE_CONTENT, "one"));
 });

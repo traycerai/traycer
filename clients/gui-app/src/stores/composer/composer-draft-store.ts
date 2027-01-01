@@ -771,26 +771,12 @@ function scopePersistedComposerState(
       };
 }
 
-/**
- * The canvas comments this window sent with a draft main holds, each with its
- * message. Main holds the draft without them, so they stay saved here until the
- * message arrives: one that never does gets its text back, and them with it.
- */
-const sentCanvasComments = new Map<string, string>();
-
-function canvasCommentIds(draft: DraftState | undefined): string[] {
-  return (draft?.browserAnnotations ?? [])
-    .filter(({ source }) => source.kind !== "browser")
-    .map(({ annotationId }) => annotationId);
-}
-
 function mergeWindowAnnotationsIntoDrafts(
   drafts: Partial<Record<string, DraftState>>,
   windowAnnotations: Partial<
     Record<string, readonly BrowserAnnotationRecord[]>
   >,
   held: Partial<Record<string, DraftState>>,
-  inBox: Partial<Record<string, DraftState>>,
 ): void {
   for (const [location, annotations] of Object.entries(windowAnnotations)) {
     if (annotations === undefined || annotations.length === 0) continue;
@@ -798,21 +784,49 @@ function mergeWindowAnnotationsIntoDrafts(
     if (key === null || held[key] !== undefined) continue;
     if (chatDraftAddressFromKey(key) === null) continue;
     const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
-    // The slot main empties for a send reads without a draft. Its comments
-    // went with the message, and come back with the draft if it is returned.
-    if (
-      draft.draftId === null &&
-      canvasCommentIds(inBox[key]).length === 0 &&
-      annotations.every(({ annotationId }) =>
-        sentCanvasComments.has(annotationId),
-      )
-    )
-      continue;
     drafts[key] = {
       ...draft,
-      browserAnnotations: [...draft.browserAnnotations, ...annotations],
+      browserAnnotations: mergeBrowserAnnotationRecords(
+        draft.browserAnnotations,
+        annotations,
+      ),
     };
   }
+}
+
+/**
+ * Comments that came back in a message's row go into this window's own copy at
+ * once: the next edit of the row, in any window, leaves them out of it.
+ */
+function saveReturnedCanvasComments(
+  drafts: Partial<Record<string, DraftState>>,
+  read: Partial<Record<string, DraftState>>,
+  saved: CanvasAnnotationsByDraft,
+  owner: string,
+): void {
+  if (draftHome.kind !== "desktop" || draftHome.windowId === null) return;
+  const { windowId } = draftHome;
+  const returned: Partial<Record<string, DraftState>> = {};
+  for (const key of Object.keys(read)) {
+    const draft = drafts[key];
+    const kept = new Set(saved[key]?.map(({ annotationId }) => annotationId));
+    if (
+      draft?.browserAnnotations.some(
+        ({ annotationId, source }) =>
+          source.kind !== "browser" && !kept.has(annotationId),
+      )
+    )
+      returned[key] = draft;
+  }
+  const entries = windowCanvasAnnotationsProjection(returned, windowId, owner);
+  sendDraftFieldEdits(
+    COMPOSER_DRAFTS_KEY,
+    Object.entries(entries[windowId]).map(([stamped, value]) => ({
+      kind: "set",
+      path: ["canvasByWindow", windowId, stamped],
+      value,
+    })),
+  );
 }
 
 function submittedReceipts(
@@ -1463,16 +1477,12 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           const draft = held[key] ?? decoded[key];
           if (draft !== undefined) drafts[key] = draft;
         }
-        mergeWindowAnnotationsIntoDrafts(
-          drafts,
-          windowAnnotations,
-          held,
-          currentState.drafts,
-        );
+        mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
         Object.assign(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
+        saveReturnedCanvasComments(drafts, decoded, windowAnnotations, owner);
         keepDesktopPendingImagesAcrossDeletedSlots(drafts, currentState.drafts);
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
@@ -1620,13 +1630,37 @@ function sameFences(
   );
 }
 
+function holdsCanvasComments(draft: DraftState): boolean {
+  return draft.browserAnnotations.some(
+    ({ source }) => source.kind !== "browser",
+  );
+}
+
+/**
+ * The row main holds while its message is on its way. This window's canvas
+ * comments are in it: they come back with the text if the message fails, and
+ * go with it once the message arrived.
+ */
+function submittedDraftRow(draft: DraftState) {
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  return draftHome.kind === "desktop" &&
+    draftHome.windowId !== null &&
+    holdsCanvasComments(draft)
+    ? {
+        ...row,
+        browserAnnotations: draft.browserAnnotations,
+        canvasWindowId: draftHome.windowId,
+      }
+    : row;
+}
+
 export function composerDraftTakeSourceForContent(
   address: ChatDraftAddress,
   submittedContent: JsonContent | undefined,
   displayedDraftId: string | null | undefined,
 ) {
   const draft = readComposerDraftSnapshot(address);
-  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const row = submittedDraftRow(draft);
   const staleDisplayedId =
     displayedDraftId !== undefined &&
     displayedDraftId !== null &&
@@ -1745,7 +1779,12 @@ export function recordComposerTransaction(
       ...joined,
       generation: draft.generation,
       syncedGeneration: draft.syncedGeneration,
-      browserAnnotations: draft.browserAnnotations,
+      browserAnnotations: mergeBrowserAnnotationRecords(
+        draft.browserAnnotations,
+        joined.browserAnnotations.filter(
+          ({ source }) => source.kind !== "browser",
+        ),
+      ),
       resetEpoch: draft.resetEpoch + Number(!sameDocument),
       revision: draft.revision + 1,
     }),
@@ -2095,7 +2134,10 @@ function draftFromSlot(
   );
   return {
     ...withPendingImages,
-    browserAnnotations: [...withPendingImages.browserAnnotations, ...canvas],
+    browserAnnotations: mergeBrowserAnnotationRecords(
+      withPendingImages.browserAnnotations,
+      canvas,
+    ),
   };
 }
 
@@ -2691,9 +2733,15 @@ function parsePersistedComposerDrafts(
         }),
       content: value.content,
       selection: value.selection,
+      // The row of a returned message also has its window's canvas comments.
       browserAnnotations: parseBrowserAnnotationRecords(
         value.browserAnnotations,
-      ).filter((record) => record.source.kind === "browser"),
+      ).filter(
+        (record) =>
+          record.source.kind === "browser" ||
+          (draftHome.kind === "desktop" &&
+            draftHome.windowId === value.canvasWindowId),
+      ),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
       draftId,
@@ -2851,64 +2899,6 @@ function restoredPromptParts(
       .map((record) => record.annotationId),
   };
   return [part, ...(restored.recoveredPrompts ?? [])];
-}
-
-export function noteSentCanvasComments(
-  messageId: string,
-  sent: readonly BrowserAnnotationRecord[],
-): void {
-  if (draftHome.kind !== "desktop") return;
-  for (const { annotationId, source } of sent)
-    if (source.kind !== "browser")
-      sentCanvasComments.set(annotationId, messageId);
-}
-
-/** Arrived comments leave this window's saved copy, or a reload shows them. */
-export function forgetArrivedCanvasComments(
-  address: ChatDraftAddress,
-  owner: string | null,
-  messageIds: readonly string[],
-): void {
-  if (
-    sentCanvasComments.size === 0 ||
-    draftHome.kind !== "desktop" ||
-    draftHome.windowId === null ||
-    owner === null ||
-    currentDraftOwner() !== owner
-  )
-    return;
-  const arrived = new Set<string>();
-  for (const [annotationId, messageId] of sentCanvasComments)
-    if (messageIds.includes(messageId)) arrived.add(annotationId);
-  if (arrived.size === 0) return;
-  for (const annotationId of arrived) sentCanvasComments.delete(annotationId);
-  // Comments in the box are saved by the box, and leave with it.
-  if (canvasCommentIds(readComposerDraftSnapshot(address)).length > 0) return;
-  const key = chatDraftKey(address);
-  // One that was not sent keeps its entry, whatever else is in it.
-  const saved = savedCanvasComments(key, owner);
-  if (
-    saved.length === 0 ||
-    !saved.every(({ annotationId }) => arrived.has(annotationId))
-  )
-    return;
-  sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
-    {
-      kind: "delete",
-      path: ["canvasByWindow", draftHome.windowId, stampDraftKey(owner, key)],
-    },
-  ]);
-}
-
-function savedCanvasComments(
-  key: string,
-  owner: string,
-): readonly BrowserAnnotationRecord[] {
-  const { name, storage } = useComposerDraftStore.persist.getOptions();
-  if (name === undefined || storage === undefined) return [];
-  const stored = storage.getItem(name);
-  if (stored === null || "then" in stored) return [];
-  return savedWindowAnnotations(stored.state, owner)[key] ?? [];
 }
 
 /** A real delivery can follow Edit. Re-run the comparison over main's
@@ -3077,6 +3067,7 @@ export function detachComposerDraftAfterDispatch(
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null) return;
+  const submitted = ensureDraft(useComposerDraftStore.getState().drafts, key);
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = ensureDraft(state.drafts, key);
@@ -3092,7 +3083,28 @@ export function detachComposerDraftAfterDispatch(
       };
     });
   });
+  forgetSubmittedCanvasComments(key, submitted);
   scheduleLandingImageReconcile();
+}
+
+/** Main has them now, in the row it holds for the message. */
+function forgetSubmittedCanvasComments(key: string, draft: DraftState): void {
+  const owner = currentDraftOwner();
+  if (
+    owner === null ||
+    draftHome.kind !== "desktop" ||
+    draftHome.windowId === null ||
+    // A box without an id has no row to hold.
+    draft.draftId === null ||
+    !holdsCanvasComments(draft)
+  )
+    return;
+  sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+    {
+      kind: "delete",
+      path: ["canvasByWindow", draftHome.windowId, stampDraftKey(owner, key)],
+    },
+  ]);
 }
 
 /** Preserve both the parked prompts' deliveries and the newer draft's identity. */
