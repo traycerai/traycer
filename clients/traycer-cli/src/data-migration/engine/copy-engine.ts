@@ -1,3 +1,4 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import {
@@ -134,21 +135,21 @@ export type CopyProgress = (
 ) => Promise<void>;
 
 function ioStop(error: unknown, object: string): EngineStop | null {
+  if (isDiskFullError(error)) {
+    return new EngineStop(
+      "failed",
+      [
+        engineBlocker(
+          "destination-full",
+          object,
+          "the destination drive is full",
+        ),
+      ],
+      null,
+    );
+  }
   if (!isErrnoException(error)) return null;
   switch (error.code) {
-    case "ENOSPC":
-    case "EDQUOT":
-      return new EngineStop(
-        "failed",
-        [
-          engineBlocker(
-            "destination-full",
-            object,
-            "the destination drive is full",
-          ),
-        ],
-        null,
-      );
     case "EACCES":
     case "EPERM":
       return new EngineStop(

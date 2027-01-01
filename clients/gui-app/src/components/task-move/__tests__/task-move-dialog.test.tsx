@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import type { MovePlaceLabel } from "@/lib/task-move/task-move-overview";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   moveDraftKey,
@@ -22,6 +23,7 @@ import { TaskMoveSetupDetailsView } from "../task-move-views";
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   inputs: null as MoveInputs | null,
+  source: { kind: "personal", name: "Personal" } as MovePlaceLabel | null,
   refreshDestinationSetup: vi.fn(),
   recheckingSources: false,
   pathname: "/",
@@ -57,6 +59,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
   useTaskMoveReads: () => ({
     inputs: harness.inputs,
+    source: harness.source,
     loading: false,
     recheckingSources: harness.recheckingSources,
     failed: false,
@@ -96,6 +99,7 @@ beforeEach(() => {
     ...INPUTS,
     sources: INPUTS.sources.filter((source) => source.state === "ok"),
   };
+  harness.source = { kind: "personal", name: "Personal" };
   harness.refreshDestinationSetup.mockReset();
   harness.recheckingSources = false;
   harness.pathname = "/";
@@ -130,6 +134,90 @@ afterEach(() => {
 });
 
 describe("task move review", () => {
+  it("places the route above the review and the live choice count above the buttons", async () => {
+    harness.inputs = INPUTS;
+    mount();
+    await screen.findByRole("combobox", { name: "Computer" });
+    const dialog = screen.getByRole("dialog");
+    const header = dialog.querySelector('[data-slot="dialog-header"]');
+    const body = screen.getByTestId("task-move-overview");
+    const strip = screen.getByTestId("task-move-choices-left");
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]');
+    if (!header || !footer) throw new Error("Missing move dialog bands");
+    expect(header.tagName).toBe("DIV");
+    expect(footer.tagName).toBe("DIV");
+    expect(screen.getByRole("heading").textContent).toBe(
+      "Move “Checkout latency”",
+    );
+    expect(header.textContent).toContain("Personal");
+    expect(header.textContent).toContain("Acme Platform");
+    expect(
+      header.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      body.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(strip.nextElementSibling).toBe(footer);
+    expect(strip.getAttribute("aria-live")).toBe("polite");
+    expect(strip.textContent).toBe("1 choice left");
+    expect(
+      Array.from(
+        footer.querySelectorAll("button"),
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Cancel", "Move to Acme Platform"]);
+  });
+
+  it("renders mapped person, missing-owner, and loading route labels", async () => {
+    harness.inputs = INPUTS;
+    harness.source = { kind: "person", name: "Alex Rivera" };
+    const view = mount();
+    await screen.findByRole("combobox", { name: "Computer" });
+    const header = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-header"]');
+    expect(header?.textContent).toContain("Alex Rivera");
+    expect(header?.textContent).toContain("Acme Platform");
+    expect(
+      Array.from(
+        header?.querySelectorAll("[aria-hidden=true]") ?? [],
+        (el) => el.textContent,
+      ),
+    ).toContain("A");
+
+    harness.source = null;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(header?.textContent).not.toContain("Personal");
+
+    harness.source = { kind: "loading" };
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(header?.querySelector('[data-slot="skeleton"]')).toBeTruthy();
+  });
+
+  it("focuses the title on opening, Details and Back but preserves focus within a step", async () => {
+    const user = userEvent.setup();
+    harness.inputs = INPUTS;
+    mount();
+    const choice = await screen.findByRole("radio", {
+      name: /Move last synced copy/,
+    });
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    await user.click(choice);
+    expect(document.activeElement).toBe(choice);
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    await user.click(screen.getByTestId("task-move-crumb"));
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+  });
+
   it("renders one review screen with the inline Computer select and no secret or OAuth editor", async () => {
     mount();
     expect(
@@ -176,14 +264,95 @@ describe("task move review", () => {
     );
     expect(harness.refreshDestinationSetup).toHaveBeenCalledTimes(1);
     await user.click(await screen.findByRole("button", { name: "Done" }));
-    const details = screen.getByRole("button", { name: "Details" });
-    expect(document.activeElement).toBe(details);
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
     expect(
       useTaskMoveDialogStore
         .getState()
         .draftsByKey.get(moveDraftKey("task-1", "env-acme"))
         ?.privateTicked.has("c-scratch"),
     ).toBe(true);
+  });
+
+  it("lets a selected private bot be unticked after the preview blocks it and its worker", async () => {
+    const user = userEvent.setup();
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded inputs");
+    const root = inputs.chats[3];
+    harness.inputs = {
+      ...inputs,
+      chats: [
+        inputs.chats[0],
+        root,
+        {
+          ...root,
+          chatId: "c-worker",
+          parentChatId: root.chatId,
+          title: "Private worker",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    const start = () => screen.getByTestId("task-move-start");
+    const checkbox = () =>
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ });
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+
+    // The next preview reports a conflict on the root and a size limit on its worker.
+    harness.inputs = {
+      ...harness.inputs,
+      preview: {
+        ...inputs.preview,
+        blockingChats: [
+          { chatId: root.chatId, reason: "owner-clash" },
+          {
+            chatId: "c-worker",
+            reason: "too-large",
+            historyBytes: 214_000_000,
+          },
+        ],
+      },
+    };
+    await user.click(checkbox());
+    expect(
+      await screen.findByText(/already has Flame graph scratch in this task/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Private worker .*history is too large/),
+    ).toBeTruthy();
+    expect(start()).toHaveProperty("disabled", true);
+    expect(checkbox().getAttribute("aria-checked")).toBe("true");
+    expect(checkbox()).toHaveProperty("disabled", false);
+    await user.click(checkbox());
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+  });
+
+  it("shows the selection disclosure beside the next private bot when the first is blocked", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded inputs");
+    harness.inputs = {
+      ...inputs,
+      chats: [
+        ...inputs.chats,
+        { ...inputs.chats[3], chatId: "other", title: "Other private bot" },
+      ],
+      preview: {
+        ...inputs.preview,
+        blockingChats: [{ chatId: "c-scratch", reason: "owner-clash" }],
+      },
+    };
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    await screen.findByText(/ID is already in use/);
+    const agents = screen.getAllByTestId("task-move-private-agent");
+    expect(agents[0].textContent).toContain("ID is already in use");
+    expect(agents[1].textContent).toContain(
+      "Everyone in Acme Platform will be able to read selected bots.",
+    );
   });
 
   it.each([
@@ -598,7 +767,7 @@ describe("the setup details of a move", () => {
               },
             })}
             rechecking={false}
-            focusCrumb={false}
+            taskTitle="Checkout latency"
             onBack={vi.fn()}
             onCheckAgain={vi.fn()}
             onOpenConnectors={vi.fn()}

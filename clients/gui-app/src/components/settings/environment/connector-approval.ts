@@ -99,6 +99,16 @@ export function connectorApprovalEnded(
   );
 }
 
+export function needsSentryFileApproval(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (
+    service?.catalogueId === "sentry" &&
+    service.events?.status === "connected" &&
+    service.events.installs[0]?.statusReason === "sentry_attachment_approval"
+  );
+}
+
 const copyListeners = new Set<(environmentId: string, id: string) => void>();
 
 export function noteApprovalMessageCopied(

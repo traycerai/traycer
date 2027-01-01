@@ -247,6 +247,12 @@ const buttonVariants = cva(
           INPUT_GROUP_BUTTON_SIZE,
           "size-6 rounded-xs p-0 has-[>svg]:p-0",
         ),
+        // `input-icon-xs` with a finger's 44px target; the transparent border
+        // keeps its face inside the field.
+        "input-icon-xs-touch": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-6 rounded-xs p-0 has-[>svg]:p-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:rounded-lg pointer-coarse:border-6",
+        ),
         "input-icon-sm": cn(
           INPUT_GROUP_BUTTON_SIZE,
           "size-8 p-0 has-[>svg]:p-0",

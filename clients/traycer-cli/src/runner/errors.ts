@@ -1,3 +1,4 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { UpdateHostHomeUnusableError } from "@traycer-clients/shared/host-update/host-home-unusable";
 import {
   HOST_DISK_FULL_CODE,
@@ -499,9 +500,21 @@ export function isErrnoException(
   return value instanceof Error && "code" in value;
 }
 
+export function diskFullCliError(error: unknown): CliError | null {
+  if (!isDiskFullError(error)) return null;
+  return new CliError({
+    code: CLI_ERROR_CODES.HOST_DISK_FULL,
+    message: "Not enough disk space. Free disk space and try again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 // Map an unusable host home separately before the generic Error fallback.
 export function toCliError(err: unknown): CliError {
   if (err instanceof CliError) return err;
+  const full = diskFullCliError(err);
+  if (full !== null) return full;
   if (err instanceof UpdateHostHomeUnusableError) {
     return new CliError({
       code: CLI_ERROR_CODES.HOST_HOME_UNUSABLE,

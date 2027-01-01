@@ -1407,6 +1407,7 @@ const PROBE_NAMES = [
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
+  "editCommentsProtocolSupported",
   "deferredTriggerProtocolSupported",
   "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
@@ -1444,6 +1445,8 @@ const STORE_READS: Record<
     h.store.getState().autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (h) =>
     h.store.getState().ultracodeProtocolSupported,
+  editCommentsProtocolSupported: (h) =>
+    h.store.getState().editCommentsProtocolSupported,
   deferredTriggerProtocolSupported: (h) =>
     h.store.getState().deferredTriggerProtocolSupported,
   requestsProtocolSupported: (h) =>
@@ -3250,6 +3253,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     act(() => {
       left?.store.getState().editUserMessage({
         targetMessageId: "sent-message",
+        keptAnnotationIds: null,
         content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,

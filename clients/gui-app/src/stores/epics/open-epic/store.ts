@@ -7964,13 +7964,13 @@ export function createOpenEpicStore(
            */
           enqueueWriteCommand: async (intent) => {
             const lane = beginLaneWrite(intent);
-            const deleteView = get().artifactDeleteView?.id;
             const pressedIntent =
               intent.kind === "delete-artifact" &&
-              intent.confirmedWitness === undefined &&
-              intent.artifactDeleteView === undefined &&
-              deleteView !== undefined
-                ? { ...intent, artifactDeleteView: deleteView }
+              intent.artifactDeleteView === undefined
+                ? {
+                    ...intent,
+                    artifactDeleteView: get().artifactDeleteView?.id ?? null,
+                  }
                 : intent;
             if (lane === "refused") return null;
             try {

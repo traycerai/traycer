@@ -1,3 +1,4 @@
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
@@ -119,6 +120,7 @@ const IPC_EVENT = {} as IpcMainInvokeEvent;
 function logLevelsSet(): InvokeHandler {
   const handlers = new Map<string, InvokeHandler>();
   registerPlatformIpc({
+    authSession: new DesktopAuthSession(),
     handleInvoke: (channel, handler) => {
       handlers.set(channel, handler);
     },
@@ -169,6 +171,7 @@ describe("registerPlatformIpc: post-quantum signal snapshot", () => {
   it("answers a later window with the keys main holds and the hosts it fenced", async () => {
     const handlers = new Map<string, InvokeHandler>();
     registerPlatformIpc({
+      authSession: new DesktopAuthSession(),
       handleInvoke: (channel: string, handler: InvokeHandler) => {
         handlers.set(channel, handler);
       },

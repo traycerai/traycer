@@ -810,6 +810,60 @@ describe("preload new-capability wiring", () => {
     );
   });
 
+  it("answers the native save check for the matching request with the current renderer verdict", async () => {
+    const id = "bcd924e2-14c3-4b93-a1d3-367b1c876bb9";
+    const uuid = vi.spyOn(crypto, "randomUUID").mockReturnValue(id);
+    const result = Promise.withResolvers<null>();
+    const invoked = Promise.withResolvers<void>();
+    const invokeFn = vi.fn((channel: string) => {
+      if (channel === RunnerHostInvoke.fileSave) {
+        invoked.resolve();
+        return result.promise;
+      }
+      return Promise.resolve(undefined);
+    });
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      invokeFn,
+      sendSyncFn: undefined,
+    });
+    const bytes = new ArrayBuffer(3);
+    let current = true;
+    const saved = bridge.fileDrops.saveFile({
+      name: "Artifacts.zip",
+      type: "application/zip",
+      bytes,
+      viewer: { userId: "export-owner", isCurrent: () => current },
+    });
+    await invoked.promise;
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.fileSave, {
+      name: "Artifacts.zip",
+      type: "application/zip",
+      bytes,
+      viewer: { userId: "export-owner", requestId: id },
+    });
+    current = false;
+    fakeElectron.emit(RunnerHostEvent.confirmFileSaveViewer, "other-attempt");
+    expect(invokeFn).not.toHaveBeenCalledWith(
+      RunnerHostInvoke.fileSaveViewerResponse,
+      expect.anything(),
+      expect.anything(),
+    );
+    fakeElectron.emit(RunnerHostEvent.confirmFileSaveViewer, id);
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.fileSaveViewerResponse,
+      id,
+      false,
+    );
+    result.resolve(null);
+    await expect(saved).resolves.toBeNull();
+    expect(
+      fakeElectron.channels.get(RunnerHostEvent.confirmFileSaveViewer)?.size,
+    ).toBe(0);
+    uuid.mockRestore();
+  });
+
   it("exposes menu-command and support bridges", async () => {
     const invokeFn = vi.fn(async (channel: string, ...args: unknown[]) => {
       if (channel === RunnerHostInvoke.menuGetSnapshot) {

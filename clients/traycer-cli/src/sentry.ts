@@ -1,3 +1,4 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Sentry from "@sentry/node";
@@ -70,6 +71,8 @@ if (dsn) {
     // and the SDK's child-process breadcrumbs name absolute paths under the
     // person's home folder, and an error message carries whatever it quotes.
     beforeSend: (event, hint) => {
+      // The SDK's process listeners capture independently of the CLI runner.
+      if (isDiskFullError(hint.originalException)) return null;
       cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
       // The SDK's own id could repeat in a copy of this process, and Sentry

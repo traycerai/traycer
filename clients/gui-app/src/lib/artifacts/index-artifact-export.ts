@@ -8,7 +8,6 @@ import type {
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
-  EPIC_INDEX_EXPORT_WINDOW,
   type EpicIndexExportSelectionOpenRequestV10,
   type EpicIndexExportSelectionServerFrameV11,
 } from "@traycer/protocol/host/epic/index-export";
@@ -38,6 +37,10 @@ export class ArtifactExportReadDeferred extends Error {
     super("The export was interrupted.");
   }
 }
+
+/** The peer answered that it cannot build a plan yet. */
+export class ArtifactExportPlanUnavailable extends ArtifactExportReadDeferred {}
+
 type ExportFrame = EpicIndexExportSelectionServerFrameV11;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
@@ -97,7 +100,7 @@ function openPlan(
   abort.signal.throwIfAborted();
   const session = client.subscribe(INDEX_EXPORT_METHOD, request);
   let open = true;
-  let credits = EPIC_INDEX_EXPORT_WINDOW;
+  let credits: number | null = null;
   let receivedEntries = false;
   const close = (): void => {
     if (!open) return;
@@ -119,13 +122,16 @@ function openPlan(
       session.onServerFrame((envelope, bytes) => {
         if (!open) return;
         const version = session.getNegotiatedSchemaVersion();
-        const parsed =
+        const contract =
           version?.major === 1
-            ? PLAN_VERSIONS[
-                version.minor
-              ]?.contract.serverFrameSchema.safeParse(envelope)
+            ? PLAN_VERSIONS[version.minor]?.contract
             : undefined;
-        if (parsed?.success !== true || bytes !== null) {
+        if (contract === undefined || bytes !== null) {
+          fail(interrupted());
+          return;
+        }
+        const parsed = contract.serverFrameSchema.safeParse(envelope);
+        if (!parsed.success) {
           fail(interrupted());
           return;
         }
@@ -147,6 +153,7 @@ function openPlan(
           close();
           return;
         }
+        credits ??= contract.creditWindow;
         if (credits === 0) {
           fail(interrupted());
           return;
@@ -167,7 +174,7 @@ function openPlan(
   return {
     frames,
     credit: () => {
-      if (!open) return;
+      if (!open || credits === null) return;
       credits += 1;
       session.sendClientFrame(
         { kind: "credit", entries: 1, hasBinaryPayload: false },
@@ -507,6 +514,7 @@ export async function readIndexedArtifactExport(args: {
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
   readonly sawLocalEdit?: (artifactId: string) => boolean;
+  readonly notePlanProgress?: (rows: number) => void;
   readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
@@ -517,6 +525,7 @@ export async function readIndexedArtifactExport(args: {
     signal,
     beforeBody,
     sawLocalEdit,
+    notePlanProgress,
     rememberProgress,
   } = args;
   signal.throwIfAborted();
@@ -542,7 +551,8 @@ export async function readIndexedArtifactExport(args: {
       const { done, value: frame } = await reader.read();
       abort.signal.throwIfAborted();
       if (done) throw interrupted();
-      if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
+      if (frame.kind === "unavailable")
+        throw new ArtifactExportPlanUnavailable();
       if (frame.kind === "end") {
         if (frame.entries !== sources.length || frame.skipped !== planSkips)
           throw interrupted();
@@ -575,6 +585,7 @@ export async function readIndexedArtifactExport(args: {
           parentId: frame.parentId,
         });
       }
+      notePlanProgress?.(seen.size);
       plan.credit();
     }
   } finally {

@@ -439,16 +439,6 @@ function ProviderProfileSignInDialog({
   const targetTerminal = destinationResult(flow.state, blocked);
   const trimmedLabel = label.trim();
   const linking = flow.state.kind !== "start";
-  const { finalizing, dismissalLocked } = resolveDialogLockState({
-    blocked: blocked !== null,
-    flowState: flow.state,
-    commitPending: flow.commitPending,
-    recolorPending: recolorProfile.isPending,
-    recolorError: recolorProfile.error,
-    renamePending: renameProfile.isPending,
-    renameError: renameProfile.error,
-  });
-
   // Prompt when a new profile shares another profile's email, as can happen
   // across organizations. Keep the committed name through a recolor retry
   // to avoid prompting again.
@@ -456,6 +446,17 @@ function ProviderProfileSignInDialog({
     flow.state,
     namingCommittedProfile?.profileId ?? null,
   );
+
+  const { finalizing, dismissalLocked } = resolveDialogLockState({
+    blocked: blocked !== null,
+    flowState: flow.state,
+    naming: naming !== null,
+    commitPending: flow.commitPending,
+    recolorPending: recolorProfile.isPending,
+    recolorError: recolorProfile.error,
+    renamePending: renameProfile.isPending,
+    renameError: renameProfile.error,
+  });
 
   const complete = (profile: ProviderProfile): void => {
     onFailedAttempt(null);
@@ -643,7 +644,11 @@ function ProviderProfileSignInDialog({
       <DialogContent
         layout="banded"
         className="flex max-h-[min(85dvh,42rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
-        showCloseButton={dialogShowsCloseButton(flow.state, blocked)}
+        showCloseButton={dialogShowsCloseButton(flow.state, blocked, {
+          naming,
+          offersSignIns,
+          finalizing,
+        })}
         onEscapeKeyDown={(event) => {
           if (dismissalLocked) event.preventDefault();
         }}
@@ -856,9 +861,20 @@ function AddProfileDialogHeader({
 function dialogShowsCloseButton(
   flowState: ProviderProfileLoginFlowState,
   blocked: ReactNode | null,
+  {
+    naming,
+    offersSignIns,
+    finalizing,
+  }: {
+    readonly naming: NamingStepState | null;
+    readonly offersSignIns: boolean;
+    readonly finalizing: boolean;
+  },
 ): boolean {
   return (
     blocked !== null ||
+    naming !== null ||
+    (offersSignIns && finalizing) ||
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
     flowState.kind === "list-unread" ||
@@ -1717,6 +1733,7 @@ interface DialogLockState {
 function resolveDialogLockState({
   blocked,
   flowState,
+  naming,
   commitPending,
   recolorPending,
   recolorError,
@@ -1725,6 +1742,7 @@ function resolveDialogLockState({
 }: {
   readonly blocked: boolean;
   readonly flowState: ProviderProfileLoginFlowState;
+  readonly naming: boolean;
   readonly commitPending: boolean;
   readonly recolorPending: boolean;
   readonly recolorError: Error | null;
@@ -1732,7 +1750,11 @@ function resolveDialogLockState({
   readonly renameError: Error | null;
 }): DialogLockState {
   const finalizing = recolorPending || renamePending;
-  const identityCompletionPending =
+  // Guard the render before the effect sends the save. Once naming or
+  // saving, closing the dialog leaves the signed-in account alone.
+  const preparingSave =
+    !finalizing &&
+    !naming &&
     flowState.kind === "identity" &&
     flowState.existingProfileId === null &&
     recolorError === null &&
@@ -1740,8 +1762,7 @@ function resolveDialogLockState({
   return {
     finalizing,
     // A refusal hides what the lock waits for, so it can always be left.
-    dismissalLocked:
-      !blocked && (commitPending || finalizing || identityCompletionPending),
+    dismissalLocked: !blocked && (commitPending || preparingSave),
   };
 }
 

@@ -1,10 +1,6 @@
+import { isDiskFullError as isDiskFullFsError } from "@traycer/protocol/config/disk-full";
 import { statfs } from "node:fs/promises";
-import {
-  CLI_ERROR_CODES,
-  CliError,
-  cliError,
-  isErrnoException,
-} from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 
 /**
  * A host package's unpacked size as a multiple of its download, rounded up
@@ -17,11 +13,6 @@ const UNPACKED_PER_DOWNLOADED = 4;
 const SPARE_SHARE = 0.25;
 
 const REPORTED_STEP_BYTES = 10_000_000;
-
-const DISK_FULL_ERRNO_CODES: ReadonlySet<string> = new Set([
-  "ENOSPC",
-  "EDQUOT",
-]);
 
 /** Room to finish a download of which `downloadedBytes` exist, and unpack it. */
 export function hostPackageRoomBytes(
@@ -70,11 +61,7 @@ export function isDiskFullError(err: unknown): boolean {
   if (err instanceof CliError) {
     return err.code === CLI_ERROR_CODES.HOST_DISK_FULL;
   }
-  return (
-    isErrnoException(err) &&
-    err.code !== undefined &&
-    DISK_FULL_ERRNO_CODES.has(err.code)
-  );
+  return isDiskFullFsError(err);
 }
 
 /**
