@@ -3380,6 +3380,64 @@ describe("WorktreesList delete flow", () => {
 
     const sentAllowInside = () => streamMock.allowInsideByPath.get("/wt/clean");
 
+    it.each([
+      "Delete both",
+      "Delete both and always allow",
+      "Stop all & delete",
+    ])("%s leaves unedited scripts for the host to read", (button) => {
+      deleteClean();
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toBeNull();
+      answerDeleteQuestion(button);
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toBeNull();
+    });
+
+    function answerDeleteQuestion(button: string): void {
+      if (button === "Stop all & delete") {
+        act(() => {
+          callbacksFor("/wt/clean").onFailed(
+            "Worktree is in use",
+            BUSY_HOLDERS,
+            "WORKTREE_BUSY",
+          );
+        });
+      } else {
+        refuseInside([INNER], NOTHING_BEGUN);
+      }
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(streamMock.commandCount).toBe(2);
+    }
+
+    it.each([
+      "Delete both",
+      "Delete both and always allow",
+      "Stop all & delete",
+    ])("%s keeps scripts edited in the review window", async (button) => {
+      vi.useFakeTimers();
+      renderDefault();
+      const row = screen
+        .getByText("feat-clean")
+        .closest('[data-testid="worktree-row"]');
+      if (!(row instanceof HTMLElement)) throw new Error("Missing clean row");
+      fireEvent.click(
+        within(row).getByRole("button", { name: "Manage script" }),
+      );
+      const dialog = within(
+        screen.getByTestId("worktree-script-review-dialog"),
+      );
+      fireEvent.change(dialog.getByLabelText("Teardown script (Default)"), {
+        target: { value: "bun run cleanup:reviewed" },
+      });
+      fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(650);
+      });
+      confirmDelete("feat-clean");
+      const reviewed = streamMock.scriptsByPath.get("/wt/clean");
+      expect(reviewed?.teardown.default).toBe("bun run cleanup:reviewed");
+      answerDeleteQuestion(button);
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toEqual(reviewed);
+    });
+
     it("names each worktree inside and what would be lost with it", () => {
       deleteClean();
       refuseInside(

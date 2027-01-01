@@ -2137,8 +2137,7 @@ function WorktreeDeleteForegroundSurface(props: {
     const answer = (always: boolean): void =>
       props.onAnswer(
         confirmed,
-        props.reviewedScriptsByPath.get(confirmed.worktreePath) ??
-          confirmed.scripts,
+        props.reviewedScriptsByPath.get(confirmed.worktreePath) ?? null,
         consentWithAnswer(run.consent, question, always),
       );
     if (question.kind === "busy")
