@@ -145,9 +145,11 @@ const host = {
     lastSeenAt: timestamp,
   },
   updatePolicy: "manual",
-  ...(mode === "remote-row-confirmation-lock"
-    ? { owner: { kind: "user", id: userId } }
-    : {}),
+  owner: { kind: "user", id: userId },
+  pqPublicKey: null,
+  sandboxState: null,
+  sandboxFrozen: null,
+  profile: null,
 };
 const userData = {
   user: {
