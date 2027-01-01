@@ -54,7 +54,11 @@ async function simulateDay(
             ? await attempt()
             : await retry.run(host, true, attempt);
         if (result.kind === "ok") return { ok: true };
-        return { ok: false, reason: result.kind, deferred: false };
+        return {
+          ok: false,
+          reason: result.kind,
+          deferred: result.kind === "deferred",
+        };
       },
     },
   });
@@ -74,12 +78,17 @@ it("paces only the Windows refusal across 25 hours of local host selection", asy
   const baseline = await simulateDay(null, refusal);
   expect(baseline).toHaveLength(2854);
   expect(baseline.slice(0, 3)).toEqual([0, 31540, 63080]);
-  const paced = await simulateDay(new WindowsHandoffRetry(), refusal);
+  const paced = await simulateDay(
+    new WindowsHandoffRetry(async () => null),
+    refusal,
+  );
   expect(paced.slice(0, 6)).toEqual([
     0, 31540, 93080, 394620, 1296160, 2197700,
   ]);
   expect(paced).toHaveLength(103);
-  expect(await simulateDay(new WindowsHandoffRetry(), other)).toEqual(baseline);
+  expect(
+    await simulateDay(new WindowsHandoffRetry(async () => null), other),
+  ).toEqual(baseline);
 });
 
 it.each([
@@ -99,7 +108,7 @@ it.each([
 ])(
   "restarts at 30 seconds after $change during a longer wait",
   async ({ next, automatic }) => {
-    const retry = new WindowsHandoffRetry();
+    const retry = new WindowsHandoffRetry(async () => null);
     const clock = createFakeAuthorityClock(0);
     vi.spyOn(performance, "now").mockImplementation(clock.now);
     const attempt = vi.fn(async () => refusal);
@@ -109,7 +118,10 @@ it.each([
     await retry.run(next, automatic, attempt);
     expect(attempt).toHaveBeenCalledTimes(3);
     clock.advance(29_999);
-    expect(await retry.run(next, true, attempt)).toBe(refusal);
+    expect(await retry.run(next, true, attempt)).toEqual({
+      kind: "deferred",
+      message: refusal.message,
+    });
     expect(attempt).toHaveBeenCalledTimes(3);
     clock.advance(1);
     await retry.run(next, true, attempt);
@@ -121,7 +133,7 @@ it.each([
   { kind: "ok", value: { running: true, version: "2.0.1" } } as const,
   other,
 ])("clears the wait on an intervening $kind outcome", async (outcome) => {
-  const retry = new WindowsHandoffRetry();
+  const retry = new WindowsHandoffRetry(async () => null);
   const clock = createFakeAuthorityClock(0);
   vi.spyOn(performance, "now").mockImplementation(clock.now);
   const attempt = vi.fn(async () => refusal);
@@ -138,11 +150,31 @@ it("admits another attempt if the host exits leaving pid.json behind", async () 
   const existence = vi
     .spyOn(identity, "probeProcessExistenceWithoutSpawn")
     .mockReturnValue("exists");
-  const retry = new WindowsHandoffRetry();
+  const retry = new WindowsHandoffRetry(async () => null);
   const attempt = vi.fn(async () => refusal);
   await retry.run(host, true, attempt);
   existence.mockReturnValue("gone");
   await retry.run(host, true, attempt);
   await retry.run(host, true, attempt);
   expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("paces unknown process observations separately from a verified host", async () => {
+  const verdict = vi
+    .spyOn(identity, "getPublishedProcessIdentityVerdict")
+    .mockResolvedValue("current");
+  const published = {
+    ...host,
+    processStartIdentity: "win32:2026-12-01T00:00:00.0000000Z",
+  };
+  const retry = new WindowsHandoffRetry(async () => "local");
+  const attempt = vi.fn(async () => refusal);
+  await retry.run(published, true, attempt);
+  verdict.mockResolvedValue("indeterminate");
+  await retry.run(published, true, attempt);
+  await retry.run(published, true, attempt);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  verdict.mockResolvedValue("current");
+  await retry.run(published, true, attempt);
+  expect(attempt).toHaveBeenCalledTimes(3);
 });

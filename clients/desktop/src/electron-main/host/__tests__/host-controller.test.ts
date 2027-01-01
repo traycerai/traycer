@@ -6444,6 +6444,34 @@ describe("idle activation Defer handoff", () => {
     );
   });
 
+  it("withdraws only this computer's automatic apply and leaves manual requests alone", async () => {
+    const controller = newController("production");
+    const position = { attemptId: "waiting-1", generation: 2, sequence: 3 };
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeActivationPark({ ...position, waitingApply: "manual" });
+    await controller.withdrawAutomaticApply("host-1");
+    writeActivationPark({ ...position, waitingApply: "automatic" });
+    await controller.withdrawAutomaticApply("elsewhere");
+    expect(runBundledTraycerCliJson).not.toHaveBeenCalled();
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+      outcome: "cancelled",
+    });
+    await controller.withdrawAutomaticApply("host-1");
+    expect(runBundledTraycerCliJson).toHaveBeenCalledExactlyOnceWith([
+      "host",
+      "activation-defer",
+      "--attempt",
+      position.attemptId,
+      "--generation",
+      "2",
+      "--sequence",
+      "3",
+      "--expected-install-generation",
+      activationInstallGeneration,
+      "--automatic-apply",
+    ]);
+  });
+
   it("binds the CLI cancellation to the exact host park snapshot and reports a moved claim as not cancelled", async () => {
     const controller = newController("production");
     const target = {
@@ -13336,7 +13364,10 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
         message: reopenMessage,
       };
       expect(await ensure()).toMatchObject(failed);
-      expect(await ensure()).toMatchObject(failed);
+      expect(await ensure()).toEqual({
+        kind: "deferred",
+        message: reopenMessage,
+      });
       expect(cli).toHaveBeenCalledTimes(1);
       expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
         failed.errorCode,
@@ -13349,6 +13380,67 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
         ),
       ).toMatchObject(failed);
       expect(cli).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["new enrollment", "reused PID"])(
+    "drops the long Windows wait after %s",
+    async (change) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const layout = getHostFsLayout("production");
+      mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+      const enroll = (hostId: string) =>
+        writeFileSync(
+          layout.identityEnrollmentFile,
+          JSON.stringify({ hostId }),
+        );
+      enroll("host-1");
+      let live = "win32:2026-12-01T00:00:00.0000000Z";
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      try {
+        if (change === "reused PID") {
+          writePidMetadata("production", {
+            version: "1.5.4",
+            pid: process.pid,
+            processStartIdentity: live,
+          });
+          expect((await controller.getStatus()).reachable).toBe(true);
+        }
+        for (const start of [0, 30_000, 90_000, 390_000]) {
+          now = start;
+          expect(await ensure()).toMatchObject({
+            kind: "failed",
+            errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          });
+        }
+        expect(cli).toHaveBeenCalledTimes(4);
+        now = 420_000;
+        if (change === "reused PID") {
+          live = "win32:2026-12-01T00:06:31.0000000Z";
+          expect((await controller.getStatus()).reachable).toBe(false);
+        } else enroll("host-2");
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(5);
+        now += 30_000;
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(6);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
     },
   );
 
