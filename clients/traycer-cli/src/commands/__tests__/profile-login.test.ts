@@ -5042,11 +5042,13 @@ describe("profile login devin (ambient)", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const settled = deferred<ProvidersAwaitLoginResponse>();
-      scenario.awaitLogin = () => settled.promise;
+      const waiting = deferred<void>();
+      scenario.awaitLogin = () => {
+        waiting.resolve();
+        return settled.promise;
+      };
       const run = runDevinLogin(makeIo(false));
-      await vi.waitFor(() => {
-        expect(callsTo("providers.awaitLogin")).toHaveLength(1);
-      });
+      await waiting.promise;
 
       vi.advanceTimersByTime(60_000);
 

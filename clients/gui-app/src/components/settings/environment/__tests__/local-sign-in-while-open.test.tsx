@@ -1,13 +1,19 @@
-import { configure, screen, waitFor, within } from "@testing-library/react";
+import {
+  configure,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  openDevinSignInDialog,
-  type OpenDevinSignIn,
+  openSignInDialog,
+  type OpenSignIn,
 } from "./local-sign-in-test-support";
 
 const WAYS_OF_CLOSING: readonly {
   readonly way: string;
-  readonly close: (signIn: OpenDevinSignIn) => Promise<void>;
+  readonly close: (signIn: OpenSignIn) => Promise<void>;
 }[] = [
   {
     way: "Cancel",
@@ -48,7 +54,7 @@ describe("a sign-in on a computer, while its dialog waits", () => {
   it.each(WAYS_OF_CLOSING)(
     "is released on the computer when $way closes the dialog",
     async ({ close }) => {
-      const signIn = await openDevinSignInDialog();
+      const signIn = await openSignInDialog("devin");
 
       await close(signIn);
 
@@ -69,8 +75,52 @@ describe("a sign-in on a computer, while its dialog waits", () => {
     },
   );
 
+  it.each([
+    { phase: "sending", close: "Escape" },
+    { phase: "sending", close: "unmount" },
+    { phase: "checking", close: "Escape" },
+    { phase: "checking", close: "unmount" },
+  ])(
+    "releases the holder on $close while $phase a code",
+    async ({ phase, close }) => {
+      const { user, dialog, harness, holderId, view, acceptCode } =
+        await openSignInDialog("claude-code");
+      const controls = within(dialog);
+      fireEvent.paste(await controls.findByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "synthetic-code#state" },
+      });
+      await controls.findByText("Sending the code…");
+      if (phase === "checking") {
+        acceptCode();
+        await controls.findByText("Checking approval…");
+      }
+      expect(
+        controls.getByRole("button", { name: "Cancel sign-in" }),
+      ).toHaveProperty("disabled", true);
+      if (close === "Escape") await user.keyboard("{Escape}");
+      else view.unmount();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(harness.paramsOf("providers.cancelLogin")).toEqual([
+          { providerId: "claude-code", profileId: null, holderId },
+        ]);
+      });
+      if (phase === "sending") acceptCode();
+    },
+  );
+
+  it("releases a remote Codex sign-in on dismissal", async () => {
+    const { user, harness, holderId } = await openSignInDialog("codex");
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.cancelLogin")).toEqual([
+        { providerId: "codex", profileId: null, holderId },
+      ]);
+    });
+  });
+
   it("shows Devin's reason and a retry when its browser wait expires", async () => {
-    const { dialog, refuse } = await openDevinSignInDialog();
+    const { dialog, refuse } = await openSignInDialog("devin");
 
     refuse("Authentication timed out");
 
@@ -85,7 +135,7 @@ describe("a sign-in on a computer, while its dialog waits", () => {
   });
 
   it("does not carry a closed sign-in's disconnect into the next dialog", async () => {
-    const { user, harness } = await openDevinSignInDialog();
+    const { user, harness } = await openSignInDialog("devin");
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
@@ -105,13 +155,13 @@ describe("a sign-in on a computer, while its dialog waits", () => {
 
   it("is not ended by the remount React does in development", async () => {
     configure({ reactStrictMode: true });
-    const { harness } = await openDevinSignInDialog();
+    const { harness } = await openSignInDialog("devin");
 
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
   });
 
   it("closes its dialog by itself once it worked, and is not cancelled by that", async () => {
-    const { harness, finish } = await openDevinSignInDialog();
+    const { harness, finish } = await openSignInDialog("devin");
 
     finish();
 
@@ -126,7 +176,7 @@ describe("a sign-in on a computer, while its dialog waits", () => {
 
   it("is kept open on the computer, though Devin gives the dialog no link to show", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { harness } = await openDevinSignInDialog();
+    const { harness } = await openSignInDialog("devin");
 
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.advanceTimersByTimeAsync(60_000);

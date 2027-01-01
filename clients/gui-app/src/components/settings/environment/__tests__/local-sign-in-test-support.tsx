@@ -26,6 +26,7 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import {
+  WINDOW_HOST_ID,
   negotiateMethods,
   negotiateMethodsOn,
   reachableHost,
@@ -42,6 +43,7 @@ const METHODS = {
   "providers.startLogin": { major: 1, minor: 5 },
   "providers.awaitLogin": { major: 2, minor: 5 },
   "providers.cancelLogin": { major: 1, minor: 2 },
+  "providers.submitLoginCode": { major: 1, minor: 0 },
   "providers.touchLogin": { major: 1, minor: 0 },
 } as const;
 
@@ -51,10 +53,10 @@ const devinSignedOut: ProviderRow = {
   providerId: "devin",
   loginCapability: {
     oauthArgs: ["acp"],
-    token: null,
+    token: { vars: ["WINDSURF_API_KEY"] },
     codePaste: null,
     terminalLogin: null,
-    remoteSafe: {},
+    remoteSafe: null,
     selfOpensBrowser: {},
   },
   localSignIn: { status: "signed-out", needsSignIn: true },
@@ -72,23 +74,31 @@ const devinOnDisk: ProviderRow = {
   localSignIn: { status: "unchecked", needsSignIn: false },
 };
 
-export interface OpenDevinSignIn {
+export interface OpenSignIn {
   readonly harness: TeamPageHarness;
   readonly view: RenderResult;
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   /** Names this dialog's sign-in on the computer. */
   readonly holderId: string;
+  readonly acceptCode: () => void;
   /** The host's answer that the sign-in worked. */
   readonly finish: () => void;
   readonly refuse: (reason: string) => void;
 }
 
 /**
- * Opens Devin's sign-in dialog on a team computer's page, with the sign-in
+ * Opens a sign-in dialog on a team computer's page, with the sign-in
  * still waiting on the browser.
  */
-export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
+export async function openSignInDialog(
+  providerId: "devin" | "claude-code" | "codex",
+): Promise<OpenSignIn> {
+  const remote = providerId === "codex";
+  const host = remote
+    ? reachableHost
+    : { ...reachableHost, hostId: WINDOW_HOST_ID };
+  const submission = Promise.withResolvers<{ outcome: "accepted" }>();
   const source = poolSource("editor");
   if (source.kind !== "pool") throw new Error("expected a pool source");
   teamProfileRecordHttpBoundary.list = {
@@ -100,7 +110,32 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
     refusal: ProviderLoginRefusal | null;
   };
   let ended = Promise.withResolvers<Answer>();
-  let listed = devinSignedOut;
+  let listed: ProviderRow =
+    providerId === "devin"
+      ? devinSignedOut
+      : {
+          ...devinSignedOut,
+          providerId,
+          loginCapability: remote
+            ? {
+                oauthArgs: ["login", "--device-auth"],
+                token: null,
+                codePaste: null,
+                terminalLogin: null,
+                remoteSafe: {},
+                selfOpensBrowser: null,
+              }
+            : {
+                oauthArgs: ["auth", "login"],
+                token: {
+                  vars: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+                },
+                codePaste: {},
+                terminalLogin: null,
+                remoteSafe: null,
+                selfOpensBrowser: {},
+              },
+        };
   const holderIds: (string | null)[] = [];
   const harness = mountVerifiedTeamProvidersPage(
     source,
@@ -108,12 +143,12 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
       ...handlers(() => [
         configurationItem({
           kind: "provider_enabled",
-          key: "devin",
+          key: providerId,
           value: { enabled: true },
           revision: 1,
         }),
       ]),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.host.list": () => ({ hosts: [host] }),
       "providers.list": () => ({
         providers: [listed],
         native: null,
@@ -121,8 +156,14 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
       }),
       "providers.startLogin": (params) => {
         holderIds.push(params.holderId);
-        return { ...teamLoginStartedAnswer(), url: null, profileId: null };
+        const start = teamLoginStartedAnswer();
+        return {
+          ...start,
+          url: providerId === "devin" ? null : start.url,
+          profileId: null,
+        };
       },
+      "providers.submitLoginCode": () => submission.promise,
       "providers.awaitLogin": async () => {
         return {
           ...(await ended.promise),
@@ -150,8 +191,10 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
     () => jsonEnvironmentAnswer({ overrides: [] }),
   );
   negotiateMethods(METHODS);
-  negotiateMethodsOn(reachableHost.hostId, METHODS);
-  registerBorrowableRemoteSession(reachableHost.hostId);
+  if (remote) {
+    negotiateMethodsOn(host.hostId, METHODS);
+    registerBorrowableRemoteSession(host.hostId);
+  }
   await waitFor(() => {
     expect(useAuthStore.getState().contextMetadata?.userId).toBe(
       "team-test-user",
@@ -161,9 +204,9 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
   const view = render(
     <HostProvidersTab
       environmentId={source.environmentId}
-      hostId={reachableHost.hostId}
+      hostId={host.hostId}
       canEdit
-      providerId="devin"
+      providerId={providerId}
       segment="sign-in"
       focusKey={null}
       onSelect={() => undefined}
@@ -177,7 +220,7 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
   });
   await user.click(await screen.findByRole("button", { name: "Sign in" }));
   const dialog = await screen.findByRole("dialog", {
-    name: "Sign in on Mac mini",
+    name: /^Sign in on /,
   });
   await waitFor(() => {
     expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
@@ -190,6 +233,7 @@ export async function openDevinSignInDialog(): Promise<OpenDevinSignIn> {
     user,
     dialog,
     holderId,
+    acceptCode: () => submission.resolve({ outcome: "accepted" }),
     finish: () => {
       listed = devinOnDisk;
       ended.resolve({

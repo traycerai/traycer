@@ -4165,7 +4165,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
             ...ANTIGRAVITY_ACP_AUTH_CAP,
             oauthArgs: ["acp"],
             selfOpensBrowser: {},
-            remoteSafe: {},
+            token: { vars: ["WINDSURF_API_KEY"] },
           }),
           providerId: "devin",
         }}

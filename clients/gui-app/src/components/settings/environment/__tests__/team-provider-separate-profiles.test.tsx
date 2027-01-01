@@ -2,7 +2,7 @@ import "./team-provider-profiles-test-support";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import { profileOfferCases } from "../../panels/__tests__/profile-offer-cases";
 import {
   mountTeamPageThroughBoundary,
   teamProfileRecordHttpBoundary,
@@ -16,33 +16,10 @@ import {
 } from "./team-providers-test-support";
 import { renderAdmittedTeamPage } from "./team-provider-boundary-render-support";
 
-type ProviderRow = ProvidersListResponse["providers"][number];
-
-function rowOf(
-  providerId: "claude-code" | "devin" | "kiro",
-  row: Partial<ProviderRow>,
-): ProviderRow {
-  return { ...claudeLoginProviderRow(), providerId, ...row };
-}
-
-const ROWS: readonly ProviderRow[] = [
-  rowOf("claude-code", {}),
-  // Devin signs in through a browser and has one account per computer.
-  rowOf("devin", {}),
-  // Kiro has separate profiles, but signs in from a terminal only.
-  rowOf("kiro", {
-    loginCapability: {
-      oauthArgs: null,
-      token: null,
-      codePaste: null,
-      terminalLogin: {},
-      remoteSafe: null,
-      selfOpensBrowser: null,
-    },
-  }),
-];
-
-async function openTeamProviders() {
+async function openTeamProviders({
+  providerId,
+  loginCapability,
+}: (typeof profileOfferCases)[number]) {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
     body: teamProfileRecordsBody([]),
@@ -53,7 +30,9 @@ async function openTeamProviders() {
       ...handlers(() => []),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [...ROWS],
+        providers: [
+          { ...claudeLoginProviderRow(), providerId, loginCapability },
+        ],
         native: null,
         offersSignIns: true,
       }),
@@ -71,11 +50,12 @@ async function openTeamProviders() {
 }
 
 /** A provider with a key opens on Account, so the tab is always chosen. */
-async function openProfilesOf(name: string): Promise<void> {
+async function openProfilesOf(
+  name: string,
+  profilesTab: string,
+): Promise<void> {
   await userEvent.click(railButton(name));
-  await userEvent.click(
-    await screen.findByRole("tab", { name: "Profiles & Limits" }),
-  );
+  await userEvent.click(await screen.findByRole("tab", { name: profilesTab }));
   expect(await screen.findByText("No profiles yet")).toBeTruthy();
 }
 
@@ -88,28 +68,18 @@ function profilesSection(): HTMLElement {
 }
 
 describe("Add a profile on a team's Providers page", () => {
-  it("is offered for a provider whose computer can sign a separate profile in", async () => {
-    await openTeamProviders();
-    await openProfilesOf("Claude Code");
-
-    expect(
-      within(profilesSection()).getByRole("button", { name: "Add a profile" }),
-    ).toBeTruthy();
-  });
-
-  it.each([
-    { name: "Devin", why: "a computer holds one account of it" },
-    { name: "Kiro", why: "the computer signs it in from a terminal only" },
-  ])("is not offered for $name: $why", async ({ name }) => {
-    await openTeamProviders();
-    await openProfilesOf(name);
-
-    await waitFor(() => {
-      expect(
-        within(profilesSection()).queryByRole("button", {
-          name: "Add a profile",
-        }),
-      ).toBeNull();
-    });
+  it.each(profileOfferCases)("$name: enabled to $teamNow", async (row) => {
+    await openTeamProviders(row);
+    await openProfilesOf(row.name, row.profilesTab);
+    const section = within(profilesSection());
+    const name = "Add a profile";
+    if (row.teamNow === "hidden") {
+      expect(section.queryByRole("button", { name })).toBeNull();
+    } else {
+      expect(section.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    }
   });
 });
