@@ -1,3 +1,8 @@
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import {
   host,
   HOST_ID,
@@ -861,6 +866,28 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       expect(requests).toHaveLength(1);
     },
   );
+
+  it("withdraws a waiting Send only when the remembered Traycer payer changes", async ({
+    signal,
+  }) => {
+    const { answerProviders, redraw, id } = await handOffDraft(signal, "codex");
+    act(() => installPayers("guest-awake", birch));
+    pressSend();
+    const memory = useComposerHarnessMemoryStore.getState();
+    act(() =>
+      memory.recordExplicitProfilePick("traycer", "traycer:team:team-b"),
+    );
+    expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+    act(() =>
+      memory.recordExplicitProfilePick("traycer", "traycer:team:team-a"),
+    );
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    expect(host.submit).not.toHaveBeenCalled();
+    expect(draftById(id)?.content).toEqual(TYPED);
+  });
 
   it.for(["login", "payer"] as const)(
     "cancels a press when the %s changes before Company’s models arrive",

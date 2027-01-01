@@ -180,6 +180,30 @@ function resumeRetained(deps: StagedSandboxRunDeps): Promise<void> {
   return runWithRequest(false, true, deps);
 }
 
+async function handStage() {
+  const { epicId, request, content, text, settings } = pendingSend({});
+  const id = handPendingSandboxSend({
+    fromSurfaceKey: surfaceKey,
+    expectedStage: stageOf(),
+    epicId,
+    request,
+    content,
+    text,
+    settings,
+    epicConfirmed: true,
+    now: 1_000,
+  });
+  if (!id) throw new Error("Send did not take the staged draft");
+  const key = pendingSendSurfaceKey(id);
+  const ownership = holdPendingSandboxSendOwnership(id);
+  onTestFinished(() => {
+    ownership.release();
+    usePendingSandboxSendStore.setState({ sends: {} });
+  });
+  await ownership.ready;
+  return { key, epicId };
+}
+
 function retainStartedAttempt(budgetMs: number): string {
   const store = useStagedSandboxStore.getState();
   store.stage(surfaceKey, PERSONAL_NEW);
@@ -2456,26 +2480,7 @@ describe("terminal create keys across a restart", () => {
           expect(readTerminalRequest("user-a", draftId)).toBeNull(),
         );
 
-      const { epicId, request, content, text, settings } = pendingSend({});
-      const id = handPendingSandboxSend({
-        fromSurfaceKey: surfaceKey,
-        expectedStage: stageOf(),
-        epicId,
-        request,
-        content,
-        text,
-        settings,
-        epicConfirmed: true,
-        now: 1_000,
-      });
-      if (!id) throw new Error("Send did not take the staged draft");
-      const key = pendingSendSurfaceKey(id);
-      const ownership = holdPendingSandboxSendOwnership(id);
-      onTestFinished(() => {
-        ownership.release();
-        usePendingSandboxSendStore.setState({ sends: {} });
-      });
-      await ownership.ready;
+      const { key, epicId } = await handStage();
       await runStagedSandbox(
         key,
         false,
@@ -3019,6 +3024,58 @@ describe("retained create attempt", () => {
     expect(auth.requests).toHaveLength(1);
     expect(preflight).not.toHaveBeenCalled();
     expect(clock.now).toBe(1_480_000);
+  });
+
+  it("keeps the chat payer on Retry after handoff and a lost create reply", async () => {
+    signInTerminalFixture();
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    const store = useStagedSandboxStore.getState();
+    const original = surfaceKey;
+    store.setChatAccount(original, ACME_ACCOUNT);
+    store.stage(original, PERSONAL_NEW);
+    const { key, epicId } = await handStage();
+    store.setChatAccount(original, null);
+    const { auth, deps } = harness(
+      { createSandbox: () => ({ kind: "network-error", detail: "offline" }) },
+      true,
+    );
+    await runStagedSandbox(key, false, { taskId: epicId, resume: false }, deps);
+    await useStagedSandboxStore.persist.rehydrate();
+    await runStagedSandbox(key, false, { taskId: epicId, resume: false }, deps);
+    expect(auth.requests.map((request) => request.accountContext)).toEqual([
+      ACME_ACCOUNT,
+      ACME_ACCOUNT,
+    ]);
+    expect(auth.requests[1].clientRequestId).toBe(
+      auth.requests[0].clientRequestId,
+    );
+  });
+
+  it("parks an unreadable stored chat payer just like a broken sheet choice", async () => {
+    await holdPendingSendSurface("bad-chat-payer");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const saved = stageOf();
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      surfaceKey,
+    );
+    const broken = { type: "TEAM" };
+    for (const stage of [
+      { ...saved, target: { ...saved.target, account: broken } },
+      { ...saved, chatAccount: broken },
+    ]) {
+      localStorage.setItem(key, JSON.stringify(stage));
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(stageOf().failure).toMatchObject({
+        kind: "failed",
+        code: "payer_unreadable",
+        freshCreateKey: true,
+      });
+      expect(stageOf()).not.toHaveProperty("chatAccount");
+      expect(stageOf().target).not.toHaveProperty("account");
+    }
   });
 
   it("resumes a stored pending create with the payer it was stored with", async () => {

@@ -8,6 +8,19 @@
  * mocked at their boundaries, as `team-sandbox-harness-rail.test.tsx` does,
  * and opens it the way the refusal does.
  */
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
+  createAccountHost,
+  type AccountHost,
+} from "@/lib/host/__tests__/account-host-fixtures";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { commitProfileSelection } from "@/stores/composer/commit-selection";
+import type { TraycerProfileScope } from "@traycer/protocol/host/traycer-account-profile";
 import {
   afterEach,
   beforeEach,
@@ -21,6 +34,8 @@ import {
   act,
   cleanup,
   fireEvent,
+  renderHook,
+  within,
   render,
   screen,
 } from "@testing-library/react";
@@ -37,6 +52,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -61,6 +77,9 @@ interface MockHostClient {
 }
 
 const mocks = vi.hoisted(() => ({
+  computer: null as AccountHost | null,
+  scope: undefined as TraycerProfileScope | undefined,
+  owner: { kind: "team", id: "team-a" },
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
   /** The harness list's own failure, as a computer that sleeps leaves it. */
@@ -80,8 +99,11 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => ({ hosts: [] }),
+}));
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useHostOwner: () => null,
+  useHostOwner: (id: string | null) => (id === null ? null : mocks.owner),
   useHostOwnerTeamId: (): string | null => null,
 }));
 
@@ -146,7 +168,9 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       };
     }
     return {
-      data: activity.enabled ? { providers: [] } : undefined,
+      data: activity.enabled
+        ? { providers: [], traycerProfileScope: mocks.scope }
+        : undefined,
       isPending: false,
       isError: false,
       error: null,
@@ -491,7 +515,7 @@ function SandboxComposerPicker(props: {
     fallbackSeedSource(props.pick, null),
     null,
     {
-      hostClient: null,
+      hostClient: mocks.computer?.client ?? null,
       hostId: props.hostId,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
@@ -791,5 +815,179 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
 
     expect(screen.queryByText("Couldn't load providers")).toBeNull();
     expect(screen.getByText(OLD_MAC_NOTICE)).toBeTruthy();
+  });
+});
+
+describe("Traycer payers in the composer", () => {
+  beforeEach(() => {
+    const prior = useAuthStore.getState();
+    const computer = createAccountHost({});
+    mocks.computer = computer;
+    mocks.scope = "personal-and-seats";
+    const option = harnessOption("traycer", "Traycer", true);
+    mocks.harnesses = [option];
+    mocks.catalogHarnesses = [
+      {
+        ...option,
+        models: CLOUD_MODELS,
+        modelsLoading: false,
+        modelsError: null,
+      },
+    ];
+    mocks.modelsByHarness = new Map([["traycer", CLOUD_MODELS]]);
+    installPayers(computer.hostId, birch);
+    onTestFinished(() => {
+      computer.queryClient.clear();
+      useAuthStore.setState(prior);
+      mocks.computer = null;
+      mocks.scope = undefined;
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    resetActiveModelPickerForTests();
+    resetPaneActivationFocusIntentsForTests();
+  });
+  function computer() {
+    if (!mocks.computer) throw new Error("missing computer");
+    return mocks.computer;
+  }
+  function composer(profileId: string | null, surface: "chat" | "new") {
+    const { client, hostId } = computer();
+    const settings = { ...TRAYCER_PICK, profileId };
+    return renderHook(() => {
+      const store = useComposerToolbarStore(
+        null,
+        surface === "chat"
+          ? { kind: "authoritative", settings }
+          : fallbackSeedSource(settings, client),
+        null,
+        {
+          hostClient: client,
+          hostId,
+          defaultsSignedOutAccount: surface === "new",
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: null,
+          sendsToRestingSandbox: false,
+        },
+      );
+      const gate = useComposerPackGate(
+        store,
+        { hostId, client },
+        "traycer",
+        true,
+      );
+      return { store, gate };
+    });
+  }
+  async function openPicker(profileId: string | null) {
+    renderSandboxComposerPicker(computer().hostId, "computer", {
+      ...TRAYCER_PICK,
+      profileId,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Claude Sonnet/ }));
+    await screen.findByRole("textbox", { name: /^Search/ });
+  }
+  async function openAccounts(label: string) {
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Paid by: " + label }),
+      { button: 0, ctrlKey: false },
+    );
+    return within(await screen.findByRole("menu"));
+  }
+
+  it("offers only Personal and seated teams without sign-in controls", async () => {
+    await openPicker(null);
+    const menu = await openAccounts("Birch");
+    expect(
+      menu
+        .getAllByRole("menuitem")
+        .map((row) => row.getAttribute("aria-label") ?? row.textContent)
+        .sort(),
+    ).toEqual(["Atlas", "Birch", "Keyboard shortcuts", "Personal"]);
+    expect(
+      menu.queryByRole("button", {
+        name: /sign in|add |rename|delete|folder|sync|manage profiles|controls/i,
+      }),
+    ).toBeNull();
+    fireEvent.click(menu.getByRole("menuitem", { name: /^Atlas/ }));
+    expect(screen.getByRole("button", { name: "Paid by: Atlas" })).toBeTruthy();
+  });
+  it("offers just the owning team on a team computer", async () => {
+    mocks.scope = "owner-team";
+    await openPicker(null);
+    const menu = await openAccounts("Atlas");
+    expect(
+      menu
+        .getAllByRole("menuitem")
+        .map((row) => row.getAttribute("aria-label") ?? row.textContent),
+    ).toEqual(["Atlas", "Keyboard shortcuts"]);
+  });
+  it("hides the account picker on an older computer", async () => {
+    recordNegotiatedHostManifest(computer().hostId, {
+      "providers.list": { major: 10, minor: 25 },
+    });
+    mocks.scope = undefined;
+    await openPicker(null);
+    expect(screen.queryByRole("button", { name: /^Paid by:/ })).toBeNull();
+    expect(composer(null, "chat").result.current.gate.blocked).toBe(false);
+  });
+  it("holds Send only for unnamed chats while the account list is loading", () => {
+    mocks.scope = undefined;
+    expect(composer(null, "chat").result.current.gate.blocked).toBe(true);
+    expect(
+      composer("traycer:team:team-a", "chat").result.current.gate.blocked,
+    ).toBe(false);
+  });
+  it("keeps an unavailable team visible and blocks Send without exposing its id", async () => {
+    const removed = "traycer:team:no-seat";
+    const { result } = composer(removed, "chat");
+    expect(result.current.gate).toMatchObject({
+      blocked: true,
+      hint: "Choose another account to continue.",
+    });
+    expect(result.current.store.getState().selection.profileId).toBe(removed);
+    await openPicker(removed);
+    const menu = await openAccounts("Team");
+    expect(menu.getByRole("menuitem", { name: /^Team/ })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("no-seat");
+  });
+  it("uses a composer pick before its seed, then explicit memory, eligible Settings and Personal", () => {
+    const memory = useComposerHarnessMemoryStore.getState();
+    const first = composer(null, "new");
+    expect(first.result.current.store.getState().selection.profileId).toBe(
+      "traycer:team:team-b",
+    );
+    act(() =>
+      first.result.current.store.getState().setPermission("full_access"),
+    );
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBeUndefined();
+    first.unmount();
+    act(() => {
+      useAccountContextStore.setState({
+        accountContext: { type: "TEAM", teamId: "no-seat" },
+      });
+    });
+    const fresh = composer(null, "new");
+    expect(fresh.result.current.store.getState().selection.profileId).toBe(
+      "traycer:personal",
+    );
+    act(() =>
+      memory.recordExplicitProfilePick("traycer", "traycer:team:team-a"),
+    );
+    expect(fresh.result.current.store.getState().selection.profileId).toBe(
+      "traycer:team:team-a",
+    );
+    const seeded = composer("traycer:team:team-b", "new").result.current.store;
+    expect(seeded.getState().selection.profileId).toBe("traycer:team:team-b");
+    act(() => commitProfileSelection(seeded, "traycer:personal"));
+    expect(seeded.getState().selection.profileId).toBe("traycer:personal");
+    expect(fresh.result.current.store.getState().selection.profileId).toBe(
+      "traycer:personal",
+    );
   });
 });

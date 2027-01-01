@@ -14,7 +14,10 @@ import type {
   HarnessOption,
   ModelOption,
 } from "@/components/home/data/landing-options";
-import type { FallbackChoiceLease } from "@/stores/chats/chat-session-store";
+import type {
+  ChatSessionStoreHandle,
+  FallbackChoiceLease,
+} from "@/stores/chats/chat-session-store";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import {
   FAILED_CLAUDE_TUPLE,
@@ -265,6 +268,7 @@ interface CatalogCall {
 }
 
 export const kit = {
+  traycerSession: null as ChatSessionStoreHandle | null,
   // Adds the Cursor harness and its Max Mode model to the catalog.
   withCursor: false,
   // The Codex row says the host never runs its Auto judge on it.
@@ -328,6 +332,7 @@ export const kit = {
 };
 
 export function resetKit(): void {
+  kit.traycerSession = null;
   kit.withCursor = false;
   kit.codexNeverJudges = false;
   kit.unstableCatalog = false;
@@ -478,7 +483,11 @@ export function hostClientModule() {
 }
 
 /** `@/hooks/harnesses/use-gui-harness-catalog`. */
+const TRAYCER_MODELS = [
+  model({ harnessId: "traycer", slug: "traycer:gpt-test" }),
+];
 function modelsOf(harnessId: string): ReadonlyArray<ModelOption> {
+  if (harnessId === "traycer") return TRAYCER_MODELS;
   if (harnessId === "claude") return CLAUDE_MODELS;
   if (harnessId === "cursor") return CURSOR_MODELS;
   return CODEX_MODELS;
@@ -504,11 +513,17 @@ export function catalogModule() {
   // every render. `kit.unstableCatalog` opts into exactly that, on purpose.
   const unjudgedCodex: HarnessOption = { ...CODEX_HARNESS, canJudge: false };
   const STABLE = {
+    traycer: build(false, {
+      ...CODEX_HARNESS,
+      id: "traycer",
+      label: "Traycer",
+    }),
     plain: build(false, CODEX_HARNESS),
     cursor: build(true, CODEX_HARNESS),
     unjudged: build(false, unjudgedCodex),
   };
   const current = () => {
+    if (kit.traycerSession !== null) return STABLE.traycer;
     if (kit.unstableCatalog) return build(kit.withCursor, CODEX_HARNESS);
     if (kit.codexNeverJudges) return STABLE.unjudged;
     return kit.withCursor ? STABLE.cursor : STABLE.plain;
@@ -598,7 +613,13 @@ export function providersListModule() {
     kit.providerCalls.push(idOf(client));
     return {
       data:
-        enabled && client !== null ? { providers: kit.providers } : undefined,
+        enabled && client !== null
+          ? {
+              providers: kit.providers,
+              traycerProfileScope:
+                kit.traycerSession === null ? undefined : "personal-and-seats",
+            }
+          : undefined,
       isPending: false,
       isError: false,
       error: null,
@@ -834,7 +855,8 @@ export function epicChatMutationsModule<T extends object>(actual: T) {
 export function registryModule<T extends object>(actual: T) {
   return {
     ...actual,
-    useExistingChatSessionHandle: () => ({ store: session }),
+    useExistingChatSessionHandle: () =>
+      kit.traycerSession ?? { store: session },
   };
 }
 

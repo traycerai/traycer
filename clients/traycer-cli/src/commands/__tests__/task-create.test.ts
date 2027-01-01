@@ -463,6 +463,53 @@ afterEach(async () => {
 });
 
 describe("task create: the request", () => {
+  it("pairs each Traycer choice with its first message charge", async () => {
+    rpcMock.mockImplementation(async (method) =>
+      method === "providers.list"
+        ? { providers: [], traycerProfileScope: "personal-and-seats" }
+        : CREATED,
+    );
+    for (const profile of [null, "ambient", "traycer:team:acme"]) {
+      await run({ harness: "traycer", profile });
+    }
+    expect(
+      epicCreateCalls().map((_, i) => sentRequest(i).chat?.initialMessage),
+    ).toMatchObject([
+      {
+        settings: { profileId: "traycer:personal" },
+        accountContext: { type: "PERSONAL" },
+      },
+      {
+        settings: { profileId: "traycer:personal" },
+        accountContext: { type: "PERSONAL" },
+      },
+      {
+        settings: { profileId: "traycer:team:acme" },
+        accountContext: { type: "TEAM", teamId: "acme" },
+      },
+    ]);
+  });
+
+  it("leaves the Traycer profile unset for an unknown owner and an older host", async () => {
+    rpcMock.mockResolvedValueOnce({
+      providers: [],
+      traycerProfileScope: "owner-team",
+    });
+    for (const i of [0, 1]) {
+      await run({ harness: "traycer" });
+      expect(sentRequest(i).chat?.initialMessage).toMatchObject({
+        settings: { profileId: null },
+        accountContext: { type: "PERSONAL" },
+      });
+      expect(epicCreateCalls()[i][4]).toMatchObject({
+        requiredHostMethodVersion: {
+          method: "epic.create",
+          version: { major: 1, minor: 1 },
+        },
+      });
+    }
+  });
+
   it("states one person-owned Task with a seeded first agent and message, on the preflighted host", async () => {
     const result = await run({
       title: "Nightly triage",
@@ -564,7 +611,7 @@ describe("task create: the request", () => {
     expect(await recordFiles()).toEqual([]);
   });
 
-  it("creates the Task and reports its ids against a host serving the latest epic.create minor", async () => {
+  function serveHost(older: boolean) {
     const send = realSend.call;
     if (send === null) throw new Error("real send path not captured");
     rpcMock.mockImplementation(send);
@@ -595,8 +642,20 @@ describe("task create: the request", () => {
               socket.onmessage?.({
                 data: JSON.stringify({
                   kind: "openAck",
-                  manifest: frame.manifest,
-                  optionalManifest: served.optionalManifest,
+                  manifest:
+                    older && "providers.list" in frame.manifest
+                      ? {
+                          ...frame.manifest,
+                          "providers.list": { major: 10, minor: 25 },
+                        }
+                      : frame.manifest,
+                  optionalManifest:
+                    older && "providers.list" in served.optionalManifest
+                      ? {
+                          ...served.optionalManifest,
+                          "providers.list": { major: 10, minor: 25 },
+                        }
+                      : served.optionalManifest,
                 }),
               });
             });
@@ -635,6 +694,31 @@ describe("task create: the request", () => {
       return socket;
     };
 
+    return {
+      get negotiatedCreateVersion() {
+        return negotiatedCreateVersion;
+      },
+      get createdTaskId() {
+        return createdTaskId;
+      },
+      get createdAgentId() {
+        return createdAgentId;
+      },
+      served,
+    };
+  }
+
+  it("refuses a named Traycer payer before writing a create frame to an older host", async () => {
+    const host = serveHost(true);
+    const error = await rejection(
+      run({ harness: "traycer", profile: "traycer:team:acme" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_INCOMPATIBLE);
+    expect(host.negotiatedCreateVersion).toBeNull();
+  });
+
+  it("creates the Task and reports its ids against a host serving the latest epic.create minor", async () => {
+    const host = serveHost(false);
     const stdout: string[] = [];
     const writeSpy = vi
       .spyOn(stdWrite, "writeStdout")
@@ -654,6 +738,8 @@ describe("task create: the request", () => {
       writeSpy.mockRestore();
     }
 
+    const { negotiatedCreateVersion, createdTaskId, createdAgentId, served } =
+      host;
     expect(negotiatedCreateVersion).toEqual(
       served.optionalManifest["epic.create"],
     );

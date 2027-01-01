@@ -1,3 +1,14 @@
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   sharedUser,
   legacyUser,
@@ -1172,6 +1183,7 @@ beforeEach(() => {
     lastProfileByHarness: {},
   };
   mocks.authUser = coldAuthUser();
+  useComposerHarnessMemoryStore.getState().resetForTests();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   // A computer whose Traycer chats name no account.
   recordNegotiatedHostManifest("host-1", {
@@ -4855,6 +4867,70 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     expect(activeCards[0].textContent).toContain("acme");
     expect(screen.getByText("Ultra")).toBeTruthy();
     expect(screen.getByText("Pro")).toBeTruthy();
+  });
+
+  it("shows another team's credit without moving the first Traycer default", () => {
+    const prior = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+    });
+    const identity = {
+      hostId: "host-1",
+      snapshotHostId: "host-1",
+      userId: "u1",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    };
+    const session = createLegacyChatSessionHarness(identity);
+    const { handle, sent } = session;
+    getChatSessionRegistry().acquire(
+      {
+        hostId: identity.hostId,
+        epicId: identity.epicId,
+        chatId: identity.chatId,
+        scopeKey: "credit",
+      },
+      () => handle,
+    );
+    onTestFinished(() => {
+      disposeAllChatSessions();
+      useAuthStore.setState(prior);
+    });
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    const settings = {
+      ...PICKED_SETTINGS,
+      harnessId: "traycer" as const,
+      profileId: "traycer:personal",
+    };
+    handle.store.setState({ chat: { ...chat, settings } });
+    recordNegotiatedHostManifest("host-1", {
+      "providers.list": { major: 10, minor: 26 },
+    });
+    mocks.configured = [];
+    mocks.authUser = readyAuthUser(
+      authUserFixture({ status: "PRO_V3", withTeam: true }),
+    );
+    renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show credit for acme" }),
+    );
+    expect(useAccountContextStore.getState().accountContext).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+    expect(sent).toEqual([]);
+    expect(handle.store.getState().chat?.settings).toEqual(settings);
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBe("traycer:personal");
   });
 
   it("switches the active Traycer account from its profile card", () => {

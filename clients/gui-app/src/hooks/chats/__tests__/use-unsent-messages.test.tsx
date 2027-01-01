@@ -174,10 +174,14 @@ function lastSend() {
 }
 
 function send(): string {
+  return sendWithSettings(SETTINGS);
+}
+
+function sendWithSettings(settings: ChatRunSettings): string {
   harness.handle.store.getState().sendMessage({
     content: sendable(WIRE),
     sender: { type: "user", userId: "user-1" },
-    settings: SETTINGS,
+    settings,
     attachments: [],
     deliveryPolicy: "auto",
     restore: { content: TYPED, browserAnnotations: [] },
@@ -291,6 +295,45 @@ async function retry(hook: MountedUnsent, messageId: string): Promise<void> {
 }
 
 describe("a send lost to a reconnect", () => {
+  it.each(["retry", "edit"] as const)(
+    "takes the present Traycer payer on %s of a lost message",
+    async (action) => {
+      const original = {
+        ...SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-b",
+      };
+      const messageId = sendWithSettings(original);
+      reconnect();
+      reconnect();
+      const { store } = harness.handle;
+      const chat = store.getState().chat;
+      if (!chat) throw new Error("missing chat snapshot");
+      const current = { ...original, profileId: "traycer:team:team-a" };
+      store.setState({ chat: { ...chat, settings: current } });
+      const hook = mountUnsent(true);
+      const recover = vi.spyOn(store.getState(), "recoverUnsentMessage");
+      await act(async () => {
+        const press = offerFor(hook, messageId)[action];
+        if (!press) throw new Error("missing recovery action");
+        press();
+        const [result] = recover.mock.results;
+        if (result.type !== "return") throw new Error("recovery did not start");
+        await result.value;
+      });
+      if (action === "retry") {
+        expect(lastSend()).toMatchObject({
+          messageId,
+          settings: current,
+          accountContext: { type: "TEAM", teamId: "team-a" },
+        });
+      } else {
+        expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(TYPED);
+        expect(store.getState().currentComposerSettings).toEqual(current);
+      }
+    },
+  );
+
   it("keeps a missing-ack send unsent instead of sending it again", () => {
     const messageId = send();
     const [first] = sends();

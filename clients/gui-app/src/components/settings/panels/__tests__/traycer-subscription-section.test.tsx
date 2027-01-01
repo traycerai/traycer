@@ -1,3 +1,7 @@
+import { installPayers } from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   fundedUser,
   legacyUser,
@@ -18,6 +22,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+
+vi.mock("@/hooks/host/use-addressable-host-id", () => ({
+  useAddressableHostId: () => "host-1",
+}));
 
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
@@ -181,6 +189,30 @@ describe("TraycerSubscriptionSection", () => {
       reportIssueContext: null,
       reportIssueDraftId: 0,
     });
+  });
+
+  it("views Personal credit in Settings without moving the previous team payer", async () => {
+    installPayers("host-1", { type: "TEAM", teamId: "team-1" });
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+    });
+    render(
+      <TooltipProvider>
+        <TraycerSubscriptionSection />
+      </TooltipProvider>,
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Show credit for: acme" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Personal" }));
+    expect(
+      screen.getByRole("button", { name: "Show credit for: Personal" }),
+    ).toBeTruthy();
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBe("traycer:team:team-1");
   });
 
   it("opens the billing page as an always-external `account` link", () => {

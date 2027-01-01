@@ -1,3 +1,4 @@
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
@@ -1002,6 +1003,42 @@ describe("a staged name at create", () => {
   function apply() {
     fireEvent.click(screen.getByRole("button", { name: "Use these settings" }));
   }
+
+  it("starts Paid by on the remembered Traycer pick outside a chat", async () => {
+    chooseAcme();
+    const memory = useComposerHarnessMemoryStore.getState();
+    onTestFinished(() => memory.resetForTests());
+    memory.recordExplicitProfilePick("traycer", "traycer:personal");
+    mount([LAPTOP]);
+    expect(editPersonal().textContent).toContain("Personal");
+    apply();
+    expect((await createFromStage("send")).accountContext).toEqual({
+      type: "PERSONAL",
+    });
+  });
+
+  it("starts Paid by on the chat and keeps a sheet override local to the sandbox", async () => {
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    const store = useStagedSandboxStore.getState();
+    onTestFinished(() => store.setChatAccount(SURFACE, null));
+    store.setChatAccount(SURFACE, ACME_ACCOUNT);
+    mount([LAPTOP]);
+    const picker = editPersonal();
+    expect(picker.textContent).toContain("Acme");
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("option", { name: "Personal" }));
+    apply();
+    expect((await createFromStage("send")).accountContext).toEqual({
+      type: "PERSONAL",
+    });
+    expect(useStagedSandboxStore.getState().chatAccounts[SURFACE]).toEqual(
+      ACME_ACCOUNT,
+    );
+    expect(useAccountContextStore.getState().accountContext).toEqual({
+      type: "PERSONAL",
+    });
+  });
 
   it("keeps a sandbox's own payer across a second pick and sends it without changing Settings", async () => {
     chooseAcme();

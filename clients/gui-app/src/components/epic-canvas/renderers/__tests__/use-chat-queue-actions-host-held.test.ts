@@ -6,8 +6,16 @@
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
-import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedPromptItem,
@@ -18,7 +26,10 @@ import {
   useChatQueueActions,
   type ChatQueueActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-queue-actions";
-import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import {
+  useChatActions,
+  type ChatActions,
+} from "@/hooks/chats/use-chat-actions";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -44,6 +55,27 @@ import "@/lib/drafts/draft-mirror-coordinator";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+
+import { toast } from "sonner";
+import { useChatSettingsWrites } from "@/hooks/chats/use-chat-settings-writes";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+
+const writes = vi.hoisted(() => ({ profile: vi.fn(), settings: vi.fn() }));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicUpdateChatProfile: () => ({ mutateAsync: writes.profile }),
+  useEpicUpdateChatRunSettings: () => ({ mutateAsync: writes.settings }),
+}));
 
 const NODE_ID = "chat-queue-1";
 const IMAGE_HASH = "a".repeat(64);
@@ -164,7 +196,7 @@ function baseInput(
 ): ChatQueueActionsInput {
   return {
     chatActions: fakeChatActions({}),
-    handle: createHandle(),
+    handle: overrides.handle ?? createHandle(),
     nodeId: NODE_ID,
     tileInstanceId: `${NODE_ID}-instance`,
     replaceDraftContent: () => undefined,
@@ -531,5 +563,147 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
 
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
+  });
+});
+
+describe("changing the paying account of a running Traycer chat", () => {
+  const identity = {
+    hostId: "host-a",
+    snapshotHostId: "host-a",
+    userId: "user-1",
+    epicId: "epic-1",
+    chatId: NODE_ID,
+  };
+  const held: ChatRunSettings = {
+    ...SETTINGS,
+    harnessId: "traycer",
+    profileId: "traycer:team:team-a",
+  };
+  const picked = { ...held, profileId: "traycer:team:team-b" };
+  function mountChange() {
+    installPayers(identity.hostId, atlas);
+    const answer = Promise.withResolvers<{ updated: boolean }>();
+    const requested = Promise.withResolvers<void>();
+    writes.profile.mockReset().mockImplementation(() => {
+      requested.resolve();
+      return answer.promise;
+    });
+    writes.settings.mockReset().mockResolvedValue({ updated: true });
+    const session = createLegacyChatSessionHarness(identity);
+    const { handle, sent } = session;
+    onTestFinished(() => {
+      handle.dispose();
+      toast.dismiss();
+    });
+    const own = {
+      ...queuedPromptItem("next_turn", docWithImageHash(IMAGE_HASH)),
+      settings: held,
+      accountContext: atlas,
+    };
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+      queue: {
+        status: "running",
+        items: [
+          own,
+          {
+            ...own,
+            queueItemId: "paused",
+            messageId: "paused",
+            status: "paused",
+          },
+          {
+            ...own,
+            queueItemId: "other",
+            messageId: "other",
+            sender: { type: "user", userId: "someone-else" },
+          },
+        ],
+      },
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    handle.store.setState({
+      chat: { ...chat, settings: held },
+      currentComposerSettings: held,
+      runStatus: "running",
+    });
+    const { result } = renderHook(() => {
+      const settingsWrites = useChatSettingsWrites({
+        ...identity,
+        handle,
+        keptPicksChat: identity,
+      });
+      const actions = useChatQueueActions(
+        baseInput({
+          handle,
+          chatActions: useChatActions(handle),
+          settingsWrites,
+          viewerUserId: identity.userId,
+          currentComposerSettings: held,
+          nextStepSettings: picked,
+          sendWaitsRefusal: settingsWrites.accountChangeRefusal,
+        }),
+      );
+      return actions;
+    });
+    act(() => result.current.handleComposerSettingsChange(picked, picked));
+    return {
+      answer,
+      requested: requested.promise,
+      handle,
+      sent,
+      sendNow: () => result.current.steerQueuedItemNow(own),
+    };
+  }
+
+  it("waits for the payer before writing settings and moves only own waiting and paused prompts", async () => {
+    const { answer, requested, sent, sendNow } = mountChange();
+    await requested;
+    expect(writes.profile).toHaveBeenCalledWith({
+      epicId: "epic-1",
+      chatId: NODE_ID,
+      profileId: picked.profileId,
+    });
+    act(sendNow);
+    expect(toast.getToasts()).toContainEqual(
+      expect.objectContaining({
+        title: "The account is changing. Try again in a moment.",
+      }),
+    );
+    expect(sent).toEqual([]);
+    expect(writes.settings).not.toHaveBeenCalled();
+    await act(async () => {
+      answer.resolve({ updated: true });
+      await answer.promise;
+    });
+    expect(writes.settings).toHaveBeenCalledWith({
+      epicId: "epic-1",
+      chatId: NODE_ID,
+      settings: picked,
+    });
+    const paid = { settings: picked, accountContext: birch };
+    expect(sent).toMatchObject([
+      { kind: "queueSettingsUpdate", queueItemId: "queue-1", ...paid },
+      { kind: "queueSettingsUpdate", queueItemId: "paused", ...paid },
+      { kind: "queueSettingsRestamp", ...paid },
+    ]);
+  });
+
+  it("puts the composer back on the paying team and reports a refused move", async () => {
+    const { answer, requested, handle, sent } = mountChange();
+    await requested;
+    expect(handle.store.getState().currentComposerSettings).toEqual(picked);
+    await act(async () => {
+      answer.reject(new Error("refused"));
+      await answer.promise.catch(() => undefined);
+    });
+    expect(handle.store.getState().currentComposerSettings).toEqual(held);
+    expect(toast.getToasts()).toContainEqual(
+      expect.objectContaining({ title: "Couldn't change the account." }),
+    );
+    expect(writes.settings).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
   });
 });
