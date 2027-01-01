@@ -1368,7 +1368,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
         exitCode: 1,
       });
 
-      expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+      expect(state.actuatorCalls).toEqual(["uninstall"]);
       expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(1);
       expect(state.linuxTeardownSettled).toHaveBeenCalledWith(
         serviceLabelFor("production"),
@@ -1423,12 +1423,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
         exitCode: 0,
         data: { removedInstallDir: true },
       });
-      expect(state.actuatorCalls).toEqual([
-        "uninstall",
-        "stop",
-        "uninstall",
-        "stop",
-      ]);
+      expect(state.actuatorCalls).toEqual(["uninstall", "uninstall"]);
       expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(2);
       expect(state.linuxTeardownSettled).toHaveBeenNthCalledWith(
         1,
@@ -1470,7 +1465,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       exitCode: 0,
       data: { removedInstallDir: true },
     });
-    expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
     expect(existsSync(hostInstallDir("production"))).toBe(false);
     expect(teardownProcessesBytes()).toBe(unreadableBytes);
     expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({

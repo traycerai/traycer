@@ -188,7 +188,16 @@ async function checkNativeTeardownHosts(
  *   would read it as its own.
  */
 export type LoginItemTeardownTarget =
-  | { readonly kind: "pid-file"; readonly path: string }
+  | {
+      readonly kind: "pid-file";
+      readonly path: string;
+      /** For a removal, which has stopped the host before this teardown. */
+      readonly removal?: {
+        readonly readJob: () => Promise<RestartTargetPublished>;
+        /** Called right before a step that can turn off automatic start. */
+        readonly onBootout: () => void;
+      };
+    }
   | {
       readonly kind: "launchd-job";
       readonly read: () => Promise<RestartTargetPublished>;
@@ -210,6 +219,30 @@ export async function unregisterHostLoginItemWithAttempt(
     teardownTarget.kind === "pid-file"
       ? readNativeTeardownTarget(teardownTarget.path)
       : teardownTarget.read();
+  const removal =
+    teardownTarget.kind === "pid-file" ? teardownTarget.removal : undefined;
+  // Removal already stopped the original host under the CLI lock. A new
+  // publisher or a relaunched job must not inherit that decision.
+  const stillStopped = async (): Promise<boolean> => {
+    if (removal === undefined) return true;
+    const job = await removal.readJob();
+    if (job.kind !== "absent") return false;
+    const target = await readTarget();
+    if (target.kind === "absent") return true;
+    if (
+      target.kind !== "published" ||
+      target.startIdentity === null ||
+      !(await publishedHostHasExited(target.pid, target.startIdentity))
+    )
+      return false;
+    const latest = await readTarget();
+    return (
+      latest.kind === "absent" ||
+      (latest.kind === "published" &&
+        latest.pid === target.pid &&
+        latest.startIdentity === target.startIdentity)
+    );
+  };
   const verify = (): Promise<void> =>
     requireLiveCapability(capability, hostHomeDir);
   await verify();
@@ -221,15 +254,30 @@ export async function unregisterHostLoginItemWithAttempt(
     read.kind === "valid" && read.value.execution === "parked"
       ? attemptIdentityOf(read.value)
       : null;
+  // The guard runs again before each later step. Only a refusal at the first
+  // leaves the registration as it was.
+  let begun = false;
+  let relaunched = false;
+  const allowBootout = (): boolean => {
+    begun = true;
+    removal?.onBootout();
+    return true;
+  };
   if (park === null) {
     const ran = await unregisterHostLoginItemGuarded(async () => {
       const verdict = await verifyUpdateMutationCapability(
         capability,
         hostHomeDir,
       );
-      return verdict.kind === "live";
+      if (!(await stillStopped())) {
+        relaunched = true;
+        return false;
+      }
+      return verdict.kind === "live" && allowBootout();
     }, false);
     await verify();
+    if (relaunched)
+      return begun ? "host-not-confirmed-stopped" : "exit-evidence-unavailable";
     if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
     return "unregistered";
   }
@@ -271,6 +319,10 @@ export async function unregisterHostLoginItemWithAttempt(
       hostHomeDir,
     );
     if (verdict.kind !== "live") return false;
+    if (!(await stillStopped())) {
+      relaunched = true;
+      return false;
+    }
     if (teardownTarget.kind === "launchd-job" && before.kind === "absent") {
       before = await readTarget();
       if (!(await remember(before))) {
@@ -301,10 +353,15 @@ export async function unregisterHostLoginItemWithAttempt(
       capability,
       hostHomeDir,
     );
-    return finalVerdict.kind === "live";
+    if (!(await stillStopped())) {
+      relaunched = true;
+      return false;
+    }
+    return finalVerdict.kind === "live" && allowBootout();
   }, true);
   await verify();
-  if (exitEvidenceUnavailable) return "exit-evidence-unavailable";
+  if (exitEvidenceUnavailable || (relaunched && !begun))
+    return "exit-evidence-unavailable";
   if (!ran && !intentPublished) {
     throw new DesktopAttemptCapabilityError("indeterminate");
   }
@@ -362,6 +419,7 @@ export async function unregisterHostLoginItemWithAttempt(
     }
   }
   await verify();
+  if (relaunched) return "host-not-confirmed-stopped";
   if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
   return stopped ? "unregistered" : "host-not-confirmed-stopped";
 }

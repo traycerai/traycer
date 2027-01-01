@@ -6,6 +6,7 @@ import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
+  claimShutdownRequestSchemaV14,
   claimShutdownResponseSchema,
   claimShutdownResponseSchemaV13,
   commitShutdownRequestSchema,
@@ -91,6 +92,23 @@ export const lifecycleClaimShutdownUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: lifecycleClaimShutdownV12.schemaVersion,
   to: lifecycleClaimShutdownV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const lifecycleClaimShutdownV14 = defineRpcContract({
+  method: "lifecycle.claimShutdown",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: claimShutdownRequestSchemaV14,
+  responseSchema: claimShutdownResponseSchemaV13,
+});
+
+export const lifecycleClaimShutdownUpgradeV13ToV14 = defineUpgradePath<
+  typeof lifecycleClaimShutdownV13,
+  typeof lifecycleClaimShutdownV14
+>({
+  from: lifecycleClaimShutdownV13.schemaVersion,
+  to: lifecycleClaimShutdownV14.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

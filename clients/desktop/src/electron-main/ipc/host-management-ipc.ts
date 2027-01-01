@@ -14,7 +14,11 @@ import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
-import { runTraycerCliJson, TraycerCliError } from "../cli/traycer-cli";
+import {
+  runBundledTraycerCliJson,
+  runTraycerCliJson,
+  TraycerCliError,
+} from "../cli/traycer-cli";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
   HostAvailableSnapshot,
@@ -32,6 +36,7 @@ import type {
   MutationKind,
   FreePortAndRestartResult,
   HostUninstallResult,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
 } from "../../ipc-contracts/host-management-types";
 import {
@@ -1256,6 +1261,17 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       if (settled.kind === "declined") return settled;
       return { kind: "uninstalled", ...settled.value };
     },
+  );
+
+  // The bundled CLI can check this computer even before enrollment created a Settings row.
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerRemovalCheck,
+    async (): Promise<TraycerRemovalCheck> =>
+      runBundledTraycerCliJson<TraycerRemovalCheck>([
+        "host",
+        "status",
+        "--removal-check",
+      ]),
   );
 
   // In-app "Remove Traycer" (Settings → General → Danger Zone). Orchestrates

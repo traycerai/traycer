@@ -1,3 +1,4 @@
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -2740,6 +2741,17 @@ export interface HostMutationDeclined {
   readonly message: string;
 }
 
+/** Read-only local evidence. The actual removal checks again under the service lock. */
+export type TraycerRemovalCheck =
+  | { readonly kind: "unknown" | "older" | "stopped" }
+  | {
+      readonly kind: "running";
+      readonly hostId: string;
+      readonly sessions: HostStatusSessions;
+      readonly shells: number;
+      readonly busy: boolean;
+    };
+
 // Result of the in-app "Remove Traycer" action: `removed`, or `declined` with
 // nothing removed and the removed-by-user mark left as it was.
 export type TraycerUninstallResult = TraycerRemoved | HostMutationDeclined;
@@ -3487,6 +3499,7 @@ export interface IHostManagement {
   readonly uninstallHost: (input: {
     readonly all: boolean;
   }) => Promise<HostUninstallResult>;
+  readonly checkTraycerRemoval?: () => Promise<TraycerRemovalCheck>;
   // "Remove Traycer" in Settings → General → Danger Zone marks the host
   // removed to suppress reinstall, then requests removal of its service,
   // install and macOS login item while preserving user data. The mark can

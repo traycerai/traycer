@@ -9,6 +9,7 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import {
+  announceRemoval,
   createServiceController,
   serviceLabelFor,
   type ServiceLabel,
@@ -23,6 +24,7 @@ import {
 } from "../host/update-contender";
 import {
   forceStopRecordedTeardownProcesses,
+  stopHostForRemoval,
   stopHostServiceWithAttempt,
   uninstallHostServiceWithAttempt,
   serviceTeardownSettled,
@@ -44,7 +46,10 @@ import { readHostPidMetadataEvidence } from "../host/pid-metadata";
 import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
 import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
-import { isWindowsHostStopWorker } from "../host/windows-host-stop-handoff";
+import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
+import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
+import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
@@ -78,8 +83,8 @@ import {
 //             `host install`, which is how a remove-then-reinstall is
 //             expressed). A host is never left running from removed bytes: a
 //             host that refuses the stop keeps its install, as under `--all`.
-//   --all   → deregister the OS service first, then cooperatively stop the
-//             host, then remove the bytes. Runtime
+//   --all   → after the cooperative stop, deregister the OS service and
+//             remove the bytes. Runtime
 //             state (pid metadata, log) is NEVER purged here: a `host start`
 //             supervisor outlives its child and keeps writing, and nothing
 //             available from this side proves it has stopped. Reported
@@ -88,11 +93,15 @@ import {
 // User data under ~/.traycer/ (chats, sqlite, downloaded models, credentials)
 // is never removed - there is no destructive "purge" path.
 export interface HostUninstallArgs {
+  /** Packaged Mac Desktop removes its login item between this stop and the full uninstall. */
+  readonly prepareRemoval?: boolean;
+  /** A Mac removal that already asked one host must never stop a successor. */
+  readonly requireStopped?: boolean;
   readonly all: boolean;
   /**
-   * `--force`: stop the host with the forced stop, which escalates to SIGKILL,
-   * and remove the install even if it is still running. Without it a stop
-   * that did not take effect keeps the install.
+   * `--force`: end work in progress and stop the host with the forced stop,
+   * which escalates to SIGKILL. The install still goes only once the host is
+   * proven stopped.
    */
   readonly force: boolean;
 }
@@ -354,7 +363,11 @@ function hostUninstallDidNotStop(
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-    message: `host uninstall: the host did not stop, so its install was kept. If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`,
+    message: `host uninstall: the host did not stop, so its install was kept. ${
+      args.force
+        ? "Retry the command."
+        : `If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`
+    }`,
     details: {
       environment: ctx.environment,
       hostStillRunning: liveness === "live" ? true : null,
@@ -390,9 +403,92 @@ async function runHostUninstallWithActuators(
   const receiptHome = receiptAuthority?.hostHome ?? null;
   let overPark = false;
   const unconfirmedStop = (observed: LivenessObservation): Error =>
-    args.force
+    args.force && observed === "unknown" && !serviceUninstalled
       ? incompleteTeardownEvidence()
       : hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
+  const ensureStopped = async (): Promise<void> => {
+    const current = await readPublishedHostReadOutcome(deps, ctx);
+    if (
+      !current.answered ||
+      (current.host !== null &&
+        (await observeLiveness(deps, ctx, current.host)) !== "gone") ||
+      !recordedHostSlotIsEmpty(ctx.environment)
+    )
+      throw unconfirmedStop("unknown");
+  };
+  if (args.requireStopped) await ensureStopped();
+  if ((args.prepareRemoval || args.requireStopped) && args.force)
+    throw unconfirmedStop("unknown");
+  if (!entryRead.answered) throw unconfirmedStop("unknown");
+  if (published !== null) {
+    const state = await observeLiveness(deps, ctx, published);
+    if (
+      state === "unknown" ||
+      (state === "live" && !isProcessStartIdentity(published.startIdentity))
+    )
+      throw unconfirmedStop("unknown");
+    if (
+      !args.requireStopped &&
+      !args.force &&
+      state === "live" &&
+      isProcessStartIdentity(published.startIdentity)
+    ) {
+      const supervisor = await readSupervisorRecordProvingAbsence(
+        receiptHome ?? hostHomeDir(ctx.environment),
+      );
+      if (supervisor.kind === "invalid" || supervisor.kind === "unreadable")
+        throw unconfirmedStop("unknown");
+      const target = {
+        pid: published.pid,
+        startIdentity: published.startIdentity,
+      };
+      await assertNotInsideHostUnit();
+      const outcome = await stopHostForRemoval(
+        actuators.verifyMutationCapability,
+        ctx.environment,
+        target,
+        () => announceRemoval(ctx.environment),
+      );
+      if (outcome.kind === "busy") {
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: "Finish work and close terminals first.",
+          details: null,
+          exitCode: 1,
+        });
+      }
+      if (
+        outcome.kind !== "stopped" ||
+        (await observeLiveness(deps, ctx, published)) !== "gone"
+      )
+        throw unconfirmedStop("unknown");
+      if (
+        supervisor.kind === "valid" &&
+        (await observeLivenessUntilExit(deps, ctx, supervisor.record)) !==
+          "gone"
+      )
+        throw unconfirmedStop("unknown");
+    }
+  }
+  // Force is consent to stop the identified process only. If it disappeared,
+  // no manager call may transfer this consent to a different publisher.
+  const verifyServiceTarget = async (): Promise<void> => {
+    if (args.force && published !== null) {
+      const current = await readPublishedHostReadOutcome(deps, ctx);
+      if (!current.answered) throw unconfirmedStop("unknown");
+      if (
+        current.host !== null &&
+        publishedProcessKey(current.host) === publishedProcessKey(published) &&
+        isProcessStartIdentity(published.startIdentity) &&
+        (await observeLiveness(deps, ctx, published)) === "live"
+      )
+        return;
+    }
+    await ensureStopped();
+  };
+  await verifyServiceTarget();
+  if (args.prepareRemoval)
+    return { data: { stopped: true }, human: null, exitCode: 0 };
   let retirement: {
     readonly home: string;
     readonly processes: readonly HostTeardownProcess[];
@@ -478,58 +574,36 @@ async function runHostUninstallWithActuators(
     });
     const controller = deps.createServiceController();
     const label = serviceLabelFor(ctx.environment);
-    const transferred = isWindowsHostStopWorker();
     if (args.all) {
-      // Deregister BEFORE waiting for the process to exit. On macOS the
-      // running job stays under launchd's `KeepAlive` supervision until
-      // its registration is torn down (`uninstall` -> `launchctl
-      // bootout`); stopping first and deregistering after leaves a
-      // window where a non-clean SIGTERM exit gets treated as a
-      // failed/crashed exit and launchd respawns the host before we
-      // ever reach `uninstall`. Deregistering first removes that
-      // supervision so no exit outcome can trigger a respawn.
-      // `--all` stops the host itself next, whoever started it.
-      await actuators.uninstall(controller, {
-        label,
-        leaveForegroundRun: null,
-        ...(transferred && args.force ? { force: true } : {}),
-      });
+      const uninstall = () =>
+        actuators.uninstall(controller, {
+          label,
+          leaveForegroundRun: null,
+          ...(args.force
+            ? { force: true as const }
+            : { removalStopped: true as const }),
+        });
+      await verifyServiceTarget();
+      await withStopTargetGuard(verifyServiceTarget, uninstall);
       serviceUninstalled = true;
       ctx.logger.info("Host uninstall service deregistered", {
         environment: ctx.environment,
         label: label.id,
       });
     }
-    const stopArgs = {
-      environment: ctx.environment,
-      label,
-      logger: ctx.logger,
-    };
-    // Kept so a refused stop can say WHY below: a host that declined
-    // because it has work in progress is not one that stopped responding.
-    let stopError: unknown = null;
-    const stopResolved = await stopServiceBeforeRuntimePurge(
-      stopArgs,
-      async () => {
-        try {
-          await actuators.stop(controller, label, {
-            stagedUpdate: false,
-            force: args.force,
-          });
-        } catch (err) {
-          stopError = err;
-          throw err;
-        }
-      },
-    );
-    if (
-      transferred &&
-      !args.force &&
-      stopError instanceof CliError &&
-      stopError.code === CLI_ERROR_CODES.HOST_BUSY
-    )
-      throw stopError;
-    // Without force, a failed stop or unconfirmed exit blocks install removal.
+    const stopResolved =
+      !args.force ||
+      (await stopServiceBeforeRuntimePurge(
+        { environment: ctx.environment, label, logger: ctx.logger },
+        () =>
+          withStopTargetGuard(verifyServiceTarget, async () => {
+            await verifyServiceTarget();
+            await actuators.stop(controller, label, {
+              stagedUpdate: false,
+              force: true,
+            });
+          }),
+      ));
     // Every process this decision observes, by identity, with what is known
     // of its exit. The install may go only once EACH is proven gone: a
     // verdict about one process never stands in for another's, so a dead
@@ -648,7 +722,7 @@ async function runHostUninstallWithActuators(
     // running from deleted bytes, still holding the lifecycle lock and the
     // pid record, so every reinstall deferred to it and nothing could replace
     // it. The deregistration above stands; the bytes go once the host is
-    // stopped, or now with `--force`.
+    // stopped, including after an explicit forced stop.
     // An unreadable record at entry or at the boundary is no evidence the host
     // is gone (it may be mid-write by a live one), so it keeps the install as
     // well, and so does any published process whose exit could not be
@@ -657,12 +731,10 @@ async function runHostUninstallWithActuators(
     // published process seen proven gone, or nothing published at all, lets
     // a stopped host uninstall.
     if (
-      !args.force &&
-      (!stopResolved ||
-        liveness === "live" ||
-        !entryRead.answered ||
-        !successorRead.answered ||
-        (observed.size > 0 && liveness !== "gone"))
+      liveness === "live" ||
+      !entryRead.answered ||
+      !successorRead.answered ||
+      (observed.size > 0 && liveness !== "gone")
     ) {
       ctx.logger.warn(
         "Host uninstall kept the install because the host did not stop",
@@ -673,15 +745,7 @@ async function runHostUninstallWithActuators(
           publishedRecordReadable: entryRead.answered && successorRead.answered,
         },
       );
-      // The host answered and declined: it is busy, not wedged. Its own
-      // refusal names the work and the `--force` that would end it.
-      if (
-        stopError instanceof CliError &&
-        stopError.code === CLI_ERROR_CODES.HOST_BUSY
-      ) {
-        throw stopError;
-      }
-      throw hostUninstallDidNotStop(args, ctx, liveness, serviceUninstalled);
+      throw unconfirmedStop(liveness);
     }
   }
   ctx.progress({
@@ -707,6 +771,7 @@ async function runHostUninstallWithActuators(
     // A publisher may have appeared during deregistration or the kernel
     // exit probes. Re-read last, at each destructive installer edge.
     if (verifyRemovalPublication !== null) await verifyRemovalPublication();
+    await ensureStopped();
   };
   await verifyRemoval();
   const result = await deps.uninstallHost({

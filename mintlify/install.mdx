@@ -177,6 +177,8 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 <Steps>
   <Step title="Remove Traycer's background host">
     In Traycer, open **Settings › Hosts**, select this computer, and choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+
+    **Remove Traycer** stays off while anything runs on this computer, including an idle terminal. Finish the work and close the terminals first. If it stays off, see [When Traycer can't be removed](#removal-help).
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
@@ -190,4 +192,44 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
-**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
+<a id="removal-help" />
+
+### When Traycer can't be removed
+
+The dialog lists what is running on this computer, including work started from another device.
+
+- **A chat:** stop it, or wait for it to finish. A chat that is only waiting for a set time doesn't hold up removal. It won't run at that time once Traycer is removed.
+- **A terminal:** right-click it in the terminals panel and choose **Close**, or type `exit` in it. Closing its tab leaves it running.
+- **A shell:** stop it from the task that started it.
+- **A session with no name:** it belongs to someone else, or to a task you can't open. Ask the person who started it to end it.
+
+If the dialog reads **Couldn't check running sessions**, click **Try again**. If it reads **Stop the host before removing Traycer**, the running host is too old to check for work.
+
+In both cases, or if you can't reach the work that is listed, use your system's own terminal. A terminal inside Traycer counts as running work.
+
+<Steps>
+  <Step title="Get the command">
+    Run `traycer --version`. If the command isn't found, [install the CLI](#cli). You can remove it again afterwards.
+  </Step>
+  <Step title="Ask the host to stop">
+    Run `traycer host stop`. It stops the host only when no work is in progress. Then open the dialog again and click **Remove Traycer**.
+  </Step>
+  <Step title="Last resort: end everything">
+    If the host still won't stop, quit the Traycer app and run:
+
+    ```bash
+    traycer host uninstall --all --force
+    ```
+
+    <Warning>
+      This ends all work on this computer, including other people's, and unsaved changes can be lost.
+    </Warning>
+  </Step>
+  <Step title="Stop Traycer starting at login">
+    On macOS, open **System Settings › General › Login Items & Extensions** and turn Traycer off. Opening the app again can reinstall the host. To keep the app without a host, open it and finish **Remove Traycer** there.
+  </Step>
+</Steps>
+
+These steps work offline once the command is installed.
+
+**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, finish its work and close its terminals, then run `traycer host uninstall --all` on that machine. It stops the host, removes its service registration and removes the install. While anything still runs, it changes nothing.

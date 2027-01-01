@@ -700,10 +700,12 @@ import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownUpgradeV12ToV13,
+  lifecycleClaimShutdownUpgradeV13ToV14,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
   lifecycleClaimShutdownV13,
+  lifecycleClaimShutdownV14,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -8815,7 +8817,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       // what lets it publish its restart tombstone (D5/M1). @1.0 stays
       // installed: its requests upgrade to `intent: "shutdown"`, reproducing
       // today's no-tombstone behaviour exactly.
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: lifecycleClaimShutdownV10,
@@ -8835,6 +8837,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: lifecycleClaimShutdownV13,
           upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: lifecycleClaimShutdownV14,
+          upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},

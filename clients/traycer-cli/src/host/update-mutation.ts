@@ -27,6 +27,7 @@ import {
 } from "../installer/install";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { WithCliUpdateContenderOptions } from "./update-contender";
 import {
   nonterminalCliAttemptError,
@@ -54,6 +55,8 @@ import {
   forceStopExactTeardownProcess,
   removeHostPidMetadataIfUnchanged,
   requestCooperativeShutdown,
+  requestRemovalShutdown,
+  type CooperativeShutdownOutcome,
 } from "../service/platforms/desktop-agent-shutdown";
 import {
   epochMicrosNow,
@@ -118,6 +121,7 @@ import {
 } from "./service-supervisor-relaunch";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import type {
+  BeforeCooperativeCommit,
   DesktopRegistrationTakeover,
   HostShutdownMode,
   InstallServiceOptions,
@@ -263,6 +267,18 @@ export async function uninstallHostServiceWithAttempt(
     requireCliUpdateMutationCapability(capability, contenderOptions);
   await withServiceMutationAuthority(verify, () =>
     controller.uninstall(options),
+  );
+}
+
+/** Stops the host for a removal. A host with anything open refuses. */
+export async function stopHostForRemoval(
+  verify: () => Promise<void>,
+  environment: Environment,
+  expectedHost: RestartTargetHost,
+  beforeCommit: BeforeCooperativeCommit,
+): Promise<CooperativeShutdownOutcome> {
+  return withServiceMutationAuthority(verify, () =>
+    requestRemovalShutdown(environment, expectedHost, beforeCommit),
   );
 }
 

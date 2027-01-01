@@ -114,6 +114,8 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
+  /** The removal claim already stopped the host. A second stop could hit a successor. */
+  readonly removalStopped?: true;
   /** Full host uninstall can explicitly force the Windows teardown. */
   readonly force?: true;
   /**
@@ -494,6 +496,15 @@ async function announceStop(
     details: { environment, reason },
     exitCode: 1,
   });
+}
+
+export async function announceRemoval(
+  environment: ServiceLabel["environment"],
+): Promise<(() => Promise<void>) | undefined> {
+  return undoUncommittedStop(
+    environment,
+    await announceStop(environment, "uninstall", "force"),
+  );
 }
 
 function undoUncommittedStop(

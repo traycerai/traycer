@@ -1124,7 +1124,8 @@ async function uninstallService(
   // started in a terminal: that host is not the service's to stop.
   if (
     options.leaveForegroundRun === null &&
-    !(options.force === true && isWindowsHostStopWorker())
+    options.removalStopped !== true &&
+    options.force !== true
   ) {
     await askHostToStandDown(
       options.label,
@@ -1427,10 +1428,7 @@ async function askHostToStandDown(
       outcome: outcome.kind,
     },
   );
-  if (
-    outcome.kind === "busy" &&
-    (request.operation !== "uninstall" || transferredUninstall)
-  ) {
+  if (outcome.kind === "busy") {
     throw cliError({
       code: CLI_ERROR_CODES.HOST_BUSY,
       message:

@@ -9876,8 +9876,7 @@ describe("Windows cooperative stop", () => {
   // The three routes that ask before an OS mutation: a plain stop, a
   // restart's own top-level ask (`controller.restart`, which always asks - it
   // takes no `force`), and the stop half of a restart
-  // (`controller.stopForRestart`). `uninstall` is deliberately not here: it
-  // does not refuse on `busy` (see the dedicated test below).
+  // (`controller.stopForRestart`).
   const BUSY_SITES: readonly BusySite[] = [
     {
       name: "stop",
@@ -9922,25 +9921,6 @@ describe("Windows cooperative stop", () => {
     },
   );
 
-  it("uninstall: a busy host does not refuse, and still issues /End and sweeps", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({ label, leaveForegroundRun: null }),
-    ).resolves.toBeUndefined();
-
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
-  });
-
   it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
@@ -9958,16 +9938,41 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
-  it("transferred forced uninstall proceeds without asking a busy host", async () => {
+  it.each([
+    {
+      name: "a transferred forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        asWindowsHostStopWorker(() =>
+          controller.uninstall({
+            label,
+            leaveForegroundRun: null,
+            force: true,
+          }),
+        ),
+    },
+    {
+      name: "a direct forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({ label, leaveForegroundRun: null, force: true }),
+    },
+    {
+      name: "an uninstall whose removal claim already stopped the host",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+    },
+  ])("$name proceeds without asking the host", async ({ uninstall }) => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
     });
     const { runner, calls } = convergingTableRunner([SLOT_HOST]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await asWindowsHostStopWorker(() =>
-      controller.uninstall({ label, leaveForegroundRun: null, force: true }),
-    );
+    await expect(uninstall(controller)).resolves.toBeUndefined();
+
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
     expect(
       calls.some(
@@ -11287,10 +11292,8 @@ describe("the cooperative-shutdown guard", () => {
 
   // The five `CooperativeShutdownOutcome` kinds a plain stop treats
   // identically (`desktop-agent-shutdown.ts`) - the sweep is what actually
-  // confirms the slot is empty. `busy` is deliberately NOT here: it now
-  // refuses `stop`/`restart` with `E_HOST_BUSY` before any of this runs (see
-  // BUSY_REFUSAL_SITES, right below), rather than falling through to the
-  // sweep like the other five.
+  // confirms the slot is empty. `busy` is deliberately NOT here: it refuses
+  // with `E_HOST_BUSY` before any of this runs (right below).
   const OUTCOMES: readonly CooperativeShutdownOutcome[] = [
     { kind: "stopped" },
     { kind: "no-host" },
@@ -11328,16 +11331,9 @@ describe("the cooperative-shutdown guard", () => {
     },
   );
 
-  // Re-pinned from the OUTCOMES table above: `busy` used to fall through to
-  // the sweep like every other outcome; it now throws before the sweep ever
-  // starts, for every site that actually asks. `uninstall` is excluded here
-  // on purpose - it is the one stand-down site that does NOT refuse on busy
-  // (its own test follows).
-  const BUSY_REFUSAL_SITES = STAND_DOWN_SITES.filter(
-    (site) => site.name !== "uninstall",
-  );
-
-  it.each(BUSY_REFUSAL_SITES)(
+  // `busy` is the one outcome that never reaches the sweep, at every site that
+  // asks.
+  it.each(STAND_DOWN_SITES)(
     "$name: a busy host refuses with E_HOST_BUSY before any OS mutation, with no /End, no kill, and no pid-metadata purge",
     async ({ name, invoke }) => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue({
@@ -11358,7 +11354,7 @@ describe("the cooperative-shutdown guard", () => {
         calls.filter((call) =>
           isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toHaveLength(name === "stop" ? 0 : 1);
+      ).toHaveLength(name === "stop" || name === "uninstall" ? 0 : 1);
       expect(
         calls
           .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
@@ -11368,28 +11364,6 @@ describe("the cooperative-shutdown guard", () => {
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
   );
-
-  it("uninstall: a busy host does not refuse for busy, and still issues /End and sweeps", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([hostRow]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({
-        label: serviceLabelFor("staging"),
-        leaveForegroundRun: null,
-      }),
-    ).resolves.toBeUndefined();
-
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([hostPid]);
-  });
 
   // A mutation-authority loss during the ask must abort the stop itself,
   // never fall back to the sweep the way an ordinary "unreachable" does -
