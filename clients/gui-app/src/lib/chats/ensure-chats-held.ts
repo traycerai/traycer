@@ -143,7 +143,7 @@ export interface RowsBesideList {
 }
 
 /** Where the session stood when a list request left. */
-export interface ListRequestMark {
+interface ListRequestMark {
   /** {@link chatWantSeq}. */
   readonly wantSeq: number;
   /** The counter of the chat references. */
@@ -171,6 +171,8 @@ interface ChatLookupReader {
    * open. The debt stays until an answer sent after its cause arrives.
    */
   readonly owed: Map<string, LookupDebt>;
+  /** Last batch that asked for each still-wanted ID. */
+  readonly lastAttempt: Map<string, number>;
   /** The ids whose row a read brought and the task's records do not show yet. */
   readonly landing: Set<string>;
   readonly settled: Map<string, SettledChat>;
@@ -208,6 +210,7 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     unwantedAt: new Map(),
     unlisted: new Map(),
     owed: new Map(),
+    lastAttempt: new Map(),
     landing: new Set(),
     settled: new Map(),
     overtaken: new Set(),
@@ -279,6 +282,7 @@ function syncAuthority(reader: ChatLookupReader, state: OpenEpicState): void {
   reader.inFlight = null;
   reader.unlisted.clear();
   reader.owed.clear();
+  reader.lastAttempt.clear();
   reader.landing.clear();
   reader.settled.clear();
   reader.overtaken.clear();
@@ -622,7 +626,9 @@ function holdChats(
     if (!reader.wants.delete(want)) return;
     reader.wantSeq += 1;
     for (const id of want.ids) {
-      if (!isWanted(reader, id)) reader.unwantedAt.set(id, reader.wantSeq);
+      if (isWanted(reader, id)) continue;
+      reader.unwantedAt.set(id, reader.wantSeq);
+      reader.lastAttempt.delete(id);
     }
   };
 }
@@ -747,10 +753,7 @@ function readUnlistedAgain(reader: ChatLookupReader): void {
   schedulePump(reader);
 }
 
-/**
- * {@link readUnlistedAgain} for a change the session missed. A read that is
- * out may have been answered before it, so its ids are read once more too.
- */
+/** An outstanding read may have answered before the observed change. */
 function outdateLookupIds(reader: ChatLookupReader, ready: boolean): void {
   const observedAt = nextRecordObservation();
   for (const id of reader.inFlight?.ids ?? []) {
@@ -805,16 +808,6 @@ export function noteChatLookupDelta(
   if (reader?.inFlight?.ids.includes(chatId)) {
     oweLookup(reader, chatId, nextRecordObservation(), true);
   }
-}
-
-/** The ids wanted that nothing says anything of yet. */
-function idsToRead(reader: ChatLookupReader): string[] {
-  const state = reader.session.store.getState();
-  return [...reader.wants].flatMap((want) =>
-    [...want.ids].filter(
-      (id) => needsLookup(reader, id) && !removedOn(state, id, want.hostId),
-    ),
-  );
 }
 
 /** Holds a chat the person asks to open, renewing a failed or deferred read. */
@@ -936,6 +929,7 @@ export function readWantedChatsAfterPositionLoss(
   session: ChatLookupSession,
 ): void {
   const reader = readerOf(session);
+  outdateLookupIds(reader, true);
   for (const [id, result] of reader.settled) {
     if (result.kind !== "absent" || !isWanted(reader, id)) continue;
     reader.settled.delete(id);
@@ -980,32 +974,34 @@ function schedulePump(reader: ChatLookupReader): void {
   if (reader.wants.size > 0) queueMicrotask(() => pump(reader));
 }
 
+/** Read live clicks first, then IDs by oldest attempt, with untouched IDs first. */
+function lookupOrder(reader: ChatLookupReader, state: OpenEpicState): string[] {
+  const queued = new Map<string, boolean>();
+  const beside = idsBesideList(reader);
+  for (const want of reader.wants) {
+    for (const id of want.ids) {
+      const debt = reader.owed.get(id);
+      if (!(debt?.ready ?? needsLookup(reader, id))) continue;
+      const readable = !removedOn(state, id, want.hostId);
+      if (!readable && !(debt?.ready && beside.has(id))) continue;
+      const foreground = readable && want.foreground;
+      queued.set(id, foreground || queued.get(id) === true);
+    }
+  }
+  return [...queued]
+    .sort(
+      ([a, activeA], [b, activeB]) =>
+        Number(activeB) - Number(activeA) ||
+        (reader.lastAttempt.get(a) ?? 0) - (reader.lastAttempt.get(b) ?? 0),
+    )
+    .map(([id]) => id);
+}
+
 function pump(reader: ChatLookupReader): void {
   const state = reader.session.store.getState();
   syncAuthority(reader, state);
   if (reader.inFlight !== null) return;
-  // An open action is waiting on the next batch. Background wants that
-  // have never left also get a turn ahead of another repair of the same ids.
-  const priority: string[] = [];
-  const background: string[] = [];
-  const beside = idsBesideList(reader);
-  for (const [id, debt] of reader.owed) {
-    if (!debt.ready) continue;
-    if (readableWant(reader, state, id, true)) {
-      priority.push(id);
-    } else if (
-      readableWant(reader, state, id, false) ||
-      (beside.has(id) && isWanted(reader, id))
-    ) {
-      background.push(id);
-    }
-  }
-  const queued = new Set([
-    ...priority,
-    ...idsToRead(reader).filter((id) => !reader.owed.has(id)),
-    ...background,
-  ]);
-  const ids = [...queued].slice(0, LIST_CHAT_RECORDS_MAX_IDS);
+  const ids = lookupOrder(reader, state).slice(0, LIST_CHAT_RECORDS_MAX_IDS);
   if (ids.length === 0) return;
   const sender = senderNow(reader);
   if (sender === null) return;
@@ -1020,6 +1016,7 @@ function pump(reader: ChatLookupReader): void {
     listPosition: reader.listPosition,
     connections: reader.connections,
   };
+  for (const id of ids) reader.lastAttempt.set(id, sent.sentAt);
   reader.inFlight = sent;
   void readRows(reader.session, sent).then((answer) => {
     syncAuthority(reader, reader.session.store.getState());
@@ -1029,21 +1026,6 @@ function pump(reader: ChatLookupReader): void {
     settle(reader, sent, answer);
     schedulePump(reader);
   });
-}
-
-/** A named read needs a want on a computer that has not removed the chat. */
-function readableWant(
-  reader: ChatLookupReader,
-  state: OpenEpicState,
-  id: string,
-  foreground: boolean,
-): boolean {
-  return [...reader.wants].some(
-    (want) =>
-      want.foreground === foreground &&
-      want.ids.has(id) &&
-      !removedOn(state, id, want.hostId),
-  );
 }
 
 /** What a read by id can leave through now, `null` for nothing. */

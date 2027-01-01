@@ -161,7 +161,6 @@ interface Harness {
    * type keeps them apart.
    */
   readonly listRevisions: RecordListRevision[];
-  readonly shortListRevisions: (RecordListRevision | null)[];
   readonly onDecodeLoss: () => void;
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
@@ -173,16 +172,14 @@ function harness(): Harness {
   const wsStreamClient = makeWsStreamClient(session);
   const deltas: ChatRecordDelta[] = [];
   const listRevisions: RecordListRevision[] = [];
-  const shortListRevisions: (RecordListRevision | null)[] = [];
   const onDecodeLoss = vi.fn();
   const statuses: StatusCall[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
     callbacks: {
-      onDelta: (delta, listRevision, shortListRevision) => {
+      onDelta: (delta, listRevision) => {
         deltas.push(delta);
         listRevisions.push(listRevision);
-        shortListRevisions.push(shortListRevision);
       },
       onDecodeLoss,
       onConnectionStatus: (status, reason) => statuses.push({ status, reason }),
@@ -192,7 +189,6 @@ function harness(): Harness {
     session,
     deltas,
     listRevisions,
-    shortListRevisions,
     onDecodeLoss,
     client,
     statuses,
@@ -263,10 +259,6 @@ describe("ChatRecordsStreamClient", () => {
       },
     ]);
     expect(h.listRevisions).toEqual([upsertStamp, removeStamp]);
-    expect(h.shortListRevisions).toEqual([
-      withoutAgentsRevision,
-      withoutAgentsRevision,
-    ]);
     h.client.close();
   });
 

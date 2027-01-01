@@ -1891,6 +1891,21 @@ describe("a first read out when a change is missed", () => {
     expect(chat("w")).toBeDefined();
   });
 
+  it("re-reads a pending ID after a same-stamp recovery snapshot", async () => {
+    answerList();
+    streamOpens();
+    noteChatListAnswered(session, STAMP, []);
+    const end = holdReads();
+    await ask("w");
+    noteChatListAnswered(session, STAMP, []);
+    readWantedChatsAfterPositionLoss(session);
+    await end(allAbsent(["w"]));
+    expect(verdict("w")).toBe("unknown");
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
+    await end(rowsAnswer({ chats: [lookupRow("w", {})] }));
+    expect(chat("w")).toBeDefined();
+  });
+
   it("keeps loss retries behind an untouched third batch", async () => {
     answerList();
     streamOpens();
@@ -1933,4 +1948,61 @@ describe("a first read out when a change is missed", () => {
     await opened;
     expect(chat("clicked")).toBeDefined();
   });
+
+  it("keeps the live click first when a same-stamp snapshot makes it read twice", async () => {
+    answerList();
+    noteChatListAnswered(session, STAMP, []);
+    const end = holdReads();
+    const ids = Array.from({ length: 500 }, (_, i) => `graph-${i}`);
+    await ask(...ids);
+    const opened = whenChatAnswered(session, "clicked");
+    await end(allAbsent(ids.slice(0, 50)));
+    expect(computer.asked()[1][0]).toBe("clicked");
+
+    noteChatListAnswered(session, STAMP, []);
+    const row = lookupRow("clicked", {});
+    await end(
+      rowsAnswer({ chats: [row], absent: computer.asked()[1].slice(1) }),
+    );
+    expect(chat("clicked")).toBeUndefined();
+    expect(computer.asked()[2][0]).toBe("clicked");
+    await end(
+      rowsAnswer({ chats: [row], absent: computer.asked()[2].slice(1) }),
+    );
+    await opened;
+    expect(chat("clicked")).toBeDefined();
+  });
+
+  it.each([5, 17, 43, 102])(
+    "gives every background ID a turn under repeated repairs, seed %i",
+    async (seed) => {
+      answerList();
+      noteChatListAnswered(session, STAMP, []);
+      const end = holdReads();
+      const ids = Array.from({ length: 151 }, (_, index) => `graph-${index}`);
+      await ask(...ids);
+      let draw = seed;
+      for (let round = 0; round < 8; round += 1) {
+        const pending = computer.asked()[round];
+        const available = ids.filter((id) => !pending.includes(id));
+        draw = (Math.imul(draw, 1664525) + 1013904223) >>> 0;
+        const clicked = available[draw % available.length];
+        const release = holdChatForOpen(session, clicked, LOOKUP_HOST_ID);
+        noteChatListAnswered(
+          session,
+          { ...STAMP, revision: STAMP.revision + round + 1 },
+          [],
+        );
+        await end(allAbsent(pending));
+        expect(computer.asked()[round + 1][0]).toBe(clicked);
+        release();
+      }
+      expect(new Set(computer.asked().slice(0, 4).flat())).toEqual(
+        new Set(ids),
+      );
+      expect(new Set(computer.asked().slice(4, 8).flat())).toEqual(
+        new Set(ids),
+      );
+    },
+  );
 });
