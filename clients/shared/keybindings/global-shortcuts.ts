@@ -15,8 +15,7 @@ export type GlobalShortcutId = (typeof GLOBAL_SHORTCUT_IDS)[number];
  * The single source of truth for both the main-process registry
  * (`electron-main/app/shortcuts.ts`'s `DEFINITIONS`) and the renderer (the
  * global-shortcut settings row needs it to conflict-check what clearing to
- * default would actually commit - decision 6's "every commit path, including
- * clear-to-default, runs the conflict check").
+ * default would actually commit).
  */
 export const GLOBAL_SHORTCUT_DEFAULT_CHORDS: Readonly<
   Record<GlobalShortcutId, ChordString>

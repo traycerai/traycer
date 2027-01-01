@@ -286,7 +286,6 @@ describe("<ArtifactSortMenu />", () => {
       openMenu("Filter artifacts, 1 filter active");
 
       expectOrderingDisabled("Results order");
-      expect(screen.getByRole("menuitem", { name: /^Type/ })).toBeDefined();
       expect(
         screen
           .getByRole("menuitem", { name: /^Type/ })
@@ -312,9 +311,6 @@ describe("<ArtifactSortMenu />", () => {
         .openSearch(TAB_ID, "artifacts", "cart");
       renderMenu(EPIC_ID);
 
-      expect(
-        screen.getByRole("button", { name: "Filter artifacts" }),
-      ).toBeDefined();
       openMenu("Filter artifacts");
       expectOrderingDisabled("Relevance");
 

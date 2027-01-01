@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { PanelRightOpen } from "lucide-react";
-import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
+
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
   workersByRow,
@@ -25,6 +25,7 @@ import {
   useBotListPresentation,
   type BotListStatus,
 } from "@/components/task-bots/task-panel/task-rail-context";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
 import {
   useOpenTaskBotSummaries,
@@ -41,10 +42,6 @@ import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import {
-  useWorkersViewStore,
-  type WorkersShape,
-} from "@/stores/task-bots/workers-view-store";
 import {
   depthLane,
   depthRows,
@@ -69,17 +66,8 @@ import {
 import { BotRowBody, ThreadRowBody } from "./bots-depth-row-body";
 import { BotsDepthWorkers } from "./bots-depth-workers";
 import { useOpenWorkerTile, type OpenWorkerTile } from "./use-open-worker-tile";
-import { WorkersTree } from "./workers-tree";
 
 const NO_WORKERS: RowWorkers = { live: [], archived: [] };
-
-const SHAPES: ReadonlyArray<{
-  readonly value: WorkersShape;
-  readonly label: string;
-}> = [
-  { value: "3d", label: "3D" },
-  { value: "2d", label: "2D" },
-];
 
 /** A worker's block seen from the side, where its name is read. */
 const SIDE_TONE: Readonly<Record<WorkerState, string>> = {
@@ -103,19 +91,16 @@ const SIDE_HATCH =
 const TOP_HATCH =
   "repeating-linear-gradient(0deg, var(--border) 0 1px, transparent 1px 4px)";
 
-/**
- * A task's bots and threads with the workers under them, in the shape the
- * person last picked: the Bots list drawn as the front of a block, each row's
- * workers running back from it, or one tree. The selected row's workers are
- * listed beside either.
- */
 export function BotsDepthView(props: {
   readonly epicId: string;
   readonly viewTabId: string;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
   // The drawing uses this task's chat records only, without the teammate list.
-  const status = useBotListStatus({ teammates: "complete" });
+  const status = useBotListStatus({
+    teammates: "complete",
+    shown: useEpicShown(),
+  });
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
       <BotListStatusContext value={status}>
@@ -151,11 +136,6 @@ function BotsDepthBody(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
   const [listFolded, setListFolded] = useState(false);
-  // Kept here, so the tree is as the person left it after a look at the drawing.
-  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
-  const shape = useWorkersViewStore((state) => state.shape);
-  const setShape = useWorkersViewStore((state) => state.setShape);
-
   const { rows, height } = useMemo(
     () =>
       depthRows(
@@ -181,13 +161,6 @@ function BotsDepthBody(props: {
     () => (selected === null ? [] : rowTree(rows, selected.id)),
     [rows, selected],
   );
-  const toggle = (part: string): void => {
-    setToggled((before) => {
-      const next = new Set(before);
-      if (!next.delete(part)) next.add(part);
-      return next;
-    });
-  };
   const select = (rowId: string | null, next: WorkerFilter): void => {
     setSelectedId(rowId);
     setFilter(next);
@@ -200,13 +173,6 @@ function BotsDepthBody(props: {
       data-testid="bots-depth-view"
     >
       <div className="flex shrink-0 items-center gap-2 px-3 pt-2">
-        <SettingsSegmentedControl
-          value={shape}
-          options={SHAPES}
-          onChange={setShape}
-          ariaLabel="Show workers in"
-          disabled={false}
-        />
         {selected !== null && listFolded ? (
           <Button
             type="button"
@@ -222,38 +188,21 @@ function BotsDepthBody(props: {
         ) : null}
       </div>
       <div className="flex min-h-0 flex-1 flex-wrap overflow-auto">
-        {shape === "2d" ? (
-          <WorkersTree
-            epicId={epicId}
-            rows={rows}
-            workers={workers}
-            activity={activity}
-            failures={failures}
-            count={count}
-            emptyStatus={awaitingRows ? emptyStatus : null}
-            selectedId={selectedId}
-            toggled={toggled}
-            onToggle={toggle}
-            onSelect={(rowId) => select(rowId, "all")}
-            onOpenWorker={openWorker}
-          />
-        ) : (
-          <WorkersDrawing
-            epicId={epicId}
-            rows={rows}
-            height={height}
-            workers={workers}
-            activity={activity}
-            failures={failures}
-            count={count}
-            emptyStatus={awaitingRows ? emptyStatus : null}
-            selectedId={selectedId}
-            tree={tree}
-            filter={filter}
-            onSelect={select}
-            onOpenWorker={openWorker}
-          />
-        )}
+        <WorkersDrawing
+          epicId={epicId}
+          rows={rows}
+          height={height}
+          workers={workers}
+          activity={activity}
+          failures={failures}
+          count={count}
+          emptyStatus={awaitingRows ? emptyStatus : null}
+          selectedId={selectedId}
+          tree={tree}
+          filter={filter}
+          onSelect={select}
+          onOpenWorker={openWorker}
+        />
         {selected !== null && !listFolded ? (
           <BotsDepthWorkers
             epicId={epicId}
@@ -410,7 +359,6 @@ function WorkersDrawing(props: {
   );
 }
 
-/** One row's workers behind the list: its top face and the side that names them. */
 function RowLane(props: {
   readonly row: DepthRow;
   readonly lane: DepthLane;
@@ -588,7 +536,6 @@ function LaneWorker(props: {
   );
 }
 
-/** One row of the front face: a bot's or a thread's, as the panel draws it. */
 function FrontRow(props: {
   readonly epicId: string;
   readonly row: DepthRow;

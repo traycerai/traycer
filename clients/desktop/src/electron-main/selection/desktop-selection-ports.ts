@@ -19,8 +19,7 @@ import {
  *    runs for CORS reasons, plus this machine's durable local-host identity.
  *  - {@link DesktopLocalHostOutageSignal} - the `HostController` mutation
  *    lane (D5's expected-outage signal).
- *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller,
- *    wired but NOT invoked until P1.3.
+ *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller.
  *
  * None of them is wire surface: they are constructor inputs to the engine.
  */
@@ -837,10 +836,8 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
  * The engine's one sanctioned process action (D14/C5), wired to the real
  * provisioning controller.
  *
- * P1.1 composes it and NEVER calls it: the caller is P1.3's derivation, which
- * requests `ensure` whenever the local host is down (target-independent by
- * decision, 2026-08-19), and surfaces the outcome as the local lease's own
- * status. Wiring it now means P1.3 adds a call site, not a port.
+ * Local recovery is independent of the selected target. The result informs
+ * the local lease.
  */
 export function createDesktopLocalHostEnsurePort(
   hostController: IpcHostController,
@@ -870,14 +867,8 @@ export function createDesktopLocalHostEnsurePort(
         // makes the lease usable). `HostController.convergeReady`
         // short-circuits `ok {running:false}` while the removal sentinel
         // stands - it starts nothing, by consent - so collapsing every `ok`
-        // credited a host the user had removed with being alive. Harmless
-        // while the ensure only fired for a WANTED local host; since it fires
-        // whichever host is effective, a machine whose fleet still names its
-        // removed local host (enrollment or a lingering `pid.json` outlives
-        // the uninstall, and the fleet snapshot outlives both until it
-        // refreshes) would hand failover a host that is not installed, and
-        // every 30s the same no-op ensure would clear the refusal streak that
-        // failing to dial it had just built.
+        // could clear the refusal streak and let failover pick an uninstalled
+        // host still named by stale fleet or disk data.
         //
         // `running: false` reaches here from that short-circuit alone - every
         // other `ok` path returns a version it just proved reachable - so the
@@ -888,30 +879,20 @@ export function createDesktopLocalHostEnsurePort(
         return { ok: false, reason: "removed-by-user", deferred: false };
       }
       // NEITHER SURVIVING OUTCOME IS PROOF OF LIFE, and `busy` is the one that
-      // looks like it. It reads as "a host that is up with active work", and
-      // an earlier revision of this port resolved it `ok` on that reading, to
-      // spare a non-target local host one CLI spawn per pacing hold. The
-      // reading is wrong: `E_HOST_BUSY` is a FAIL-SAFE. `assertHostNotBusy`
+      // looks like it. E_HOST_BUSY is a fail-safe. assertHostNotBusy
       // raises it when a live PID's idle state CANNOT BE DETERMINED - the
       // `/activity` probe timed out, refused the connection, answered
       // malformed, or 404'd from a pre-feature host - as much as when the host
       // answers "I am working". A WEDGED host is exactly the first case, so
-      // crediting it handed `onHostProvedAlive` a host that cannot serve:
-      // refusal evidence cleared, the lease usable, failover free to pick it,
-      // and every following ensure clearing the refusals the failed dials had
-      // just rebuilt.
+      // treating it as alive could clear refusal evidence and let failover
+      // choose an unusable lease.
       //
       // So `busy` rejoins `deferred`: the lease is left alone and the request
       // is paced, which is the honest answer to "nothing here was
       // established". `failed` keeps its own answer - it ran and concluded, so
       // it stays the one arm allowed to arm the engine's dead-lease cooldown.
-      // The cost is the spawn that reading was meant to avoid, once per hold
-      // while a host stays busy - accepted, because it is bounded, it ends by
-      // itself when real work finishes (the next converge answers `ok` with a
-      // version it proved), and no amount of it can select a host that is not
-      // serving. Only reachability independently confirmed could restore the
-      // shortcut, and this port has no such evidence - the engine's own dial
-      // is what has it.
+      // Paced retries while busy can cost another CLI spawn. Skipping that work
+      // would need independent reachability evidence such as the engine's dial.
       return {
         ok: false,
         reason: outcome.kind,

@@ -2,9 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// The task's canvas starts at the top of its column: nothing stands above its
-// frame, at a desktop, a tablet and a phone width. Where the frame sits is the
-// claim, so a real browser, over the real `EpicShell`.
+// Measure the frame in a real browser with EpicShell laying out the page.
 
 async function open(page: Page): Promise<void> {
   await page.goto(fixture("task-canvas-top"));

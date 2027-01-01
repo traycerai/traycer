@@ -10,11 +10,9 @@ import {
 } from "@/lib/host-error-toast";
 
 /**
- * Against the REAL Sonner store, not a mock: Sonner updates a toast that
- * reuses an id by merging the new data into the old (`{ ...toast, ...data }`),
- * so a field the later call leaves out keeps the earlier value. The
- * unknown-outcome notice shares one id across its callers, so every
- * uncertainty-only call must clear a description an earlier call set.
+ * Real Sonner shallow-merges updates on a shared toast id, retaining omitted
+ * fields, so uncertainty-only calls on `UNKNOWN_OUTCOME_ID` must clear any
+ * earlier `description`.
  */
 const UNKNOWN_OUTCOME_ID = "host-transport-notice-unknown";
 

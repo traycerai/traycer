@@ -264,10 +264,6 @@ export function mayHaveLanded(error: unknown): boolean {
   );
 }
 
-/**
- * What a page says of a write that failed: `unconfirmed` when it may have
- * landed, else the failure's own words, or `failed` when it has none.
- */
 export function failedWriteLine(
   error: unknown,
   unconfirmed: string,

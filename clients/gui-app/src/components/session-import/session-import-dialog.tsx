@@ -149,9 +149,6 @@ function SessionImportDialogBody(props: {
   );
 }
 
-/**
- * Explain why the entry point's host cannot currently serve the wizard.
- */
 function SessionImportHostNotice(props: {
   readonly scope: HostScope;
   readonly connecting: boolean;

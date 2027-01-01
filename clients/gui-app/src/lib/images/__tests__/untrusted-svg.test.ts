@@ -258,7 +258,7 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
         expect(attribute.value).not.toMatch(/attacker\.example/i);
       }
     }
-    // Real pins: DOMPurify svg profile drops animate/set.
+    // DOMPurify’s SVG profile drops animate and set.
     expect(imported.querySelector("animate")).toBeNull();
     expect(imported.querySelector("set")).toBeNull();
     expect(cleaned.toLowerCase()).not.toContain("<animate");
@@ -326,8 +326,7 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
   });
 
   it("preserves valid local url(#gradient) presentation refs through sanitize/reparse", () => {
-    // De-vacuum: local fragment paint servers must survive the presentation
-    // predicate that strips network-capable url()/image-set values.
+    // Blocking network references must still allow local paint servers.
     const source = svg(
       [
         "<defs>",

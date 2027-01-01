@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import {
   useEffect,
@@ -65,6 +66,21 @@ type McpFormValues = {
   readonly oauthResource: string;
   readonly authType: ProviderMcpAuthType;
 };
+
+// Only names come back from the host. A missing or untouched value is blank.
+function secretRowsChanged(
+  rows: readonly SecretRow[],
+  saved: readonly SecretRow[],
+): boolean {
+  for (let i = 0; i < Math.max(rows.length, saved.length); i++) {
+    if (
+      (rows[i]?.name ?? "") !== (saved[i]?.name ?? "") ||
+      (rows[i]?.value ?? "") !== ""
+    )
+      return true;
+  }
+  return false;
+}
 
 const SECRET_REENTRY_HINT =
   "For your security the existing secret isn't shown; re-enter it to save.";
@@ -137,7 +153,7 @@ function computeEffectiveRemoteTransportType(
   return remoteTransports[0] ?? "http";
 }
 
-/** N1: prefill non-secret stdio env-var NAMES from the masked read; values
+/** prefill non-secret stdio env-var NAMES from the masked read; values
  * always start empty/masked. */
 function envRowsFromServer(
   server: ProviderMcpServer | null,
@@ -166,7 +182,7 @@ function remoteAuthFromServer(
   return server.transport.auth;
 }
 
-/** N1: prefill the non-secret header NAME from the masked read; only the
+/** prefill the non-secret header NAME from the masked read; only the
  * first row is recoverable — the read model masks additional header rows. */
 function headerRowsFromAuth(auth: ProviderMcpAuthRead | null): SecretRow[] {
   if (auth !== null && auth.type === "header") {
@@ -310,7 +326,27 @@ export function ProviderMcpAddDialog(props: {
     form.reset(defaultValues);
   }, [defaultValues, form, open]);
 
+  const { ask, question, onFocusCapture } = useDiscardChanges();
   function handleOpenChange(next: boolean): void {
+    const values = form.state.values;
+    const changed =
+      values.kind !== defaultValues.kind ||
+      values.remoteTransportType !== defaultValues.remoteTransportType ||
+      values.authType !== defaultValues.authType ||
+      values.name !== defaultValues.name ||
+      values.url !== defaultValues.url ||
+      values.command !== defaultValues.command ||
+      values.argsText !== "" ||
+      values.envAuthVarName !== defaultValues.envAuthVarName ||
+      values.oauthClientId !== "" ||
+      values.oauthResource !== "" ||
+      secretRowsChanged(values.envRows, defaultValues.envRows) ||
+      secretRowsChanged(values.headerRows, defaultValues.headerRows);
+    if (!next && !mutate.isPending && changed) ask(() => finish(false));
+    else finish(next);
+  }
+
+  function finish(next: boolean): void {
     if (mutate.isPending) return;
     if (!next) {
       form.reset();
@@ -487,7 +523,7 @@ export function ProviderMcpAddDialog(props: {
           if (mode === "add" && onAdded !== null) {
             onAdded({ name, oauthUrl });
           }
-          handleOpenChange(false);
+          finish(false);
         },
         onError: (error) => {
           const failure = reportedSaveFailure(
@@ -514,7 +550,9 @@ export function ProviderMcpAddDialog(props: {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
+      {question}
       <DialogContent
+        onFocusCapture={onFocusCapture}
         layout="banded"
         className="top-[15vh] flex max-h-[min(calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-15vh),42rem)] w-[min(92vw,28rem,var(--safe-area-width))] translate-y-0 flex-col overflow-hidden sm:max-w-md"
         data-testid="provider-mcp-add-dialog"

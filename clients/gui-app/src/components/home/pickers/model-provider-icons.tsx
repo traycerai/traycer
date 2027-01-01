@@ -67,32 +67,10 @@ import ZenMuxMono from "@lobehub/icons/es/ZenMux/components/Mono";
  * unused brands tree-shake) and the same legal footing: a mark used to identify
  * the thing it names is nominative fair use, which is what a provider picker is.
  *
- * HAND-OWNED, deliberately. Upstream fetches `models.dev/logos/{id}.svg` at
- * build time and compiles a sprite, which buys them coverage and costs them two
- * bugs we are not copying:
- *
- *  1. That endpoint answers 200 for ANY id, serving a generic sparkles glyph -
- *     so their build cannot tell a hit from a miss, and 14 of their 98 sprite
- *     entries are the fallback wearing a real provider's name. Ours resolves to
- *     {@link GenericModelProviderIcon}, which wears the same familiar sparkles
- *     but is attached to no provider at all - see the invariant on it.
- *  2. Their generated name list is not derived from the generated sprite, so
- *     `llmgateway` is declared, absent, and renders as nothing at all - an
- *     invisible icon rather than a fallback. That specific drift is impossible
- *     here for two different reasons, and it is worth being precise about
- *     which does what: a key MISSING from the map below simply falls back
- *     (correct, and the expected fate of most of the catalog), while a
- *     reference to a component that does not exist fails to compile. Neither
- *     is a coverage guarantee - nothing here promises an id has a mark - but
- *     between them there is no state where a mark is claimed and nothing
- *     renders.
- *
- * Coverage is 84 of the catalog's 183 ids, checked against the real
- * `models.dev` payload rather than guessed - every key below is an id the
- * catalog actually ships, so none of them is a mark that can never match. The
- * remaining tail falls back, which is the honest outcome: `@lobehub/icons` has
- * no mark for those, and inventing one would be the impersonation bug in a
- * different coat.
+ * Maintain a typed map because models.dev/logos/{id}.svg can return HTTP 200
+ * with generic sparkles for an unknown id. A missing id uses the neutral
+ * fallback. A reference to a missing component fails compilation. Use only
+ * actual catalog brands to avoid misidentifying a provider.
  */
 export type ModelProviderIcon = (
   props: SVGProps<SVGSVGElement>,
@@ -105,12 +83,8 @@ export type ModelProviderIcon = (
  * have no logo for" from OpenCode, and matching that visual language is worth
  * more than picking a different neutral glyph for its own sake.
  *
- * The bug it must not inherit is a DIFFERENT thing wearing the same pixels.
- * Upstream serves this glyph from `logos/{id}.svg` for any id they lack, and it
- * is also Synthetic's real logo - so on their surface an unknown provider is
- * indistinguishable from that company's row, and 14 named providers render as
- * Synthetic. Here it is a pure glyph from the app's own icon set with no
- * provider attached, so it means exactly one thing: no mark for this row.
+ * Synthetic also uses sparkles. Our glyph signals a missing brand mark
+ * and is never assigned to a provider in the map.
  *
  * INVARIANT: nothing in {@link MODEL_PROVIDER_ICONS} may resolve to sparkles or
  * a lookalike. The moment a real provider is MAPPED to this glyph, "no mark"
@@ -191,9 +165,7 @@ const MODEL_PROVIDER_ICONS: Readonly<Record<string, ModelProviderIcon>> = {
   vercel: (props) => <VercelMono {...props} />,
   xai: (props) => <XAIMono {...props} />,
   zai: (props) => <ZAIMono {...props} />,
-  // Z.AI's plan variant folds to Z.AI's own mark. It pointed at Zhipu's, which
-  // is the parent company rather than the brand this row names - and it broke
-  // the rule stated above it, where every plan variant wears its parent's mark.
+  // The plan uses the Z.AI brand, distinct from parent company Zhipu.
   "zai-coding-plan": (props) => <ZAIMono {...props} />,
   "cline-pass": (props) => <ClineMono {...props} />,
   kilo: (props) => <KiloCodeMono {...props} />,

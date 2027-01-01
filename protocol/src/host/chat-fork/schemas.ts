@@ -2,42 +2,25 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
- * Host <-> client wire shapes for ticket 07's fork event.
+ * Host and client wire shapes for chat forks.
  *
  * ## Verbatim pass-through
  *
- * The event schemas here are a wire-shape mirror of
- * `traycer-host/src/domain/chat-publish/chat-fork-event.ts`'s `ChatForkEvent`
- * and its nested types - one for one, field for field, deliberately. That file
- * says so about itself: "ticket 09 should be able to pass this through
- * verbatim." Nothing here re-derives, summarizes, or adds interpretation the
- * host did not already compute; a renderer that needed something not present
- * (a message excerpt, say) was a signal to extend the host's payload, not to
- * grow this file into a second opinion about what a fork looks like.
+ * Mirror `ChatForkEvent` and its nested types field for field from
+ * `traycer-host/src/domain/chat-publish/chat-fork-event.ts`. Extend the
+ * host payload if the renderer needs more information.
  *
  * ## Candidates are described by content, never by device
  *
- * The settled UX ruling (decision log, "Fork-resolution prompt", 2026-08-02):
- * a candidate is `throughRecordSeq` / `capturedAt` / `partCount` - "when, how
- * far, how much" - never a host id or a device name. `diagnostic` is the ONE
- * place machine provenance appears, worded as a cause ("a copied or restored
- * host directory is the usual cause"), never as an identity.
- *
- * The challenger side does NOT get a raw-content read: the user ruled it only
- * needs to be IDENTIFIED, not inspected, so this same "when / how far / how
- * much" summary IS the whole comparison for both sides - the published side
- * additionally has a full readable view through the ordinary cloud-chat
- * reader, since it is simply the chat's current head.
+ * Compare candidates by throughRecordSeq, capturedAt and partCount.
+ * Never show a host id or device name. Only diagnostic may mention machine
+ * provenance as a cause. The cloud-chat reader exposes full content only
+ * for the published head. The challenger has summary data alone.
  *
  * ## `get` is a READ, and the only RPC here
  *
- * There was a `host.chatFork.resolve` beside it, and its deletion is the whole
- * point of this surface's revision (decision log, 2026-08-07, "Fork
- * resolution: detect everywhere, arbitrate nowhere, destroy nothing"): the
- * host now submits the deterministic decision ITSELF, through the server's
- * existing resolve transaction, at detection. Nothing arbitrates from the
- * client, so a client-facing resolve verb has no caller - and freezing one in
- * a release would have carried a dead arbitration shape forever.
+ * Clients only read the episode. The host can submit its decision to the
+ * server once it knows the current repair epoch and has a filed report.
  *
  * What survives is the read: an open episode is a real, observable host state
  * (it is what drives the per-chat `pendingFork` indicator) for the seconds
@@ -58,7 +41,6 @@ export type ChatForkCause = z.infer<typeof chatForkCauseSchema>;
 /** Lowercase hex sha256 - the only form a content address is written in. */
 const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
 
-/** Mirrors `ChatForkCandidateSummary`. */
 export const chatForkCandidateSummarySchema = lazySchema(() =>
   z.object({
     headSha256: sha256HexSchema,
@@ -75,7 +57,6 @@ export type ChatForkCandidateSummary = z.infer<
   typeof chatForkCandidateSummarySchema
 >;
 
-/** Mirrors `ChatForkChatNotice`. */
 export const chatForkChatNoticeSchema = lazySchema(() =>
   z.object({
     taskId: z.string().min(1),
@@ -94,17 +75,9 @@ export const chatForkChatNoticeSchema = lazySchema(() =>
     /**
      * The chat's human name, as the host's registry holds it.
      *
-     * Carried on the notice rather than joined by whoever renders it. A fork
-     * notice is the one place a surface has nothing else to identify a chat
-     * with: it is host-global, it can name chats in epics the reader has never
-     * opened, and the local id it carries is a uuid. Every surface that renders
-     * one without this field renders a uuid, which is what the auto-fork
-     * notification exists not to do.
-     *
-     * Empty string when the registry row could not be read. Not nullable: a
-     * consumer choosing copy has one falsy check either way, and "" degrades to
-     * the same fallback a null would without adding a second absent-value shape
-     * to a schema that already has `candidate: null` meaning something else.
+     * A host-global notice can name an unopened chat whose UUID the reader
+     * cannot resolve locally. Use an empty string if the registry row is
+     * unreadable.
      */
     chatTitle: z.string(),
     /** The head the cloud holds - the lineage that would continue by default. */
@@ -123,17 +96,15 @@ export const chatForkChatNoticeSchema = lazySchema(() =>
      */
     repairEpoch: z.number().int().nonnegative(),
     /**
-     * The host-minted identity of THIS fork occurrence. Not renderer content -
-     * nothing displays it - but mirrored like every other field, because this
-     * schema is a verbatim mirror of the host event by contract, and the
-     * occurrence is what the server matches an auto-submitted decision against.
+     * Mirror the host-issued occurrence id from the event. The server
+     * uses it to match a decision to this fork. The renderer does not
+     * display it.
      */
     forkOccurrenceId: z.string().min(1),
   }),
 );
 export type ChatForkChatNotice = z.infer<typeof chatForkChatNoticeSchema>;
 
-/** Mirrors `ChatForkEvent`. */
 export const chatForkEventSchema = lazySchema(() =>
   z.object({
     kind: z.literal("chat-publication-fork"),

@@ -71,6 +71,7 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { setInstanceLive } from "./chat-scroll-model-support";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -268,6 +269,9 @@ epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
   hostTransportStatus: "open",
+  artifactRecordMode: WHOLE_LIST_MODE,
+  artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
   artifacts: {
     byId: { ...projections },
     allIds: CARDS.map((card) => card.id),

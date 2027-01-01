@@ -10,12 +10,7 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type {
-  Cookie,
-  CookiesGetFilter,
-  CookiesSetDetails,
-  ProxyConfig,
-} from "electron";
+import type { Cookie, CookiesGetFilter, CookiesSetDetails } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
@@ -29,7 +24,6 @@ import {
 class FakePartitionCookieJar {
   private readonly jar: Cookie[] = [];
   private readonly listeners = new Set<CookieChangeListener>();
-  readonly proxyConfigs: ProxyConfig[] = [];
   clearStorageDataCalls = 0;
   readonly localStorageClears: string[] = [];
   /** A site clear's localStorage half rejects, after its cookies went. */
@@ -39,9 +33,7 @@ class FakePartitionCookieJar {
 
   setCertificateVerifyProc(): void {}
 
-  async setProxy(config: ProxyConfig): Promise<void> {
-    this.proxyConfigs.push(config);
-  }
+  async setProxy(): Promise<void> {}
 
   async clearCache(): Promise<void> {}
 
@@ -440,7 +432,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       networks.isObservedSession(getOrCreateSession(isolated.partition)),
     ).toBe(false);
 
-    // Mutate cookies in every partition and advance past coalescing window.
     getOrCreateSession(personal.partition).setLocal(
       makeSessionCookie({ name: "p_tok", domain: "personal.test" }),
     );
@@ -603,7 +594,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(offered).toEqual([]);
     expect(delivered).toEqual([]);
 
-    // Remove a session cookie while offline.
     const sessionCookie = makeSessionCookie({
       name: "offline_logout_sid",
       domain: "logout.test",
@@ -1379,7 +1369,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     );
     await networks.flushAllPartitions();
 
-    // No per-key removal deltas emitted for the emptied partitions.
     expect(delivered).toEqual([]);
     expect(forgetCalls.map((c) => c.hostId)).toEqual([
       "online-home",
@@ -1639,7 +1628,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
   });
 
   it("disposes observers on removePartition, endNetworksExcept, retireListener, followDirectory (removed/owner/team), and dispose", async () => {
-    let activeUser: string | null = "user-a";
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "h-remove",
@@ -1705,7 +1693,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     const delivered: RemotePartitionObservedDelta[] = [];
     const portsByHost = new Map<string, FakeTunnelSessionPort>();
     const networks = makeNetworks({
-      userId: () => activeUser,
+      userId: () => "user-a",
       entries,
       delivered,
       online: () => true,
@@ -1731,14 +1719,12 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       throw new Error("expected ready");
     }
 
-    // 1. removePartition
     await networks.removePartition(rRemove.partition);
     expect(networks.hasObserver(rRemove.partition)).toBe(false);
     getOrCreateSession(rRemove.partition).setLocal(
       makeCookie({ name: "after_remove", domain: "remove.test" }),
     );
 
-    // 2. endNetworksExcept (other user)
     networks.endNetworksExcept("user-b");
     expect(networks.hasObserver(rAccount.partition)).toBe(false);
     expect(networks.hasObserver(rRetire.partition)).toBe(false);
@@ -1746,7 +1732,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       makeCookie({ name: "after_end", domain: "account.test" }),
     );
 
-    // 3. Re-attach rRetire2 & rDrop2 & rTeam2 & rDispose2, then test retireListener directly
     const rRetire2 = await networks.ensure("h-retire");
     const rDrop2 = await networks.ensure("h-follow-drop");
     const rTeam2 = await networks.ensure("h-follow-team");
@@ -1782,7 +1767,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       makeCookie({ name: "after_retire", domain: "retire.test" }),
     );
 
-    // Re-attach rDrop2, rTeam2, rDispose2
     await networks.ensure("h-follow-drop");
     await networks.ensure("h-follow-team");
     await networks.ensure("h-dispose");
@@ -1790,7 +1774,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(networks.hasObserver(rTeam2.partition)).toBe(true);
     expect(networks.hasObserver(rDispose2.partition)).toBe(true);
 
-    // 4. followDirectory: drop host and convert personal host to team host
     entries.delete("h-follow-drop");
     entries.set(
       "h-follow-team",
@@ -1814,7 +1797,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       makeCookie({ name: "after_team", domain: "teamconv.test" }),
     );
 
-    // 5. dispose
     networks.dispose();
     expect(networks.hasObserver(rDispose2.partition)).toBe(false);
     getOrCreateSession(rDispose2.partition).setLocal(
@@ -1823,7 +1805,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
     expect(delivered).toEqual([]);
-    activeUser = null;
   });
 
   it("never logs cookie names or values across observer, clear, forget, and offline queue paths", async () => {

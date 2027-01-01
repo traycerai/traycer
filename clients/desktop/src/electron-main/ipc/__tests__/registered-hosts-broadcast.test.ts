@@ -130,6 +130,7 @@ describe("registerRegisteredHostsBroadcast", () => {
 });
 
 describe("createRegisteredHostsPublisher", () => {
+  // RunnerIpcBridge owns delivery to individual windows.
   it("projects a released envelope for a window which has not announced support", () => {
     const fanOut = vi.fn();
     const bridge: RegisteredHostsBroadcastBridge = {

@@ -23,13 +23,7 @@ import {
   probeUpdateMarkerLock,
 } from "../update-marker-lock";
 
-// The probe against real lock files at a temp path: a lock this process
-// holds through the real facade, lock files written by hand with a holder
-// that has exited, one whose holder cannot be verified, one whose pid was
-// recycled, a hold that ends between the two reads, the break-arbitration
-// file behind a stale lock in each of its states, empty files on either
-// side of the grace window and dated in the future, and unreadable paths.
-// No `~/.traycer` is touched - the path is the probe's only input.
+// Use real lock files in a temporary directory to keep ~/.traycer untouched.
 
 let workDir: string;
 let lockPath: string;

@@ -42,10 +42,8 @@ export const workspacePrepareFoldersV10 = defineRpcContract({
   responseSchema: prepareWorkspaceFoldersResponseSchema,
 });
 
-// v1.1 folds the 4 standalone workspace-picker methods (T14) onto this
-// existing method name instead of shipping new ones (T18) - see the RPC
-// backward-compat decision log and `workspace/unary-schemas.ts`'s doc
-// comment on `workspacePrepareFoldersRequestSchemaV11` for the full design.
+// 1.1 shares this method for home lookup, path validation and recording or
+// listing recent workspaces.
 export const workspacePrepareFoldersV11 = defineRpcContract({
   method: "workspace.prepareFolders",
   schemaVersion: { major: 1, minor: 1 } as const,

@@ -56,8 +56,6 @@ export const ACCESS_METHODS: readonly string[] = [
 
 export interface AccessHostState {
   status: EnvironmentStatusResponseV14;
-  /** The host cannot answer `environment.status` (it is down). */
-  failStatus: boolean;
   notices: EnvironmentNotice[];
   review: EnvironmentReviewEntry[];
   providers: ProviderCliState[];
@@ -74,13 +72,11 @@ export interface RecordedRequest {
 
 export interface AccessHostReads {
   status: number;
-  notices: number;
-  review: number;
 }
 
 export interface AccessHost {
   readonly state: AccessHostState;
-  /** How many times the host was asked for each read. */
+  /** Counts requests for environment.status. */
   readonly reads: AccessHostReads;
   /** Every recorded write, in arrival order. */
   readonly requests: RecordedRequest[];
@@ -96,7 +92,6 @@ export function accessHostState(
 ): AccessHostState {
   return {
     status: environmentStatusFixture({}),
-    failStatus: false,
     notices: [],
     review: [],
     providers: [],
@@ -137,8 +132,6 @@ function buildAccessHostCore(
   const requests: RecordedRequest[] = [];
   const reads: AccessHostReads = {
     status: 0,
-    notices: 0,
-    review: 0,
   };
   const { client, messenger } = buildEnvironmentClient({
     hostId,
@@ -150,15 +143,12 @@ function buildAccessHostCore(
       },
       "environment.status": () => {
         reads.status += 1;
-        if (state.failStatus) throw new Error("the host is down");
         return state.status;
       },
       "environment.notices": () => {
-        reads.notices += 1;
         return { notices: [...state.notices] };
       },
       "environment.review": () => {
-        reads.review += 1;
         return {
           // A row a test built as `@1.2` keeps its facts.
           entries: state.review.map((entry) => ({

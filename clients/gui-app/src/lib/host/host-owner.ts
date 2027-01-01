@@ -5,7 +5,6 @@ import { queryClient } from "@/lib/query-client";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** Who owns a computer: a team or a person, by id. */
 export interface HostOwnerRead {
   readonly kind: "team" | "user";
   readonly id: string;

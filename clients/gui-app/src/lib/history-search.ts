@@ -189,10 +189,6 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
   sortExplicit: false,
 };
 
-/**
- * Is History showing anything other than the account's whole task feed, in its
- * default order?
- */
 /** How many filter choices narrow the list; the search text and the sort are not filters. */
 export function historyFilterActiveCount(search: HistorySearchState): number {
   return (

@@ -76,19 +76,12 @@ export interface ComposerBodyProps {
   /** Whether the message already has the settings it goes with. */
   readonly settingsLocked: boolean;
   readonly header: ReactNode;
-  /**
-   * Rendered between `header` and the composer card (`ComposerShell`) - the
-   * decision-log-mandated slot for a banner that must sit flush above the
-   * card itself, below any header. `null` for callers with
-   * nothing to show there (the chat composer routes its own rate-limit
-   * banner through a separate portal and never uses this slot).
-   */
+  /** Sits flush above ComposerShell, below the header. */
   readonly topBanner: ReactNode | null;
   /**
    * Which toolbar this surface wants. `"collapsed"` is the phone-width row,
    * which moves the secondary controls into a single options sheet. The
-   * calling surface decides, so `ComposerBody` itself stays viewport-agnostic;
-   * only the landing composer asks for `"collapsed"`, and only below `md`.
+   * calling surface decides so ComposerBody stays viewport-agnostic.
    */
   readonly toolbarLayout: "full" | "collapsed";
   /** Forwarded to `ComposerShell`; see its prop of the same name. */
@@ -249,10 +242,7 @@ export function ComposerBody({
     pendingPress.current = null;
     if (canSubmit && current()) send();
   }, [canSubmit, imageJobs, isIngestingImages, modelSlug, send]);
-  // Every prop both toolbars take, identical for either layout - only the
-  // desktop-only permission note below differs. Shared so the two branches
-  // cannot drift apart silently; the moment they need different values, stop
-  // spreading and pass them explicitly again.
+  // Share props to prevent drift. Pass any layout-specific values explicitly.
   const sharedToolbarProps = {
     store: toolbarStore,
     onAttachImages: paste.attachImageFiles,

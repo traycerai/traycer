@@ -75,65 +75,20 @@ export function getNestedRouteApplicationDeferralMs(
  * When a tab last saw an EXPLICIT nested-focus intent, as a position in one
  * session-wide monotonic sequence.
  *
- * Deliberately a second structure rather than a field on `pendingByTab` above:
- * that map is a 2-second optimistic guard which each read CONSUMES once the
- * router catches up, so it cannot answer a question asked minutes later.
- *
- * It exists for the route's pending artifact focus
- * (`use-epic-route-synchronization`). A cross-task artifact click lands on the
- * task before the artifact's record has projected, so the request waits - and
- * it has to be retired if the person meanwhile does something of their own,
- * instead of opening over whatever they moved to.
- *
- * `navigateNestedFocusWithDomRestore` is the boundary every such gesture
- * crosses: selecting a tile or a pane, closing one, splitting, a blank tab,
- * and an ordinary open. What matters as much is what does NOT cross it -
- * a projection arriving, a Y.Doc hydrating, the persisted layout restoring its
- * tiles, and route-sync's own auto-open, which commits through
- * `replaceNestedFocusRoute` instead. So a stamp taken at that boundary says
- * "the person acted", where any reading of canvas state says only "something
- * changed", and the two are the same thing only until a task finishes loading.
+ * Artifact focus may wait for projection long after the two-second pendingByTab
+ * guard expires or is consumed. A user choice in this tab should retire that
+ * request. Hydration, layout restoration, route auto-open and gestures in
+ * another tab should not.
  *
  * ## Why a shared sequence rather than a per-tab count
  *
- * The waiter has to tell an action that happened BEFORE its request from one
- * that happened after, so it samples this when the request is first seen and
- * compares later. The obvious encoding - count per tab, retire on "changed" -
- * has a hole: the per-tab entry is also DROPPED when the sampling surface
- * unmounts, and a dropped entry reads as a change. Under a root
- * `StrictMode` that is fatal, because the replayed mount runs the drop while
- * React RETAINS the sampled baseline: the surface then compares a baseline of
- * 1 against a re-read 0, calls that the person acting, and retires a request
- * nobody touched.
+ * Only a stamp strictly newer than the initial baseline supersedes a request.
+ * StrictMode can drop a tab while retaining the baseline, releasing before
+ * reacquiring even with reference counting. Missing stamps read zero. A shared
+ * increasing counter keeps the next choice newer even after a drop or eviction.
  *
- * Reference-counting the samplers does not help - StrictMode's replay is
- * release-then-reacquire, and the drop lands in the window between them.
- *
- * So the comparison is made ORDERED instead of merely unequal: stamps come
- * from one monotonic sequence shared by every tab, and a request is retired
- * only by a stamp strictly NEWER than its baseline. An absent entry then means
- * "no intent at least as new as your baseline", which is the conservative
- * answer, so dropping one is safe rather than load-bearing. Because the
- * sequence itself is never reset, a genuine intent after a drop still lands
- * above any older baseline, so supersession does not regress through the hole
- * the drop opens.
- *
- * `>` gives up nothing in exchange. Every later mark draws a stamp from the
- * shared sequence, so it is newer than any baseline taken before it - after a
- * drop or an eviction as much as without one. Absence is not a weaker "maybe
- * they acted"; it is the absence of evidence that they did.
- *
- * The sequence is a single integer, so what is unbounded is O(1).
- *
- * The per-tab map is NOT bounded by the mounted samplers, and it would be
- * wrong to claim so: a retained but route-inactive surface can commit a
- * navigation for a tab whose sampler is not mounted, so entries appear with
- * nobody to drop them. {@link forgetExplicitNestedFocusIntents} is therefore
- * promptness, not the bound; the bound is {@link MAX_TRACKED_TABS} below.
- *
- * Per tab, because the question is about the tab the request is landing in: an
- * intent in another task's canvas is not this person turning away from this
- * one.
+ * Inactive surfaces can navigate with no mounted reader to drop their entries.
+ * MAX_TRACKED_TABS bounds the map independently of cleanup.
  */
 let explicitIntentSeq = 0;
 const tabSignalsByTab = new Map<string, TabFocusSignals>();
@@ -146,18 +101,9 @@ type ChosenTile = Pick<NestedFocusTarget, "tileInstanceId">;
  * stamped from the one shared sequence so they can be ORDERED against each
  * other: whichever is higher is what happened last.
  *
- * They are separate stamps rather than one tagged value because a consumer
- * samples them through `useSyncExternalStore`, which needs a snapshot that is
- * referentially stable between renders - it reads each as a number, and
- * numbers are, a fresh object is not.
- *
- * Why the return needs a stamp of its own, rather than being the ABSENCE of a
- * choice: an absent stamp is already what a dropped one looks like, and
- * {@link forgetExplicitNestedFocusIntents} drops one on every root
- * `StrictMode` replay. If returning to a request were read off absence, a
- * dev-mode replay would revive a request the person had deliberately left -
- * and the auto-open's spent key, which exists to stop exactly that, would
- * also have to be undone on a signal that cannot tell the two apart.
+ * Separate numbers give useSyncExternalStore stable snapshots. Record returns
+ * per request with positive stamps. Absence also follows StrictMode cleanup and
+ * must never revive a spent auto-open key.
  */
 interface TabFocusSignals {
   /** The person chose a tile in this tab. Retires a waiting request. */
@@ -211,29 +157,20 @@ export function nestedFocusRequestIdentity(
 }
 
 /**
- * How many tabs' stamps are kept, most recently stamped first.
+ * Keep the most recently stamped tabs, oldest first.
  *
- * Eviction is safe for the same reason dropping one is: an evicted stamp reads
- * as `0`, which is never newer than a baseline, and the next intent for that
- * tab takes a fresh stamp from the shared sequence - still above any baseline
- * sampled before it. So the cap costs a retirement only for a tab that has sat
- * untouched through this many other tabs' gestures, which is long past the
- * point where a pending request is still waiting on anything.
+ * Eviction can lose a retirement after this many other tabs have been stamped.
+ * An evicted stamp reads as zero and cannot beat the baseline. The next
+ * choice still gets a fresh sequence number.
  */
 const MAX_TRACKED_TABS = 128;
 
 /**
  * Watch for any explicit intent. Returns the unsubscribe.
  *
- * Not keyed per tab: a consumer reads its own tab's count in its snapshot, and
- * the surfaces that read one at all are the mounted epic tabs - a handful,
- * each re-reading one number. A per-tab listener registry would be more
- * bookkeeping than the thing it saves.
- *
- * Needed because one gesture this count exists to catch moves nothing else a
- * consumer could subscribe to: re-selecting the tile that is already focused
- * leaves the canvas byte-identical, so without a notification here nothing
- * would re-render to notice the person had acted.
+ * A few mounted readers can cheaply check their own snapshots on every
+ * notification. Reselecting the focused tile changes no canvas state, so this
+ * notification may be the only way to notice the gesture.
  */
 export function subscribeExplicitNestedFocusIntents(
   onChange: () => void,
@@ -245,16 +182,12 @@ export function subscribeExplicitNestedFocusIntents(
 /**
  * Record an explicit nested-focus intent for this tab.
  *
- * Called at the TOP of the navigation boundary, before the target is prepared
- * and before any of its early returns. Every one of those returns still
- * represents the person having acted: closing the last tile prepares a `null`
- * target, re-selecting the tile already focused prepares an equal one, and a
- * window with no history controller prepares a target it never commits. The
- * gesture happened in all three.
+ * Stamp user navigation before preparing the target. Closing the last tile,
+ * reselecting the focused tile and navigating without a controller all count
+ * even when navigation returns early.
  *
- * Only reached when the caller declared `provenance: "user"`. Whether a commit
- * is a person's is the caller's to state and not this module's to infer - see
- * `NestedFocusProvenance`.
+ * Navigation callers declare user provenance explicitly. The history observer
+ * also records committed traversals that choose a tile.
  */
 export function markExplicitNestedFocusIntent(
   epicId: string,
@@ -385,15 +318,7 @@ export function lastReturnedToNestedFocusRequestSeq(
  * Drop a tab's stamp when its sampling surface goes, so a stamp is released
  * promptly rather than waiting for {@link MAX_TRACKED_TABS} to evict it.
  *
- * Safe to call at any moment, including while a surface still holds a baseline
- * sampled from the stamp being dropped - which a root `StrictMode` replay does
- * on every mount. A dropped stamp reads as `0`, and `0` is never newer than a
- * baseline, so the drop cannot retire a request; the next intent takes a fresh
- * stamp from the shared sequence, which is still above that baseline.
- *
- * Notifies when it actually removed one, because that is a `getSnapshot`
- * change and an external store owes its subscribers the news. The handful of
- * mounted readers each re-read one number and re-render only if it moved.
+ * Notify on removal. A missing stamp reads as zero, never above a baseline.
  */
 export function forgetExplicitNestedFocusIntents(
   epicId: string,

@@ -152,7 +152,7 @@ describe("boundFeedbackEvent", () => {
   });
 
   it("drops an oversize errorCause with no breadcrumbs present and names only what it dropped", () => {
-    // traycer#2467 review: the diagnostics cause chain carries an error's
+    // The diagnostics cause chain carries an error's
     // message and stack with no bound, and an event captured before any
     // breadcrumb exists has no `breadcrumbs` field at all.
     const event = feedbackEvent("short", {
@@ -234,7 +234,6 @@ describe("boundFeedbackEvent", () => {
   });
 
   it("keeps the first 4 MiB of a one-line blob in the attachment, not just the lines before it", () => {
-    // Round 2 of #2467: the attachment cut must not snap to a line break.
     const header = "Type: bug\n\nWhat they were trying to do:\n";
     const blob = '{"k":"v"}'.repeat(600_000); // about 5.7 MiB, one line
     const text = header + blob;

@@ -19,7 +19,6 @@ import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
 import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** The request, plus the host that serves the task. */
 export interface SetTaskKindVariables extends SetTaskKindRequest {
   readonly kind: ListedTaskKind;
   readonly hostId: string;
@@ -66,7 +65,6 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
   );
 }
 
-/** What a failed change of kind says, by the kind asked for. */
 function setTaskKindFailed(kind: ListedTaskKind): string {
   return kind === "factory"
     ? "Couldn't make this task a factory."

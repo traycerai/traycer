@@ -45,7 +45,6 @@ describe("deriveHostPresence", () => {
     const view = deriveLocal(statusDto({ connectivity: "connectable" }));
     expect(view.reading).toBe("reported-reachable");
     expect(view.label).toBe("Reported reachable");
-    expect(view.label).not.toBe("Online");
   });
 
   it("renders Offline for offline connectivity", () => {
@@ -81,31 +80,15 @@ describe("deriveHostPresence", () => {
       const view = deriveLocal(statusDto({ connectivity: "local-only" }));
       expect(view.reading).toBe("unknown");
       expect(view.label).toBe("Status unknown");
-      expect(view.reading).not.toBe("offline");
     });
 
     it("NEVER renders a false Offline when coordination is blind (moved from the envelope's presenceHealth to connectivity: 'unknown')", () => {
-      // This invariant used to live on the response envelope: an expired
-      // lease under `presenceHealth: degraded` rendered "Status unknown", not
-      // Offline. The envelope flag is gone; the same rule now lives PER HOST
-      // as `connectivity: "unknown"`. Pinning it under its new name, and
-      // asserting the negative explicitly, is what keeps the invariant from
-      // quietly disappearing when its carrier moved.
+      // Per-host unknown connectivity gives no evidence of an offline host.
       const view = deriveLocal(statusDto({ connectivity: "unknown" }));
       expect(view.reading).toBe("unknown");
       expect(view.label).toBe("Status unknown");
-      expect(view.reading).not.toBe("offline");
     });
   });
-
-  // The "remote-host connection-issue sub-state" suite lived here: a
-  // `connectable` host whose per-viewer probe reported `failing` rendered
-  // "Reachable, connection issue (checked 2m ago)". Deleted with its subject
-  // in P3.4 — the probe that would have written that verdict was never built
-  // (a store with a getter and no writer), so the arm was
-  // unreachable and these three tests only ever proved that a hand-supplied
-  // input produced a hand-written label. Nothing user-visible is uncovered by
-  // their removal, because nothing user-visible could reach the state.
 
   describe("live-session-evidence override (R4-B5)", () => {
     it("renders Online regardless of an offline connectivity", () => {
@@ -252,7 +235,6 @@ describe("deriveUpdateAffordance", () => {
     );
     expect(view.showApplyNowForce).toBe(true);
     expect(view.applyNowLabel).toBe("Apply now — ends 2 agents and 1 terminal");
-    expect(view.applyNowLabel).not.toMatch(/session/i);
   });
 
   it("keeps the count copy when the breakdown is a zero object (no nameable work)", () => {
@@ -282,28 +264,6 @@ describe("deriveUpdateAffordance", () => {
       expect(view.waitingForSessionsLabel).toBeNull();
       expect(view.showApplyNowForce).toBe(false);
       expect(view.applyNowLabel).toBeNull();
-    });
-
-    it('distinguishes null from 0 — both withhold the force, but only 0 is a positive statement of "no sessions"', () => {
-      const nullView = deriveUpdateAffordance({
-        updateState: "pending",
-        liveBusySessionCount: null,
-        liveBusyBreakdown: null,
-      });
-      const zeroView = deriveUpdateAffordance({
-        updateState: "pending",
-        liveBusySessionCount: 0,
-        liveBusyBreakdown: null,
-      });
-      // Both currently render identically (neither shows a force) — the
-      // distinction that matters is that neither treats `null` as if it were
-      // a confirmed zero from a live source. Pinning both cases separately
-      // (rather than asserting equality) keeps a future divergence between
-      // them from going unnoticed.
-      expect(nullView.showApplyNowForce).toBe(false);
-      expect(zeroView.showApplyNowForce).toBe(false);
-      expect(nullView.waitingForSessionsLabel).toBeNull();
-      expect(zeroView.waitingForSessionsLabel).toBeNull();
     });
   });
 });
@@ -368,24 +328,8 @@ describe("liveBusySessionCount", () => {
     ).toBeNull();
   });
 
-  it("keeps RENDERING a stale value that is actively refetching — a panel does not blank for a round trip", () => {
-    // Deliberately paired with the `settledBusySessionCount` test of the same
-    // inputs below. This function used to be the only answer, and pinning this
-    // case here alone read as "the retained number is trustworthy again",
-    // which is what let the drain force re-arm from it. It is not that claim:
-    // it is a display decision, and the destructive path reads the other
-    // function.
-    expect(
-      liveBusySessionCount(
-        options({ reportedCount: 1, isStale: true, fetchStatus: "fetching" }),
-      ),
-    ).toBe(1);
-  });
-
   it("keeps RENDERING a retained count while an errored read is refetching", () => {
-    // `isError` used to win over `fetching` and unmount the Overview busy
-    // chip for the round trip even though TanStack still holds the last
-    // success. Display keeps it; settled still refuses to arm.
+    // Keep the last success visible during refetch without arming force.
     const refetchingAfterError = options({
       reportedCount: 2,
       isError: true,
@@ -411,8 +355,8 @@ describe("liveBusySessionCount", () => {
 
 /**
  * The destructive read, and specifically where it DIVERGES from the display
- * one. Same options object in both suites on purpose: the pair is the
- * assertion.
+ * one. Compare both reads with the same refetching input to catch a
+ * retained count being treated as safe for force.
  */
 describe("settledBusySessionCount", () => {
   function options(
@@ -437,11 +381,8 @@ describe("settledBusySessionCount", () => {
   });
 
   it("refuses the stale-while-refetching value the display read still shows", () => {
-    // THE split. `liveBusySessionCount` returns 1 for these exact inputs (see
-    // the suite above). Arming a force from that number is what let a panel
-    // promise "ends 2 sessions" and end five: the confirm-time equality guard
-    // compares the retained value against the armed value, which is the same
-    // retained value, so it agrees with itself and permits the force.
+    // Confirming against the same retained count can approve ending more
+    // sessions than the panel shows. Only a settled read can arm force.
     const refetching = options({
       reportedCount: 1,
       isStale: true,

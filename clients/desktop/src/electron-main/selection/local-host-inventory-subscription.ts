@@ -322,14 +322,8 @@ export function startLocalHostInventorySubscription(
     // Captured at OPEN, and carried with every snapshot this client produces.
     // The stream speaks for this account for its whole life.
     openedUserId = identity.userId;
-    // A `const` per open, threaded into the stream's callbacks as a parameter
-    // rather than read out of module state when a snapshot arrives. Reading it
-    // at DELIVERY time was a defect a test caught: a frame arriving on a
-    // torn-down session after a re-attach would be stamped with the NEW
-    // account's generation - the exact mis-attribution the stamp exists to
-    // prevent, reintroduced by the stamp itself. Each stream now carries the
-    // generation that was in force when THAT stream opened, whatever has
-    // happened since and whatever order the callbacks run in.
+    // Capture the generation per open so a late frame from a closed stream
+    // keeps its original account's generation after an account switch.
     const generationAtOpen = identity.generation;
     client = deps.openStreamClient(endpoint, identity.userId);
     if (client === null) {

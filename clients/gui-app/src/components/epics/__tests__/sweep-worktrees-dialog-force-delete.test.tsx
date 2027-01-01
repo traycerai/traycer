@@ -77,8 +77,6 @@ const testState = vi.hoisted(() => {
       worktrees: [] as SweepKickoff["worktrees"],
     },
     removed: [] as string[],
-    // Structured since the cleanup runner started keeping the host's reason for
-    // the toast. The dialog's own row state is still per-path.
     failed: [] as Array<{ worktreePath: string; reason: string }>,
     uncertain: [] as string[],
     rows: [] as TestRow[],

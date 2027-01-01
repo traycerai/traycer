@@ -21,7 +21,6 @@ const ALL_SURFACES: ReadonlyArray<SurfaceGroupId> = [
   "statusBar",
 ];
 
-/** Every surface but the one under test, for the isolation half of each case. */
 function otherSurfaces(surface: SurfaceGroupId): ReadonlyArray<SurfaceGroupId> {
   return ALL_SURFACES.filter((entry) => entry !== surface);
 }
@@ -46,14 +45,9 @@ function withArrangement(
   };
 }
 
-// No topBar region carries a Position row and topBar owns no order group
-// (`SURFACE_ORDER_GROUPS.topBar` is empty), so topBar has no region-level
-// "Position move" distinct from its surface-only fields. Chat has one
-// order-less region with a Position row (Minimap) and it reads the very field
-// that is chat's own surface-only field (`minimapSide`), so one row covers
-// both. Composer owns no surface-only field (`SURFACE_FIELDS_CHANGED.composer`
-// is `() => false`), so the page never offers Reset on Composer unless a value
-// or an order moved.
+// TopBar has a surface placement field, but its regions have no Position
+// rows or order groups. Minimap position also tests the chat surface field
+// `minimapSide`. Composer has no surface-only arrangement field.
 const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "topBar: a value change on a region (Tracy)",
@@ -115,13 +109,11 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
     snapshot: withArrangement({ highlightUnread: "worth-reading" }),
   },
   {
-    // `agentRows` is stored in the Resource monitor's bag but is a Sidebar row.
     name: "sidebar: the agent rows' readings, though they live in the Resource monitor's values (T4)",
     surface: "sidebar",
     snapshot: withOverrides({ resourceMonitor: { agentRows: true } }),
   },
   {
-    // `toolbarStyle` is stored in the Model bag but is a Composer area row.
     name: "composer: the toolbar's style, though it lives in Model's values (T4)",
     surface: "composer",
     snapshot: withOverrides({ model: { toolbarStyle: "bordered" } }),

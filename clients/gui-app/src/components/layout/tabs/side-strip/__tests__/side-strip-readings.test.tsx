@@ -290,7 +290,7 @@ describe("SideStripReadings", () => {
     expect(usage.getAttribute("data-form")).toBe("readout");
     expect(resource.getAttribute("data-form")).toBe("readout");
 
-    // usage limits lead, the resource monitor follows (L-156's order).
+    // Usage limits come before the resource monitor.
     expect(
       usage.compareDocumentPosition(resource) &
         Node.DOCUMENT_POSITION_FOLLOWING,

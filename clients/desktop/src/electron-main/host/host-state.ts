@@ -26,14 +26,8 @@ import {
 
 export type { HostEndpointReachabilityProbe } from "./host-endpoint-reachability";
 
-// Observed on-disk state readers + derived readiness/activation logic for
-// `HostController` (Host Update Layer Redesign Tech Plan, "Desktop main:
-// HostController" > "State model"). Desktop cannot import the CLI's
-// `HostInstallRecord`/`HostStagedRecord` types (they live in
-// `clients/traycer-cli`, not `clients/shared`, and this ticket must not
-// modify that workspace) - these are desktop-local mirrors of the on-disk
-// JSON shapes the CLI writes, read directly rather than duplicating the
-// CLI's own reader/writer logic.
+// Desktop reads the fields it needs from the CLI’s on-disk install and staged
+// records. The full schemas live in protocol/config/installation-records.
 
 export type HostInstallPlatform = "darwin" | "win32" | "linux";
 export type HostInstallArch = "arm64" | "x64";
@@ -260,20 +254,9 @@ export async function readHostLayer0Record(
 
 /**
  * The runtime identity the live host is currently publishing, or `null`
- * when there is no reachable running host. Fixup A3: `readPidMetadataState`
- * is a STRUCTURAL parse only (pid.json well-formed) - it says nothing about
- * whether the process it names is still alive. A crash/OOM/Task-Manager
- * kill leaves a stale-but-well-formed `pid.json` behind, which a
- * structural-only read reports as "running" - the exact bug that made
- * `recoverIfDown` skip restarting a genuinely dead host (it read this same
- * function and short-circuited to `ok`). Every "is the host running"
- * decision in `HostController` (`getStatus`, `recoverIfDown`,
- * `convergeReadyPackagedMac`, `applyPendingLoginItemRevisionIfIdle`) goes
- * through this one function, so a real liveness probe here fixes all of
- * them at once: the pid must belong to a live OS process AND the websocket
- * endpoint must actually accept a connection, matching the same two checks
- * `HostLifecycle.reloadSnapshot`'s `toReachableSnapshot` already applies to
- * the renderer-facing snapshot. `reachabilityProbe` is threaded in (not
+ * when unreachable. A crash can leave valid pid.json metadata, so reject
+ * dead or recycled PIDs even if the socket answers. An indeterminate
+ * identity leaves the decision to the probe. The probe is injected (not
  * imported directly) so tests can substitute a deterministic stub instead
  * of depending on a real TCP listener bound to the fixture's `websocketUrl`
  * - production callers pass `canReachHostWebsocketUrl` from `./host-lifecycle`.
@@ -427,12 +410,8 @@ export function deriveActivationState(
 export function attestedInstallGenerationFromDisk(
   record: DesktopHostInstallRecord,
 ): string {
-  // The RECORD, never a rebuilt `{installId, installedAt, archiveSha256,
-  // version}` literal (cold review of the Q3 supervisor-admission patch, F1;
-  // the CLI's five sites were migrated in `bafc226ec`). Any value carrying the
-  // four fields satisfies `InstallGenerationIdentity`, so a per-site mapping
-  // buys nothing and can drift with no type error - point `installedAt` at a
-  // different field here and nothing catches it.
+  // Pass the record directly. Rebuilding InstallGenerationIdentity can silently
+  // substitute a different field of the same type.
   //
   // That matters HERE specifically because this string is compared against one
   // the CLI computes: desktop main captures the fingerprint from disk and

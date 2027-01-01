@@ -345,7 +345,6 @@ describe("resolveRememberedFolderIntent", () => {
   });
 
   it("keeps an existing-branch checkout only when present and checked out nowhere", () => {
-    // Present and free -> valid.
     expect(
       resolveRememberedFolderIntent({
         remembered: rememberedExisting("feat/y"),
@@ -353,7 +352,6 @@ describe("resolveRememberedFolderIntent", () => {
         folder: folderContext({}),
       }),
     ).toEqual(rememberedExisting("feat/y"));
-    // Branch gone -> null.
     expect(
       resolveRememberedFolderIntent({
         remembered: rememberedExisting("feat/y"),

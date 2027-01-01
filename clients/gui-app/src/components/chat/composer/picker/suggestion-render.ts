@@ -199,13 +199,8 @@ export function createComposerSuggestionRender<
     // Returning to ROOT re-arms root's prose rules on a query the section
     // exempted, which nothing else re-evaluates.
     //
-    // This is the mirror of the note on `inGithubMentionSection`: the step
-    // lives in the store and moves without the editor moving, so no `onUpdate`
-    // follows a Back. Only the drill-IN direction was covered. A real title the
-    // section legitimately allowed - `fix(relay): stop the busy-loop, again` -
-    // therefore survived the return to root, where the comma is prose, leaving
-    // the root menu open on it and its workspace and epic providers fetching
-    // for a query root would never have opened for.
+    // Back changes the picker step without necessarily triggering an editor
+    // `onUpdate`. A section query can contain prose that closes root.
     //
     // Store-subscribed rather than hooked into the Back row, because Back is
     // one of several ways the step returns to root (click, keyboard commit)

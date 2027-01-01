@@ -61,10 +61,6 @@ describe("managedCommand.deliverHeld@1.0 request", () => {
     ).toThrow();
   });
 
-  // An empty array used to parse as "deliver nothing" and resolve as an
-  // empty, fully-successful response - indistinguishable on the wire from a
-  // real delivery. Nothing a person can do produces it; it is what a caller
-  // that meant `null` gets from building the array off an empty selection.
   it('rejects an empty commandIds array rather than accepting it as "deliver nothing"', () => {
     expect(() =>
       managedCommandDeliverHeldRequestSchema.parse({
@@ -180,10 +176,7 @@ describe("managedCommand.deliverHeld@1.0 response - unattributed failures", () =
   });
 
   it("rejects a commandId field on the unattributed shape", () => {
-    // Zod's default (non-strict) object parsing drops unknown keys rather
-    // than rejecting them, so this only proves the field does not survive a
-    // parse - not that providing it throws. That is the property this test
-    // actually needs: a caller cannot smuggle a commandId through this shape.
+    // The non-strict object strips `commandId` without throwing.
     const parsed = managedCommandHeldReleaseUnattributedSchema.parse({
       commandId: "should-not-survive",
       code: "delivery_state_unreadable",

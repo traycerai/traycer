@@ -1,41 +1,20 @@
 /**
- * `chat.subscribe@1.22`, the open-harness-id line: every leaf a client merely
- * HEARS a harness through, reopened to a plain string on the wire.
+ * On chat.subscribe@1.22, observed harness ids travel as strings. Render
+ * unknown ids as generic agents. Through 1.21, a closed enum can force
+ * CHAT_HARNESS_REQUIRES_NEWER_CLIENT even for a sender the chat only heard
+ * from.
  *
- * The problem this line answers. A chat records who it heard from: an A2A
- * reply's `sender.harnessId`, the steer block that shows it, an event's
- * `actor`, a provider notice, a plan's source, a session announcement. Through
- * `1.21` each of those is a closed enum, so a client that predates a harness
- * cannot decode a chat that merely exchanged a message with an agent on it,
- * and the host refuses the whole chat rather than send a frame the client
- * would drop (`CHAT_HARNESS_REQUIRES_NEWER_CLIENT`). That refusal was the
- * honest answer while the enum was closed; this line is what makes it
- * unnecessary for the heard-from case. A chat on Claude that received one
- * reply from a Command Code agent opens on a `1.22` peer whatever that peer's
- * enum ends at. Renderers treat an id they do not recognise as a generic
- * agent, never as a failure.
+ * Keep ids closed where the client must drive the harness through the
+ * composer, pickers or send path. This includes run settings, active and
+ * held wake session chains, active turns, queued settings and fallback
+ * tuples. Session anchors also stay closed because each union member has
+ * its own resume payload. Withhold message and row-context anchors a peer
+ * cannot decode.
  *
- * What stays CLOSED, on purpose. The leaves a client would have to DRIVE keep
- * the enum: the chat's run settings, its active session chain and held wake
- * chains, the active turn, a queued prompt's settings and the fallback tuples
- * all seed the composer, the pickers and the send path, which cannot act on a
- * harness they cannot name. A row's `sessionAnchor` (on the message and in the
- * row context) stays closed too, for a different reason: it is a discriminated
- * union with a per-harness resume payload, so an unknown arm has no string to
- * decode into. The host withholds an anchor a peer's line cannot decode, as it
- * already does for `1.9`-`1.20`. Those carriers are what the host's floor
- * still refuses or withholds; everything in this module is what it no longer
- * needs to.
- *
- * Copies are DERIVED from the live schema (`.extend`, or a spread of `.shape`
- * with the check re-applied where a refinement makes `.extend` refuse), never
- * hand-copied field for field. The hand-copy convention next door is for
- * FREEZES, where a later field must not leak onto a released line; here the
- * opposite is wanted - one leaf widens and every other field keeps flowing from
- * the live schema at its live type. `persistence/chat-sync/open-harness.ts`
- * does the same for the cloud record and this module reuses its
- * `openHarnessIdSchema`; the two leaf tables differ because this one is the
- * wire's, which keeps the run settings closed and the session anchor present.
+ * Derive widened schemas from live shapes and reapply refinements when
+ * spreading. Frozen wire variants must instead exclude later additions.
+ * Cloud records share openHarnessIdSchema but differ in run settings and
+ * session anchors.
  *
  * The leaves, as the `chat.subscribe` server frames carry them:
  *
@@ -141,11 +120,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 // ---- Records ----------------------------------------------------------- //
 //
-// The record-level copies (senders, content blocks, messages, events, the chat)
-// live in `persistence/epic/open-harness-records.ts`, where the transcript
-// reader library can reach them without a persistence module importing from
-// the wire layer. Re-exported here so a client reads the whole `1.22` surface
-// from one place.
+// Keep record schemas in persistence so transcript readers need no wire
+// dependency. Re-export them here for clients using the 1.22 surface.
 export {
   openAgentSenderSchema,
   openAssistantMessageSchema,

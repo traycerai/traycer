@@ -28,12 +28,10 @@
  *   - `turn.started` / `turn.completed` / `turn.interrupted`: `turnId` and time.
  *   - `turn.stopped`: returns `null` when `turnId === null`; otherwise keeps
  *     `message` and `messageId`.
- *   - `send.failed`: kept only when `notificationAnchorRowSource(event)` is
- *     non-null (`metadata.notificationAnchor === true` and non-null `message`),
- *     with `turnId: null` and `message` / `metadata.code` filtered by
- *     `errorCardText`.
- *   - `approval.*`, `interview.*`, non-anchor `send.failed`, and all other
- *     event types return `null`.
+ *   - `send.failed` requires a notification anchor and a non-null message.
+ *     The copy clears `turnId`. Queued preparation failures retain the message
+ *     and metadata. Other anchors use `errorCardText` for message and code.
+ *   - Other events return `null`.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";

@@ -67,12 +67,8 @@ export interface HostInventoryStreamClientOptions {
  *
  * Exported for ONE purpose: a test pins it against
  * `hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor`, so
- * registering a minor without adding an arm here fails loudly. The discipline
- * is `chat-records-stream-client.ts`'s, and it is here at minor 0 rather than
- * being added later on purpose - that file's own history is a minor being
- * negotiated and then parsed by the arm below it, silently dropping the very
- * fields the minor existed to carry, and the ladder is only safe if it starts
- * this way.
+ * a new minor above the parser ceiling fails that check. Add its parser
+ * before raising the ceiling to avoid silently dropping new fields.
  */
 export const HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING = 3;
 

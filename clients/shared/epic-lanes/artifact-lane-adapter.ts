@@ -140,30 +140,15 @@ export interface ArtifactLaneAdapterSources {
 export interface ArtifactLaneAdapter
   extends LaneAdapter<DocReplicaEvent>, LaneRequester<ArtifactLaneRequest> {
   /**
-   * Close the socket and retire the current generation, keeping the host
-   * binding so a later {@link openTransport} resumes decoding into the same
-   * consumer.
-   *
-   * The same retained-handle pair the state and status lanes carry, and it is
-   * needed here for the same reason: a window that detaches its transport
-   * (a retained-dirty buffer that must stop dialling a host the window has
-   * left) has to stop every lane it holds, and a body lane is one of them. An
-   * adapter without this pair can only be torn down by `detach`, which drops
-   * the host binding - so every reopen would have to rebuild the adapter, and
-   * a body rebuilt that way would attach under a FRESHLY READ epoch rather
-   * than the one it was serving.
-   *
-   * Split from {@link openTransport} rather than offered as one `reconnect`
-   * because the reseed path closes BEFORE it discards local state and opens
-   * AFTER: the re-subscribe reads `readDocSeed`, and an offer taken before the
-   * discard would name a replica this client has just thrown away.
+   * Stop dialing a host the window left, even for retained dirty buffers.
+   * Retire the generation but keep the host binding for {@link openTransport}.
+   * Close before discarding local state and reopen afterwards so readDocSeed
+   * cannot offer the discarded replica.
    */
   closeTransport(): void;
   /**
-   * Reopen under the epoch this adapter was BUILT with - never a re-read one.
-   * `authorityEpoch` is fixed for the adapter's life (it is baked into the
-   * open request), so a reopen that picked up a newer epoch would silently
-   * change which generation this body belongs to.
+   * Reuse the epoch fixed at construction. Reading a newer epoch would silently
+   * move this body to another generation.
    */
   openTransport(): void;
   needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean;
@@ -191,11 +176,8 @@ export type SessionRecordsAnswer =
   readonly (ArtifactSessionRecordV110 | null)[];
 
 /**
- * The wire's closed reason code, in the seam's vocabulary.
- *
- * Both enums are CLOSED and this is a total mapping, so a code added by a
- * future minor is a compile error here rather than a body that silently renders
- * the wrong affordance - which is the reason neither side is free text.
+ * Keep both enums closed and the mapping exhaustive so a new wire code fails
+ * compilation before it can display the wrong action.
  */
 function unavailableCodeOf(
   code: ArtifactSubscribeUnavailableCodeV12,
@@ -233,12 +215,7 @@ export function createArtifactLaneAdapter(
   const guard = createGenerationGuard();
   let host: AdapterHost<DocReplicaEvent> | null = null;
   let client: ArtifactLaneStreamClient | null = null;
-  /**
-   * Whether the body is currently being served, so `doc-ready` marks a
-   * TRANSITION rather than repeating on every frame. The seam's own wording -
-   * "emitted on first observation and on every recovery transition" - is what
-   * this boolean encodes.
-   */
+  // Announce doc-ready on first service and recovery, once per transition.
   let ready = false;
   /**
    * Set by a terminal `unavailable`. No later frame arrives on this
@@ -308,22 +285,16 @@ export function createArtifactLaneAdapter(
           ...(frame.servedMinor === undefined
             ? {}
             : { servedMinor: frame.servedMinor }),
-          // LOAD-BEARING. `seededFromOffer` present means these bytes are a
-          // DELTA against the offer this client sent, so they must be merged
-          // into the very replica that produced it; installing them wholesale
-          // would drop every byte the delta legitimately omitted. Absence means
-          // a full seed, and every non-delta case - a cold attach, a guid that
-          // did not match, an unparseable state vector, any host-side fallback
-          // - is deliberately indistinguishable, because a full seed is always
-          // safe to install.
+          // Merge a delta into the replica that supplied the offer. Replacing
+          // it would lose the bytes the host omitted. Without the flag, cold
+          // starts, GUID mismatches, invalid vectors and other fallbacks all
+          // supply a full seed.
           seed: frame.seededFromOffer === true ? "delta-against-offer" : "full",
         });
       },
       onDocUpdate: (frame: ArtifactDocUpdateFrame, bytes: Uint8Array) => {
-        // The guid rides the event and the REPLICA owns the drop: bytes naming
-        // a guid it does not hold describe a document it does not have.
-        // Enforcing that here would push a core replica invariant into every
-        // adapter, where it would be enforced three times and eventually twice.
+        // The replica checks the GUID and drops updates for documents it lacks.
+        // Keep that rule shared across adapters.
         emit({
           kind: "doc-update",
           authorityEpoch: frame.authorityEpoch,
@@ -404,11 +375,8 @@ export function createArtifactLaneAdapter(
         if (!accepts(generation)) return;
         if (status !== "open") endRecordQuestions();
         if (status !== "open" && continuity !== "held") {
-          // A body that is not connected is not being served, so the next
-          // `doc` frame is a recovery transition and must re-announce
-          // readiness. Without this the reattach after a reconnect would be
-          // silent, and a consumer that tore its editor binding down on the
-          // drop would never be told it may rebind.
+          // Without held continuity, announce readiness on the next doc so the
+          // consumer can rebind its editor.
           ready = false;
         }
         host?.reportStatus({
@@ -440,10 +408,8 @@ export function createArtifactLaneAdapter(
     },
 
     /**
-     * The doc class does not resume by position: a body's resume state is
-     * "which document, and how much of it do I hold". Answering with a cursor
-     * would mean inventing a meaningless position, which is precisely why
-     * `ResumeOffer` is a union.
+     * Bodies resume from a document GUID and state vector. A position alone
+     * cannot describe which edits the replica holds.
      */
     resumeOffer(): ResumeOffer {
       const seed = readDocSeed();
@@ -466,11 +432,7 @@ export function createArtifactLaneAdapter(
 
     closeTransport(): void {
       guard.next();
-      // `ready` is cleared for the same reason `detach` clears it: the body is
-      // no longer being served, so the next `doc` frame is a RECOVERY
-      // transition and has to re-announce readiness. Leaving it set would make
-      // the reattach silent, and a consumer that tore its editor binding down
-      // on the close would never be told it may rebind.
+      // Reopening must announce readiness again so the editor can rebind.
       ready = false;
       closeStreamClient();
     },

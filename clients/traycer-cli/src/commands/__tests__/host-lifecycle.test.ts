@@ -17,11 +17,8 @@ import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { HostLifecycleMode } from "@traycer/protocol/config/host-lifecycle-policy";
 import type { ServiceDefinitionRefreshOutcome } from "../service-refresh";
 
-// `traycer host lifecycle get | set <mode>` - the CLI half of the host
-// lifecycle setting. These tests exercise the commands against a REAL temp
-// host home (write/read `lifecycle-policy.json` for real), and only mock the
-// pid-metadata read that decides `hostRunning`, the same way
-// `host-status-observational.test.ts` mocks it for `host status`.
+// Read and write lifecycle-policy.json in a real temporary host home.
+// Stub the PID metadata used to determine whether the host is running.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -257,7 +254,6 @@ describe("host lifecycle get/set commands", () => {
   });
 
   it("does not add the restart note when the host is not running", async () => {
-    // Default mock: readHostPidMetadata resolves null (not running).
     const { buildHostLifecycleSetCommand } = await import("../host-lifecycle");
 
     const result = await buildHostLifecycleSetCommand({

@@ -8,12 +8,8 @@ import {
 // runtime/environment toggle. There is deliberately no shipped setter or
 // exported test-only bypass.
 //
-// AFTER THE CUTOVER it returns `eligible` for every shipped platform: `host
-// update` runs every arm on the attempt executor from `host/update-run.ts`,
-// and a shadow verdict would refuse the command outright. The function stays
-// - rather than the gate being deleted - so a future rollout has one explicit
-// place to narrow, and so every caller's `!== "eligible"` arm stays reachable
-// from a test-file-scoped `vi.mock` of this module.
+// Every shipped platform uses the executor. Keep the policy centralized
+// so a rollout can narrow it and tests can mock shadow refusals.
 describe("decideUpdateExecutorCohort - static, eligible on every shipped platform", () => {
   it.each(["darwin", "win32", "linux"] as const)(
     "returns eligible for %s with zero side effects",
@@ -44,18 +40,8 @@ describe("decideUpdateExecutorCohort - static, eligible on every shipped platfor
     expect(seamNames).toEqual([]);
   });
 
-  // The capability/selection division, made executable rather than only
-  // commented (Ticket 05, T2/T3 author's baseline sign-off).
-  //
-  // The eligible arm used to be `Exclude<HostInstallPlatform, "darwin">`, which
-  // put a ROLLOUT decision in a TYPE. The cost was not a disabled path but an
-  // untestable one: an eligible darwin verdict could not be constructed even
-  // with this module mocked, and the repo bans the casts that would force one.
-  //
-  // The cutover INVERTED this test's second half: production now RETURNS
-  // eligible for darwin, which is precisely the verdict the old type could not
-  // express. Both halves are still worth pinning together - the type admits
-  // every shipped platform, and so does the shipped policy.
+  // The type must represent every shipped host platform independently of
+  // rollout policy so tests can model eligibility without casts.
   it("production RETURNS eligible for darwin - the verdict the old arm could not even express", () => {
     const expressible: UpdateExecutorCohortVerdict = {
       kind: "eligible",

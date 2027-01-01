@@ -602,7 +602,7 @@ type TileState = "loaded" | "loading" | "reconnecting" | "unmounted";
 /**
  * The chat's tile mounted live in `TARGET`, in the state asked for, then hidden:
  * behind a spec in the same pane, or in a header retained behind another. The
- * chip is rendered beside it. The host answers no lookup unless `answers`.
+ * chip is rendered beside it.
  */
 export async function mountHiddenTile(input: {
   readonly state: TileState;

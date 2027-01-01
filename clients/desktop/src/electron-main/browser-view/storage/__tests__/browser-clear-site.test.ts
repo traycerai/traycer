@@ -28,10 +28,8 @@ vi.mock("../../../app/logger", () => ({
 }));
 
 /**
- * One jar that answers both halves of the clear: the removal API the routine
- * drives, and the `changed` stream the observer listens to. They are the same
- * object in Electron, and the echo this ticket has to prevent only exists
- * because they are - a fake that split them could not show the echo at all.
+ * Electron uses one jar for removals and changed events. Splitting the fake
+ * would hide the echo the observer must suppress.
  */
 class FakeClearSiteSession implements BrowserSiteClearSession {
   private readonly jar: Cookie[] = [];
@@ -65,8 +63,7 @@ class FakeClearSiteSession implements BrowserSiteClearSession {
       );
       if (index === -1) return Promise.resolve();
       const [removed] = this.jar.splice(index, 1);
-      // Chromium removes from the jar and then fires `changed`; the echo this
-      // ticket suppresses is that event.
+      // Chromium fires changed after removal.
       if (removed !== undefined) this.listener?.({}, removed, "explicit", true);
       return Promise.resolve();
     },
@@ -146,11 +143,8 @@ describe("clearBrowserSite", () => {
       "https://app.example.com",
     ]);
 
-    // The unrepresentable cookie has no URL to remove it by, so it stays - but
-    // it does not abort the clear: every other cookie of the site is gone, the
-    // localStorage pass still ran, and the removals that were issued are
-    // durable. Before this, one such cookie left the site half signed out with
-    // its removals unflushed.
+    // A cookie without a usable removal URL stays. Still clear the rest of the
+    // site and flush the removals for durability.
     expect(session.names()).toEqual(["exämple", "lookalike", "other-site"]);
     expect(session.clearedStorage).toEqual([
       { origin: "https://app.example.com", storages: ["localstorage"] },
@@ -285,7 +279,6 @@ describe("clearBrowserSiteLocalStorage", () => {
       ),
     ).rejects.toThrow();
 
-    // Stopped before reaching the second or third origin.
     expect(session.clearedStorage).toHaveLength(1);
   });
 });
@@ -459,14 +452,10 @@ describe("clearBrowserSite delta behaviour", () => {
       const delta = deltas[0];
       if (delta === undefined) throw new Error("expected a flushed delta");
       expect(delta.domain).toBe("example.com");
-      // The complete picture of the scope: nothing left.
       expect(delta.cookies).toEqual([]);
-      // And the removals are NAMED, which is the half that actually does the
-      // work now (ticket 14). `example.com` is typically unwatermarked - known
-      // to the host only through a whole-jar capture - and an observed empty
-      // picture may not bury an unwatermarked domain. So an empty `cookies`
-      // alone would tombstone nothing and "clear cookies for this site" would
-      // silently do nothing to the store; it is `removedKeys` that buries.
+      // A domain known only from a whole-jar capture may lack a watermark.
+      // Empty cookies cannot delete its stored keys, so removedKeys must name
+      // them.
       // Derived through the capture routine rather than spelled out, for the
       // same reason the observer's own byte-identity test does: a removal only
       // matches a stored key if the two normalise identically.

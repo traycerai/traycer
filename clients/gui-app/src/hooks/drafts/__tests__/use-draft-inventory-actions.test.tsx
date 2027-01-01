@@ -255,9 +255,6 @@ describe("useDraftInventoryActions", () => {
       draft_age: "under_1h",
       used_search: false,
     });
-    expect(useNewConversationModalOpenStore.getState().request?.epicId).toBe(
-      "epic-open-test",
-    );
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       epicId: "epic-open-test",
       parentId: null,

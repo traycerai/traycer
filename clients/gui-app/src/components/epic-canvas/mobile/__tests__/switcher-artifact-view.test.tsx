@@ -60,7 +60,6 @@ interface TestHolder {
     readonly allIds: readonly string[];
     readonly byId: Readonly<Record<string, TestArtifact>>;
   };
-  role: string;
   search: ArtifactSearchResults;
 }
 
@@ -79,7 +78,6 @@ const INACTIVE_SEARCH: ArtifactSearchResults = {
 const holder = vi.hoisted((): TestHolder => ({
   records: [],
   artifacts: { allIds: [], byId: {} },
-  role: "owner",
   search: {
     searchActive: false,
     scopeNotice: null,
@@ -116,7 +114,7 @@ function treeIndex() {
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: () => holder.records,
-  useEpicPermissionRole: () => holder.role,
+  useEpicPermissionRole: () => "owner",
   useEpicNodeHostId: () => null,
   useEpicActiveAgentIds: () => new Set<string>(),
   useEpicAgentActivityTiers: () => new Map<string, string>(),
@@ -205,9 +203,7 @@ function renderedArtifactNames(): readonly string[] {
 beforeEach(() => {
   holder.records = [];
   holder.artifacts = { allIds: [], byId: {} };
-  holder.role = "owner";
   holder.search = INACTIVE_SEARCH;
-  // Start each case from the default sort.
   useLeftPanelStore.setState({
     artifactSortByEpicId: {},
     artifactKindsByEpicId: {},

@@ -103,13 +103,9 @@ const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 const LATER_TEAM_BINDING_RETRY_MS = 2000;
 
 /**
- * The accepted move's progress, from the moment the computer took the
- * acceptance: that it runs, with no count; once the computer runs Personal,
- * that it does, with the count from the completed move, and the
- * dialog closes itself; on a stop, today's stopped line
- * with Retry and Export diagnostics, open until the person closes it. Read
- * from the computer's own `environment.status`, the read the Overview card
- * and the Local row show the move from. Closing it does not stop the move.
+ * Use fresh environment.status for progress. For a tracked attempt,
+ * match the activity before using the status and wait for verified
+ * placement before declaring success. Closing leaves the move running.
  */
 export function MoveProgressDialog(): ReactNode {
   const target = useMoveProgressDialogStore((state) => state.target);
@@ -252,9 +248,8 @@ export function MoveProgressDialogBody(props: {
   const itemTotal = appliedAtFinish(target, moved, data);
   const awaitingCount =
     destinationKind === "personal" && moved && itemTotal === null;
-  // While the finished view waits on its count, this host's status is asked
-  // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
-  // read in flight.
+  // Poll for the final count only through MOVE_DONE_LAST_REREAD_MS after
+  // completion. Never overlap a status read already in flight.
   const rereadInFlight = useRef(false);
   useEffect(() => {
     if (!awaitingCount) return;
@@ -357,7 +352,6 @@ interface MovingCounts {
 
 interface MoveAway {
   readonly scope: HostScope;
-  /** Reads the computer again. */
   readonly retry: () => void;
 }
 
@@ -833,12 +827,8 @@ function setupSettled(data: EnvironmentStatusResponseV14): boolean {
 }
 
 /**
- * Whether a computer on the destination has nothing left to run: no move
- * stage under way and no setup stage (a first start can still be applying
- * after the follow). Setup answers null or done once the host has nothing
- * owed, or rests at `moving_settings`/`awaiting_consent` on an un-migrated
- * Local computer; the host keeps `moving_settings` running until a follow
- * has landed.
+ * Setup can still be applying after the follow. Wait for both the move
+ * and setup to settle. A Local computer awaiting consent may be at rest.
  */
 function moveSettled(
   state: HostSettingsCardState | null,
@@ -851,7 +841,6 @@ function moveSettled(
   return setupSettled(data);
 }
 
-/** What the finished move applied, once the status shows it finished; null before. */
 function appliedAtFinish(
   target: MoveProgressDialogTarget,
   finished: boolean,
@@ -864,7 +853,6 @@ function appliedAtFinish(
   return target.movedCount ?? (data === null ? null : completedMoveCount(data));
 }
 
-/** The count of a move that still owes uploads; null while it owes none. */
 function owedMoveCounts(
   state: HostSettingsCardState | null,
   data: EnvironmentStatusResponseV14 | null,
@@ -876,7 +864,6 @@ function owedMoveCounts(
     : null;
 }
 
-/** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
 function moveDialogView(input: {
   readonly target: MoveProgressDialogTarget;
   readonly destinationLabel: string;
@@ -884,7 +871,6 @@ function moveDialogView(input: {
   readonly state: HostSettingsCardState | null;
   readonly finished: boolean;
   readonly itemTotal: number | null;
-  /** The count of a move that still owes uploads; null while it owes none. */
   readonly owedCounts: MovingCounts | null;
   readonly statusReadFailed: boolean;
   readonly away: MoveAway | null;
@@ -945,7 +931,6 @@ function moveDialogView(input: {
   );
 }
 
-/** What the app can and cannot read of the moving computer, as the view shows it. */
 function useMoveAway(
   target: MoveProgressDialogTarget,
   scope: HostScope,
@@ -985,13 +970,9 @@ function useMoveAway(
 }
 
 /**
- * A computer that left the account or refuses this app (a sign-out there,
- * after which an accepted move still finishes) is not shown as moving or
- * stopped: its last answer is no longer news, and the scope's own notice
- * takes the view. A refusal is one whatever the connection does; a read the
- * connection lost is not one. So is a computer the app cannot reach, or one
- * whose last read the connection lost, for a move that was not committed
- * (opened without its plan).
+ * A vanished computer or refusal supersedes stale progress even if an
+ * accepted move continues after sign-out. Connection loss alone replaces
+ * progress only before commitment.
  */
 function moveAway(input: {
   readonly scope: HostScope;
@@ -1016,10 +997,8 @@ function moveAway(input: {
 }
 
 /**
- * The can't-reach words a committed move shows beside its moving or stopped
- * view while the computer cannot be read: it is restarting, as the move
- * expects, or it is gone, which only the next answer tells apart. `null`
- * while the computer answers.
+ * Connection loss alone leaves committed progress visible. A vanished
+ * host or explicit refusal can still replace it.
  */
 function cantReachLine(input: {
   readonly scope: HostScope;
@@ -1054,7 +1033,6 @@ function useFinishSeen(finishedNow: boolean): boolean {
   return seen || finishedNow;
 }
 
-/** The status read's failure while it stands, or null. */
 function statusReadError(
   queryClient: QueryClient,
   hash: string,
@@ -1107,7 +1085,6 @@ function MovingView(props: {
   );
 }
 
-/** The notice's own sentence, as a line of the move's view. */
 function CantReachLine(props: { readonly text: string | null }): ReactNode {
   return props.text === null ? null : (
     <p role="status" data-testid="move-progress-dialog-cant-reach">
@@ -1116,7 +1093,6 @@ function CantReachLine(props: { readonly text: string | null }): ReactNode {
   );
 }
 
-/** The scope's own away notice for this computer, in place of the move. */
 function MoveAwayView(props: {
   readonly hostName: string;
   readonly away: MoveAway;

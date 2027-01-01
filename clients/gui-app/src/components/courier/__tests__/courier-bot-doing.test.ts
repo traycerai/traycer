@@ -569,14 +569,11 @@ describe("the working line's state and wording", () => {
     expect(courierWorkingLineText({ kind: "none" })).toBeNull();
   });
 
-  it.each([["the bot works with workers running", true, 3]])(
-    "shows the bot's own step when %s",
-    (_name, working, workers) => {
-      expect(
-        courierWorkingLineState({ working, doing: "reading", workers }),
-      ).toEqual({ kind: "bot", doing: "reading" });
-    },
-  );
+  it("shows the bot's own step when the bot works with workers running", () => {
+    expect(
+      courierWorkingLineState({ working: true, doing: "reading", workers: 3 }),
+    ).toEqual({ kind: "bot", doing: "reading" });
+  });
 
   it.each([
     [{ kind: "waiting" } as const, "Waiting on workers"],

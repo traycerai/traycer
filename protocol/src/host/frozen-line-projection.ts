@@ -12,32 +12,16 @@ import { z } from "zod";
  * over one unknown element, the object holding it fails with it, and the
  * nearest `.catch()` then serves its default.
  *
- * The blast radius is not local. Measured over `providers.list@7.0`, 30 enum
- * leaves sit inside an array and 27 of them share ONE catch scope -
- * `providers[].nativeCapabilities`, a whole-object `.catch(DEFAULT)` - so a
- * single new settings tab costs a 7.0 peer its MCP, Plugins AND Skills tabs
- * together.
- *
- * TWELVE of the 63 enum leaves on that row have no `.catch()` between them and
- * the root at all, where growth fails the entire `providers.list` response
- * rather than degrading part of it. Four are on the row itself
- * (`providers[].providerId`, `candidates[].kind`, `apiKey.source`,
- * `auth.status`) and eight are under `native`. Nine of the twelve sit under an
- * array and are therefore repairable HERE - dropping the element keeps the
- * call alive. The other three are scalars nothing can rescue by dropping, and
- * they are the sharp ones, because a pin cannot help them either:
+ * One unknown `supportedTabs` entry can reset all of `nativeCapabilities`
+ * on a 7.0 peer, losing MCP, Plugins and Skills together. Without a catch,
+ * an unknown value can fail the whole response. Dropping an array member
+ * can rescue nested arrays such as `server.tools[].denySources[]`, but
+ * scalars outside arrays need their own fallback:
  *
  *   native|0|3.server.status         native|0|3.server.statusSource
  *   native|1.code
  *
- * Those three want a `.catch()`; the nine want a pin plus this walk. Note in
- * particular that `native|0|3.server.tools[].denySources[]` IS one of the nine:
- * arm 3 is `{kind:"mcpDiscover", server: <the same schema servers[] arrays>}`,
- * so `server` not itself being in an array is irrelevant - `denySources` is
- * `z.array(enum)` nested inside `tools[]`, and dropping a member rescues it
- * exactly as it does on the `servers[]` arm. An earlier revision of this file
- * said that leaf needed a `.catch()`; that was wrong, and wrong in the
- * direction that would have sent the next person to fix it in the wrong place.
+ * Pin array enums as well so the frozen schema can detect unknown values.
  *
  * WHAT ARMS THIS, AND WHAT IS DORMANT. The host parses the resolver result
  * against the CANONICAL (head) schema and fails the call before any downgrade
@@ -57,16 +41,6 @@ import { z } from "zod";
  * `unsupported_action` code while preserving detail. Other pinned leaves
  * remain dormant until their live enums move. The projection test asserts
  * the exact narrower-path inventory.
- *
- * None of this is new knowledge. `provider-native-schemas.ts` carries the
- * finding verbatim - "FILTER `supportedTabs` before the parse; never reparse
- * it ... the peer loses MCP, Plugins AND Skills over a single tab id it never
- * knew. This is the trap every closed enum above is copied to avoid" - written
- * when `projectNativeCapabilitiesToV70Preimage` was deleted, alongside the note
- * that whoever reopens the line "has to make them again". v8.0, v9.0, v9.1 and
- * v9.2 all opened since; the projection never came back. This is it, general
- * rather than per-field, because 30 leaves is too many to enumerate by hand and
- * enumerating a sample is how the last freeze came up short.
  *
  * WHAT IT DOES. Exactly one rule, applied recursively: **an array keeps the
  * elements that survive the frozen schema, and drops the ones that do not.**
@@ -169,20 +143,9 @@ function countArrayElements(value: unknown): number {
  * when the unrepaired value TIES the best-scoring candidate - which is the
  * common case, and every union these rows reach - but a repaired candidate that
  * strictly outscores it wins, and then a value the union already accepted comes
- * back as a copy. Measured over 20,000 randomised overlapping unions restricted
- * to already-accepted values: 8103 such values, 218 (~2.7%) returned as a copy.
- *
- * No data is lost when that happens - of those 218, 218 gained elements and
- * none lost any, which is structural rather than lucky: if the union accepts
- * `value` then the accepting arm's projection IS `value`, so it is always in
- * the running and the maximum can only meet or beat it. What changes is
- * COMPOSITION - the score counts array elements without regard to which field
- * they sit in, so it will trade an element the frozen line CAN represent for
- * two elements elsewhere. That is in tension with this module's stated rule
- * ("drop the members that line cannot represent") and element count is not the
- * measure that can settle it. Dormant on these rows, since every union here
- * yields exactly one candidate arm; worth revisiting before a second
- * overlapping union is added.
+ * back as a copy. The score counts elements across all arrays, so a gain
+ * in one field can cost a representable element in another. Revisit this
+ * trade-off before adding overlapping arms.
  *
  * Identity is about the RESULT, not about the work. Every object and record
  * node allocates a `{ ...value }` on the way down and discards it when no child
@@ -192,41 +155,13 @@ function countArrayElements(value: unknown): number {
  * not N+1, and each union parse internally re-tries arms, so the arm-level work
  * is nearer N + N^2. Measured on a 3-arm union: 3 arm parses, 3 union parses.
  *
- * So this is not free, and the number moved when the union rule changed - twice
- * now, which is the argument for measuring it rather than carrying it forward.
- * On a `providers.list` payload both the head and the 7.0 row accept - 8 rows
- * with full `nativeCapabilities`, plus a native MCP result of 6 servers x 8
- * tools, on which the walk returns identity - measured at 5000 iterations after
- * 500 of warm-up:
+ * Cost depends on how many arms qualify for a full union parse, even when
+ * the walk returns its input. Measurements below use a `providers.list`
+ * accepted by head and 7.0 (8 full nativeCapabilities rows, 6 MCP servers
+ * with 8 tools each), over 5000 iterations after 500 warm-up runs.
  *
  *     vitest Node workers   walk ~11-12x parse, combined ~12-13x, ~0.53 ms
  *     Bun directly          walk ~6.6-7.2x,     combined ~7.7-8.1x, ~0.33 ms
- *
- * (bare frozen parse ~0.040-0.047 ms on both). Unlike the earlier figures the
- * RATIOS do not hold across runtimes here, so both are given; Node is the one
- * CI measures.
- *
- * Two earlier revisions of this paragraph were wrong. It first claimed 2.5x/3x
- * from a run with too little warm-up; corrected to ~3x/~4x; and then the very
- * next commit roughly DOUBLED the real cost without touching the paragraph, by
- * removing the identity short-circuit in the union case. The common no-drift
- * path no longer exits at the first matching arm - every arm is now projected
- * and parsed, and each candidate triggers a full union parse of its subtree.
- * Instrumented on a 3-arm union with a clean value: 3 arm parses + 1 union
- * parse, where it used to be 1 arm parse and no union parse.
- *
- * That is a real regression in cost, accepted because the short-circuit was
- * returning wrong answers (see the union case). It is also recoverable: the
- * scoring loop only earns anything with TWO OR MORE candidate arms, and all
- * eleven unions these rows reach yield exactly one. Where a single arm is a
- * candidate and the union carries no checks of its own, arm-accepts implies
- * union-accepts, so the union parse can be skipped outright. Not done here -
- * it is an optimisation, and this change had already grown two rounds of
- * correctness fixes.
- *
- * Bounded work on a response already parsed twice over (here and again by the
- * peer), and it buys the tabs a `.catch()` would otherwise drop - but state it
- * as a multiple, and never as "free".
  *
  * One structural note for whoever profiles this next: on a 9->7 downgrade each
  * row is walked twice and fully parsed four times over (the live enabled-
@@ -264,12 +199,7 @@ function project(schema: z.ZodType, value: unknown): unknown {
     // is not an array member, so dropping one would be a SECOND rule needing
     // its own never-empty exception. Skipping them leaves the enclosing object
     // to fail into its nearest `.catch()` - the behaviour that already shipped.
-    //
-    // The guard test makes the opposite choice and walks both, because the two
-    // have opposite failure modes: a walk that silently skips a child makes the
-    // guard's completeness claim VACUOUSLY TRUE, whereas skipping one here just
-    // declines to repair something. Both of the guard's holes were found that
-    // way, so the asymmetry is load-bearing and not an inconsistency.
+    // The guard test must walk both children to prove full coverage.
     case "object": {
       const shape = def.shape;
       if (!shape || !isPlainRecord(value)) return value;
@@ -343,20 +273,8 @@ function project(schema: z.ZodType, value: unknown): unknown {
       // projection SURVIVES THE UNION best wins - measured by array elements
       // retained, with the unrepaired value preferred on a tie.
       //
-      // ARM ORDER STILL DECIDES THE ANSWER, and deliberately so. An earlier
-      // revision of this comment claimed the opposite - that the result was
-      // order-independent because "arm order is an authoring detail of the
-      // frozen schema rather than a statement about the wire". That is exactly
-      // backwards: the caller re-parses through this union, a union resolves
-      // first-match-wins, so arm order IS a statement about the wire and the
-      // scoring below has to honour it rather than pretend it away. Reordering
-      // the arms legitimately changes what the peer receives:
-      //
-      //   [armA, armB] -> {"items":["a","b"]}
-      //   [armB, armA] -> {"items":["a"],"extra":["x","x","x"]}
-      //
-      // Both are correct answers for their own schema; neither is this walk
-      // being unstable.
+      // The caller's union parse takes the first matching arm, so changing
+      // declaration order can change which elements the peer receives.
       //
       // Of the eleven union nodes these rows reach, ten are discriminated. The
       // eleventh is `nativeListResultSchema`, a plain `z.union` whose arms are
@@ -396,36 +314,9 @@ function project(schema: z.ZodType, value: unknown): unknown {
         const retained = resolved.success
           ? countArrayElements(resolved.data)
           : -1;
-        // An arm needing NO repair gets no special standing - it COMPETES. An
-        // earlier revision short-circuited on `projected === value` ("identity
-        // means the value already belongs to this arm"), which is the very
-        // reasoning the scoring fix above disproved: belonging to SOME arm says
-        // nothing about what first-match resolution of the UNREPAIRED value
-        // retains. It threw away a better candidate the loop had already built:
-        //
-        //   armP (first)  = { items: array(enum["a"]), extra: array(enum["x"]) }
-        //   armQ (second) = { items: array(enum["a","b"]) }
-        //   value         = { items:["a"], extra:["x","y"] }
-        //
-        //   armP repaired to {items:["a"],extra:["x"]} and scored 2; armQ then
-        //   accepted `value` untouched, short-circuited, and the peer received
-        //   {items:["a"]} - one element, with armP's better answer discarded.
-        //
-        // The tie-break recovers most of what the short-circuit was for: ON AN
-        // EQUAL SCORE the unrepaired value wins, so it is returned by identity
-        // rather than rebuilt. Not "never copied" though - a repaired candidate
-        // that STRICTLY outscores it still wins, and then an already-acceptable
-        // value comes back as a copy (~2.7% of accepted values over 20,000
-        // randomised overlapping unions; see the `project` docblock for why
-        // that is a composition question and not data loss). Every union these
-        // rows reach yields exactly one candidate, so identity holds throughout
-        // production today.
-        //
-        // The comparison is order-symmetric: scored first, the identity
-        // candidate is displaced only by a strictly higher score; scored last,
-        // it wins on `>` or on this tie-break. A tie between two REPAIRED
-        // candidates still falls to declaration order, which is the one case
-        // these rules do not decide.
+        // Don't return early for an unchanged value. First-match parsing
+        // can retain fewer elements than a repair would. Prefer identity
+        // on equal scores and declaration order between tied repairs.
         if (
           retained > bestRetained ||
           (retained === bestRetained && projected === value)

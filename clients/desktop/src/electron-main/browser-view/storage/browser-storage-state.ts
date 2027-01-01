@@ -303,22 +303,9 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
   }
 
   /**
-   * The same forgetting, narrowed to one site ("clear cookies for this site").
-   * Both tiers again, and for the reason {@link reset} gives: a capture merges
-   * the observed and the carried-over origins into the host's whole jar, and
-   * {@link browserLocalStorageSeedScript} writes them back into a recreated
-   * tile - so an origin left in either tier puts back the localStorage the
-   * user just cleared.
-   *
-   * A third tier goes with them: the reads still IN FLIGHT for those origins.
-   * Each was taken from the jar being cleared, so one landing afterwards would
-   * put the origin straight back - and unlike {@link reset}'s `era` bump, this
-   * reaches only the origins in scope, leaving an unrelated site's concurrent
-   * read to complete.
-   *
-   * All three are scoped with {@link originInScope}, which is the predicate
-   * {@link clearBrowserSite} selects origins with, so what is pruned here and
-   * what Chromium was told to clear cannot drift apart.
+   * Prune both tiers so capture or seeding cannot restore cleared storage.
+   * Unlike {@link reset}, invalidate only pending reads for this site.
+   * Use {@link originInScope} throughout to match {@link clearBrowserSite}.
    */
   forgetOriginsUnder(domain: string): void {
     for (const origin of [...this.origins.keys()]) {
@@ -333,10 +320,8 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
   }
 
   /**
-   * Every origin this process knows localStorage for, newest first, without
-   * awaiting in-flight observations. Both tiers again: a site clear must reach
-   * a demoted or seeded origin too, or the site keeps the localStorage the
-   * user just cleared and the next capture ships it back to the host.
+   * Return observed origins newest first, then remaining seeds, without
+   * waiting for pending reads. A site clear must reach both tiers.
    */
   rememberedOrigins(): readonly BrowserPrimaryProfileOriginSnapshot[] {
     const observed = [...this.origins.values()].reverse();
@@ -502,10 +487,8 @@ export interface BrowserObservedCookieMergeResult {
  * The ONE way a host's cookies reach the `primary` jar: what
  * `applyBrowserObservedProfile` let through, merged in.
  *
- * Both host->jar doors arrive here - the observed frame and the
- * `createElectronTab` seed, which used to have a `seedBrowserViewCookies` loop
- * of its own with none of the checks. Changed cookies go through Chromium's
- * own `cookies.set`; identical survivors count as applied without a write.
+ * Validated seeds and observations both use Chromium’s `cookies.set` for
+ * changes. Identical survivors count as applied without a write.
  *
  * Merge-only: it sets and never removes. The caller has already dropped the
  * expired cookies that would otherwise reach `cookies.set` as deletes.
@@ -645,11 +628,9 @@ function isUnpartitionedCookie(cookie: DesktopStorageCookie): boolean {
  * allowed to tombstone. A cookie on `example.org` is untouched by a clear of
  * `example.com`, and so is `notexample.com`.
  *
- * The removals fire the jar's own `changed` events, which coalesce into the
- * one delta that tells the host the scope is now empty. Nothing suppresses
- * them: the host-driven evict that once ran this under a per-domain
- * suppression went away with the `primaryProfileEvict` frame, which was
- * retired.
+ * Primary site clears leave the observer active so it can report the site's
+ * remaining cookies and removed keys. Observed remote partitions mute the site
+ * and carry removals explicitly.
  *
  * `rememberedOrigins` is the capture coordinator's memory: cookies are
  * enumerable from the jar, localStorage is not, so those are the only origins
@@ -1001,15 +982,8 @@ function readNonEmptyString(value: string, field: string): string {
  * Splits a wire cookie domain into the form it was sent in and the host form
  * this shell builds URLs from.
  *
- * The canonical half is NORMALISED rather than merely checked. It used to
- * demand the input already be the form the URL parser produces, which
- * rejected three spellings a real jar
- * hands out - `Example.COM`, the FQDN `example.com.`, and any Unicode IDN -
- * and every cookie carrying one was silently dropped on the delta, clear and
- * removal-key paths. The three RFC 6265 wire affordances (leading dot, trailing
- * root dot, case) are stripped here and the rest is handed to the URL parser,
- * which lowercases and IDNA-encodes exactly as Chromium's jar does. A domain
- * the parser cannot place at all is still refused.
+ * Keep the original domain. For the canonical host, lowercase it, strip one
+ * leading and one trailing dot and use the URL parser for Unicode IDNs.
  *
  * Exported for the login import, which validates every cookie it reads through
  * this same rule, so nothing it writes is a shape a later capture would

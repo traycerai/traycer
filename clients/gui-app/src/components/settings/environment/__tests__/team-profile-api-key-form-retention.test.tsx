@@ -30,7 +30,6 @@ const submittedInputs = vi.hoisted(() => ({
   records: [] as Array<{
     readonly message: string;
     readonly read: () => unknown;
-    readonly clear: () => void;
   }>,
 }));
 
@@ -56,7 +55,6 @@ vi.mock("@/hooks/use-submitted-secret-input", async (importOriginal) => {
       submittedInputs.records.push({
         message,
         read: submitted.read,
-        clear: submitted.clear,
       });
       return submitted;
     },
@@ -92,17 +90,14 @@ interface ReplayDiagnostics {
   readonly requestCountUnchanged: boolean;
 }
 
-/** What the replace mutation resolves with: the answer, under `answer`. */
 interface MutationOutcome {
   readonly answer: { readonly kind: string };
 }
 
 interface SubmittedInputReference {
   readonly read: () => unknown;
-  readonly clear: () => void;
 }
 
-/** The binding's computer, which an accepted key is handed over to. */
 function createBoundHostClient(): HostClient<HostRpcRegistry> {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -342,12 +337,6 @@ async function replayRetainedMutation(
       requestCountUnchanged: boundary.calls.length === countBeforeReplay,
     };
   }
-  return {
-    refused: false,
-    returnedUnauthorized: false,
-    errorContainsSecret: false,
-    requestCountUnchanged: boundary.calls.length === countBeforeReplay,
-  };
 }
 
 function withQueryClient(queryClient: QueryClient) {

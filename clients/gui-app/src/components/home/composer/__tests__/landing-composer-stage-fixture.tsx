@@ -139,6 +139,7 @@ const host = vi.hoisted(() => ({
   cloudFetching: false,
   /** Whether the composer body draws the real model picker, whose chip a test reads. */
   renderPicker: false,
+  returnBanner: null as (() => ReactElement) | null,
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
   /** A remote computer the host list shows beside the local one. */
@@ -679,7 +680,15 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
   }),
 }));
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
-  ProviderReauthBanner: () => null,
+  ProviderReauthBanner: (props: {
+    readonly providerId: string;
+    readonly reason: string | null;
+  }) =>
+    props.providerId === "claude-code" &&
+    props.reason === "provider_unauthenticated" &&
+    host.returnBanner !== null ? (
+      <host.returnBanner />
+    ) : null,
 }));
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
   useComposerDictation: () => ({
@@ -937,6 +946,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -993,6 +1003,7 @@ beforeEach(() => {
   host.directoryNamesHost = true;
   host.remoteComputer = null;
   host.renderPicker = false;
+  host.returnBanner = null;
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
   ];

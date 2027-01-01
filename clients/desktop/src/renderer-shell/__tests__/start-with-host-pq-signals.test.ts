@@ -132,6 +132,7 @@ async function firstUnaryDial(
     identity: { userId: "person-1" },
   };
   const transport = createRemoteHostTransport({
+    registration: undefined,
     clientIdentity: TEST_CLIENT_IDENTITY,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,

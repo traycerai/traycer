@@ -35,12 +35,9 @@ export function resolveLocalEntry(
 }
 
 /**
- * Whether this host is one we should have been able to DIAL - which is what
- * separates "no local host to ask" from "we could not ask the one that is
- * there". `useHostClientForHostId` also answers `null` when the renderer has
- * no authenticated request context (signed out, or the credential lease was
- * released), and that must never read as absence: the process is alive and
- * possibly busy, we simply have no way to put the question to it.
+ * Route dialability is independent of renderer readiness. After sign-out or
+ * credential lease release, a null client cannot establish host absence.
+ * The host may still be busy.
  *
  * Reading `transportDialability` for a DIALING decision is its sanctioned use;
  * it is the reason field (`useHostReachability`) that user-facing copy wants.

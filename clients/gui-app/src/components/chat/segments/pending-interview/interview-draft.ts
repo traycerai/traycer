@@ -8,9 +8,7 @@ export interface DraftAnswer {
   // Old persisted drafts only carried labels. They may restore a visible
   // choice, but are never promoted into exact selection evidence.
   selectionEvidenceExact: boolean;
-  // Free-text body when "Other" is selected.
   otherText: string;
-  // True when "Other" is checked.
   otherSelected: boolean;
 }
 
@@ -226,21 +224,12 @@ export function draftFromStoredAnswer(
     return matching.length === 0 ? [] : [matching[0]];
   });
   const selected = exactIndices ?? [...new Set(legacyIndices)];
-  // A question whose channel cannot carry free text has no Other to restore.
-  // The stored draft can easily predate the withdrawal - it is written to
-  // localStorage per block and outlives an `interview.requested` update that
-  // re-raised the same question with the flag set - and restoring it would
-  // put an invisible custom selection behind a row that is no longer
-  // rendered, which submission would then send through the channel that
-  // provably cannot deliver it.
+  // A saved draft can outlive the Other option. Drop its hidden selection
+  // even though submission also checks the channel.
   const allowsOther = questionAllowsCustomAnswer(question);
   const restoredOtherSelected = allowsOther && stored.otherSelected;
-  // Enforce single-select mutual exclusivity on restore: a stored answer can
-  // carry both `selected` and `otherSelected: true` (e.g. hand-edited
-  // localStorage, or an older draft written before this invariant existed),
-  // and restoring both would violate single-select semantics. Keyed on the
-  // RESTORED flag rather than the stored one, so withdrawing Other hands the
-  // option choice back instead of discarding both and emptying the draft.
+  // A malformed single-select draft can contain both choices. Give Other
+  // priority only if restored, so withdrawal keeps the listed option.
   const normalizedSelected =
     !question.multiSelect && restoredOtherSelected ? [] : selected;
   return {
@@ -250,10 +239,7 @@ export function draftFromStoredAnswer(
         : normalizedSelected.slice(0, 1),
     ),
     selectionEvidenceExact: exactIndices !== null,
-    // Keyed on the QUESTION, not on the restored flag: text typed into the
-    // Other field without selecting it is a legitimate draft state
-    // (`setOtherText` writes text alone), so only a withdrawn channel clears
-    // it.
+    // Draft text can exist before Other is selected. Clear it on withdrawal.
     otherText: allowsOther ? stored.otherText : "",
     otherSelected: restoredOtherSelected,
   };
@@ -286,10 +272,7 @@ export function draftToAnswerValues(
     const option = question.options.at(index);
     return option === undefined ? [] : [option.label];
   });
-  // The last gate before an answer leaves the client. Restoration already
-  // withdraws a stored Other, so this covers the drafts that never went
-  // through it - one built in memory this session - and makes the guarantee
-  // hold at the boundary rather than only at the entry points.
+  // Recheck the channel at submit because in-memory drafts can bypass restore.
   return draft.otherSelected &&
     otherText.length > 0 &&
     questionAllowsCustomAnswer(question)

@@ -696,9 +696,8 @@ export const N_zod_set = lazySchema(() => z.set(z.string()));
 `;
 
 /**
- * Shapes the first version of R5 missed (B1 to B18 of the second cold
- * review), one thunk each, plus the unanalysed categories. The module scope
- * is the state the thunks reach.
+ * R5 fixtures include unanalysed cases and negative controls. Module
+ * state lets the scan distinguish external effects from local changes.
  */
 const PLANTED_SHAPES_SOURCE = `import { z, parse as zodParse } from "zod";
 import { lazySchema } from "../framework/lazy-schema";

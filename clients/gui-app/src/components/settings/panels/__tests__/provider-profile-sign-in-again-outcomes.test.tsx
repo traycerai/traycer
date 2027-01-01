@@ -303,9 +303,7 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
 
   it("reads no providers.list when Manage profile opens over a fresh cache", async () => {
     const harness = renderManage();
-    expect(
-      await screen.findByRole("dialog", { name: "Edit profile" }),
-    ).toBeTruthy();
+    await screen.findByRole("dialog", { name: "Edit profile" });
     expect(harness.listCalls()).toBe(0);
   });
 

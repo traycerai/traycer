@@ -430,8 +430,6 @@ describe("layout_quick_verb analytics (L-19, L-46)", () => {
     },
   );
 
-  // Only one verb is ever offered at once now, so the two opens are two
-  // different states of the same region - hide, then (now hidden) show.
   it("sends undone: false for a verb whose toast a second verb replaces", () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     render(<Harness regionId="todo" />);
@@ -568,14 +566,8 @@ describe("<LayoutClusterContextMenu />", () => {
 });
 
 /**
- * What the menu does NOT answer (L-150(2)).
- *
- * The real chat dock is wrapped in a cluster menu for every user at rest, and
- * a dock row is a named region, so every descendant of one resolved to it:
- * selecting a file path and right-clicking it opened the quick verbs and took
- * Electron's Copy away. The same held for a link inside a Background item and
- * for any editable that lands in the dock, and a press on the frame's own
- * padding suppressed the app's menu and opened nothing at all.
+ * Leave selections, links and editables to their own menus, including
+ * native Copy. A press on frame padding should reach the app menu.
  *
  * The presses below are NATIVE bubbling `contextmenu` events, because what is
  * being measured is `defaultPrevented` at the end of the dispatch - which is
@@ -776,14 +768,8 @@ describe("a press the operating system's own menu serves", () => {
 });
 
 /**
- * The same strip, with the regions named by the hook the app really uses
- * instead of by hand (L-129).
- *
- * The suite above stamps `data-layout-region` itself, so it passed for three
- * rounds while every cluster in the product answered a right-click with
- * nothing: the hook only named a node inside an editor session, and quick
- * verbs are a gesture for normal use (L-19). A cluster test that writes the
- * attribute cannot see that, which is why this one does not.
+ * Use the real hook. Stamping data-layout-region by hand would miss a
+ * hook that only names regions inside the editor, breaking normal use.
  */
 describe("<LayoutClusterContextMenu /> over regions the app named itself", () => {
   function LiveItem(props: {

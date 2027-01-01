@@ -8,12 +8,7 @@ export type ComposerTopBannerKind =
 /**
  * Which single banner the composer shows above itself.
  *
- * Strictly one at a time, and the ORDER is the contract - this is an
- * early-return chain, not a slot registry, so a branch's position is the whole
- * of its priority.
- *
- * Two things about the fallback entries are deliberate and easy to undo by
- * accident:
+ * The first matching branch wins.
  *
  * **`fallbackVisible` is checked FIRST, above the `profileDisabled`
  * short-circuit.** A profile disabled mid-hold is a plausible sequel to a
@@ -29,11 +24,9 @@ export type ComposerTopBannerKind =
  * current one is also running low, that is one situation and gets one banner,
  * not a collision between two.
  *
- * "Absorbs" is a claim about the SENTENCE, not just the slot, and this chain
- * cannot keep it - winning here only silences the advisory. The other half is
- * `chat/fallback/fallback-return-low-usage.ts`, which carries the advisory's
- * own words into the offer. Reorder this chain without moving that and the
- * paragraph above becomes false again (MF09).
+ * The return offer carries the displaced advisory only for the same provider
+ * and profile. Keep its priority in sync with the account checks in
+ * chat/fallback/fallback-return-low-usage.ts.
  */
 export function resolveComposerTopBannerKind({
   fallbackVisible,

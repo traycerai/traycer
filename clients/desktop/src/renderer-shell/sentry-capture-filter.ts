@@ -16,7 +16,6 @@
  * site of ours left to guard.
  */
 
-/** The slice of a Sentry error event this filter reads. */
 export interface RendererSentryErrorEvent {
   exception?:
     | {

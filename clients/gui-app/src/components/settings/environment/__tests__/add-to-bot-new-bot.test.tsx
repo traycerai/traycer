@@ -261,9 +261,7 @@ describe("making a new bot from Add a bot", () => {
       );
 
       expect(screen.queryByRole("menu")).toBeNull();
-      expect(
-        screen.getByRole("dialog", { name: "New bot: choose a task" }),
-      ).toBeTruthy();
+      screen.getByRole("dialog", { name: "New bot: choose a task" });
       expect(lastEnvironmentIds()).toEqual([environmentId]);
 
       await userEvent.click(
@@ -277,7 +275,7 @@ describe("making a new bot from Add a bot", () => {
       await userEvent.keyboard("Check the latest issue");
 
       expect(firstMessage().value).toBe("Check the latest issue");
-      expect(screen.getByRole("dialog", { name: /^New bot/u })).toBeTruthy();
+      screen.getByRole("dialog", { name: /^New bot/u });
     },
   );
 
@@ -303,9 +301,7 @@ describe("making a new bot from Add a bot", () => {
       within(menu).getByRole("menuitem", { name: "New bot" }),
     );
 
-    expect(
-      screen.getByRole("dialog", { name: "New bot: choose a task" }),
-    ).toBeTruthy();
+    screen.getByRole("dialog", { name: "New bot: choose a task" });
     expect(lastEnvironmentIds()).toEqual(["env-linear"]);
 
     await userEvent.click(
@@ -372,9 +368,7 @@ describe("making a new bot from Add a bot", () => {
 
     expect(server.askedEnvironments).toEqual(["env-empty"]);
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(
-      screen.getByRole("dialog", { name: "New bot: choose a task" }),
-    ).toBeTruthy();
+    screen.getByRole("dialog", { name: "New bot: choose a task" });
     expect(lastEnvironmentIds()).toEqual(["env-empty"]);
 
     await userEvent.click(
@@ -472,9 +466,7 @@ describe("making a new bot from Add a bot", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     askForChoice();
 
-    expect(
-      screen.getByRole("menu", { name: "Add Sentry to a bot" }),
-    ).toBeTruthy();
+    screen.getByRole("menu", { name: "Add Sentry to a bot" });
   });
 
   it("keeps NewBotWindow and typed text intact when AddToBotButton unmounts on a redraw", async () => {
@@ -536,8 +528,7 @@ describe("making a new bot from Add a bot", () => {
     expect(addAfterRedraw).not.toBe(addBeforeRedraw);
     const count = screen.getByRole("button", { name: "1 bot", hidden: true });
     expect(addAfterRedraw.parentElement).toBe(count.parentElement);
-    expect(count).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: /New bot/u })).toBeTruthy();
+    screen.getByRole("dialog", { name: /New bot/u });
     expect(firstMessage().value).toBe("Review this issue");
   });
 });

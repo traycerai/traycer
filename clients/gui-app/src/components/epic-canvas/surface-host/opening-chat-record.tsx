@@ -214,8 +214,8 @@ function OpeningChatDockOwner(
   const settings = initial?.settings ?? null;
   const phone = useIsMobileViewport();
   const owner = useAuthStore((state) => state.profile?.userId === chat.userId);
-  const stopping = useInitialChatHandoffStore(
-    (state) => openingStopFor(state, chat) !== undefined,
+  const heldStop = useInitialChatHandoffStore((state) =>
+    openingStopFor(state, chat),
   );
   const [confirmation, confirm] = useState<OpeningTarget | null>(null);
   const handle = useExistingChatSessionHandle(
@@ -240,6 +240,9 @@ function OpeningChatDockOwner(
       currentTarget(target),
     () => false,
   );
+  const stopping = heldStop !== undefined;
+  const queueWhileStopping =
+    eligible && heldStop !== undefined && sameTarget(target, heldStop.target);
   const request = useMemo(() => {
     if (!eligible || !target) return null;
     return () => {
@@ -284,7 +287,10 @@ function OpeningChatDockOwner(
                 viewTabId={tile.viewTabId}
               />
             ),
+            queueWhileStopping,
             onSubmitMessage: (input) => {
+              if (queueWhileStopping && (!target || !currentTarget(target)))
+                return false;
               const held = pendingTaskText(chat.epicId);
               if (held === null)
                 return enqueueFollowUp(
@@ -323,6 +329,8 @@ function OpeningChatDockOwner(
           },
     [
       capturePress,
+      queueWhileStopping,
+      target,
       stopping,
       request,
       chat,
@@ -371,7 +379,7 @@ function OpeningChatDockOwner(
               if (offerChildren.current?.(confirmation.messageId)) return;
             }
             const stop = stopOpening(confirmation);
-            live?.adoptOpeningStop?.(stop);
+            live?.adoptOpeningStop(stop);
           }}
         />
       ) : null}

@@ -144,8 +144,8 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   // The app's one registry cadence. Registered here, beside the fleet source
   // it drives, because that source is what owns the fetch's race rules.
   registerRegisteredHostsBroadcast(bridge, fleet);
-  // Inventory can refresh status between polls. Only the account read
-  // confirms a new computer, a new owner or different dial material.
+  // Inventory refreshes matching status. Keep the user poll for team rows
+  // and for confirmation of new computers, owners and keys.
   const localHostEndpoint = (): LocalHostEndpoint | null => {
     const snapshot = bridge.options.host.getSnapshot();
     if (snapshot === null || snapshot.websocketUrl === null) return null;
@@ -279,14 +279,8 @@ function registerAttachSeqSync(
  * `DesktopHostFleetSource.refresh()`, which is TOTAL by contract - deliberately
  * NOT duplicated here.
  *
- * The first fix put a try/catch at this handler, which was correct for this
- * path and wrong as a design: `refresh()` has THREE owners (startup's
- * fire-and-forget call, the identity-change subscription, and this invoke), and
- * wrapping one of them left the other two able to leak an unhandled rejection
- * in main. Containment belongs to whoever owns the promise, once, so the
- * guarantee cannot depend on each caller remembering. A second catch here would
- * now be unreachable, and unreachable defence reads as a live guard to the next
- * person who moves the first one.
+ * Catching here alone would leave fire-and-forget callers such as the
+ * registry timer exposed to unhandled rejections.
  */
 function registerFleetRefresh(
   bridge: RunnerIpcBridge,

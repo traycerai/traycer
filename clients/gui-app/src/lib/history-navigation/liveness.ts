@@ -59,7 +59,6 @@ export function isHistoryEntryDead(href: string): boolean {
     return sibling === null;
   }
 
-  // /draft/$draftId — dead when the draft is gone or closed. `/draft/new` is kept.
   const segments = parsePathSegments(href);
   if (
     segments.length === 2 &&
@@ -75,11 +74,9 @@ export function isHistoryEntryDead(href: string): boolean {
     return !isOpen;
   }
 
-  // Every other route shape, unknown and unparseable ones included, is kept.
   return isRetiredRouteHref(href);
 }
 
-/** Split an href into its non-empty pathname segments (query/hash stripped). */
 function parsePathSegments(href: string): ReadonlyArray<string> {
   return hrefPathname(href)
     .split("/")

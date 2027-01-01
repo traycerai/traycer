@@ -229,7 +229,6 @@ export function runRealEngine(peer: GptLivePeer): void {
   fake.peer = peer;
 }
 
-/** A group run once on each of the two lists a chat is shown on. */
 export const onBothLists = describe.each([
   { list: "Detailed", focused: false },
   { list: "Focused", focused: true },
@@ -432,7 +431,6 @@ function sendSnapshot(
   else callbacks.onSnapshot(snapshotOf(server));
 }
 
-/** The host's snapshot of the chat as it now stands. */
 export function publish(server: ChatServer): void {
   act(() => sendSnapshot(server, callbacksOf(server)));
 }
@@ -532,7 +530,6 @@ export function disconnect(server: ChatServer): void {
   );
 }
 
-/** A turn the bot runs, started by the message `userMessageId`. */
 export function runningTurn(
   turnId: string,
   userMessageId: string,
@@ -610,7 +607,6 @@ export function sendBlocks(
   ).reduce<AssistantRow["blocks"]>(accumulateEvent, []);
 }
 
-/** One thing the bot says to the person. */
 export function toPerson(
   blockId: string,
   text: string,
@@ -654,7 +650,6 @@ export function botSays(server: ChatServer, id: string, text: string): void {
   publish(server);
 }
 
-/** The row a host puts in the transcript for the person's sent message. */
 export function userRow(frame: SendFrame): ChatRow {
   return userMessage(frame.messageId, 2);
 }
@@ -788,14 +783,12 @@ export function rejectSend(server: ChatServer, frame: SendFrame): void {
   );
 }
 
-/** Every frame the chat sent that settles a card. */
 export function cardActions(
   server: ChatServer,
 ): ReadonlyArray<ChatSubscribeClientFrame> {
   return server.frames.filter((frame) => frame.kind !== "send");
 }
 
-/** The host's answer to the last card action. */
 export function answerCardAction(
   server: ChatServer,
   status: "accepted" | "rejected",
@@ -1188,7 +1181,6 @@ export function speak(...deltas: ReadonlyArray<string>): void {
   });
 }
 
-/** The voice says `words` aloud. */
 export function voiceSays(words: string): void {
   act(() => events().onOutputTranscriptDelta(words, sessionNow()));
 }
@@ -1208,7 +1200,6 @@ export async function say(...deltas: ReadonlyArray<string>): Promise<void> {
   await utteranceCloses();
 }
 
-/** Every line the current engine was given to say. */
 export function appendedTexts(): ReadonlyArray<string> {
   return engine().appendCommentary.mock.calls.map(([text]) => text);
 }
@@ -1269,7 +1260,6 @@ export async function voiceReads(line: string): Promise<void> {
   remoteSpeaking(false);
 }
 
-/** Whether the person hears the voice's track. */
 export function voiceIsAudible(): boolean {
   const audio = fake.audios.at(-1);
   if (audio === undefined) throw new Error("the voice's sound never came up");

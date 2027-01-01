@@ -81,7 +81,6 @@ class FakeInventorySession implements IStreamSession {
     this.emitStatus("closed", { kind: "caller" });
   }
 
-  /** Drives `IStreamSession.onStatusChange`'s handler. */
   emitStatus(
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
@@ -97,7 +96,6 @@ class FakeInventorySession implements IStreamSession {
     this.statusHandler?.(status, null, null, continuity);
   }
 
-  /** Drives `IStreamSession.onServerFrame`'s handler with one snapshot frame. */
   emitSnapshot(
     hosts: readonly HostListItem[],
     stale: boolean,
@@ -117,14 +115,8 @@ class FakeInventorySession implements IStreamSession {
 /**
  * A drivable double for `IHostStreamClient<HostStreamRpcRegistry>`.
  *
- * The shared `FakeStreamClient` (`__testing__/fake-stream-client.ts`) always
- * answers `getMethodSupport()` with `"unknown"` and discards the listener
- * `subscribeMethodSupport` is handed, so it cannot drive A1's `"unsupported"`
- * case or a support-change notification. This double keeps everything that
- * fixture already gets right (a real `IStreamSession` double parsed against
- * the wire schema, one session per `subscribe()` call) and adds the two
- * pieces this suite needs: a settable `getMethodSupport()` answer and a
- * `subscribeMethodSupport` listener a test can actually fire.
+ * Tests can change method support and notify listeners separately to
+ * control when subscribers learn about the change.
  */
 class FakeInventoryStreamClient implements IHostStreamClient<HostStreamRpcRegistry> {
   readonly instanceId: string;
@@ -208,7 +200,6 @@ class FakeInventoryStreamClient implements IHostStreamClient<HostStreamRpcRegist
     };
   }
 
-  /** Fires every listener registered through `subscribeMethodSupport`. */
   fireMethodSupportChanged(): void {
     for (const listener of Array.from(this.supportListeners)) listener();
   }
@@ -276,13 +267,7 @@ interface Harness {
   }): void;
 }
 
-/**
- * The default identity this harness's subscriptions open under: a signed-in
- * user at generation 0. Task B's identity-change cases move off this value
- * explicitly; every other case relies on it implicitly, the same way they
- * relied on there being no identity concept at all before this deps field
- * existed.
- */
+/** Subscriptions start signed in at generation zero unless overridden. */
 const DEFAULT_IDENTITY = { userId: "user-a", generation: 0 } as const;
 
 function buildHarness(): Harness {
@@ -529,7 +514,13 @@ describe("startLocalHostInventorySubscription", () => {
 
     session.emitSnapshot([buildRow("host-1")], true, 2_000);
 
-    expect(harness.rowsCalls.map((call) => call.readAtMs)).toEqual([1000]);
+    expect(harness.rowsCalls).toEqual([
+      {
+        response: { hosts: [buildRow("host-1")] },
+        readAtMs: 1_000,
+        openedAtGeneration: 0,
+      },
+    ]);
     expect(harness.pushActiveCalls).toEqual([true, false]);
 
     subscription.dispose();
@@ -615,11 +606,9 @@ describe("startLocalHostInventorySubscription", () => {
     session.emitSnapshot([buildRow("host-1")], false, 1_000);
     session.emitSnapshot([buildRow("host-1")], false, 2_000);
 
-    expect(harness.rowsCalls).toHaveLength(2);
     expect(harness.rowsCalls.map((call) => call.readAtMs)).toEqual([
       1_000, 2_000,
     ]);
-    // One true, not two, even though two healthy snapshots landed.
     expect(harness.pushActiveCalls).toEqual([true]);
 
     subscription.dispose();
@@ -653,7 +642,6 @@ describe("startLocalHostInventorySubscription", () => {
     expect(harness.clients).toHaveLength(1);
     expect(firstClient.isClosed()).toBe(false);
 
-    // A different host id: the old client is torn down and a new one opened.
     harness.setLocalHost(HOST_2);
     expect(firstClient.isClosed()).toBe(true);
     expect(harness.clients).toHaveLength(2);
@@ -788,7 +776,6 @@ describe("startLocalHostInventorySubscription", () => {
     // Coverage must still read false: the new account has no usable snapshot
     // of its own, and arming here would report a push that covers nothing.
     expect(harness.pushActiveCalls).toEqual([true, false]);
-    expect(harness.pushActiveCalls.at(-1)).toBe(false);
 
     subscription.dispose();
   });
@@ -906,7 +893,6 @@ describe("startLocalHostInventorySubscription", () => {
     session.emitSnapshot([buildRow("host-1")], true, 3_000);
 
     expect(harness.rowsCalls.map((call) => call.readAtMs)).toEqual([2_000]);
-    // false-ish (never announced) -> true -> false.
     expect(harness.pushActiveCalls).toEqual([true, false]);
 
     subscription.dispose();

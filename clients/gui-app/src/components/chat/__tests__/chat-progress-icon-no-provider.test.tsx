@@ -33,8 +33,6 @@ describe("<ChatProgressIcon /> outside an EpicSessionProvider", () => {
     // answer - not a throw.
     expect(screen.queryByTestId("icon-activity-chat-y")).toBeNull();
     expect(screen.queryByTestId("icon-background-activity-chat-y")).toBeNull();
-    // No read-only lock: the registered permission-role selector reads
-    // `null` (unknown), not "viewer", so the fallback lock never fires.
     expect(
       screen.queryByRole("status", { name: "Read-only agent" }),
     ).toBeNull();

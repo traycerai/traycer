@@ -18,21 +18,13 @@ import {
   useVoiceSessionStore,
 } from "@/stores/voice/voice-session-store";
 
-/**
- * Where the app's chrome draws the control: the desktop header, the side
- * strip's foot, that strip collapsed to its rail, the phone header's row, or a
- * row of its own under a header with no room for it: an upright phone's, and a
- * small Windows or Linux window's.
- */
+/** Use a separate row below the header on upright phones and small
+ * Windows or Linux windows where the control would not fit. */
 export type HeaderCallPlace = "header" | "strip" | "rail" | "phone" | "row";
 
 type CallPlace = HeaderCallPlace | "raised";
 
-/**
- * The running call, in the app's chrome while no message box on screen draws
- * its bar: who it is with and what it is doing, which returns to the
- * conversation on a press, then Mute and End.
- */
+/** Show the running call when no full composer bar is visible. */
 export function HeaderCallControl(props: {
   readonly place: HeaderCallPlace;
 }): ReactNode {

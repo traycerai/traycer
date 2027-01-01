@@ -88,11 +88,7 @@ const listCommandsKey = queryKeys.hostMethod<
   profileId: null,
 });
 
-/**
- * Non-catalog host-scoped control. Not in the active-refetch carve-out;
- * proves ordinary methods still refetch on recovery while catalogs do not.
- * (`git.status` is not a registry method — use a real key builder target.)
- */
+// Confirm ordinary host queries still refetch while catalogs stay cached.
 const controlKey = queryKeys.hostMethod<HostRpcRegistry, "git.getCapabilities">(
   HOST_ID,
   "git.getCapabilities",
@@ -103,13 +99,8 @@ const controlKey = queryKeys.hostMethod<HostRpcRegistry, "git.getCapabilities">(
   },
 );
 
-/**
- * traycer#912: host-scope active recovery must not re-probe harness catalogs.
- * Catalogs are cache-only (`staleTime: Infinity`) with three documented refresh
- * points; an un-carved `invalidateQueries({queryKey})` would beat that and
- * re-spawn provider CLIs on every recovery sweep. Same-host transport rebind
- * also passes `refetchActive: true` — the carve-out is global for that edge.
- */
+// Recovery and same-host rebinding must skip cache-only catalogs even
+// with refetchActive enabled. Refetching them spawns provider CLIs.
 describe("createHostQueryInvalidator / invalidateHostScope", () => {
   const stops: Array<() => void> = [];
 
@@ -371,10 +362,7 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
       recovery: "reconnect",
     });
 
-    // Non-catalog active observer must refetch (mutation probe: a plain
-    // invalidateQueries({queryKey}) would also bump catalog counts, so this
-    // assertion alone is not enough — the unchanged catalog counts below are
-    // the carve-out probe).
+    // Check both catalogs since a blanket refetch also wakes the control.
     await waitUntil(() => control.fetches.count === 2);
     expect(control.fetches.count).toBe(2);
 
@@ -383,29 +371,16 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
     expect(models.fetches.count).toBe(1);
     expect(commands.fetches.count).toBe(1);
 
-    // NOT invalidated - see the next test for why the flag itself matters.
     expect(queryClient.getQueryState(listModelsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(listCommandsKey)?.isInvalidated).toBe(
       false,
     );
-    // Control refetched successfully, so the invalidation flag clears.
     expect(queryClient.getQueryState(controlKey)?.isInvalidated).toBe(false);
   });
 
-  // The rule: "Do not invalidate
-  // cache-only catalog queries during recovery". Marking them stale without
-  // a refetch is not enough - TanStack treats an invalidated query as stale
-  // regardless of `staleTime`, so the storm is deferred to the next mount,
-  // not prevented. The picker creates one enabled `listModels` observer per
-  // harness on open, so that mount is where all ~14 probes would land.
-  // This is the load-bearing half of the argument, pinned in-suite because it
-  // is the non-obvious part: `staleTime: Infinity` does NOT protect a query
-  // that carries `isInvalidated`. `Query.isStaleByTime` returns true on the
-  // invalidated flag BEFORE it ever consults the time budget
-  // (query-core 5.101.4, `query.js:134`), and `shouldFetchOnMount` routes
-  // through exactly that. So "mark stale without refetching" only moves the
-  // fan-out to the next mount. The test above asserts the sweep leaves the
-  // flag off; this one shows what that flag would have cost.
+  // TanStack treats an invalidated entry as stale even with infinite
+  // staleTime. Suppressing immediate refetch only postpones the probes
+  // until the picker mounts an enabled observer per harness.
   it("an invalidated cache-only entry DOES refetch on the next mount (the cost the carve-out avoids)", async () => {
     const queryClient = createAppQueryClient();
 
@@ -416,7 +391,7 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
     stops.push(models.stop);
     await waitUntil(() => models.fetches.count === 1);
 
-    // Control mount with the entry still clean: cache-only means no fetch.
+    // Establish that a clean entry survives remount without refetching.
     models.stop();
     const clean = mountCountedQuery(queryClient, listModelsKey, {
       staleTime: Infinity,
@@ -527,12 +502,9 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
   });
 
   it("does not auto-refetch an errored catalog on refetchActive: true; intent edge recovers it", async () => {
-    // Accepted trade-off for the same-host transport-rebind edge (also
-    // refetchActive: true): an error-state catalog is marked stale without a
-    // recovery fetch, so a rebind/flap cannot re-open the #912 CLI storm.
-    // Recovery is intentional — harnessCatalogEntryNeedsRefresh treats isError
-    // as always-due, and an intent-edge refetch (picker open / selection)
-    // clears the stranded entry.
+    // Skip failed catalogs on recovery to avoid spawning CLIs on each rebind.
+    // harnessCatalogEntryNeedsRefresh treats idle errors as due for retry
+    // when the picker opens or the selection changes.
     const queryClient = createAppQueryClient();
     const invalidator = createHostQueryInvalidator(queryClient);
 
@@ -562,15 +534,8 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
     expect(control.fetches.count).toBe(2);
 
     await settle(20);
-    // Carve-out holds even when the catalog entry is already in error: no
-    // automatic recovery fetch on the active host-scope sweep. The unchanged
-    // fetch count is the whole probe here - note that `isInvalidated` below
-    // is NOT evidence of anything the invalidator did: a query comes out of a
-    // REJECTED fetch already flagged invalidated by TanStack itself, before
-    // any `invalidateQueries` call (verified directly). It is asserted only
-    // to pin that pre-existing shape, and it is exactly why the successful
-    // catalogs in the tests above - where the flag does mean something - are
-    // the ones that discriminate the carve-out.
+    // Use fetch count here. TanStack already marks rejected queries
+    // invalidated, so only successful entries reveal a change to that flag.
     expect(models.fetches.count).toBe(1);
     expect(queryClient.getQueryState(listModelsKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(listModelsKey)?.status).toBe("error");
@@ -597,13 +562,8 @@ describe("createHostQueryInvalidator / invalidateHostScope", () => {
   });
 });
 
-/**
- * G4: what a recovery sweep re-asks. A read whose current attempt is in flight
- * and has not failed is left to answer; a read that failed is re-asked by
- * every sweep; a settled read is re-asked after a reconnect and left alone
- * after a stall. Every case runs the real invalidator against the app's own
- * `QueryClient` with real observers, so "re-asked" is a real second fetch.
- */
+// Measure real fetches. Recovery leaves healthy in-flight reads alone and
+// retries failed reads. Settled reads refresh on reconnect but not on stall.
 describe("createHostQueryInvalidator / what a recovery sweep re-asks", () => {
   const stops: Array<() => void> = [];
 

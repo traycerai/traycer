@@ -125,7 +125,7 @@ function renderMinimap(
         oldHistory: null,
       })}
       transcriptWindow={null}
-      senderFirst={false}
+      teammateChat={false}
       onRailDrawsChange={() => undefined}
       onSelect={onSelect}
       shown={options.shown ?? true}
@@ -172,7 +172,7 @@ function renderRegisteredMinimap(input: {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={onSelect}
         shown
@@ -499,7 +499,7 @@ function MinimapInsideItsContainer(): ReactNode {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={() => undefined}
         shown
@@ -528,7 +528,7 @@ describe("ChatTurnMinimap at the end of its list", () => {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={() => undefined}
         shown
@@ -599,7 +599,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
             rendered: makeTranscript(3),
           })}
           transcriptWindow={null}
-          senderFirst={false}
+          teammateChat={false}
           onRailDrawsChange={() => undefined}
           onSelect={onSelect}
           shown={false}

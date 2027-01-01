@@ -6,7 +6,7 @@ inputs:
     default: bun
   bun-version:
     description: Bun version asserted against the checked-in lock
-    default: "1.4.4"
+    default: "1.5.0"
   cold:
     description: Skip the archive cache for the cold acceptance run
     default: "false"
@@ -43,7 +43,7 @@ runs:
         node "$CI_TOOLS_ROOT/scripts/ci-tools.cjs" cache-paths "$CI_TOOLS_ROOT/tools-mirror.lock.json" "${tools[@]}"
     - name: Restore verified tool archives
       if: inputs.cold != 'true' && inputs.no-cache != 'true'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.cache_paths.outputs.paths }}
         key: ci-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tools }}-${{ steps.cache_paths.outputs.lock-digest }}

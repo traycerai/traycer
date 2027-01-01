@@ -2203,6 +2203,7 @@ export function registerBorrowableRemoteSession(hostId: string): void {
     close: () => undefined,
   };
   const identity: RemoteSessionIdentity = {
+    context: null,
     ...keylessSessionPq,
     hostId,
     userId: TEAM_TEST_VIEWER,

@@ -205,15 +205,12 @@ describe("<EpicSidebarColumn /> side (S-06)", () => {
 
       expect(wrapperChildTestIds()).toEqual(order);
       const panel = screen.getByTestId("epic-sidebar-column");
-      // One-sheet design: no `data-shell-sheet` marker on the panel any more.
       expect(panel.dataset.shellSheet).toBeUndefined();
-      // Flush surface: the panel no longer draws a pane divider against the
-      // content pane - only the epic canvas frame draws a border now.
+      // Only the shared canvas frame draws a border.
       expect(panel.className).not.toContain(paneBorder);
       expect(panel.className).not.toContain("md:border-canvas-border");
       const handle = screen.getByTestId("epic-sidebar-resize-handle");
-      // One-sheet design: the handle lost its centred `--shell-gap` hit
-      // target margin - there is no ground gap to centre in any more.
+      // The flush handle has no gap to center its hit target in.
       expect(handle.className).not.toContain(
         "md:mx-[calc(var(--shell-gap)/-2)]",
       );
@@ -240,7 +237,6 @@ describe("<EpicSidebarColumn /> side (S-06)", () => {
     ]);
     const [leftCollapsedRail, leftPanel] = leftChildren;
     expect(leftCollapsedRail.dataset.shellSheet).toBeUndefined();
-    // Flush surface: no pane divider on the collapsed rail either.
     expect(leftCollapsedRail.className).not.toContain("md:border-e");
     expect(leftCollapsedRail.className).not.toContain(
       "md:border-canvas-border",
@@ -446,9 +442,7 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
       `[data-epic-surface="${TAB_ID}"]`,
     );
     if (container === null) throw new Error("epic surface row not found");
-    // One-sheet design: the marker sits on the OUTER box itself, which
-    // holds the panel and content panes directly - no nested "panel" /
-    // "content" markers any more.
+    // One outer sheet holds both panel and content panes.
     expect(container.dataset.shellSheet).toBe("task");
     expect(container.querySelectorAll("[data-shell-sheet]")).toHaveLength(0);
 
@@ -482,14 +476,10 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
         />,
       );
 
-      // One-sheet design: no tray wrapper, so the frame is `<main>`'s own
-      // direct child.
       const frame = document.querySelector<HTMLElement>(
         "[data-layout-column] main > div",
       );
       if (frame === null) throw new Error("surface frame not rendered");
-      // The beside-left/beside-right utilities are gone: every placement
-      // gets the same plain `task-surface-frame`.
       expect(frame.classList.contains("md:task-surface-frame")).toBe(true);
       const sheets = [
         ...frame.querySelectorAll<HTMLElement>("[data-shell-sheet]"),
@@ -581,9 +571,6 @@ describe("useColumnOverlayPlacement() (D7)", () => {
 
 describe("<EpicLeftPanelStaticRail /> indicator mirror (S-06)", () => {
   it("mirrors the active indicator's edge for a right-docked sidebar", async () => {
-    // Bypasses the module-level stub above to render the REAL rail: this is
-    // the one place in this suite that checks the rail's own DOM, not the
-    // column's fragment order.
     const { EpicLeftPanelStaticRail } = await vi.importActual<
       typeof import("@/components/epic-canvas/sidebar/epic-sidebar-rail")
     >("@/components/epic-canvas/sidebar/epic-sidebar-rail");

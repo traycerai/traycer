@@ -107,8 +107,6 @@ function locateInEveryRow(
   });
 }
 
-// Every case starts from a query with no answer, nothing in flight and no
-// rejection, whichever describe it is in.
 beforeEach(() => {
   answer.value = undefined;
   captured.value = null;
@@ -196,7 +194,6 @@ describe("useChatLocateRowAnswer for a window of every row", () => {
   });
 
   it("stays disabled while there is no unresolved jump", () => {
-    answer.value = undefined;
     const { result } = renderHook(() =>
       useChatLocateRowAnswer({
         client: null,
@@ -249,7 +246,6 @@ describe("useChatLocateRowAnswer for a window of every row", () => {
   });
 
   it("reads a host that does not locate rows as unsupported, which says nothing about the row", () => {
-    answer.value = undefined;
     status.rejected = true;
     status.error = new HostRpcError({
       code: "E_HOST_UNSUPPORTED",
@@ -262,7 +258,6 @@ describe("useChatLocateRowAnswer for a window of every row", () => {
   });
 
   it("reads any other host rejection as failed", () => {
-    answer.value = undefined;
     status.rejected = true;
     status.error = new HostRpcError({
       code: "RPC_ERROR",

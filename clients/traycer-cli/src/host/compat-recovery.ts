@@ -151,14 +151,8 @@ function summarize(
  * read one), not `resolveCliVersion`. Printing what the host actually saw is
  * what makes a mis-stamped build diagnosable from one line of output.
  *
- * WHAT IT NO LONGER PRINTS is a remedy VERSION. The host used to name the
- * earliest build carrying the required epoch, and that string had to serve the
- * desktop app and the CLI at once - so it was only ever right for one of them
- * at a time, and wrong for every CLI installed through a package manager whose
- * version numbering we do not control. Admission is epoch-only and so is this
- * sentence: it states the generation gap and leaves the artifact to the
- * caller's install vector, which {@link resolveCompatRecovery} above already
- * knows how to name.
+ * Admission depends on the epoch. A single recommended version cannot
+ * cover Desktop, the CLI and package managers with their own numbering.
  *
  * Returns `null` when this was not an epoch rejection, which includes every
  * host that predates the gate.

@@ -233,7 +233,6 @@ function exportButton(): HTMLElement {
   return screen.getByLabelText("Export selected artifacts");
 }
 
-/** Opens the Export menu as a person would: the pointer arrives, then Enter. */
 async function chooseExport(format: "markdown" | "pdf"): Promise<void> {
   await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
   fireEvent.keyDown(exportButton(), { key: "Enter" });

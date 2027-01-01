@@ -244,9 +244,8 @@ function SharingDefaultOverrideRow(props: {
 }
 
 /**
- * Where the task's default is known and some of the person's agents differ
- * from it, the way to bring them all in line: the switch only changes the
- * default, so it cannot apply the value it already shows.
+ * Changing the default also updates existing agents. Offer a separate
+ * action to apply the current value without toggling the switch.
  */
 function sharingDefaultOverride(
   sharingDefault: CloudChatVisibility | undefined,

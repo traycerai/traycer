@@ -37,9 +37,7 @@ export function interviewDraftBindingKey(
   address: ChatDraftAddress,
   blockId: string,
 ): string {
-  // The separator is U+0000, WRITTEN AS AN ESCAPE. A literal NUL byte makes
-  // grep and ripgrep treat this whole file as binary and skip it in a
-  // directory walk, so every search of the codebase silently missed this
-  // module.
+  // Escape U+0000. A literal NUL makes grep and ripgrep treat the file
+  // as binary and can hide it from searches.
   return `${chatDraftKey(address)}\u0000${blockId}`;
 }

@@ -394,6 +394,7 @@ export async function openTaskPlacement(
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
     hostPqPublicKey: entry.pqPublicKey,
+    registration: undefined,
     mintSignal: lifetime.signal,
     sendGrant: async (token, send, sequence, stillAsked) => {
       try {

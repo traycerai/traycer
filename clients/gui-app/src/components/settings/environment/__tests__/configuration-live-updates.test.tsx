@@ -43,7 +43,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretV12,
-  EnvironmentSecretsDestroyResponseV11,
   SecretVersion,
 } from "@traycer/protocol/host/environment-schemas";
 import type {
@@ -158,7 +157,6 @@ interface World {
   heldItems: Deferred<{ items: EnvironmentConfigurationItem[] }> | null;
   heldSecrets: Deferred<SecretList> | null;
   heldWrite: Deferred<EnvironmentConfigurationItemWriteResponse> | null;
-  destroyAnswer: EnvironmentSecretsDestroyResponseV11;
 }
 
 function freshWorld(): World {
@@ -172,7 +170,6 @@ function freshWorld(): World {
     heldItems: null,
     heldSecrets: null,
     heldWrite: null,
-    destroyAnswer: { outcome: "revoked" },
   };
 }
 
@@ -316,7 +313,7 @@ function handlersOf(
       );
       return { outcome: "accepted", rotationId: "restore-rotation", versionId };
     },
-    "environment.secrets.destroy": () => world.destroyAnswer,
+    "environment.secrets.destroy": () => ({ outcome: "revoked" }),
     "environment.secrets.rotation": () => ({
       rotation: null,
       lastVerify: null,
@@ -429,9 +426,7 @@ describe.each([
     const world = freshWorld();
     world.items = [variable("NODE_ENV", 1)];
     const harness = mountVariables(world, environment);
-    expect(
-      await screen.findByRole("textbox", { name: "Value for NODE_ENV" }),
-    ).toBeTruthy();
+    await screen.findByRole("textbox", { name: "Value for NODE_ENV" });
     expect(harness.paramsOf("environment.configuration.items")[0]).toEqual({
       environmentId: environment.environmentId,
     });
@@ -443,9 +438,7 @@ describe.each([
       screen.queryByRole("textbox", { name: "Value for LOG_LEVEL" }),
     ).toBeNull();
     await pollOnce();
-    expect(
-      await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" }),
-    ).toBeTruthy();
+    await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" });
 
     // And deletes NODE_ENV.
     world.items = [variable("LOG_LEVEL", 2)];
@@ -456,9 +449,7 @@ describe.each([
         screen.queryByRole("textbox", { name: "Value for NODE_ENV" }),
       ).toBeNull();
     });
-    expect(
-      screen.getByRole("textbox", { name: "Value for LOG_LEVEL" }),
-    ).toBeTruthy();
+    screen.getByRole("textbox", { name: "Value for LOG_LEVEL" });
   });
 
   it("reads the items again only when the revision has moved", async () => {
@@ -513,20 +504,14 @@ describe("a Variables page whose items read is held", () => {
 
     // Prior data stays on screen: no blank page, no failure line, no spinner
     // in place of the rows.
-    expect(
-      screen.getByRole("textbox", { name: "Value for NODE_ENV" }),
-    ).toBeTruthy();
+    screen.getByRole("textbox", { name: "Value for NODE_ENV" });
     expect(screen.queryByText(/Couldn't read/)).toBeNull();
 
     held.resolve({
       items: [variable("NODE_ENV", 1), variable("LOG_LEVEL", 2)],
     });
-    expect(
-      await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("textbox", { name: "Value for NODE_ENV" }),
-    ).toBeTruthy();
+    await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" });
+    screen.getByRole("textbox", { name: "Value for NODE_ENV" });
   });
 });
 
@@ -558,9 +543,7 @@ describe("a Variables page whose host predates revision support", () => {
     world.revision = "11";
     await pollOnce();
 
-    expect(
-      await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" }),
-    ).toBeTruthy();
+    await screen.findByRole("textbox", { name: "Value for LOG_LEVEL" });
     expect(
       reads(harness, "environment.configuration.revision"),
     ).toBeGreaterThan(1);
@@ -597,13 +580,13 @@ describe("a Secrets page left open on a removal", () => {
       { id: "sec-1", name: "STRIPE_KEY", removal: removal("destroyed") },
     ];
     world.removal = removal("destroyed");
-    expect(screen.getByTestId("removed-secret-row")).toBeTruthy();
+    screen.getByTestId("removed-secret-row");
     await pollOnce();
 
     await vi.waitFor(() => {
       expect(screen.queryByTestId("removed-secret-row")).toBeNull();
     });
-    expect(await screen.findByTestId("secrets-empty")).toBeTruthy();
+    await screen.findByTestId("secrets-empty");
     // The revision never moved: the page changed because it polled the
     // removal itself, not because the configuration revision announced it.
     expect(world.revision).toBe("10");
@@ -618,7 +601,7 @@ describe("a Secrets page left open on a removal", () => {
     world.removal = removal("revoked");
     mountSecrets(world, TEAM_ENV);
     const status = await screen.findByTestId("secret-removal-status");
-    expect(within(status).getByRole("button", { name: "Retry" })).toBeTruthy();
+    within(status).getByRole("button", { name: "Retry" });
 
     world.removal = removal("destroyed");
     await pollOnce();
@@ -671,7 +654,7 @@ describe("a Secrets page left open on a removal", () => {
         before,
       );
     });
-    expect(screen.getByTestId("removed-secret-row")).toBeTruthy();
+    screen.getByTestId("removed-secret-row");
     expect(screen.queryByTestId("secrets-empty")).toBeNull();
 
     world.heldSecrets = null;
@@ -761,7 +744,7 @@ describe("a Variables page while its own write is in flight", () => {
         harness.paramsOf("environment.configuration.items.put"),
       ).toHaveLength(1);
     });
-    expect(screen.getByText(/NEW_VAR · Adding/)).toBeTruthy();
+    screen.getByText(/NEW_VAR · Adding/);
     for (const field of ["New variable name", "New variable value"]) {
       expect(screen.getByLabelText(field)).toHaveProperty("disabled", true);
     }
@@ -775,19 +758,17 @@ describe("a Variables page while its own write is in flight", () => {
     const status = await screen.findByText(
       "Saved, but latest settings haven't refreshed.",
     );
-    expect(within(status).getByRole("button", { name: "Retry" })).toBeTruthy();
+    within(status).getByRole("button", { name: "Retry" });
     expect(screen.queryByLabelText("New variable name")).toBeNull();
     const newVariable = screen.getByRole("listitem", { name: "NEW_VAR" });
-    expect(within(newVariable).getByText("one")).toBeTruthy();
+    within(newVariable).getByText("one");
     expect(screen.queryByText("No variables.")).toBeNull();
 
     // Another read observes it: a real row replaces the accepted line.
     world.items = [{ ...variable("NEW_VAR", 3), value: { value: "one" } }];
     world.revision = "11";
     await pollOnce();
-    expect(
-      await screen.findByRole("textbox", { name: "Value for NEW_VAR" }),
-    ).toBeTruthy();
+    await screen.findByRole("textbox", { name: "Value for NEW_VAR" });
     await vi.waitFor(() => {
       expect(screen.queryByText(/Adding/)).toBeNull();
     });
@@ -862,7 +843,7 @@ describe("a Variables page while its own write is in flight", () => {
     const status = await screen.findByText(
       "Removed, but latest settings haven't refreshed.",
     );
-    expect(within(status).getByRole("button", { name: "Retry" })).toBeTruthy();
+    within(status).getByRole("button", { name: "Retry" });
     expect(
       screen.getByRole("textbox", { name: "Value for OLD_VAR" }),
     ).toHaveProperty("disabled", true);
@@ -877,7 +858,7 @@ describe("a Variables page while its own write is in flight", () => {
         screen.queryByRole("textbox", { name: "Value for OLD_VAR" }),
       ).toBeNull();
     });
-    expect(await screen.findByText("No variables.")).toBeTruthy();
+    await screen.findByText("No variables.");
     expect(screen.queryByText(/Removed[.,]/)).toBeNull();
     expect(
       screen.getByRole("button", { name: "Add a variable" }),

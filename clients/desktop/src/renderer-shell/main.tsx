@@ -35,7 +35,7 @@ async function start(): Promise<void> {
   if (transport !== undefined) {
     const bridge = restoreRunnerHostErrors(transport);
     Object.defineProperty(window, "runnerHost", { value: bridge });
-    // Before the app loads: every store reads its record at module load.
+    // Install before importing the app. Stores can read at module load.
     // The drafts and undelivered sends an earlier build kept in Local
     // Storage reach main first, so the open serves them.
     installDesktopUndeliveredSends(bridge.undeliveredSends);

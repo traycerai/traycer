@@ -492,6 +492,7 @@ describe("an idle, reachable fleet", () => {
         const attachBaseUrl = "wss://relay.test/attach";
         const view = acquireRemoteSession(
           {
+            context: null,
             hostId,
             userId: "user-1",
             authEpoch: "lease",

@@ -1,25 +1,11 @@
 /**
- * Route-bookkeeping regression: a same-tab search-only replace the epic
- * canvas fires to record tile focus (`replaceNestedFocusRoute` in
- * `use-epic-route-synchronization.ts`) carries no activation envelope, so it
- * used to be indistinguishable from a genuine external navigation. Issued
- * `void navigate(...)` from an effect, it can commit LATE - after the user
- * activated another tab - and the controller then read it as the user going
- * back to the epic, re-activating it and silently swallowing whatever the
- * user had just done (the staging 2026-08-31 "Start Page click does
- * nothing" defect).
+ * A tile-focus replace creates no activation envelope and can commit after
+ * another tab opens. Treating that late commit as external navigation would
+ * reactivate the epic and undo the user’s selection.
  *
- * The fix marks that replace's history state
- * (`applyRouteBookkeeping`/`isRouteBookkeepingState`,
- * `@/lib/tab-navigation/route-bookkeeping`) so the controller can classify
- * "this tab recording its own view state" apart from "the user went
- * somewhere" - see `TabNavigationController.observeLocation`'s bookkeeping
- * branch, checked after history-step classification and before envelope
- * matching, and `resolveBookkeepingLocation`.
- *
- * Drives the real controller, coordinator, and stores; fakes only the router
- * commit boundary - same harness shape as
- * `external-resolution-backing-correction.test.ts`.
+ * Classify bookkeeping after history steps but before matching envelopes,
+ * since a replace can inherit a stale envelope from the previous state.
+ * Use the real controller, coordinator and stores. Fake the router commit.
  */
 import type {
   HistoryState,
@@ -110,12 +96,10 @@ function applyStateUpdater(
   base: ParsedHistoryState,
 ): Record<string, unknown> {
   const state = options.state;
-  expect(typeof state).toBe("function");
   if (typeof state !== "function") {
     throw new Error("expected navigate state updater function");
   }
   const result: HistoryState = state(base);
-  expect(isRecord(result)).toBe(true);
   if (!isRecord(result)) {
     throw new Error("expected navigate state updater result");
   }
@@ -162,7 +146,6 @@ function envelopeFromNavigateOptions(
 ): ObservedEnvelope {
   const nextState = applyStateUpdater(options, freshParsedState());
   const envelope = readObservedEnvelope(nextState[HISTORY_ENVELOPE_KEY]);
-  expect(envelope).not.toBeNull();
   if (envelope === null) {
     throw new Error("navigate options missing TabNavigationEnvelope");
   }
@@ -375,7 +358,6 @@ describe("route bookkeeping: a marked replace cannot swallow user intent", () =>
     seedEpicAndDraftLayout(a, draftRef);
     const nav = makeDeferredNavigate();
 
-    // Seed current location = A, exactly as the tab was actually showing.
     commitExternal({
       navigate: nav.asNavigate,
       pathname: a.pathname,
@@ -401,12 +383,10 @@ describe("route bookkeeping: a marked replace cannot swallow user intent", () =>
       search: TILE_FOCUS_SEARCH,
     });
 
-    // The stale bookkeeping replace must not touch the pending activation.
     expect(focusedRefKey()).toBe(tabRefKey(draftRef));
     expect(getTabNavigationDiagnostics().pendingTokenCount).toBe(1);
     expect(nav.calls.length).toBe(navCallsBeforeMarkedCommit);
 
-    // Now the draft's own navigation commits, the way the router would.
     commitAcknowledgement({
       navigate: nav.asNavigate,
       pathname: draftPathname(draftRef.id),
@@ -434,7 +414,6 @@ describe("route bookkeeping: a marked replace cannot swallow user intent", () =>
       search: TILE_FOCUS_SEARCH,
     });
 
-    // No snap-back: the layout keeps showing the draft.
     expect(focusedRefKey()).toBe(tabRefKey(draftRef));
     expect(nav.calls.length).toBe(navCallsBefore + 1);
     const envelope = envelopeFromNavigateOptions(nav.lastOptions());
@@ -530,11 +509,9 @@ describe("route bookkeeping: a marked replace cannot swallow user intent", () =>
       search: TILE_FOCUS_SEARCH,
     });
 
-    // Still owned by its issuer, and no correction was manufactured.
     expect(getTabNavigationDiagnostics().pendingTokenCount).toBe(1);
     expect(nav.calls.length - navigationsBefore).toBe(0);
 
-    // ...so when it lands it is acknowledged, not repaired as stale.
     commitAcknowledgement({
       navigate: nav.asNavigate,
       pathname: a.pathname,

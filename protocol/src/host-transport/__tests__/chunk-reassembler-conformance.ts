@@ -15,12 +15,8 @@ import {
 } from "../chunking";
 
 /**
- * Structural shape of the reassembler under test. The implementation now
- * lives HERE in `@traycer/protocol` (the two hand-mirrored transport copies
- * were collapsed after they diverged once already), but the spec stays
- * factory-shaped so each consumer's own test file can keep running it against
- * whatever it actually imports — the "guard for the guard" (Architecture §4
- * fix #1 / S3).
+ * Keep the conformance suite factory-based so each consumer exercises
+ * the reassembler it actually imports.
  */
 export interface ChunkReassemblerLike {
   accept(frame: MuxFrame): ReassembledMessage | null;

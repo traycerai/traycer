@@ -496,7 +496,6 @@ async function openWindow(
   };
 }
 
-/** A host's document for a landing draft it adopted. */
 function adoptedOffer(draftId: string, hostId: string): DraftDocument {
   return {
     draftId,
@@ -570,7 +569,6 @@ function textOf(window: SendWindow, draftId: string): JsonContent | null {
   );
 }
 
-/** Record a confirmed delivery and project the delivered id out of the window. */
 async function confirmDelivered(
   window: SendWindow,
   draftId: string,
@@ -1606,6 +1604,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       unmount = () => {
         bridge.dispose();

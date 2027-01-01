@@ -68,12 +68,8 @@ export function setHostCredentialMintRunner(
  * departing user's bearer must never be handed to a transport now serving the
  * next one.
  *
- * Note what is deliberately NOT here any more: a memo of hosts already asked
- * about. That existed so a decline could not re-raise a dialog on every
- * reconnect. With provisioning silent there is nothing to decline, and a failed
- * attempt SHOULD be retryable by a later transport - a transient network error
- * on first connect should not strand a host on the client lease for the rest of
- * the app run.
+ * Let later transports retry after transient failures so the host does
+ * not stay on the client lease for the rest of the app run.
  */
 export function resetHostCredentialProvisioning(): void {
   generation += 1;
@@ -228,20 +224,9 @@ const PENDING_ADOPTION_TTL_MS = 60_000;
  * Per host: when the claim was taken, and the mint-flow generation it was
  * taken under.
  *
- * The window this closes is real and narrow: `attemptsByHostId` is cleared
- * when the mint SETTLES, but the host is only provisioned once a transport
- * actually carries the frame to it and it adopts. In between, the app looks to
- * any newly-constructed transport exactly as it does before a first mint - and
- * a per-`WsStreamClient` "already attempted" set cannot help, because a new
- * client starts with an empty one. Two mints then race, and superseding mints
- * can revoke one another, which can leave the host holding neither.
- *
- * Deliberately app-wide, like `attemptsByHostId` beside it and for the same
- * reason: the renderer holds several transports against one host, so any bound
- * kept per transport is not a bound at all.
- *
- * The GENERATION half covers a claim outliving the account it was taken for:
- * it is only ever honoured within its own epoch.
+ * Mint settlement clears attemptsByHostId before the host adopts the
+ * credential. Keep the claim across transports in the same account epoch
+ * to prevent competing mints from revoking each other during delivery.
  */
 const awaitingAdoptionByHostId = new Map<
   string,
@@ -353,15 +338,9 @@ export const appHostCredentialMintFlow: HostCredentialMintFlow = (request) => {
       return Promise.resolve(mintedBeforeOpen.outcome);
   }
   if (mintAwaitingAdoption(hostId)) {
-    // A credential was minted for this host moments ago and has not been seen
-    // adopted yet. The ask that brought us here is stale by construction - the
-    // host formed it before the credential now in flight reached it - and
-    // minting a second one would supersede the first, with each able to revoke
-    // the other. Wait for the delivery already under way.
-    //
-    // NOT `unavailable`: the caller must not count this as its one attempt.
-    // See the outcome's own doc - answering `unavailable` here can strand a
-    // host whose only surviving transport asked during the claim window.
+    // Wait for adoption. Spending a newer credential could retire the one
+    // in transit. Preserve the caller's attempt so it can retry at claim
+    // expiry if delivery fails.
     return Promise.resolve({
       kind: "pending-elsewhere",
       retryAfterMs: remainingAdoptionClaimMs(hostId),
@@ -458,23 +437,9 @@ export const appHostCredentialMintFlow: HostCredentialMintFlow = (request) => {
       return outcome;
     }
     if (claimed) {
-      // A joiner that did not win the credential. `pending-elsewhere`, NOT
-      // `unavailable`: a credential for this host was successfully minted and
-      // is on its way, so nothing this caller asked for failed and it must not
-      // count the ask as its one attempt.
-      //
-      // This is the same liveness hole the claim window has, one step earlier.
-      // The winner can close before delivering - the transport drops an
-      // undeliverable credential outright - leaving a joiner that was told
-      // `unavailable` as the only survivor, permanently unable to ask again
-      // because its own state never transitions.
-      // The winner registered its adoption claim before this closure runs
-      // (`settled` sets it, and the claim gate is a `.then` on `settled`), so
-      // the wait to hand back is that claim's remainder - the same answer the
-      // stale-ask branch gives, for the same reason. This is the case that
-      // wait exists for: if the winner closes before delivering, nothing else
-      // wakes this joiner, and re-asking as the claim lapses is the only
-      // thing that keeps the last surviving transport from stranding.
+      // Settlement registers the claim before joiners run. If the winner
+      // closes before delivery, only the retry timer may wake a surviving
+      // joiner. As above, pending-elsewhere preserves its attempt.
       return {
         kind: "pending-elsewhere",
         retryAfterMs: remainingAdoptionClaimMs(hostId),

@@ -1,10 +1,7 @@
 /**
- * The epic ids the strip reads keep their identity until they or their order
- * change. The tab strip controller hands them to the task pin readings and
- * their menu retry, and through those to every row's handlers, so a tab list
- * rebuilt by another tab's change must hand back the ids it already gave.
- *
- * The indicator query is the host boundary, faked so the hook runs.
+ * The strip uses the epic ids for pin readings and menu retries.
+ * Reuse the array when unrelated tabs change and the same epic ids
+ * remain in order.
  */
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

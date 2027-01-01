@@ -1,31 +1,10 @@
 /**
  * The ONE wiring that opens a store against an in-process runtime worker.
  *
- * `createOpenEpicStore` stopped constructing a runtime: the composition root
- * lives in the worker, and the session provider spawns it. A suite that used
- * to hand the store a fake `streamClientFactory` therefore has nothing to hand
- * it — so this does what the provider does, with the test's factories supplied
- * to the composition instead of the proxy-built ones.
- *
- * That injection is a seam the design already had.
- * `epic-runtime-composition.ts` states it: the factories are "an option rather
- * than something this module derives, and that is one seam with two users
- * rather than a testing convenience: the production bootstrap passes the
- * proxy-built ones, and a caller that supplies its own stream (the provider's
- * override seam, and `store.test.ts`'s fake) passes those."
- *
- * **What these tests now exercise that they did not before.** The old path
- * handed a fake factory straight to an in-process runtime. This one runs the
- * REAL worker host, the REAL core, the REAL composition root and the REAL
- * bridge dispatch on every test, over a `structuredClone`-ing pipe that
- * genuinely detaches transferred buffers and throws on an unclonable payload.
- * It is a strict superset of the old bypass: everything the old path covered,
- * plus the boundary. What stays faked is the wire beneath the typed clients —
- * the decode itself is covered from the other side by the boot probe and by
- * owed #4's equality pin.
- *
- * One helper, not a pattern to copy. A second wiring is a second harness to
- * keep honest, and the two would drift in exactly the places that matter.
+ * Keep this wiring shared so suites cannot drift. The real worker host, core,
+ * composition and bridge use the suite's factories to fake the wire below
+ * the typed clients. The in-process pipe uses structuredClone so transfers
+ * detach buffers and unclonable payloads throw.
  */
 import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
@@ -61,11 +40,6 @@ import { stoppedUnsent } from "../runtime/epic-write-command-dispatch";
 export interface OpenStoreForTestOptions {
   readonly epicId: string;
   readonly userId: string | null;
-  /**
-   * The suite's own stream factories — what used to be
-   * `createOpenEpicStore`'s `streamClientFactory` and `laneSelection`, now
-   * supplied to the composition that actually builds a runtime.
-   */
   readonly factories: EpicRuntimeStreamFactories;
   /**
    * Answers `main/write-command`. Defaults would hide which suites depend on a
@@ -80,14 +54,6 @@ export interface OpenStoreForTestOptions {
     | null;
 }
 
-/**
- * The handle itself, plus the pipe control.
- *
- * The handle is SPREAD rather than nested so a migrating suite changes its
- * construction line and nothing else - `opened.store`, `opened.dispose()` and
- * every assertion below them keep working. That is what makes this migration
- * setup-only rather than a rewrite.
- */
 export interface OpenedStoreForTest extends OpenEpicStoreHandle {
   /**
    * Deliver everything queued on the pipe, and everything that causes.
@@ -106,17 +72,8 @@ export interface OpenedStoreForTest extends OpenEpicStoreHandle {
   /**
    * The composed replica runtime itself, and the port the bridge reaches it by.
    *
-   * For ONE caller: the arm-equality pin, which has to build a SECOND set of
-   * core ports over this same runtime so that the direct call and the bridged
-   * call differ in the bridge and nothing else. Reaching the runtime is the
-   * requirement, not a convenience - a pin that compared two runtimes would be
-   * comparing two of everything.
-   *
-   * Not a general accessor, and the header's "one helper, not a pattern to
-   * copy" applies inside this file too: a suite that reads `runtime` to assert
-   * something the STORE also projects is asserting past the boundary 4e exists
-   * to draw, and should read the store. `doc` and `awareness` above are the
-   * sanctioned reads for seeding.
+   * Compare direct and bridged calls over the same runtime so only the bridge
+   * differs. For store assertions, read the store instead.
    */
   readonly runtime: EpicReplicaRuntime;
   readonly workerPort: RuntimeWorkerPort;
@@ -125,11 +82,7 @@ export interface OpenedStoreForTest extends OpenEpicStoreHandle {
 export function openStoreForTest(
   options: OpenStoreForTestOptions,
 ): OpenedStoreForTest {
-  // The worker side, in this thread: the real host with a real core, given the
-  // suite's factories in place of the proxy-built ones. Through the SHARED
-  // helper, not inline - the provider suites need the identical construction
-  // at the `__setEpicRuntimeWorkerFactoryForTests` seam, and two copies of it
-  // is the drift this file's own header warns about.
+  // Share the in-process worker setup with the provider suites.
   return openStoreOver(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
@@ -222,10 +175,8 @@ function openStoreOver(
     environment: createRendererRuntimeEnvironment(),
   });
 
-  // The SAME helper the provider uses, not a copy of its wiring: the two held
-  // identical inline slots before, which is how they would drift. Buffers what
-  // the worker publishes during composition - which happens inside the spawn
-  // below, over this synchronous pipe.
+  // Use the provider's buffer because synchronous spawn can publish before
+  // the store attaches.
   const projection = createLateBoundProjectionTarget<
     Partial<EpicRuntimeProjection>
   >(
@@ -340,11 +291,8 @@ function openStoreOver(
           "openStoreForTest composes the suite's own lane unaries; this bridge handler is not the path",
       }),
     streams: createRecordingStreamClient().client,
-    // Nothing negotiated, which is what `"unknown"` means - and inert here for
-    // the same reason `laneUnary` is: the composition reads the suite's
-    // `laneSelection.support`, not this. What it DOES feed is the manifest's
-    // `docArm`, and an unrecorded host answers "the doc is still a source",
-    // which is the value this harness has always run with.
+    // The suite supplies laneSelection.support. The bridge itself has no
+    // negotiated method support.
     methodSupport: {
       getMethodSupport: () => "unknown",
       subscribeMethodSupport: () => () => {},

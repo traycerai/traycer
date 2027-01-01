@@ -165,17 +165,6 @@ vi.mock("@/lib/links/open-link", () => ({
 import PdfPreview from "../pdf-preview";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 
-class Deferred<T> {
-  readonly promise: Promise<T>;
-  resolve!: (value: T | PromiseLike<T>) => void;
-
-  constructor() {
-    this.promise = new Promise<T>((resolve) => {
-      this.resolve = resolve;
-    });
-  }
-}
-
 const OUTLINE: readonly PdfOutlineEntry[] = [
   { title: "Chapter one", dest: "chapter-one", url: null, items: [] },
 ];
@@ -374,7 +363,7 @@ describe("<PdfPreview /> document lifecycle", () => {
 
   it("destroys the old task and ignores its late document after a URL change", async () => {
     const oldDocument = makeDocument(Promise.resolve(null));
-    const oldTaskPromise = new Deferred<FakePdfDocument>();
+    const oldTaskPromise = Promise.withResolvers<FakePdfDocument>();
     const oldTaskDestroy = vi.fn(() => Promise.resolve());
     const oldTask = makeTask(oldTaskPromise.promise, oldTaskDestroy);
     const newDocument = makeDocument(Promise.resolve(null));
@@ -447,7 +436,7 @@ describe("<PdfPreview /> under the app's Find", () => {
   });
 
   it("takes words while the document loads without calling itself unsearchable, and searches them once ready", async () => {
-    const loading = new Deferred<FakePdfDocument>();
+    const loading = Promise.withResolvers<FakePdfDocument>();
     state.getDocument.mockReturnValueOnce(
       makeTask(
         loading.promise,

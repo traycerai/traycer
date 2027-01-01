@@ -153,7 +153,6 @@ describe("the successor holds what the old server confirmed", () => {
     }
   }
 
-  /** Every batch any computer of the scenario was sent. */
   function sentToComputers(scenario: ProofScenario): readonly unknown[] {
     return scenario
       .servers()
@@ -867,7 +866,6 @@ describe("the successor holds what the old server confirmed", () => {
       scenario.replace(scenario.first);
       await scenario.settle();
 
-      // The person opens the document again.
       scenario.openTile();
       await scenario.settle();
 

@@ -64,10 +64,7 @@ function targetWithClient(request: FakeRequest): DraftImageByteTarget {
 
 beforeEach(() => {
   installFreshIndexedDb();
-  // Signed in, as production always is when a host blob read can happen: a
-  // host client exists only for an established account, and the transport's
-  // write-back fence now requires an auth state allowed to serve the read.
-  // Leaving this out modelled a state production cannot produce.
+  // Host write-back checks both the account ID and its authorization.
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "owner-1", username: "owner-1" },

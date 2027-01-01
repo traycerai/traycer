@@ -110,14 +110,6 @@ async function driveState(auth: AuthService): Promise<void> {
       // disabled and the wait block shows.
       useAuthStore.setState({ status: "signing-in", signingInAttempt: "link" });
       return;
-    case "desktop-rest":
-    case "desktop-refusal":
-    case "mobile-rest":
-    case "mobile-manual":
-    case "mobile-manual-error":
-    case "mobile-refusal":
-    case "splash":
-      return;
   }
 }
 

@@ -207,8 +207,6 @@ interface ParkedCase {
   readonly check: AtRestCheck | null;
 }
 
-/** Parks, takes the intent, and runs `events` under a follow watch; then
- *  makes the case's claims. */
 async function parkedCase(page: Page, options: ParkedCase): Promise<void> {
   await openAtRest(page, options.query);
   const intent = await park(page, options.position);

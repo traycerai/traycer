@@ -30,13 +30,8 @@ function serialize(
 }
 
 describe("GitHub mention serialization", () => {
-  // `url` is still optional on the node, so nodes written before it existed -
-  // and any caller that omits it - must serialize to the SAME complete
-  // reference they always did. Emitting `[url=]` is malformed metadata that
-  // hands the agent an empty fallback rather than no fallback. github.com
-  // stays bare here too - it is the default every unqualified reference
-  // already means, so qualifying it would churn every serialization that was
-  // already fine.
+  // Omit missing URLs to avoid an empty fallback. Unqualified references
+  // already imply github.com.
   it.each([
     [ContextType.GithubPullRequest, "github-pr", 42],
     [ContextType.GithubIssue, "github-issue", 7],
@@ -59,11 +54,8 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // Without a url, the host is the only thing that can disambiguate an
-  // enterprise reference from the same coordinates on github.com: the node
-  // keeps `githubHost` even when no `url` was ever set, and dropping the
-  // suffix here would make an `acme/widgets#42` on ghe.example.com
-  // indistinguishable from the same coordinates on github.com.
+  // Without a URL, the host distinguishes identical repository coordinates
+  // on different servers in both the agent and display forms.
   it.each([
     [ContextType.GithubPullRequest, "github-pr", 42],
     [ContextType.GithubIssue, "github-issue", 7],
@@ -163,12 +155,6 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // Without a url, the host is the only thing that can disambiguate an
-  // enterprise reference from the same coordinates on github.com - the same
-  // rule the LLM form above follows. The display/user form is what a human
-  // reads in the chip and the sent message, so it must not read an
-  // enterprise reference as if it were the github.com repository it shares
-  // coordinates with.
   it.each([
     [ContextType.GithubPullRequest, 42],
     [ContextType.GithubIssue, 7],
@@ -193,9 +179,6 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // The control: an explicit github.com host must keep the compact reference
-  // byte-identical to what it has always been - qualifying the default host
-  // would churn every display serialization that was already fine.
   it.each([
     [ContextType.GithubPullRequest, 42],
     [ContextType.GithubIssue, 7],
@@ -218,10 +201,8 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // The default-host check goes through `isDefaultGithubMentionHost`, which
-  // FOLDS the compare: a node saved with `GitHub.com` (or any other casing)
-  // is the default host exactly like `github.com`, and must omit the
-  // `[host=]` suffix just as the lowercase spelling does.
+  // Match the default host case-insensitively. Preserve enterprise casing in
+  // display prefixes and in agent suffixes when no URL is supplied.
   it.each([
     [ContextType.GithubPullRequest, "github-pr", 42],
     [ContextType.GithubIssue, "github-issue", 7],
@@ -244,8 +225,6 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // The display-form sibling of the case above: the same folded compare must
-  // omit the prefix, not just the LLM form's suffix.
   it.each([
     [ContextType.GithubPullRequest, 42],
     [ContextType.GithubIssue, 7],
@@ -268,8 +247,6 @@ describe("GitHub mention serialization", () => {
     },
   );
 
-  // The control: a non-default host must still qualify both forms, whatever
-  // its own casing, so the fold above cannot be a blanket "never qualify".
   it.each([
     [ContextType.GithubPullRequest, "github-pr", 42],
     [ContextType.GithubIssue, "github-issue", 7],

@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { CircleAlert, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** One message of the strip under the host header: what it says, then its verb. */
 export function HostNoticeBox(props: {
   readonly tone: "note" | "failure";
   readonly testId: string;

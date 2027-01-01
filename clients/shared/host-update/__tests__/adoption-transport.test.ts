@@ -16,13 +16,8 @@ import {
 import { createUpdateMutationCapabilityAdoption } from "../contender";
 import { randomUUID } from "node:crypto";
 
-// F10/F4/F8/F12 (Ticket 05 review, round 5) need to substitute a predictable
-// nonce for exactly one call without disturbing every OTHER `randomUUID()`
-// caller this suite's production code paths reach (`store.ts`'s commit tmp
-// files, `consumeUpdateAttemptAdoption`'s own claim-path nonce). Wrapping the
-// real implementation and using `mockReturnValueOnce` per test - never a
-// blanket `mockReturnValue` - is what keeps every other call in this file
-// genuinely random, exactly as production runs it.
+// Override one nonce with `mockReturnValueOnce` so commit files and claim
+// paths still get random UUIDs.
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
   return { ...actual, randomUUID: vi.fn(actual.randomUUID) };
@@ -51,12 +46,9 @@ async function publishUpdateAttemptAdoption(
   return writeAdoptionProof(adoption, hostHomeDir, nowMs);
 }
 
-// The parent-to-child transport for Ruling 1's adoption proof (design §3.2
-// "Transport"): nonce-named, user-private, age-bounded, and consumed on
-// read so a proof cannot be replayed. `consumeUpdateAttemptAdoption` is
-// total - every failure resolves to `absent` rather than throwing, which is
-// what lets a solo CLI invocation with no `--attempt-adoption` fall back to
-// ordinary acquisition unchanged.
+// Nonce-named proofs are private, age-bounded and consumed once. Publishing
+// rejects on failure. `consumeUpdateAttemptAdoption` resolves failures to
+// `absent` so a solo CLI can use ordinary acquisition.
 
 const roots: string[] = [];
 
@@ -72,7 +64,6 @@ function adoptionFilePath(hostHomeDir: string, nonce: string): string {
   return join(resolve(hostHomeDir), `.update-attempt-adoption.${nonce}.json`);
 }
 
-// Explicit rather than defaulted, per the repo's type-safety rules.
 function fakeHolder(overrides: Partial<LockMetadata>): LockMetadata {
   return {
     pid: process.pid,
@@ -217,7 +208,6 @@ describe("publishUpdateAttemptAdoption / consumeUpdateAttemptAdoption - round tr
 
         await published.cancel();
         await expect(stat(path)).rejects.toThrow();
-        // Safe to call twice.
         await expect(published.cancel()).resolves.toBeUndefined();
 
         const consumed = await consumeUpdateAttemptAdoption(
@@ -232,9 +222,7 @@ describe("publishUpdateAttemptAdoption / consumeUpdateAttemptAdoption - round tr
 
   it("throws rather than minting a proof from a forged/unissued capability", async () => {
     const hostHomeDir = await freshHome();
-    const forged = { hostHomeDir } as Parameters<
-      typeof publishUpdateAttemptAdoption
-    >[0];
+    const forged = { hostHomeDir };
     await expect(
       publishUpdateAttemptAdoption(forged, hostHomeDir, 1_000_000),
     ).rejects.toThrow();
@@ -415,11 +403,8 @@ describe("consumeUpdateAttemptAdoption - hand-authored proof edge cases", () => 
   });
 });
 
-// F10 (round 5 review): the existing suite exercised the round trip but never
-// bound mode, O_EXCL, or fsync to the file `writeAdoptionProof` actually
-// produces - each one could be silently removed and every test above would
-// stay green. These three tests read the PRODUCTION-written file's real
-// on-disk properties (or observe the real syscall), not a fixture's.
+// A round trip alone cannot verify mode, exclusive creation or fsync.
+// Check the actual proof file and syscall.
 describe("writeAdoptionProof - properties the file itself must carry", () => {
   it("writes the proof file with mode 0600 - stat'd on the file writeAdoptionProof itself created", async () => {
     const hostHomeDir = await freshHome();
@@ -431,9 +416,6 @@ describe("writeAdoptionProof - properties the file itself must carry", () => {
     const info = await stat(adoptionFilePath(hostHomeDir, published.nonce));
     expect(info.mode & 0o777).toBe(0o600);
 
-    // Ablated: changed the production `open()` call's mode argument from
-    // `0o600` to `0o644` and re-ran this test alone - it went red
-    // (`0o644 !== 0o600`). Reverted immediately.
     await published.cancel();
   });
 
@@ -454,16 +436,10 @@ describe("writeAdoptionProof - properties the file itself must carry", () => {
       ),
     ).rejects.toThrow();
 
-    // The pre-existing file was not overwritten.
     const { readFile } = await import("node:fs/promises");
     await expect(readFile(targetPath, "utf8")).resolves.toBe(
       "someone else's live proof",
     );
-
-    // Ablated: dropped `constants.O_EXCL` from the production `open()` flags
-    // (kept `O_WRONLY | O_CREAT`) and re-ran this test alone - it went red on
-    // BOTH assertions: the write no longer threw, and the pre-existing
-    // content was replaced with the new proof's JSON. Reverted immediately.
   });
 
   it("fsyncs the proof before returning - the real FileHandle.sync() is actually invoked", async () => {
@@ -478,17 +454,11 @@ describe("writeAdoptionProof - properties the file itself must carry", () => {
     );
 
     expect(syncSpy).toHaveBeenCalled();
-    // Ablated: commented out `await handle.sync();` in production and
-    // re-ran this test alone - it went red (`syncSpy` never called).
-    // Reverted immediately.
     await published.cancel();
   });
 });
 
-// F4 (HIGH, round 5): the existing round-trip test replays sequentially, so
-// it cannot see a race between concurrent consumers. The reviewer measured
-// the real one: 32 parallel `consumeUpdateAttemptAdoption` calls against one
-// proof, 8 accepted under the old read-then-`rm` implementation.
+// Sequential replay cannot expose consumers racing to read before removal.
 describe("consumeUpdateAttemptAdoption - concurrent consumption is one-shot", () => {
   it("exactly one of 32 parallel consumers adopts; every other one is absent", async () => {
     const hostHomeDir = await freshHome();
@@ -510,25 +480,12 @@ describe("consumeUpdateAttemptAdoption - concurrent consumption is one-shot", ()
     const absent = results.filter((r) => r.kind === "absent");
     expect(adopted).toHaveLength(1);
     expect(absent).toHaveLength(CONCURRENCY - 1);
-
-    // Ablated: reverted production to the prior read-then-`rm` sequence
-    // (open, readFile, then `rm(path)`) and re-ran this exact test. All 32
-    // parallel calls returned `adopted` (`toHaveLength(1)` failed with
-    // length 32) - this suite's single-process event loop interleaves the
-    // 32 `open()`s before any of them gets to `rm`, so every one of them
-    // observes the file still present and reads a still-live proof. Worse
-    // than the reviewer's own 8/32 (their run presumably had rm() calls
-    // interleaved in), but the same class of bug and unambiguously red.
-    // Reverted before committing anything.
   });
 });
 
-// F8 (MEDIUM, round 5): a nonce is a caller-supplied string
-// (`--attempt-adoption <nonce>`), never validated as a path. Before the
-// `NONCE_PATTERN` gate, a traversal nonce reached `join()` directly and both
-// opened AND deleted a real file outside the host home before any validation
-// ran - this deleted a file outside the host home during the reviewer's own
-// testing.
+// Validate the caller's nonce before resolving paths. Claiming an unchecked
+// path could rename and delete a file outside the host home, even if parsing
+// the proof fails.
 describe("consumeUpdateAttemptAdoption - nonce path traversal cannot escape the host home", () => {
   // Every one of these fails `NONCE_PATTERN` (which requires a bare
   // `[A-Za-z0-9][A-Za-z0-9-]*` token) and must be rejected before any
@@ -597,32 +554,14 @@ describe("consumeUpdateAttemptAdoption - nonce path traversal cannot escape the 
       );
 
       expect(consumed).toEqual({ kind: "absent", cause: "malformed-nonce" });
-      // The whole point: the victim is still exactly as written.
       const { readFile } = await import("node:fs/promises");
       await expect(readFile(victimPath, "utf8")).resolves.toBe(victimContents);
-
-      // Ablated: reverted `adoptionPath` to the prior unguarded
-      // `join(resolve(hostHomeDir), ...)` construction (no `NONCE_PATTERN`
-      // check, no dirname belt-and-braces) and re-ran this test with both
-      // nonces. Both went red on the FIRST assertion (`cause: "malformed"`,
-      // not `"malformed-nonce"` - the unguarded resolver let the call reach
-      // the real file and try to JSON.parse its plain-text content) and,
-      // separately confirmed with a throwaway repro script, the victim was
-      // truly gone afterward (`readFile` rejected ENOENT): the fixed
-      // `consumeUpdateAttemptAdoption` RENAMES the resolved path to a
-      // private claim name before reading it, so under the unguarded
-      // resolver this moved the real victim file out from under itself and
-      // unlinked the claim copy in its `finally` regardless of the parse
-      // outcome. Reverted before committing anything.
     },
   );
 });
 
-// F12 (LOW, round 5): the caller of `writeAdoptionProof` never receives the
-// `cancel()` handle on a throw path - the promise rejects - so it has no way
-// to clean up. Production now `rm`s the created path itself before
-// re-throwing. Prove a failure AFTER the file exists (write succeeded, sync
-// did not) still leaves nothing behind.
+// On failure the caller never gets a cancel handle, so the writer must
+// remove any file it created.
 describe("writeAdoptionProof - a write/sync failure leaves no file behind", () => {
   it("a failing sync() removes the partially-written proof rather than leaking it", async () => {
     const hostHomeDir = await freshHome();
@@ -644,13 +583,6 @@ describe("writeAdoptionProof - a write/sync failure leaves no file behind", () =
       ),
     ).rejects.toThrow("simulated fsync failure");
 
-    // No file left behind at all - not a truncated one, not a stale one.
     await expect(stat(targetPath)).rejects.toThrow();
-
-    // Ablation performed against a scratch copy: removing the `catch`
-    // block's `await rm(path, { force: true })` (so the function just
-    // re-threw) and re-running this test reproduced exactly the leak the
-    // finding describes - `stat(targetPath)` resolved instead of rejecting.
-    // Reverted before committing anything.
   });
 });

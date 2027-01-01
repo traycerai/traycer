@@ -4,11 +4,8 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("sonner", () => {
-  // `toast` is CALLABLE as well as a namespace: the transport-class notice
-  // deliberately uses the plain `toast(...)` rather than `toast.error(...)`,
-  // because a transient, self-healing condition must not be framed as a
-  // failure. A namespace-only mock would make that path throw rather than
-  // fail an assertion, which is the confusing kind of red.
+  // `toast` must be both callable (plain `toast(...)` for transient transport
+  // notices) and a namespace (`toast.error` / `success` / `dismiss`).
   const base = vi.fn();
   return {
     toast: Object.assign(base, {
@@ -361,13 +358,9 @@ describe("toastFromHostError", () => {
     );
   });
 
-  // The host's epic role gates state the missing role in a fixed phrase
-  // (`auth-helpers.ts`: "This request does not have editor|owner access to
-  // ..."). Branching on it turns "You don't have permission to do that." - the
-  // toast a viewer got for clicking Clone on a shared agent, indistinguishable
-  // from a bug - into the reason. The host text carries no account id (that is
-  // the host's own log rule), and the epic id it does carry stays out of the
-  // toast.
+  // Epic role gates emit a fixed phrase (`auth-helpers.ts`: "This request does
+  // not have editor|owner access to ..."); branch on it without exposing the
+  // epic id in the toast. Host logs must also omit account IDs.
   it("says the task cannot be changed when the host's editor gate refused", () => {
     toastFromHostError(
       makeError(
@@ -398,9 +391,7 @@ describe("toastFromHostError", () => {
   });
 
   it("names the team plan when the cloud refused a team share for lack of one", () => {
-    // The cloud's refusal is a plan matter, not a role matter, and its fixed
-    // phrase is the only signal on the wire; a reader told "no permission"
-    // would go looking for an access setting that does not exist.
+    // Fixed wire phrase distinguishes a missing team plan from a role refusal.
     toastFromHostError(
       makeError(
         "FORBIDDEN",
@@ -509,8 +500,6 @@ describe("toastFromHostError", () => {
 
     const state = useAppLocalNotificationsStore.getState();
     expect(state.orderedIds).toEqual(["host.error:UNAUTHORIZED:UNAUTHORIZED"]);
-    // A recurrence seconds after the user read the entry keeps it read but
-    // still refreshes it with the latest cause detail.
     expect(state.byId["host.error:UNAUTHORIZED:UNAUTHORIZED"]).toMatchObject({
       readAt,
       detail:
@@ -533,13 +522,8 @@ describe("toastFromHostError", () => {
       "Couldn't load epics.",
     );
 
-    // Policy changed deliberately: a transport cause no longer
-    // renders through `reportableErrorToast` at all. The old assertion's
-    // `cancel: null` was an artifact of `reportIssueAvailable` defaulting to
-    // false under test - in the desktop app that flag is TRUE, so this path
-    // really did attach a "Report issue" button to ordinary network weather,
-    // across ~158 gesture call sites. The no-feed-entry half of this test
-    // still holds and is kept.
+    // Transport drops bypass `reportableErrorToast` (avoiding a desktop Report
+    // Issue button on network blips) and leave no persistent feed entry.
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledTimes(1);
     expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(0);
@@ -712,7 +696,6 @@ describe("toastFromHostError", () => {
       refusal = cause;
     }
 
-    expect(refusal).not.toBeNull();
     expect(rawMessenger.calls).toHaveLength(1);
     if (refusal === null) throw new Error("expected the pool method refusal");
     expect(hostOfFailedCall(refusal)).toBe(POOL_HOST_ID);
@@ -814,14 +797,10 @@ describe("toastFromHostError", () => {
     );
   });
 
-  // Host detail is unbounded by construction. The
-  // producer that motivated forwarding it - `worktreeCreateFailed` - joins one
-  // line per failed workspace, each an absolute path plus raw git stderr, so
-  // appended verbatim it is an arbitrarily tall toast.
+  // Host detail is unbounded (`worktreeCreateFailed` joins one path-and-stderr
+  // line per failed workspace) and must be bounded in toasts.
   describe("bounds free-form host detail", () => {
     it("keeps a realistic single-line worktree reason intact", () => {
-      // The failure this whole change set exists for. Cutting it would drop
-      // the clause that says WHY, which is the entire value of forwarding it.
       const reason =
         "git worktree add failed for traycer/tidy-badger at " +
         "/Users/tgill/.traycer/worktrees/traycerai__traycer-internal/" +
@@ -844,9 +823,7 @@ describe("toastFromHostError", () => {
         ),
         "Couldn't create agent.",
       );
-      // The count, not a silent first-line take: dropping the other folders
-      // without saying so is the quiet omission this change set removes. The
-      // trailing blank line must not be counted as a third entry.
+      // Trailing blank lines are excluded from the remaining failure count.
       expect(toast.error).toHaveBeenCalledWith(
         "Couldn't create agent. first failed: fatal: a (+1 more)",
       );
@@ -857,8 +834,7 @@ describe("toastFromHostError", () => {
         makeError("RPC_ERROR", "x".repeat(400)),
         "Couldn't create agent.",
       );
-      // Pinned exactly rather than "is shorter than the input": the cut has to
-      // be at the documented cap and it has to SAY it was cut.
+      // Truncates at the 240-char cap with an ellipsis marker.
       expect(toast.error).toHaveBeenCalledWith(
         `Couldn't create agent. ${"x".repeat(240)}…`,
       );
@@ -876,9 +852,7 @@ describe("toastFromHostError", () => {
 
 describe("transport-class causes never reach a reportable toast", () => {
   beforeEach(() => {
-    // BEFORE, not after: `toast` is one shared mock function across this file
-    // and the suites above leave calls on it, so a count assertion that only
-    // cleared afterwards would inherit them.
+    // Clear calls left on the file-wide `toast` mock by earlier suites.
     vi.clearAllMocks();
     __resetAppLocalNotificationsStoreForTests();
   });
@@ -901,9 +875,6 @@ describe("transport-class causes never reach a reportable toast", () => {
   it("renders a plain, non-reportable notice instead of an error toast", () => {
     toastFromHostError(transportFailure("terminal.create"), "Couldn't create.");
 
-    // The harm this replaces: `reportableErrorToast` drives `toast.error` AND
-    // attaches a Report Issue affordance, so every flap invited a support
-    // ticket for ordinary network weather across ~158 gesture call sites.
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledTimes(1);
   });
@@ -915,9 +886,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   it("collapses many gestures during one flap into a single toast id", () => {
-    // A session-wide condition, not a per-operation failure: five gestures
-    // colliding with one outage must read as one line. The default dedupe key
-    // is per-operation, which is right for genuine failures and wrong here.
+    // Outages are session-wide, so gestures share one id rather than
+    // per-operation failure keys.
     toastFromHostError(transportFailure("terminal.create"), "a");
     toastFromHostError(transportFailure("chat.rename"), "b");
     toastFromHostErrorWithDetail(transportFailure("agent.configure"), "c");
@@ -944,13 +914,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   }
 
   it("only claims the request didn't go through when the host provably never dispatched it", () => {
-    // `RetryableTransportError` is the pre-send subclass: the request frame
-    // never reached the host, which is exactly what makes it safe to retry a
-    // non-idempotent method. A plain `HostTransportFailureError` is the
-    // AMBIGUOUS post-send drop - the host may well have executed the call and
-    // only the answer was lost - so telling the user it "didn't go through"
-    // invites them to repeat a side effect that already happened. Deleting a
-    // chat twice is the cheap version of that mistake.
+    // The unkeyed failure here precedes dispatch. A lost reply could
+    // mean the host acted, so claiming failure risks a duplicate action.
     toastFromHostError(retryableTransportFailure("terminal.create"), "a");
     toastFromHostError(transportFailure("epic.deleteChat"), "b");
 
@@ -961,15 +926,13 @@ describe("transport-class causes never reach a reportable toast", () => {
     expect(messages).toHaveLength(2);
     expect(messages[0]).toContain("didn't go through");
     expect(messages[1]).not.toContain("didn't go through");
-    // Stating the outcome is unknown, not merely declining to state it: a
-    // notice that says nothing about the operation reads as "it failed" too.
+    // State uncertainty explicitly; omitting it reads as a definite failure.
     expect(messages[1]).toMatch(/may or may not have gone through/i);
   });
 
   it("does not say a keyed request that was already sent never reached the host", () => {
-    // Retryable because a keyed request can be replayed, not because it never
-    // left: the host may have run it before the answer was lost. This is also
-    // what a retry episode ends with after a sent-and-dropped first attempt.
+    // `replaySafetyFromKey` means safe to replay via idempotency key, not
+    // never sent: the host may already have run an earlier attempt.
     const keyedPostSend = new RetryableTransportError({
       replaySafetyFromKey: true,
       code: "RPC_ERROR",
@@ -985,17 +948,11 @@ describe("transport-class causes never reach a reportable toast", () => {
     expect(call[0]).not.toContain("never received");
     expect(call[0]).not.toContain("didn't go through");
     expect(call[0]).toMatch(/may or may not have gone through/i);
-    // On the ambiguous notice's own id, so a later pre-send line cannot
-    // replace it with the reassuring one.
     toastFromHostError(transportFailure("epic.deleteChat"), "b");
     expect(call[1]?.id).toBe(vi.mocked(toast).mock.calls[1][1]?.id);
   });
 
   it("keeps the ambiguous notice on its own id so a pre-send notice cannot overwrite it", () => {
-    // One shared id is right for one shared statement. These are two different
-    // statements, and the ambiguous one is the load-bearing one - collapsing it
-    // under a later "that didn't go through" would restore the overclaim by
-    // the back door.
     toastFromHostError(transportFailure("epic.deleteChat"), "a");
     toastFromHostError(retryableTransportFailure("terminal.create"), "b");
 
@@ -1010,12 +967,9 @@ describe("transport-class causes never reach a reportable toast", () => {
   function hostAttestedNoDispatchTimeout(
     method: string,
   ): HostTransportFailureError {
-    // Exactly what `ws-rpc-client.ts`'s `hostFatalError` mints for the host's
-    // typed `RPC_REQUEST_TIMEOUT` fatal: the RETRYABLE subclass, and yet
-    // carrying the host's fatal frame in `fatalDetails`. Both halves are
-    // deliberate upstream - the host ANSWERED, so there is a frame, and what it
-    // answered is "I never dispatched your request", which is precisely the
-    // no-dispatch guarantee that makes retrying a non-idempotent method safe.
+    // `ws-rpc-client.ts` (`hostFatalError`) mints `RetryableTransportError`
+    // carrying the host's `RPC_REQUEST_TIMEOUT` frame, which attests that the
+    // request was never dispatched.
     return new RetryableTransportError({
       replaySafetyFromKey: false,
       code: "RPC_ERROR",
@@ -1033,12 +987,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   }
 
   it("reads a retryable attestation as transport even though it carries fatal details", () => {
-    // The discriminator cannot be `fatalDetails === null` alone. On this error
-    // `fatalDetails` is an ATTESTATION ("safe to retry, never dispatched"), not
-    // a VERDICT ("the host was reached and refused") - opposite meanings behind
-    // one field. Classifying it as a verdict is what turned a recoverable
-    // transport condition into a durable failure row with a Report Issue
-    // button, which is the exact shape this whole branch exists to remove.
+    // `fatalDetails` here attests no-dispatch rather than a refusal verdict,
+    // so `fatalDetails !== null` alone cannot classify an error as fatal.
     useAppLocalNotificationsStore.getState().activateIdentity("user-1");
 
     toastFromHostError(
@@ -1052,10 +1002,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   it("keeps the no-dispatch guarantee in the copy for a retryable attestation", () => {
-    // Fixing the classifier alone would move the bug one layer down: the
-    // verdict branch keys on `code === "RPC_ERROR"` plus a non-empty reason,
-    // which this error ALSO matches, so it would have rendered the host's raw
-    // timeout reason as a terminal verdict.
+    // Must not fall into the `code === "RPC_ERROR"` non-empty-reason verdict
+    // branch and render the raw timeout reason.
     toastFromHostError(
       hostAttestedNoDispatchTimeout("chat.delete"),
       "Couldn't delete chat.",
@@ -1067,9 +1015,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   function requestOnlyUnaryTimeout(method: string): HostTransportFailureError {
-    // What `RemoteSession.unaryTimeoutError` mints when ONE unary outlives its
-    // response deadline. `rejectUnary` tombstones that single stream and closes
-    // it; the session stays `ready` and no reconnect is scheduled.
+    // rejectUnary closes only the timed-out stream. The session stays
+    // ready without scheduling a reconnect.
     return new HostTransportFailureError({
       code: "RPC_ERROR",
       message: `Remote unary '${method}' timed out awaiting a response`,
@@ -1080,17 +1027,9 @@ describe("transport-class causes never reach a reportable toast", () => {
   }
 
   it("never promises a reconnection that is not happening", () => {
-    // Neither of these errors proves session recovery is active, and one of
-    // them proves the opposite: a request-only unary timeout leaves the session
-    // ready with nothing redialling. Promising recovery there tells the user to
-    // wait for something that will never arrive.
-    //
-    // The ambiguous arm cannot be split, and that is stated rather than worked
-    // around: a post-send socket drop (session genuinely lost, redial running)
-    // and a unary timeout (session healthy) are both a plain
-    // `HostTransportFailureError` with null `fatalDetails`. With no fact to
-    // separate them, the honest copy is the one that claims neither. Narrating
-    // recovery is the session-level affordance's job, not this toast's.
+    // Plain `HostTransportFailureError` with null `fatalDetails` covers both
+    // socket drops and unary timeouts (where the session stays ready), so the
+    // toast cannot promise reconnection.
     toastFromHostError(requestOnlyUnaryTimeout("chat.rename"), "a");
     toastFromHostError(hostAttestedNoDispatchTimeout("terminal.create"), "b");
     toastFromHostError(retryableTransportFailure("epic.create"), "c");
@@ -1106,10 +1045,9 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   function terminalTransportFailure(method: string): HostTransportFailureError {
-    // Exactly the shape `RemoteSession.notReadyRejection` mints for a request
-    // parked against a session that has gone terminal: the CLASS is transport,
-    // the `code` is the generic `RPC_ERROR`, and the real verdict rides in
-    // `fatalDetails`.
+    // After access is revoked, `RemoteSession.notReadyRejection` gives
+    // parked requests a `HostTransportFailureError` carrying the verdict
+    // in `fatalDetails`.
     return new HostTransportFailureError({
       code: "RPC_ERROR",
       message: "Remote session is closed",
@@ -1125,13 +1063,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   }
 
   it("keeps FATAL handling for a transport-class failure carrying a terminal verdict", () => {
-    // The mirror image of the mistake this whole branch exists to fix. A
-    // session closed by protocol incompatibility or revoked
-    // access settles its parked requests as `HostTransportFailureError` - so
-    // classifying on the class alone renders a FATAL as transport, promising a
-    // reconnect that is not scheduled and burying the one thing the user could
-    // act on. `fatalDetails` is the discriminator: a verdict means the host was
-    // reached and answered, which is never a connection statement.
+    // Here fatalDetails records revoked access. The condition outlives
+    // the toast, so retain its reason in a notification.
     useAppLocalNotificationsStore.getState().activateIdentity("user-1");
 
     toastFromHostError(
@@ -1140,16 +1073,10 @@ describe("transport-class causes never reach a reportable toast", () => {
     );
 
     expect(toast).not.toHaveBeenCalled();
-    // The copy states the CONDITION, not the operation. The caller's fallback
-    // ("Couldn't load epics.") names something that was never attempted, and
-    // the wire `code` is the generic `RPC_ERROR`, so routing on it alone would
-    // land there.
+    // Surfaces the session verdict rather than the caller's operation fallback.
     expect(vi.mocked(toast.error).mock.calls[0][0]).toBe(
       "Host access was revoked",
     );
-    // And it deposits the durable row, whose detail carries the remediation -
-    // the condition outlives the toast because, unlike a blip, it will not
-    // heal on its own.
     const state = useAppLocalNotificationsStore.getState();
     expect(state.orderedIds).toHaveLength(1);
     expect(state.byId[state.orderedIds[0]]).toMatchObject({
@@ -1254,10 +1181,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   it("stays completely silent for an aborted request", () => {
-    // `HostRequestAbortedError extends HostTransportFailureError`, but it is
-    // not a network condition at all - a caller-owned authority was replaced
-    // or disposed (tab closed, host rebound). Saying "reconnecting" for what
-    // was effectively a user navigation would be a NEW false statement.
+    // `HostRequestAbortedError` extends `HostTransportFailureError` for caller
+    // cancellation (tab close or host rebind), not a network failure.
     toastFromHostError(
       new HostRequestAbortedError({
         message: "authority replaced",
@@ -1273,11 +1198,8 @@ describe("transport-class causes never reach a reportable toast", () => {
   });
 
   it("leaves a retryable UNAUTHORIZED on its own reportable copy", () => {
-    // The reason the branch is `instanceof HostTransportFailureError` and NOT
-    // `isTransientHostRpcFailure`: the broader predicate also matches a
-    // host-side JWKS outage, where the host WAS reached and DID answer. That
-    // is not a connection statement and must keep its distinct copy rather
-    // than being swallowed into the generic reconnecting notice.
+    // Match `HostTransportFailureError`, not `isTransientHostRpcFailure`
+    // (which also matches host-side JWKS timeouts where the host answered).
     toastFromHostError(
       unauthorizedFatal("req-jwks", "epic.subscribe", "jwks unreachable", true),
       "Couldn't subscribe.",
@@ -1609,9 +1531,7 @@ describe("classifySendRefusal", () => {
       }),
     ],
     [
-      // The host's typed no-dispatch timeout: the retryable subclass, yet
-      // carrying a fatal frame whose `reason` the verdict mapping would
-      // otherwise show as a terminal verdict.
+      // Typed no-dispatch timeout carries `fatalDetails` but is not a verdict.
       "a retryable attestation carrying fatal details",
       new RetryableTransportError({
         replaySafetyFromKey: false,

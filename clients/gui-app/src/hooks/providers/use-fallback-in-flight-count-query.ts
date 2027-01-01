@@ -19,17 +19,8 @@ const IN_FLIGHT_COUNT_CACHE_IDENTITY = ["inFlightCount"] as const;
  * as the page. Seen live: a hold that armed while the page was opening kept
  * "1 in progress right now" on screen for minutes after it had switched. This
  * reads the same method on the table's fixed cadence (`poll: true`), under its
- * OWN cache entry:
- *
- *  - its own entry, because the policy's entry is where `set` writes its
- *    response, and a poll landing after that write would put the pre-save
- *    policy back;
- *  - holding the WHOLE response, not just the number: `set` addresses every
- *    entry under the method's scope (`setQueriesData` on
- *    `hostQueryKeys.methodScope`), this one included, and its updater spreads
- *    the previous value as a response. In the response's shape, a save
- *    rewrites this entry's `policy` (which nothing reads) and leaves its count
- *    alone.
+ * own cache entry. A count refresh must never replace the policy in the
+ * editor, and a save must never cancel a count refresh.
  *
  * Polling stops while the window is hidden (a fixed cadence never runs in the
  * background), and a failed poll keeps the last count - the best answer the

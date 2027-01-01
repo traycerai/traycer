@@ -67,10 +67,8 @@ export function startSessionImportRun(
 ): void {
   const handle = ref.current;
   if (handle === null) {
-    // The controller is mounted app-wide, so a missing handle means the surface
-    // that asked renders outside it - the shape of the bug where onboarding's
-    // Import button did nothing at all. Nothing here can recover the click, so
-    // the least this can do is not swallow it silently.
+    // Both app shells share the controller. Report a missing handle
+    // because there's no way to replay the click.
     appLogger.error(
       "[session-import] import requested with no run controller mounted",
       { selection_count: request.selections.length },

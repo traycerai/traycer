@@ -81,12 +81,6 @@ export const TaskListTabItem = memo(function TaskListTabItem(
 }, taskListTabItemEqual);
 
 /**
- * The row and the handlers' pin batch by value, every other prop by
- * identity. Both are rebuilt whenever the strip's task list changes, so
- * comparing them by identity redrew every row when one task opened; the
- * batch is read for this row's tab alone.
- */
-/**
  * Sortable wiring for an open tab drawn inside its section's pinned slice:
  * replaces the strip's drag with the pinned slice's sortable drag while
  * keeping the tab closable (closing removes it from the sidebar and leaves
@@ -145,6 +139,8 @@ function sameTaskListRowPin(
   );
 }
 
+// Rows and pin batches are rebuilt on list changes. Compare values and
+// check the pin batch only for this tab to avoid redrawing unrelated rows.
 function taskListTabItemEqual<P extends TaskListTabItemProps>(
   prev: P,
   next: P,
@@ -583,7 +579,6 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
  * is read from the list's host. A tab that is not a task's reads its own.
  * Only the open task's reading is a count; the tab's is a flag.
  */
-/** The row's failed-read wrapper for `tab`, bound to the tab's own reading. */
 function failedReadFor(
   tab: HeaderTab,
   tabFailed: boolean,

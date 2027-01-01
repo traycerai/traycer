@@ -1,10 +1,6 @@
 /**
- * Preview of what Personal manages on this computer, in two groups: the rows
- * that need a choice before Stop using Personal can complete, and the rows the
- * stop removes from this computer. Confirm stays disabled until every
- * needs-choice row has `Keep on this computer` or `Remove from this computer`.
- * `changedRows` is non-null after the host refused a stop because the preview
- * changed: the rows that appeared since, which need a choice.
+ * Confirm requires a choice for each needs-choice row. After a refusal
+ * due to a changed preview, changedRows lists new rows needing a choice.
  */
 import { useMemo, useState, type ReactNode } from "react";
 import {

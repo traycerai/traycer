@@ -6,12 +6,10 @@ import { NO_WORDS, TITLE_FONT_SIZE, titleLine } from "./canvas-model";
 
 /** The room a Text keeps around its words, in canvas pixels. */
 export const TITLE_PADDING = 4;
-/** The type a Text's one line is set in. */
 export const TITLE_TYPE_CLASS =
   "font-heading font-semibold leading-normal whitespace-pre";
 const TITLE_LINE_HEIGHT = 1.5;
 
-/** The size a Text's line is drawn at: its own, or what fits it in the box. */
 export function fittedTitleSize(
   size: number,
   lineWidth: number,

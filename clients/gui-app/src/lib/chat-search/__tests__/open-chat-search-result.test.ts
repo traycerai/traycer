@@ -25,12 +25,7 @@ import {
  * `openChatSearchResult` reuses the chat-notification route: an Epic chat
  * result opens bound to the host that answered the search and, when the
  * result has a message id, parks a `message` transcript jump keyed by that
- * host for the chat tile to consume. These cases cover Epic chat results only:
- * the happy path (jump parked, and placeable by
- * `hostLocatorForJumpTarget` for a cold assistant row), the no-anchor case
- * (`messageId: null`), and a result answered by a host the window is not
- * addressing (the chat opens on the answering host, and only that host's tile
- * can take the jump).
+ * host for the matching chat tile to consume.
  */
 
 function skeletonEntry(rowId: string, ordinal: number): RowSkeletonEntry {

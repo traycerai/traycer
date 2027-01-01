@@ -72,8 +72,6 @@ describe("commGraphEventsAsOfCursor", () => {
   });
 
   it("keeps every same-millisecond row up to the cursor, split by row id", () => {
-    // Two rows landing in the same millisecond. A cursor on the first must not
-    // sweep in the second - the row id is what separates them.
     const events = [
       a2a({ id: 7, timestamp: 100 }),
       a2a({ id: 8, timestamp: 100 }),
@@ -160,8 +158,7 @@ describe("commGraphPulseForEvent", () => {
   });
 
   it("addresses the PAIR, and reads reply-vs-request from inReplyTo", () => {
-    // The canvas edge is undirected, so a reverse-direction row lands on the
-    // same edge as the request it answers - direction lives in `pulseKind`.
+    // The edge is undirected. The endpoints give the pulse direction.
     expect(
       commGraphPulseForEvent(
         a2a({ id: 1, timestamp: 10, inReplyTo: "r1" }),

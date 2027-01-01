@@ -23,18 +23,6 @@ import type {
  * point: a socket that has not dialed is DEQUEUED (the platform never saw it),
  * while one that is already connecting is ABORTED - closed for real, and its
  * slot handed back at once.
- *
- * That second case used to DEFER the close to the `open` handler, to dodge the
- * browser's "WebSocket is closed before the connection is established" log.
- * The trade was wrong, because the caller that closes mid-dial has given up:
- * the only mid-dial closer is `WsStreamClient.teardownSocket`, whose largest
- * source is its own `dial-timeout`, and it re-dials immediately afterwards. A
- * deferred close keeps the gate ticket until the BROWSER finally gives up on
- * the handshake, which against a black-holed host is far longer than
- * `dialTimeoutMs` - so each timeout stranded a slot while adding a new dial,
- * and six of them (the gate's whole capacity) starved every other host in the
- * process, healthy ones included. The unary factory next door never deferred;
- * this is the stream side matching it.
  */
 class WhatwgStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -50,6 +38,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private openedAt: number | null = null;
 
   private native: WebSocket | null = null;
+  private admitted: (() => boolean) | undefined;
   private readonly makeSocket: (url: string) => WebSocket;
   /**
    * Guards against emitting a second close for a socket already given up on,
@@ -88,9 +77,15 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     };
   }
 
+  setDialAdmission(admitted: () => boolean): void {
+    this.admitted = admitted;
+  }
+
   private dial(): void {
     let native: WebSocket;
     try {
+      if (this.admitted?.() === false)
+        throw new Error("Dial no longer admitted");
       native = this.makeSocket(this.url);
     } catch (cause) {
       // See the unary factory: no caller frame is left to throw into, so a URL

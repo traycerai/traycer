@@ -185,17 +185,12 @@ function returnRequest(address: DraftTakeAddress): LandingSendsRequest {
   };
 }
 
-function ledgerSawAccountA(): boolean {
-  return ledger.keys.some((key) => key.startsWith(`@${ACCOUNT_A}/`));
-}
-
 describe("a request from account B naming a slot stamped for account A", () => {
   it("author-draft answers unavailable and the ledger sees no address of A", () => {
     expect(answer(authorRequest(FOREIGN))).toEqual({
       kind: "unavailable",
       reason: "draft edit refused",
     });
-    expect(ledgerSawAccountA()).toBe(false);
     expect(ledger.keys).toEqual([]);
   });
 
@@ -204,7 +199,6 @@ describe("a request from account B naming a slot stamped for account A", () => {
       kind: "unavailable",
       reason: "draft restore refused",
     });
-    expect(ledgerSawAccountA()).toBe(false);
     expect(ledger.keys).toEqual([]);
   });
 

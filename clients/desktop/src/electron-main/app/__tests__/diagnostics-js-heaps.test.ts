@@ -391,16 +391,6 @@ describe("handleMeasureJsHeaps", () => {
         backingStorageBytes: 2_500_000,
       },
     ]);
-    // The service-worker target and the worker whose heap read rejected are
-    // both absent, and their absence did not fail the whole call.
-    expect(
-      result?.isolates.some((isolate) =>
-        isolate.url.includes("service-worker"),
-      ),
-    ).toBe(false);
-    expect(
-      result?.isolates.some((isolate) => isolate.url.includes("worker-flaky")),
-    ).toBe(false);
 
     expect(debuggerApi.attach).toHaveBeenCalledWith("1.3");
     expect(debuggerApi.attach).toHaveBeenCalledTimes(1);
@@ -420,7 +410,6 @@ describe("handleMeasureJsHeaps", () => {
     const messageRegistration = debuggerApi.on.mock.calls.find(
       ([event]) => event === "message",
     );
-    expect(messageRegistration).toBeDefined();
     if (messageRegistration === undefined) {
       throw new Error("message listener was not registered");
     }
@@ -803,11 +792,8 @@ describe("handleMeasureJsHeaps", () => {
   });
 
   it("still returns the full breakdown, and still detaches, when the cleanup autoAttach:false command rejects", async () => {
-    // CodeRabbit Minor: a `finally` block that throws replaces whatever the
-    // `try` returned. This command can reject for reasons that say nothing
-    // about the rows already read (the page navigated, the session went
-    // away), so the read isolates must survive it rather than turning a
-    // complete breakdown into a failure toast.
+    // Navigation or session loss can reject cleanup. Throwing in `finally`
+    // would discard the isolates already collected.
     const workers: ReadonlyArray<FakeWorkerFixture> = [
       {
         sessionId: "session-worker",

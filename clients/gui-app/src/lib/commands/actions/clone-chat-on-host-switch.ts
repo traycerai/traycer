@@ -67,7 +67,7 @@ export interface ClonePublishedFields {
  * rather than failing the whole create. There is a SECOND, client-side-only
  * way the same request cannot be served: `epic.createChat@1.1`'s
  * `boundary: "latest"` variant has no `assistantMessageId` at all, so a
- * target host still on `@1.0` (every released host at the time) can
+ * target host still on `@1.0` can
  * never receive it - the transport's same-major minor-downgrade re-parses
  * the canonical request against the host's older schema before a frame is
  * even sent, that re-parse has nothing to put in the required
@@ -175,7 +175,7 @@ export interface CloneChatOnHostSwitchArgs {
    *  copy differs: `"no-checkpoint"` names the SOURCE (it has not replied
    *  yet); `"host-too-old"` names the TARGET (it predates
    *  `epic.createChat@1.1` and cannot receive a checkpoint-less fork
-   *  request at all - every released host today). */
+   *  request). */
   readonly onHistoryUnavailable: (
     reason: "no-checkpoint" | "host-too-old",
   ) => void;
@@ -254,12 +254,8 @@ export function cloneChatOnHostSwitch(
             isCurrent: args.publishedListingCurrent,
           }
         : null;
-    // No app-wide-selection guard any more (redesign P1.2): the clone
-    // does not move the app, and `createChat` is the TARGET host's mutation,
-    // which validates the client it is about to send on against the
-    // `hostId` this request names. A failover mid-resolution can no longer
-    // land the clone on the wrong machine, because nothing about where it
-    // lands is read from the app-wide selection.
+    // The target mutation checks its client against the requested host ID,
+    // so a change in the app's active host cannot redirect the clone.
     innerCancel = openNewChatInActiveTile({
       epicId: args.epicId,
       tabId: args.tabId,
@@ -298,11 +294,7 @@ export function cloneChatOnHostSwitch(
       },
       onCreateError:
         forkSource === null
-          ? // No `forkSource` on this attempt ⇒ no checkpoint to be
-            // unavailable and no minor to be downgrade-unsupported on ⇒
-            // nothing left for this handler to retry on. Structurally
-            // single-shot, not merely by convention - whatever failed here
-            // is terminal.
+          ? // A settings-only failure has no fork to retry.
             () => {
               if (cancelled) return;
               args.onCloneFailed();
@@ -388,13 +380,9 @@ export function cloneChatOnHostSwitch(
     {
       boundary: "latest",
       sourceChatId: args.sourceChatId,
-      // Whatever owner this surface was ACTUALLY rendering, so the
-      // host's cloud tier has an expectation to check when it holds no local
-      // registry facts of its own (a post-restart swept chat, a fresh
-      // identity) - without it the clone silently degrades to settings-only
-      // and loses the history. Passed straight through from the caller and
-      // `null` when that caller genuinely does not know: a fabricated guess
-      // is worse than none, because the host would trust it.
+      // Pass the displayed owner or null. Without local owner evidence,
+      // the host needs this hint to verify the source of cloud history.
+      // A conflicting hint fails the owner check.
       sourceOwnerUserId: args.sourceOwnerUserId,
     },
     undefined,

@@ -364,9 +364,9 @@ function selectHostIndicatorState(
  * snapshots, already filtered for cleared/superseded), and every row carries
  * the entity columns, severity, kind and markers, so it can mirror the host's
  * derivation over rows from EVERY host rather than only the connected one.
- * Unread, unresolved prompt notifications light their respective pending
- * actions. A resolved-but-unread row remains a notification-stream concern,
- * not a false claim that its chat is still waiting for an action. Terminal rows
+ * Eligible unresolved prompts light pending actions even when read.
+ * Resolved prompts can remain unread without implying that the chat
+ * still needs an action. Terminal rows
  * first resolve to the newest terminal outcome for each exact entity within
  * one origin host, whose timestamps share a clock domain. Those
  * per-host winners are then rolled into epic state. This lets a later success

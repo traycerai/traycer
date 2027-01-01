@@ -159,7 +159,6 @@ function renderReply(markdown: string, computer: ChatComputer | null) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  /** A chat of this task on `next`, as the provider makes one. */
   const chatOnComputer = (next: ChatComputer) =>
     chatOn(next, session, queryClient, found);
   const chat = computer === null ? null : chatOnComputer(computer);
@@ -185,7 +184,6 @@ function renderReply(markdown: string, computer: ChatComputer | null) {
     </QueryClientProvider>
   );
   const view = render(reply(markdown, chat));
-  /** Draws the reply again, as its text or what its chat reaches changes. */
   const redraw = (text: string, drag: ChatFileLinkDrag | null) =>
     view.rerender(reply(text, drag));
   return {

@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 //
 //   - `variant="mono"` — the cap's label is a LITERAL key name typed by the
 //     user or read back from a config (`Ctrl`, `F2`, a chord being captured),
-//     so it wants the code face. 16 call sites wrote `font-mono` by hand.
+//     so it wants the code face.
 //   - `variant="inherit"` — the cap rides the surrounding control's own
 //     foreground instead of the ambient one. See the long note below for why
 //     this is not "the variant sets a text colour"; the `in-[…]` rules do it

@@ -12,17 +12,8 @@ import type { HostCompatibility } from "@/lib/host/compatibility-state";
  * `react-refresh/only-export-components`. Testability was the reason to reach
  * for the seam; the lint rule decided its shape.
  *
- * It is here because of how its absence was discovered, and that story is the
- * reason these tests assert what they assert. A sealed kill probe
- * mutated this function and SURVIVED. The lane added the demanded pin, re-fired,
- * and it survived a SECOND time — because the pin asserted on
- * `describeCompatHealth`, one layer downstream, while the probe mutated this
- * function. Two different functions; the re-fire measured the same hole twice
- * instead of closing it. The residual travelled forward as a named rider.
- *
- * So the discipline here is: assert THIS function's output, field by field, for
- * every arm of `HostCompatibility`. A test that reaches for the report line
- * would reproduce exactly the mistake being corrected.
+ * Check compatibilityPresentation directly for every HostCompatibility
+ * variant. A downstream report assertion can miss a mapping error.
  *
  * What the mapping is FOR: a pre-filled failure report (D13). The verdict
  * reaches the user through the lease's `incompatible` arm — this shape exists so

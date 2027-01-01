@@ -20,16 +20,8 @@ import {
 import { serviceLabelFor } from "../../label";
 import { vi } from "vitest";
 
-// R5 §48: a write that carries the task DISABLED (the confirm-read found it
-// disabled mid-staging - test 31's own scenario) still has no child coming,
-// whether the staging cleanup that follows `/Create` succeeds or loses
-// mutation authority. Today, a lost authority in that cleanup is thrown
-// BEFORE the `keepsDisabled(written)` check that would otherwise withdraw the
-// spawn edge (`windows.ts` lines ~397-410 run ahead of line ~462), so the
-// lease-holding caller still enters `waitForSpawn` for an authority error
-// that will never see a child.
-//
-// RED today: `waitForSpawn` is entered once.
+// If creation leaves the task disabled, withdraw any published spawn edge
+// before cleanup so lost authority cannot leave a wait for a child.
 
 vi.mock("../../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../store/paths")>();

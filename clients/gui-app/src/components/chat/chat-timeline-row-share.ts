@@ -9,7 +9,6 @@ import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
-/** What the timeline hands every row. */
 export interface ChatTimelineRowSharedState {
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -33,7 +32,6 @@ export interface ChatTimelineRowSharedStore {
   readonly subscribe: (listener: () => void) => () => void;
 }
 
-/** What one row draws from the shared state. */
 export interface ChatTimelineRowShare {
   readonly actions: ChatMessageActions | null;
   readonly backgroundToolBlockIds: ReadonlySet<string>;

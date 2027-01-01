@@ -100,7 +100,6 @@ describe("bootstrap-log crash diagnostic fields", () => {
     capture.append(Buffer.from("FATAL\u2028ERROR\u2029block\nnext"));
     const stderrTail = capture.escapedForMarker();
     expect(stderrTail).toBe("FATAL\\nERROR\\nblock\\nnext");
-    expect(stderrTail).not.toMatch(/[\u2028\u2029]/);
 
     writeBootstrapTerminalMarker("production", "crashed", {
       shell: undefined,
@@ -203,9 +202,8 @@ describe("bootstrap-log writer identity", () => {
   });
 
   it("drops host output that mimics a marker once the writer is identified", async () => {
-    // The reported defect: this `starting` line is the host's own stderr,
-    // and Doctor's `lastCrashMarker` treats a later `starting` as proof the
-    // host recovered - so it cancelled a real crash and reported clean.
+    // Doctor treats a later `starting` as recovery. A forged line on host
+    // stderr must never cancel a real crash.
     writeBootstrapTerminalMarker("production", "crashed", {
       ...NO_FIELDS,
       exitCode: 134,
@@ -218,7 +216,6 @@ describe("bootstrap-log writer identity", () => {
     const entries = await readBootstrapMarkers("production", 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.phase).toBe("crashed");
-    expect(entries.some((e) => e.phase === "starting")).toBe(false);
   });
 
   it("keeps the previous CLI's crash markers across an upgrade", async () => {
@@ -257,9 +254,7 @@ describe("bootstrap-log writer identity", () => {
   });
 
   it("keeps every marker in a log no verified writer has touched", async () => {
-    // N-1: an older CLI stamped nothing, so strictness here would blind
-    // Doctor to a crash it genuinely recorded. Byte-identical to the old
-    // behaviour, including the `starting` that cancels the crash.
+    // Older CLIs left logs unstamped. Rejecting them would hide real crashes.
     await appendFile(
       mocks.logPath,
       "[2026-01-01T00:00:00.000Z] phase=crashed code=7\n" +

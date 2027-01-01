@@ -1,3 +1,4 @@
+import { checkWorkerPath } from "./worker-path";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
@@ -993,7 +994,7 @@ export const STARTUP_GATE_EVIDENCE_FILE =
 export function captureStartupGateEvidence(
   input: StartupGateInput,
 ): StartupGateEvidence | null {
-  const bootstrapDir = dataBootstrapDirOf(input);
+  const bootstrapDir = checkWorkerPath(dataBootstrapDirOf(input));
   const before = readEvidenceFiles(bootstrapDir);
   if (before === null || evaluateStartupGate(input).kind !== "open")
     return null;

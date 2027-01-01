@@ -10,7 +10,7 @@ import {
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
 
-/**
+/*
  * The one `stop-only` shape a generic restart may legally continue: a
  * `waiting-to-activate` PARK whose claim names exactly the bytes installed
  * now. Called under the same contender lock as the classification, so the
@@ -30,20 +30,15 @@ import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
  * identity is the attempt's own, relaunching the installed host IS the
  * activation restart the park is waiting for. That is exactly the exemption
  * the supervisor's own relaunch already carries
- * (`supervisorRelaunchDisposition` in shared, added after the commands'
- * stop-only arms were written and never reconciled with them), and the host's
+ * (shared supervisorRelaunchDisposition), and the host's
  * reconciler concludes the record once it is serving the target. The
  * predicate is the shared one, not a copy: every site must admit the same
  * parks.
  *
  * ## What the old behaviour did
  *
- * Every `host restart` under a park stopped the host, relaunched nothing,
- * exited 0 and reported `restarted:false` - a sentence nobody reads when the
- * caller is an agent or a script. On 2026-09-27 that took the staging host
- * down for an hour: the update that parked the record had been refused as
- * busy, a later restart "succeeded", launchd does not relaunch a deliberate
- * exit, and every service command then refused over the same record.
+ * A stop-only restart can leave this host down. Its launchd job does
+ * not relaunch the supervisor after a clean exit.
  *
  * `--defer-if-parked` is decided by the callers BEFORE they ask this: that
  * caller (Desktop's force-restart) runs its own activation once the command
@@ -59,12 +54,8 @@ import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
 /**
  * What an operator does next about a nonterminal record that a restart, a
  * status read or a refusal has just told them about. ONE writer for the three
- * sites, because the sentence has to be TRUE for the record it describes and
- * the shipped first version was not (traycer#2208 review): it told every
- * stop-only outcome "run `host update` to activate the update and bring it
- * back", and for a park whose install has since changed that command instead
- * ends the park `failed {install-changed}` before any restart
- * (`revalidateInstallIdentity`), exits 1, and leaves the host down.
+ * sites. A changed install can end a parked update with install-changed
+ * before restart. Check the claim before promising a relaunch.
  *
  * Four records, four sentences:
  *

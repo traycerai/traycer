@@ -228,7 +228,6 @@ const finalFor = (facts: SignInFacts, signIn: string): boolean =>
   facts.refused.has(signIn) &&
   facts.rotatedIn.has(signIn) &&
   !facts.bought.has(signIn);
-// The one terminal predicate: its refresh refused, or final.
 const rejectedFor = (facts: SignInFacts, signIn: string): boolean =>
   facts.refreshRefused.has(signIn) || finalFor(facts, signIn);
 
@@ -634,7 +633,6 @@ interface TokensHandle {
 // The person's one source, tracker and event order in this process.
 interface PersonTokens {
   whenLoaded(): Promise<void>;
-  /** The instance as `handle` reaches it. */
   handle(handle: TokensHandle): CliHostTokens;
   /** `handle` has ended: the person's file reads no longer go through it. */
   release(handle: TokensHandle): void;
@@ -948,9 +946,10 @@ function createPersonTokens(
     hostId: string,
     fresh: boolean,
     signal: AbortSignal | null,
-    askedOwner: HostInstance | null,
+    ask: HostTokenAsk,
   ): Promise<Asked> => {
-    let owner = askedOwner ?? hosts.currentInstance(hostId);
+    const { sessionCurrent } = ask;
+    let owner = ask.owner ?? hosts.currentInstance(hostId);
     // Counted from here, above the source's join, and left on its answer or
     // its own exit, whichever comes first: an ask whose exit ends is
     // answered as abandoned at once, whoever started the request it rides.
@@ -963,11 +962,13 @@ function createPersonTokens(
         .obtainIdentified(id, hostId, freshAsk, {
           signal,
           owner: asker,
+          sessionCurrent,
           observedNow: observedFor(hostId, signal),
         })
         .then(
           (result): Answered => {
-            markPurchase(asker, result.purchase);
+            if (sessionCurrent?.() !== false)
+              markPurchase(asker, result.purchase);
             return result;
           },
           (): Answered => ({
@@ -1015,13 +1016,13 @@ function createPersonTokens(
         startedAt,
         order: answered.order,
       });
+      if (sessionCurrent?.() === false) return settled({ kind: "superseded" });
       // A token for a process since retired is never progress, nor the
       // replacement's bearer: it answers as a replaced process does, and the
       // redial reads the process current now.
       if (outcome.kind === "ok" && !hosts.isCurrent(owner))
         return settled({ kind: "process-replaced" });
-      // The process was replaced before the mint could start: once more, for
-      // the process observed now.
+      // If replaced before minting began, retry once for the current process.
       if (outcome.kind === "process-replaced") {
         const exit = endedExit(handle, signal);
         if (exit !== null) return settled(abandonedMint(exit));
@@ -1059,6 +1060,7 @@ function createPersonTokens(
       // The stored sign-in is the credentials file's: read it first,
       // adopting one a sibling or the desktop saved.
       await adoptStored();
+      if (sessionCurrent?.() === false) return settled({ kind: "superseded" });
       const refused = answered.signIn;
       const order = answered.order;
       // A refusal counts only when, after the read, it was sent with the
@@ -1119,7 +1121,7 @@ function createPersonTokens(
           handle === null || (ask.signal !== null && startGates.has(ask.signal))
             ? ask.signal
             : askSignal(handle, ask.signal),
-          ask.owner,
+          ask,
         );
         if (ownAsks.has(ask)) askedBy.set(ask, asked);
         return asked.outcome;
@@ -1134,6 +1136,7 @@ function createPersonTokens(
     fresh: boolean,
     signal: AbortSignal,
     owner: HostInstance | null,
+    sessionCurrent: HostTokenAsk["sessionCurrent"],
   ): Promise<Asked> => {
     const ask: HostTokenAsk =
       owner === null
@@ -1142,6 +1145,7 @@ function createPersonTokens(
             signal,
             owner,
             observedNow: observedFor(hostId, signal),
+            sessionCurrent,
           };
     ownAsks.add(ask);
     askHandles.set(ask, handle);
@@ -1227,15 +1231,10 @@ function createPersonTokens(
       ? { kind: "sign-in-rejected", signIn: tried }
       : "adopted";
   };
-  // The one sign-in recovery, for every refusal this process recovers. Its
-  // owner and refusal are its caller's, never captured. What is stored, which
-  // process is current, whether the owner still wants it and whether the
-  // sign-in is final are all read after its last await, at the rotation. A
-  // known refusal is the question asked: only the door's revocation, with
-  // none in hand, reads the refusal this process holds for its owner. A
-  // refusal of a host's open carries no request order, so no purchase
-  // outlives it. A replaced owner is the one reason it answers
-  // "process-replaced": every other declined recovery is "network-error".
+  // Use the caller's refusal or the one held for this owner. A refused open
+  // has no order for a later purchase to overtake. With a known refusal, adopt
+  // a changed sign-in first. Otherwise check for a later purchase, owner
+  // replacement, cancellation and final rejection before rotating.
   const recoverSignIn = async (
     handle: TokensHandle,
     owner: HostInstance,
@@ -1286,7 +1285,12 @@ function createPersonTokens(
           askHandles.set(ask, handle);
           return tracked.obtain(id, hostId, fresh, ask);
         },
-        obtainIdentified: async (id, hostId, fresh, { signal, owner }) => {
+        obtainIdentified: async (
+          id,
+          hostId,
+          fresh,
+          { signal, owner, sessionCurrent },
+        ) => {
           const asked = await askTracked(
             handle,
             id,
@@ -1294,6 +1298,7 @@ function createPersonTokens(
             fresh,
             askSignal(handle, signal),
             owner,
+            sessionCurrent,
           );
           return {
             outcome: asked.outcome,
@@ -1387,13 +1392,10 @@ function createPersonTokens(
       };
       const streamBearers = new Map<string, BearerSourceProvider>();
 
-      // A counting refusal is told as evidence, and handed to its caller,
-      // only if it still is after the verdict read: its sign-in still the
-      // stored one and rejected, its process current, no later purchase for
-      // that process outliving it, and its asker live. Otherwise there is no
-      // terminal effect at all: an outlived refusal is answered by the later
-      // purchase's held token, and any other is asked again on the stored
-      // sign-in for the current process.
+      // After the verdict read, report and return a refusal only for a live
+      // asker, the current owner and a still-rejected stored sign-in. A later
+      // purchase for that owner takes precedence, so try its held token.
+      // Otherwise a live asker retries stale evidence on the current process.
       const reportRejected = async (
         refused: RefusedAsk,
         signal: AbortSignal,
@@ -1478,6 +1480,7 @@ function createPersonTokens(
           true,
           signal,
           owner,
+          undefined,
         );
         if (retried.refusal === null) {
           if (retried.outcome.kind === "no-sign-in")
@@ -1519,6 +1522,7 @@ function createPersonTokens(
           fresh,
           signal,
           owner,
+          undefined,
         );
         if (asked.refusal !== null) return recoverRefusedSignIn(asked, signal);
         if (asked.outcome.kind === "no-sign-in")
@@ -1639,7 +1643,6 @@ function createPersonTokens(
         )
           return Promise.resolve(null);
         waits.set(userId, held.token);
-        // Today's rule, on the token held once the renewal has answered.
         return renew(hostId).then((): Promise<CliHostBearer> | CliHostBearer =>
           presentsAsIs(hostId)
             ? { kind: "ok", bearer: bearerOf(hostId) }
@@ -1782,6 +1785,7 @@ function createPersonTokens(
             true,
             exit,
             owner,
+            undefined,
           );
           if (renewed.refusal === null) {
             if (renewed.outcome.kind === "no-sign-in")

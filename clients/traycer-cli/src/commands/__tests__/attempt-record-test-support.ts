@@ -2,12 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 import type { Environment } from "../../runner/environment";
 
-// Shared by `host-restart.test.ts` and `host-free-port-and-restart.test.ts`
-// (CodeRabbit review of PR #1480): both suites drive
-// `contenderContext.recoveryAction` through the real, unmocked shared
-// contender layer by writing an attempt record directly to disk - the
-// fixture is byte-identical between them, so it lives here once instead of
-// as two copies free to drift.
+// Share the on-disk fixture so command tests exercise the real contender
+// layer when it chooses `contenderContext.recoveryAction`.
 
 // Mirrors `contender.test.ts`'s `record()` fixture (the shared package's own
 // coverage of `recoveryActionFor`) - only the fields these tests override

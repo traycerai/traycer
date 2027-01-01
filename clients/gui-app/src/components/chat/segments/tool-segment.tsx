@@ -145,21 +145,14 @@ interface ToolSegmentProps {
   durationMs: number | null;
   imageResults: ReadonlyArray<ImageGenerationResult>;
   artifact: ToolCallArtifactStamp | null;
-  // The MCP App the call rendered (null otherwise). Routes the call to the
-  // app row.
   mcpApp: ToolCallMcpAppStamp | null;
-  // The feedback the call drafted (null otherwise). Routes the call to the
-  // draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   // A connector the host proposed on this call. Routes the call to that card.
   // Absent for every other call and from an older host.
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
   deferredTriggerProposal?: DeferredTriggerProposalStamp;
-  // One of the bot's webhooks, as its card. Absent for every other call.
   webhook?: WebhookStamp;
-  // The skill change of a block the host wrote for one (null otherwise).
-  // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
   // The next steps a message to the person offers, drawn under its text in
   // the Detailed view. Absent for every other call.
@@ -292,17 +285,12 @@ function resolveToolHeaderElapsed(props: {
   readonly startedAt: number;
   readonly variant: ToolSegmentProps["variant"];
 }): ToolHeaderElapsed {
-  // A RUNNING row shows its elapsed inline, like the card always has. It used
-  // to be pushed into the streaming footer, which put the number on a second
-  // line under the header and read as a separate entry in the group.
+  // Keep elapsed time inline so it cannot look like another group entry.
   if (props.isStreaming) {
     return { kind: "live", startedAt: props.startedAt };
   }
-  // A SETTLED row shows no total - unchanged, not newly dropped: the elapsed
-  // only ever appeared while streaming, because it lived in the streaming
-  // footer. Note the group header above does NOT make up for it; its summary
-  // counts commands and files and carries a duration only for thinking. This is
-  // a deliberate density call for a list of finished rows, not a deferral.
+  // Omit totals on settled rows for density. The group summary times
+  // thinking only.
   if (props.variant !== "card") return { kind: "hidden" };
   if (props.durationMs !== null) {
     return { kind: "static", durationMs: props.durationMs };
@@ -316,9 +304,6 @@ function renderToolStreamingFooter(props: {
   readonly stackedHeader: boolean;
 }): ReactNode {
   if (!props.isStreaming || props.stackedHeader) return null;
-  // Nothing to say, no second line. The footer carries only the progress line
-  // now that the elapsed counter lives in the header, so a tool that reports no
-  // progress (every command, and most tools) renders no footer at all.
   const { progress } = props;
   if (progress === null || progress.length === 0) return null;
   return <StreamingActivityFooter progress={progress} />;
@@ -465,13 +450,9 @@ export function ToolSegment(props: ToolSegmentProps) {
       />
     );
   }
-  // A shell is not a tool call that finished - it is an object that outlives
-  // the turn - so the call site renders it as one, live status and all. Keyed
-  // off the stamped payload rather than the tool name: the name alone would
-  // also match a call from a host too old to correlate, which has no shell to
-  // point at and belongs in the generic row. A restart is the other kind of
-  // stamped call: not the shell's live card but the immutable record of one
-  // relaunch, at the place in the transcript where it happened.
+  // Only stamped calls identify a shell that can outlive the turn. Older
+  // hosts can send the same tool name without a link. Restarts record a
+  // single relaunch at its position in the transcript.
   if (props.managedCommand !== null) {
     if (props.managedCommand.event === "restarted") {
       return (
@@ -508,12 +489,8 @@ export function ToolSegment(props: ToolSegmentProps) {
   return <GenericToolSegment {...props} />;
 }
 
-/**
- * The command a `traycer_run_shell` call asked for, off the block's own input.
- * `deriveToolInputDetail` short-circuits on the `command` field for this tool,
- * so the detail is always the `command` kind when the input was captured at
- * all - anything else is a block from before that, and has no command to show.
- */
+// Older blocks may lack captured input. For run_shell the command field
+// takes precedence in deriveToolInputDetail.
 function runShellCommand(detail: ToolInputDetail | null): string | null {
   if (detail === null || detail.kind !== "command") return null;
   return detail.command;
@@ -588,10 +565,8 @@ function GenericToolSegment(props: ToolSegmentProps) {
     />
   );
 
-  // Hybrid input rendering: null when the header summary already captures the
-  // whole call (segment stays header-only, non-expandable); otherwise a
-  // humanized command/fields view - never a raw JSON dump. Operates on the
-  // precomputed detail rather than re-deriving from raw input (no longer stored).
+  // Use the precomputed detail. Hide a command or single value that
+  // duplicates the summary.
   const expandDetail = resolveToolInputDetail(inputDetail, summary);
   const expandable =
     expandDetail !== null || hasError || hasBackgroundOutput(backgroundOutput);
@@ -758,10 +733,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   );
 }
 
-// `data-find-skip`: the counter now sits INSIDE the row's find anchor, and it is
-// ephemeral chrome the projection never indexes. Without the skip a find query
-// on the digits would paint a highlight inside an anchor that counted no match,
-// so paint and count would disagree.
+// Skip live and settled elapsed times in Find so highlights match the index.
 function ToolHeaderElapsedLabel(props: {
   readonly elapsed: ToolHeaderElapsed;
 }) {
@@ -935,7 +907,6 @@ function EpicA2ASendReceiverLink(props: {
   readonly glyphClassName: string;
 }): ReactNode {
   const { send, receipt } = props;
-  /** The chat the receiver resolved to, `null` when it resolved none. */
   const receiver = useA2AMessagePeer(
     receipt?.receiverAgentId ?? send.receiverAgentId,
     sentMessageOrigin(receipt),
@@ -1251,13 +1222,7 @@ function externalReplyBadge(
   return <ExternalReplyStatus status={stamp.status} />;
 }
 
-/**
- * A bot's message to the person, drawn as the assistant's own text is: the
- * message in the same prose, quotable and read aloud with the turn, with no
- * border, header or chevron. Below it, only when there is something to say,
- * the small lines the card carried: still sending, failed or not delivered,
- * refused, the error, and that a reply is expected.
- */
+// Render messages to the person as assistant prose for quotes and read-aloud.
 function PersonMessageText(props: {
   readonly imageContext: AssistantMarkdownImageContext | null;
   readonly message: string;
@@ -1324,7 +1289,6 @@ function PersonMessageText(props: {
   );
 }
 
-/** What the sent card shows for a send's delivery state, ready to render. */
 interface A2ASendDeliveryPresentation {
   readonly undelivered: boolean;
   readonly iconClassName: string;
@@ -1395,12 +1359,8 @@ function A2ADeliveryBadge(props: { readonly label: string }) {
   return <NotDeliveredBadge label={props.label} />;
 }
 
-// `data-find-skip`: the note names the receiving device from the host
-// directory at paint time, which the find projection (a pure read of the
-// segment) cannot reproduce. Indexed without it, a query would count matches
-// the row cannot highlight; painted inside the row's anchor unindexed, a
-// query on its words would highlight text that counted no match. So find
-// reaches the message, as it always did, and not this status line.
+// Find cannot index the device name resolved at render time. Skip the
+// delivery note so highlights agree with the count.
 function A2ADeliveryNote(props: { readonly view: A2ASendDeliveryView }) {
   return (
     <p

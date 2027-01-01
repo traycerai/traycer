@@ -49,14 +49,8 @@ export function positionAxisChanged(
 }
 
 /**
- * Whether THIS region alone sits somewhere other than where it shipped - the
- * question a row's changed dot and its revert ask (I-17, T2).
- *
- * Its host and its side, never its place in an order group. An order is a
- * fact about the LIST, not about one row in it: one drag shifts the index of
- * every row below it, so a per-row reading lit many rows, and each one's
- * revert put the whole group back - order, dividers and stacks. The list's
- * own header owns that dot and that revert, and nothing else does.
+ * A row tracks its host and side. One drag can shift several indices,
+ * so the list header alone marks and reverts order, dividers and stacks.
  */
 export function regionPositionMoved(
   snapshot: LayoutSnapshot,

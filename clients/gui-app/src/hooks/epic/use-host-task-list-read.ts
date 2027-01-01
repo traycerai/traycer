@@ -34,12 +34,9 @@ const askedForFailure = new WeakMap<object, string>();
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 60_000] as const;
 
 /**
- * The task list's one read of host `hostId`'s open tasks `taskIds`, for
- * `userId`: its own latest answer and nothing else. One entry per host and
- * account (`taskListReadKey`), so when the tasks it asks about change it asks
- * again and keeps showing its previous answer meanwhile, and no answer from
- * another read of the cache can stand in for it. Through that host's own
- * client, with today's cloud admission and dispatch-time verdict.
+ * Keep the task list's own latest answer per host and account while
+ * changed IDs refetch. Use that host's client and check cloud permission
+ * again at dispatch.
  */
 export function useHostTaskListRead(
   hostId: string,
@@ -53,7 +50,6 @@ export function useHostTaskListRead(
   );
   const queryKey = taskListReadKey(hostId, userId ?? "");
   const asking = JSON.stringify(taskIds);
-  // The round of asking for these tasks: a new set of tasks starts at 0.
   const [retry, setRetry] = useState({ asking, round: 0 });
   const round = retry.asking === asking ? retry.round : 0;
   const askingInRound = `${round}:${asking}`;
@@ -64,11 +60,8 @@ export function useHostTaskListRead(
     userId !== null &&
     taskIds.length > 0;
   const query = useQuery({
-    // The tasks asked about are deliberately absent from the key: one entry
-    // per host and account is what keeps this read's answer its own latest
-    // (an entry per list of ids would hand back an older answer, still fresh,
-    // for a list asked before). A change of tasks asks again (below). The
-    // client is the host's in the key already.
+    // Including task IDs in the key could revive an older, still-fresh
+    // answer when the list returns to a previous set of IDs.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     ...queryOptions({
       queryKey,

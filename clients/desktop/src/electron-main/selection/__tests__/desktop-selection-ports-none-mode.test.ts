@@ -10,10 +10,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type {
-  DesktopPublishedHostSnapshot,
-  RegisteredHostsPush,
-} from "../../../ipc-contracts/host-types";
+import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import type {
   ConvergeReadyOk,
@@ -45,6 +42,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   spawnDetachedBundledTraycerCliJson: vi.fn(),
@@ -216,7 +217,6 @@ function buildHostListItem(hostId: string): HostListItem {
 function buildFleetSource(host: FakeHostLifecycle): DesktopHostFleetSource {
   const authSession = new DesktopAuthSession();
   authSession.setVerified(signedInSnapshot(), authSession.beginSet());
-  const published: RegisteredHostsPush[] = [];
   return new DesktopHostFleetSource({
     authnBaseUrl: "http://localhost:5005",
     identity: new FakeIdentitySource(),
@@ -231,9 +231,7 @@ function buildFleetSource(host: FakeHostLifecycle): DesktopHostFleetSource {
         ],
       },
     }),
-    publishRegistryResponse: (push) => {
-      published.push(push);
-    },
+    publishRegistryResponse: () => undefined,
     now: () => 1_000,
     log: silentLog,
   });
@@ -284,7 +282,6 @@ describe("DesktopHostFleetSource in none mode", () => {
 
     const snapshot = fleet.snapshot();
     expect(snapshot.localHostId).toBeNull();
-    expect(snapshot.hosts.some((entry) => entry.kind === "local")).toBe(false);
     expect(snapshot.hosts).toEqual([
       {
         hostId: "local-host",

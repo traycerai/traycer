@@ -19,6 +19,7 @@ import {
   saveTransportFailure,
 } from "@/lib/environment/__tests__/settings-save-failure-fixtures";
 import { ProviderMcpAddDialog } from "@/components/settings/panels/provider-mcp-add-dialog";
+import { ProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import type { McpMutateVariables } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 
 type MutateOptions = {
@@ -73,8 +74,7 @@ const REMOTE_HTTP_SSE_CAPS: ProviderMcpCapabilities = {
   addServer: "cli",
   removeServer: "cli",
   updateServer: "patch",
-  // Matches amp's real capability post round-2 fix: repeatable headers,
-  // no Add-time OAuth fields (OAuth completes via a separate login action).
+  // Amp completes OAuth through a separate login action.
   supportsMultipleHeaders: true,
   oauthFields: [],
   perToolBacking: "native",
@@ -106,7 +106,6 @@ const FULL_CAPS: ProviderMcpCapabilities = {
   transports: ["stdio", "http", "sse"],
 };
 
-/** A genuinely single-header provider: capability declares multiplicity=1. */
 const SINGLE_HEADER_CAPS: ProviderMcpCapabilities = {
   ...REMOTE_HTTP_SSE_CAPS,
   supportsMultipleHeaders: false,
@@ -180,6 +179,59 @@ function renderDialog(args: {
 }
 
 describe("<ProviderMcpAddDialog />", () => {
+  it("asks before discarding typed text and closes normally after a revert", async () => {
+    const { onOpenChange } = renderDialog({
+      capabilities: { ...REMOTE_HTTP_SSE_CAPS, authTypes: ["header", "none"] },
+      providerId: "amp",
+      mode: "add",
+      initialServer: null,
+      existingNames: [],
+    });
+    onOpenChange.mockClear();
+    const input = screen.getByLabelText("Header 1 value");
+    const close = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.change(input, { target: { value: "changed" } });
+    close();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(input).toHaveProperty("value", "changed");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+    close();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it.each([
+    ["Local (stdio)", "Remote"],
+    ["SSE", "HTTP"],
+    ["Header", "None"],
+  ])(
+    "asks before discarding just the switch to %s, unless reverted",
+    async (choice, original) => {
+      const { onOpenChange } = renderDialog({
+        capabilities: FULL_CAPS,
+        providerId: "amp",
+        mode: "add",
+        initialServer: null,
+        existingNames: [],
+      });
+      const click = (name: string) =>
+        fireEvent.click(screen.getByRole("button", { name }));
+      click(choice);
+      click("Cancel");
+      expect(onOpenChange).not.toHaveBeenCalled();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Keep editing" }),
+      );
+      click(original);
+      click("Cancel");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
+
   beforeEach(() => {
     mcpMocks.mutate.mockReset();
     mcpMocks.readTransport = null;
@@ -435,29 +487,76 @@ describe("<ProviderMcpAddDialog />", () => {
     ).toBeDefined();
   });
 
+  const headerServer: ProviderMcpServer = {
+    name: "srv",
+    enabled: true,
+    transport: {
+      type: "http",
+      url: "https://mcp.example.com",
+      auth: { type: "header", name: "Authorization", hasValue: true },
+    },
+    status: "connected",
+    statusSource: "probe",
+    statusDetail: null,
+    tools: [],
+    discoveryPending: false,
+    instructions: null,
+    configOnly: false,
+    stdioDegraded: false,
+  };
+
+  it.each([
+    { label: "Header", index: 1, name: "Authorization", server: headerServer },
+    {
+      label: "Env var",
+      index: 2,
+      name: "SECOND",
+      server: {
+        ...headerServer,
+        transport: {
+          type: "stdio",
+          command: "node",
+          env: [
+            { name: "FIRST", hasValue: true },
+            { name: "SECOND", hasValue: true },
+          ],
+        },
+      } satisfies ProviderMcpServer,
+    },
+  ])(
+    "asks when the last saved $label is removed, then closes directly after it is restored",
+    async ({ label, index, name, server }) => {
+      const { onOpenChange } = renderDialog({
+        capabilities: FULL_CAPS,
+        providerId: "amp",
+        mode: "edit",
+        initialServer: server,
+        existingNames: ["srv"],
+      });
+      const click = (name: string) =>
+        fireEvent.click(screen.getByRole("button", { name }));
+      const row = label.toLowerCase();
+      click(`Remove ${row} ${index}`);
+      click("Cancel");
+      expect(onOpenChange).not.toHaveBeenCalled();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Keep editing" }),
+      );
+      click(`Add ${row}`);
+      fireEvent.change(screen.getByLabelText(`${label} ${index} name`), {
+        target: { value: name },
+      });
+      click("Cancel");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
+
   it("never prefills header values in cleartext on Edit, but does prefill the non-secret name (N1)", () => {
-    const server: ProviderMcpServer = {
-      name: "srv",
-      enabled: true,
-      transport: {
-        type: "http",
-        url: "https://mcp.example.com",
-        auth: { type: "header", name: "Authorization", hasValue: true },
-      },
-      status: "connected",
-      statusSource: "probe",
-      statusDetail: null,
-      tools: [],
-      discoveryPending: false,
-      instructions: null,
-      configOnly: false,
-      stdioDegraded: false,
-    };
     renderDialog({
       capabilities: REMOTE_HTTP_SSE_CAPS,
       providerId: "amp",
       mode: "edit",
-      initialServer: server,
+      initialServer: headerServer,
       existingNames: ["srv"],
     });
     const dialog = screen.getByTestId("provider-mcp-add-dialog");
@@ -541,6 +640,27 @@ describe("<ProviderMcpAddDialog />", () => {
     expect(
       await within(dialog).findByText(transportFailure.message),
     ).toBeTruthy();
+
+    mcpMocks.mutate.mockImplementationOnce((_variables, options) => {
+      options.onError(
+        new ProviderNativeRpcError({
+          code: "external_drift",
+          detail: "Server configuration changed",
+          method: "providers.mcp.mutate",
+        }),
+      );
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add server" }));
+    expect(
+      await within(dialog).findByText("Server configuration changed"),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+    ).toHaveProperty("value", "mcp-server");
   });
 
   it("enables Save changes only after an edit becomes dirty", async () => {

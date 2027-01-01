@@ -110,7 +110,7 @@ export function CourierMessageDetailsButton(props: {
   const { rowRef, submenuRef, boundary } = useDotsSubmenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
-  // to the tile's view eye, under the composer: it names the view the person
+  // to the tile's view eye, which names the view the person
   // is now in and is the way back. Where the tile draws none, focus is left
   // alone. The focus overlay is drawn outside the tile: its message is in it.
   // So is the menu behind the three dots, whose line knows its tile.

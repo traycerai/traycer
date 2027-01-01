@@ -34,14 +34,8 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PANE OPENER AND THE OFFICE TAB, in dark, in real Chrome.
- *
- * The production `TabStrip` over a pane holding one blank tab, and the
- * production `PaneOpener` as that tab's body. Choosing "Office" at the
- * root replaces the blank tab with the real "Office" tab in the same
- * strip.
- *
- * Mounts the same real providers as `task-pane-tab-marks.tsx`. Driven by
- * `browser-tests/pane-opener-workers-wording.spec.ts`.
+ * Choosing Office at the root of PaneOpener replaces the blank tab
+ * in the same TabStrip.
  */
 
 useSettingsStore.getState().setTheme("dark");

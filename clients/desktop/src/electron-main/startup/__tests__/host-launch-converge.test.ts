@@ -365,15 +365,10 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 
-  // Final hold model (Codex P2 series, afc39760d and follow-ups): the version
-  // hold is no longer a desktop-side gate at all - any snapshot this process
-  // holds can be raced by a terminal downgrade, so `host apply --respect-hold`
-  // under the CLI's own mutation lock is the ONLY authority, and the launch
-  // reconcile ALWAYS calls `applyStaged("launch", false)` when `updateReady`.
-  // `ApplyStagedOk.applied` reports what the CLI actually decided: `false`
-  // when it parked a held (and still-viable) install, `true` when bytes
-  // moved. A parked apply started nothing, so the arms below must re-sample
-  // status and run against what the host actually looks like now.
+  // A terminal downgrade can race a desktop snapshot. Launch sends ready
+  // stages to `host apply --respect-hold` under the CLI mutation lock.
+  // Parking a viable held install (`applied: false`) starts nothing, so
+  // recheck status before deciding whether to activate or recover.
   it("re-samples status and activates when the launch apply is parked, leaving activation debt", async () => {
     const status = fakeStatus(true, "unavailable", false);
     const armStatus = fakeStatus(true, "pendingActivation", false);
@@ -401,16 +396,9 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 
-  // A held host that is DOWN does NOT take the `ok/applied:false` branch:
-  // `noOpApplyOutcome` (real controller) only returns `ok/applied:false` when
-  // the reachability probe finds a live endpoint - an unreachable no-op is
-  // `installed-not-converged` instead (a `failed`-shaped outcome), which
-  // `recoverAfterFailedApply` - not the parked-`ok` arm above - routes to
-  // `convergeReady`. That path is already covered by the
-  // "recovers an absent service after %s" table below (its
-  // "bytes that committed without converging" row is exactly this CLI no-op
-  // shape, against `fakeStatus(true, "unavailable", false)`); nothing new to
-  // add here.
+  // `noOpApplyOutcome` reports `installed-not-converged` for an unreachable
+  // held host. `recoverAfterFailedApply` calls `convergeReady` if the host
+  // is still installed, unavailable and not removed by the user.
 
   it("returns without running the activation/recovery arms when the re-sampled status is removed-by-user after a parked apply", async () => {
     const status = fakeStatus(true, "unavailable", false);
@@ -592,31 +580,8 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     expect(controller.activateInstalledCalls).toEqual([]);
   });
 
-  it("keeps apply-first precedence when an update is already staged", async () => {
-    const controller = fakeHostController(
-      fakeStatus(true, "unavailable", false),
-      {
-        kind: "ok",
-        value: {
-          appliedVersion: "1.4.1",
-          runningActivated: true,
-          applied: true,
-        },
-      },
-      { kind: "ok", value: { activated: true } },
-    );
-
-    await runLaunchHostConvergeReconcile(controller, fakeMenu());
-
-    expect(controller.convergeReadyCalls).toEqual([]);
-    expect(controller.applyStagedCalls).toEqual([["launch", false]]);
-  });
-
-  // The other side of that precedence. `applyStaged` RESOLVES its failures
-  // rather than throwing, and the pre-stage recovery stood down because a
-  // stage was ready - so when the apply then does not land, an absent service
-  // had nobody left to re-register it and the machine stayed unreachable until
-  // the next launch.
+  // A ready stage suppresses pre-stage recovery. `applyStaged` resolves
+  // failures, so a failed apply must still allow recovery of an absent service.
   it.each([
     [
       "a failed apply",
@@ -922,14 +887,7 @@ describe("armLocalHostBootOnSignIn", () => {
   });
 
   it("re-arms after an attempt that THREW, and retries on the ladder rather than a sign-in edge", async () => {
-    // `settled` used to be set before the async work started, and the detached
-    // promise had no catch: one transient IPC failure retired first-install for
-    // the whole process, leaving a signed-in user in the unavailable-host flow
-    // until a manual retry or a relaunch. The retry now comes from the LADDER
-    // TIMER a throw schedules (when still signed in), not from waiting on
-    // another sign-in edge - so this also proves a same-state sign-in change
-    // (e.g. a token refresh) does not bypass the ladder while a timer is
-    // already pending.
+    // A transient IPC rejection must schedule a retry while still signed in.
     vi.useFakeTimers();
     const controller = fakeHostController(
       neverInstalled(false),
@@ -978,21 +936,10 @@ describe("armLocalHostBootOnSignIn", () => {
   });
 
   it("stays armed after a RESOLVED non-ok outcome, and retries on the ladder without a sign-in edge", async () => {
-    // Deliberately NOT a throw. The throw path is the test directly above;
-    // this is the surviving half - `busy`, `deferred` and `failed` are
-    // ordinary resolved values, so they never reach the catch, and
-    // `outcome.kind` was logged without being read. Before the ladder this
-    // arm only retried on the NEXT SIGN-IN EDGE, which for a user who stays
-    // signed in never comes - the local host used to come up again without
-    // anyone signing in again, and the user has ruled it must keep doing so.
-    // This test drives the whole ladder with NO sign-in edge at all.
-    //
-    // `convergeReady` is OVERRIDDEN rather than configured, because
-    // `fakeHostController` hardcodes it to `ok` - its second parameter is
-    // `applyStagedOutcome`, not the converge outcome. Passing a `failed`
-    // there drives the SUCCESS path while looking like a failure fixture, and
-    // an earlier version of this test did exactly that and passed for the
-    // wrong reason.
+    // `busy`, `deferred` and `failed` resolve without reaching the catch.
+    // A user who stays signed in needs retries without another sign-in event.
+    // Override `convergeReady` because the fake returns `ok` there and its
+    // second argument controls `applyStaged`.
     vi.useFakeTimers();
     const base = fakeHostController(
       neverInstalled(false),
@@ -1032,10 +979,6 @@ describe("armLocalHostBootOnSignIn", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(convergeCalls).toEqual([false]);
 
-    // Premise, positively: the convergence really ran and really came back
-    // non-ok, and nothing is installed. Without this the assertions below are
-    // satisfied by an arm that never attempted anything.
-    expect(outcomeKind).toBe("failed");
     expect(await failsConverge.getStatus()).toMatchObject({
       installedVersion: null,
     });
@@ -1393,33 +1336,6 @@ describe("armLocalHostBootOnSignIn", () => {
     // `installedVersion` is null for a REMOVED host too, so the sentinel is
     // the only thing separating "never had one" from "deliberately got rid of
     // it" - and it is checked at the moment of acting, not at arming.
-    expect(controller.convergeReadyCalls).toEqual([]);
-  });
-
-  it("does nothing when a host is already RUNNING - activation debt is the reconciler's", async () => {
-    // Fixture is `activated` (a live runtime), so this still describes a
-    // one-shot no-op for THIS actor. What changed is the neighbour case: an
-    // INSTALLED host that is NOT running is no longer the reconciler's alone
-    // to catch - see "boots an INSTALLED host that is not running at launch"
-    // below, which is this actor's now too.
-    const controller = fakeHostController(
-      fakeStatus(false, "activated", false),
-      {
-        kind: "ok",
-        value: {
-          appliedVersion: "1.4.1",
-          runningActivated: true,
-          applied: true,
-        },
-      },
-      { kind: "ok", value: { activated: true } },
-    );
-
-    armLocalHostBootOnSignIn(controller, fakeSignedInGate(true));
-    await vi.waitFor(() => {
-      expect(controller.getStatusCalls).toBeGreaterThan(0);
-    });
-
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 

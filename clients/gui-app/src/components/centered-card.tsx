@@ -61,8 +61,7 @@ export function HostBootCard(props: {
       {...props.dataset}
       // The roomy size, because this card is a calm centred surface with one
       // short line in it - `default`'s 16px vertical inset reads as cramped
-      // here. It replaces the `py-6` the content used to add on top of that,
-      // which was the same request made as a restyle.
+      // here.
       size="lg"
       {...testIdProps}
       data-surface={HOST_BOOT_CARD_SURFACE}

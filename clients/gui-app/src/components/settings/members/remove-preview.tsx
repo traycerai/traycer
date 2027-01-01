@@ -76,12 +76,9 @@ function removePreviewRows(
 }
 
 /**
- * Offboarding preview for an accepted member, read from authn. Every row
- * shows each time, "None." when it has nothing. The member's work is counted
- * only where a team computer counted it, and the confirm never waits for
- * that count. Never names a clock. A preview that could not be read says so,
- * offers Retry, and keeps Remove off: nothing is shown as a consequence that
- * was not read.
+ * Wait for authn's preview, the work check and the secret reachability
+ * decision. Show only work a team computer counted and omit timestamps.
+ * If the preview fails, offer Retry and keep Remove disabled.
  */
 export function RemovePreviewDialog(props: {
   readonly environmentId: string;

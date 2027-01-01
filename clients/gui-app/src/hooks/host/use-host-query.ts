@@ -908,13 +908,8 @@ export interface UseHostMutationOptions<
    * on), and enforced against the handshake of the connection carrying the
    * frame - see `HostRequestOptions.requiredHostMethodVersion`.
    *
-   * There used to be an async `preflight` option here, and this replaced its
-   * only user rather than joining it. A pre-flight probe runs on its OWN
-   * connection, so it establishes a fact about a host process that can be
-   * replaced before the mutation is written - for a floor that exists to stop
-   * a write from landing on an older resolver, that is the entire failure
-   * mode, and an option shaped to invite it is worth not having. Returning
-   * `null` dispatches with no floor.
+   * A separate probe can observe a process replaced before the write. Check
+   * the version on the write connection. Returning `null` sets no floor.
    */
   readonly requiredHostMethodVersion?: (
     variables: TVariables,
@@ -962,10 +957,6 @@ export interface UseHostMutationOptions<
    * hand-rolled second request would differ from the first in ways no type
    * would catch (a floor refusal reading differently, a key going missing and
    * turning the retry into a second create).
-   *
-   * Deliberately NOT the removed `preflight`: that probed on its own connection
-   * before the write, so it established a fact about a host process that could
-   * be replaced before the write landed. This acts on the write's own answer.
    */
   readonly resolveResponse?: (
     response: ResponseOfMethod<Registry, Method>,

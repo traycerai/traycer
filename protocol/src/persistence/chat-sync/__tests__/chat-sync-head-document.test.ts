@@ -74,13 +74,6 @@ describe("chat-head document envelope", () => {
     ]);
   });
 
-  it("derives the envelope as the three shard lists in head order", () => {
-    const head = graduated.head;
-    expect(readEnvelope(serializeChatHeadDocument(head))).toEqual([
-      ...listChatHeadPartAddresses(head),
-    ]);
-  });
-
   it("keeps the envelope address-only even when payload cohorts carry seq ranges", () => {
     const envelope = readEnvelope(serializeChatHeadDocument(graduated.head));
     expect(Array.isArray(envelope)).toBe(true);

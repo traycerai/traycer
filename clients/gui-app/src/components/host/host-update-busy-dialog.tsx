@@ -80,11 +80,7 @@ function busyDialogContent(
 }
 
 /**
- * The "Host is busy" dialog of the three update surfaces (the home banner,
- * the app menu and the tray), which used to show one fixed sentence and two
- * answers. It adds what the host says is working, the sessions this window
- * knows about, and, for an update that is installed and only waiting on its
- * restart, a way to have that restart happen once the host is idle.
+ * Offer restart when idle only for installed updates waiting to activate.
  */
 export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
   const { busy, onActivateOutcome, onDefer } = props;

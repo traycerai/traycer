@@ -1,21 +1,10 @@
 /**
- * THE agent hover, shared by the sidebar's Agents tree and the communication
- * graph's nodes.
- *
- * It was inline in `epic-sidebar-chat-tree`'s row until the graph needed the
- * same thing. Extracted rather than copied so the two cannot drift: an agent
- * hovered in the navigator and the same agent hovered on the canvas must say
- * the same things about it.
+ * The communication graph supplies the agent's name and host reachability.
  *
  * Host facts come from the viewer's sandbox list or the task's authorized
  * summary. They survive an unreachable owner host; live workspace metadata
  * does not. A task summary never authorizes a read of the host's disk.
  * Without live metadata the plain tooltip still shows the full name.
- *
- * DATA COMES FROM THE EPIC SELECTORS, not from the caller. Both call sites pass
- * only the node's identity; everything SHOWN is read here, so neither surface
- * can hand it a different truth. `ownerHostUnreachable` is the one exception,
- * and it is not shown - it only chooses between the outcomes. See its own doc.
  */
 import { useState, type ReactElement, type ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -42,21 +31,10 @@ export interface AgentHoverTooltipProps {
   readonly ownerKind: WorktreeBindingOwnerKind | null;
   /**
    * Whether the owner host can be reached right now.
-   *
-   * A PROP where everything else here is read internally, and the exception is
-   * deliberate. The sidebar row already resolves this verdict for its own
-   * offline lock, on the same host id - so passing it makes the lock and the
-   * hover provably read the SAME answer instead of two subscriptions that
-   * could momentarily disagree, and spares a long tree one extra directory
-   * subscription per row. It is also the one input that is a fact about a
-   * MACHINE rather than about the record, which is what the "read it here"
-   * rule was written for.
    */
   readonly ownerHostUnreachable: boolean;
   /**
-   * Which side the tooltip opens on. The sidebar opens right (the tree is a
-   * left rail); the canvas opens up, because a node can sit anywhere and the
-   * space below it is where the transport bar is.
+   * Graph nodes open upward to avoid the transport bar below.
    */
   readonly side: "top" | "right" | "bottom" | "left";
   /**
@@ -228,14 +206,8 @@ function AgentHoverTooltipContent(
         fallback={null}
       />
     );
-  // Never a bare trigger: a row without owner metadata still exposes
-  // its FULL name on hover - sidebar rows and graph nodes truncate, and the
-  // tooltip is the only place the complete title is readable (upstream pinned
-  // this for selection mode; the shared component gives it everywhere).
-  //
-  // The same primitive as the owner card, in its label appearance, so a row
-  // never switches primitive with its data and the tree's rows share one
-  // clock whichever outcome each one has.
+  // Graph nodes truncate the title. Keep the full name and the same
+  // HoverCard timing even without owner metadata.
   return (
     <HoverCard
       trigger={props.trigger}

@@ -634,9 +634,7 @@ vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicProjection: () => activeEpicProjectionMock.current,
   useActiveEpicArtifactsAwaitIndex: () => false,
   useActiveEpicHandle: () => null,
-  // The host serving the active epic's projection - what the opener stamps
-  // into tiles and reads the epic's own records from (PR #1243). The
-  // suite's "active host" knob drives it, so every arm below reads as before.
+  // The opener reads records from the serving host and stamps it on tiles.
   useActiveEpicHostId: () => activeHostIdMock.current,
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -814,9 +812,6 @@ vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
     pending: false,
   }),
 }));
-// chats-subpage resolves a mismatched chat's hostId to a friendly label; a
-// host id absent from this list (e.g. an unlisted/offline host) falls back to
-// the raw id in the badge.
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
     data: [
@@ -2746,7 +2741,6 @@ describe("Terminals opener sub-page", () => {
     runById(remoteWorkspaces, remoteWorkspace?.id ?? "missing");
 
     expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
-    // The refusal used to be silent - the row just did nothing.
     expect(spies.toast).toHaveBeenCalledTimes(1);
     expect(spies.toast.mock.calls[0]?.[0]).toContain("Remote Terminal Mac");
   });

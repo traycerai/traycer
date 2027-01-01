@@ -17,9 +17,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-providers-login-ownership";
 
 /**
- * Failing-first coverage for
- * epics/368a3163-5475-4713-ad06-634f47cc913a/artifacts/v1-4-1-cherry-pick-list/login-cancel-ownership's
- * both-minor gate: ownership is safe only when the host negotiates BOTH
+ * Login ownership requires negotiation of both
  * `providers.startLogin@1.4+` AND `providers.cancelLogin@1.2+` — a host that
  * upgraded only one half must still be treated as a released (non-owning)
  * host, since the GUI cannot tell "no cancel ownership" apart from
@@ -33,20 +31,13 @@ function fakeClient(hostId: string | null): HostClient<HostRpcRegistry> {
 }
 
 function manifestWith(
-  startMinor: number | null,
-  cancelMinor: number | null,
+  startMinor: number,
+  cancelMinor: number,
 ): Record<string, { readonly major: number; readonly minor: number }> {
-  const manifest: Record<
-    string,
-    { readonly major: number; readonly minor: number }
-  > = {};
-  if (startMinor !== null) {
-    manifest["providers.startLogin"] = { major: 1, minor: startMinor };
-  }
-  if (cancelMinor !== null) {
-    manifest["providers.cancelLogin"] = { major: 1, minor: cancelMinor };
-  }
-  return manifest;
+  return {
+    "providers.startLogin": { major: 1, minor: startMinor },
+    "providers.cancelLogin": { major: 1, minor: cancelMinor },
+  };
 }
 
 /** A directory whose row for the host lands after the requester was made. */

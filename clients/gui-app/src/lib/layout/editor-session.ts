@@ -48,24 +48,12 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 /**
- * The one door into and out of the layout editor (L-87, 5.1, 5.3).
+ * The palette, menus and Settings share the width check, lease and teardown.
+ * Activate the sample workspace before starting so editing leaves the user's
+ * task alone. Closing the sample ends the session and ending the session
+ * closes the sample, including when the window becomes too narrow.
  *
- * Every entry point - the palette, the chrome's context menus, Settings' own
- * button - lands here, because the canvas, the lease,
- * the width gate and the teardown are session facts and not properties of
- * whichever gesture reached them. The entry points live elsewhere;
- * what this module owns is what happens once one of them fires.
- *
- * The canvas is ALWAYS the sample workspace (L-87, superseding L-15): a user
- * who asks to customize the layout is not asking to have their own task
- * rearranged under them. The sample tab and the session therefore have one
- * lifetime - the door opens the tab before the session begins, closing the tab
- * ends the session, and ending the session closes the tab - which is the one
- * invariant behind the width gate here, the watcher below and
- * `SampleSceneProvider`'s own close.
- *
- * It is also why nothing here says which INSTANCE of a region the overlays
- * follow. The sample tab is activated before the session begins, it is
+ * Overlays can follow a single instance of each region. The sample tab has
  * `splitEligibility: "ineligible"` so nothing is ever presented beside it, and
  * `useLayoutRegion` registers nothing from a surface whose
  * `PaneVisibilityContext` is false - which every other top-level surface's is
@@ -78,7 +66,6 @@ const SAMPLE_WORKSPACE_REF = {
   id: "sample-workspace",
 } as const;
 
-/** Why a session ended, which is what decides the teardown (5.3). */
 export type LayoutEditorExitReason =
   | "done"
   | "discard"
@@ -90,22 +77,15 @@ export type LayoutEditorExitReason =
   | "lease-lost";
 
 export interface OpenLayoutEditorInput {
-  /**
-   * The gesture that reached the door. Carried on `layout_editor_session` at
-   * exit, which the analytics ticket adds; the door takes it now so that every
-   * entry point names its gesture at the one place the session begins.
-   */
+  /** Entry point reported in layout_editor_session on exit. */
   readonly source: AnalyticsSource;
   /**
-   * Whether a pointer or the keyboard reached the door (L-30, L-54). It gates
-   * the entry and exit motion and is carried on `layout_editor_session` at
-   * exit, so every entry point names its own gesture rather than the session
-   * guessing from what happens to be focused.
+   * Supply the actual gesture because focus can be misleading. It controls
+   * entry and exit motion and is reported with the session.
    */
   readonly entry: LayoutEditorEntryMethod;
-  /** The region to preselect, for a door that names one: a quick verb. */
+  /** Region to preselect, if any. */
   readonly target: RegionId | null;
-  /** Where Done returns to (`LayoutEditorOrigin`). */
   readonly origin: LayoutEditorOrigin;
   /**
    * Activates a tab through the ordinary tab navigation controller: the sample
@@ -132,11 +112,7 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
   // A session that is on its way out is not one to hand back: the user who
   // asked again during the slide-out asked for a new session.
   if (editor.session !== null && !editor.leaving) {
-    // Asked again from inside a session, which since L-129 is an ordinary
-    // gesture rather than a stray press: the quick-verb menu works in a
-    // session too, and its "Customize layout..." names a region. There is no
-    // second door to open, so what is left of the request is the half that
-    // still means something - land on that region (L-19).
+    // A region's Customize layout command can retarget an active session.
     if (input.target !== null) editor.select(input.target);
     return true;
   }
@@ -145,9 +121,7 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
   // first, so a teardown left in flight would end the session this call is
   // about to begin and close the sample tab it just activated.
   flushPendingTeardown();
-  // The width gate (L-02, L-64), owned by `editor-width.ts`: below it the app
-  // cannot reflow beside a 320px instrument panel, so the form takes the whole
-  // page instead of the editor opening into a canvas with no room.
+  // Use the full page below the editor's window width threshold.
   if (!layoutEditorFitsWindow()) {
     // A press that does nothing is worse than one that explains itself: the
     // redirect has nowhere to go before the modal bridge publishes an API
@@ -171,19 +145,15 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
       );
     return false;
   }
-  // Said rather than silently refused (T6), for a door that reached here
-  // before the lease watcher had marked it disabled - a quick verb's toast. The
-  // doors that can read the lease first say the same.
+  // A command can arrive before the lease watcher disables it. Give the
+  // same explanation as the disabled controls.
   if (!acquireLayoutEditorLease()) {
     toast.info(LAYOUT_EDITOR_HELD_ELSEWHERE_REASON);
     return false;
   }
   const entry = Symbol("layout-editor-entry");
   pendingEntry = entry;
-  // The app's own system overlay is chrome the editor is about to decorate,
-  // and it is portalled above everything the editor draws (L-91). Dismissing
-  // it belongs to the door for the same reason the lease and the width gate
-  // do: a call site that forgets is a call site that reopens the bug.
+  // Dismiss overlays here for every entry point. They render above the editor.
   closeSystemOverlay();
   dismissCommandPalette();
   dismissNotificationCenter();
@@ -217,7 +187,6 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
         input.origin.kind === "settings" &&
         input.origin.area !== null
       ) {
-        // The Settings door lands on the area the page was showing.
         useLayoutEditorStore.getState().openArea(input.origin.area, null);
       }
       watchSession();
@@ -275,21 +244,15 @@ export function closeLayoutEditorForCloseTabChord(): boolean {
 }
 
 /**
- * The teardown of a session that is leaving and whose exit motion has not
- * landed yet.
- *
- * One slot, because one session leaves at a time: `closeLayoutEditor` refuses
- * a second reason while `leaving` is up. It exists so the teardown has an owner
- * other than the motion callback - `openLayoutEditor` runs it early, and the
- * shell's unmount runs it with no motion at all.
+ * The leaving guard admits one pending exit. Keep teardown accessible
+ * outside the animation callback so reopening or unmounting the shell
+ * can finish it immediately.
  */
 let pendingTeardown: (() => void) | null = null;
 
 /**
- * The entry whose session has not begun yet: on the view-transition path the
- * door holds the lease and has opened the sample tab a frame before the
- * transition's update callback begins the session. Its callback begins the
- * session only while it is still this slot's entry.
+ * The lease and sample tab can precede the transition callback by a frame.
+ * Only the current entry may begin a session when that callback runs.
  */
 let pendingEntry: symbol | null = null;
 
@@ -299,11 +262,7 @@ function flushPendingTeardown(): void {
   teardown?.();
 }
 
-/**
- * The shell itself is going away (a sign-out, a window closing), so there is no
- * document left to glide and no inspector left to slide out: whatever is open
- * ends here and now.
- */
+/** On shell unmount there is no inspector left to animate. End immediately. */
 export function abandonLayoutEditorSession(): void {
   const editor = useLayoutEditorStore.getState();
   if (editor.session === null) {
@@ -321,7 +280,6 @@ export function abandonLayoutEditorSession(): void {
   endSession(editor.session, "abandoned");
 }
 
-/** The teardown itself, once whatever carries the exit has played. */
 function endSession(
   session: LayoutEditorSession,
   reason: LayoutEditorExitReason,
@@ -348,11 +306,9 @@ function endSession(
   // Read before `endSession()` resets the level.
   const returnArea = exitArea(reason, session, editor.area);
   editor.endSession();
-  // The sample tab never outlives its session, whatever ended it: a sample
-  // left behind after a tab switch or a lost lease was a Customizing tab that
-  // showed the sample with no inspector, no frame and the user's real
-  // readings. After a tab switch it is no longer the active tab, so closing it
-  // takes nothing the user chose; `sample-closed` has nothing left to close.
+  // A leftover sample would show live readings without an inspector. After a
+  // switch it's already inactive, so closing it preserves the chosen tab.
+  // For sample-closed the tab is already gone.
   if (reason !== "sample-closed") {
     tabCommandCoordinator.closeRefAfterConfirmed({ ...SAMPLE_WORKSPACE_REF });
   }
@@ -362,8 +318,7 @@ function endSession(
 }
 
 /**
- * The area of Settings' Layout tab an exit lands on, or `undefined` for an exit
- * that stays in the app.
+ * Return undefined to skip Settings navigation. A null area still navigates.
  */
 function exitArea(
   reason: LayoutEditorExitReason,
@@ -381,25 +336,10 @@ function exitArea(
 }
 
 /**
- * Put the command palette away BEFORE anything navigates (L-134).
- *
- * The palette dismisses itself after the item it ran - `runCommandItem` closes
- * it in a `finally`, a microtask after `run` - but the editor must not open
- * under a modal still on screen, for the same reason the door dismisses the
- * system overlays above: which layers have to be down before the app
- * navigates is a fact about the door, not about whichever gesture reached it.
- *
- * LV2-06 (the inspector docked over the user's own tab, the sample workspace
- * left behind as a background tab) was once blamed on that ordering. Its real
- * cause was the palette's navigator: the palette mounts above
- * `RouterProvider`, so the `useNavigate()` it used could not navigate and the
- * sample tab was never activated. That is why the door takes
- * `navigateToTabIntent` rather than a router `navigate`.
- *
- * The flush keeps the dialog's unmount, with Radix's focus restore inside it,
- * ahead of the navigation rather than on React's next commit after it. The
- * guard keeps it to the one entry point that has a palette open: every other
- * door does no React work here at all.
+ * The layout command opens the editor before runCommandItem closes the
+ * palette. Flush the dialog unmount before navigation so it can restore
+ * focus. The palette mounts above RouterProvider, so activate the sample
+ * with navigateToTabIntent.
  */
 function dismissCommandPalette(): void {
   if (!useCommandPaletteStore.getState().open) return;
@@ -409,15 +349,9 @@ function dismissCommandPalette(): void {
 }
 
 /**
- * Put the notification center away before the sample workspace opens.
- *
- * The header bell and the side-strip drawer are one controlled popover
- * (`useNotificationsPopoverStore`). It paints above the editor the same way
- * the system overlay does. `setOpen(false)` is the close the center's own
- * navigation and its toggle chord already use, so that close lifecycle runs.
- * The flush keeps the unmount ahead of the navigation, as with the palette.
- * A width-gate redirect never reaches here: that path opens Settings, and
- * the center is not a layer this door has to put down first.
+ * The header bell and side drawer share a popover above the editor.
+ * Flush its normal close before navigating to the sample workspace.
+ * A narrow window tries Settings first and skips this step.
  */
 function dismissNotificationCenter(): void {
   if (!useNotificationsPopoverStore.getState().open) return;
@@ -460,11 +394,8 @@ function openSampleWorkspace(
 let stopSessionWatch: (() => void) | null = null;
 
 /**
- * Everything that ends a session without the user asking (5.3).
- *
- * The editor never auto-exits on something the app merely SAYS (L-17) - only
- * on the canvas going away underneath it: another tab taking over, the sample
- * tab closing, the window narrowing past the width the editor needs.
+ * End the session if the sample closes, another tab takes over or the
+ * window becomes too narrow. Notifications alone leave the canvas intact.
  */
 function watchSession(): void {
   stopWatchingSession();
@@ -497,11 +428,8 @@ function stopWatchingSession(): void {
 }
 
 /**
- * `layout_editor_session`, fired once per session at the exit (L-46,
- * L-54). Assembled here, the one place a session's whole
- * record - the gesture that opened it, its entry and exit snapshots, its
- * undo count - is still in hand; `session.entry`/`.source` are carried on the
- * session itself for exactly this call.
+ * Report layout_editor_session once on exit while the entry gesture,
+ * both snapshots and the undo count are still available.
  */
 function trackLayoutEditorSession(input: {
   readonly session: LayoutEditorSession;

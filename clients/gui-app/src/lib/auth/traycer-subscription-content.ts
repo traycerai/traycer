@@ -69,12 +69,8 @@ export function usesCreditView(subscription: TraycerSubscription): boolean {
 // it isn't a pricing-generation tag on an otherwise-equivalent tier.
 const VERSION_SUFFIX_PATTERN = /_V\d+$/;
 
-// Every `SubscriptionStatus` this client's protocol version knows about maps
-// to an exact label here. `Partial` (not a bare `Record`) so a status a
-// *newer* backend added that this older client build doesn't know about yet
-// (the protocol is versioned and runtime-negotiated - clients and the host
-// ship independently) still falls through to `subscriptionPlanLabel`'s
-// `titleCaseFromToken` fallback instead of a missing-key crash.
+// Partial makes missing labels explicit. For a status added by a newer
+// backend, subscriptionPlanLabel falls back to title case.
 const PLAN_LABELS: Partial<Record<SubscriptionStatus, string>> = {
   FREE: "BYOA",
   PENDING: "BYOA",
@@ -133,8 +129,6 @@ export function formatRechargeRate(rechargeRateSeconds: number): string | null {
   return `${days} ${days === 1 ? "day" : "days"}`;
 }
 
-// Picks the subscription for the resolved context: the user's own, or the
-// matching team's. Null when the user isn't loaded or the team has no sub.
 export function selectSubscription(
   user: AuthenticatedUser | null,
   resolved: AccountContext,
@@ -163,8 +157,7 @@ export function formatArtifactTokens(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
 }
 
-// $-denominated credits. ponytail: 2dp currency rather than the extension's odd
-// 3dp - decimals aren't part of the naming the user asked us to match.
+// Dollar credits use two decimal places.
 export function formatCredits(value: number): string {
   return `$${value.toFixed(2)}`;
 }

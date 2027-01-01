@@ -93,9 +93,6 @@ function ToolbarStandIn(props: {
  * different control set between the two clients. Only the agent-mode pill
  * moves out, into `ComposerOptionsSheet`, because six pills do not fit a
  * ~21rem row; the permission pill doubles as that sheet's trigger.
- *
- * The desktop `ComposerToolbar` is untouched and still serves every other
- * composer surface.
  */
 function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
   const {
@@ -270,11 +267,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           either - this is also the only route to the agent-mode rows, which
           must stay reachable; the sheet's own rows carry the lock.
 
-          32px, not the desktop chip's 28: L-88's bordered chip row is about
-          the desktop composer, and this toolbar is the installed mobile app's
-          own - where the editor never opens (the width gate is 1100px) and the
-          only thing a smaller box changes is how easy the control is to hit
-          with a thumb. */}
+          Keep the 32px thumb target on phones below the 1100px editor gate. */}
         {settingsPending ? (
           <ToolbarLoadingButton label="Permissions" className="size-8" />
         ) : (
@@ -317,8 +310,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
             embedding={null}
           />
         )}
-        {/* The slot, not the bare button: it is what honours Layout's
-          Microphone switch, which this row used to ignore. */}
+        {/* Use the slot to honor Layout's Microphone switch. */}
         <ComposerMicSlot
           dictation={dictation}
           dictationPreparing={dictationPreparing}

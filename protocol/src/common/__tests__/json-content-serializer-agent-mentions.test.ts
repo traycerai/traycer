@@ -4,18 +4,8 @@ import { extractPlainTextFromComposerJSONContent } from "../composer-plain-text"
 import type { JsonContent } from "../registry";
 import { ContextType, jsonContentToMarkdown } from "../json-content-serializer";
 
-/**
- * Regression tests for Agent mention serialization across both interfaces.
- *
- * An Agent is the durable referenceable entity; Chat and Terminal are the
- * interfaces used to interact with one. `ContextType.TerminalAgent` was added
- * after `Chat`, and before it existed a Terminal-interface Agent mention fell
- * through the serializer's `default:` arm and reached the coding agent as a
- * bare title - no `@agent:` marker and, critically, no `agentId`, so the
- * runtime had nothing to pass to `traycer_send_message` /
- * `traycer_get_transcript`. Referring to an Agent has to mean the same thing
- * regardless of interface (Core Flows, Flow 3).
- */
+// Both Chat and Terminal mentions need a stable agentId so the runtime can
+// call traycer_send_message and traycer_get_transcript.
 
 function mentionDoc(attrs: Record<string, unknown>): JsonContent {
   return {
@@ -117,9 +107,7 @@ describe("Agent mention serialization", () => {
         label: "Refactor",
       }),
     );
-    // Same marker and the durable id - not a bare title.
     expect(out).toContain("@agent:Refactor [agentId=t1]");
-    expect(out).not.toBe("ask Refactor for status");
   });
 
   it("serializes both interfaces identically for the LLM given the same id and title", () => {

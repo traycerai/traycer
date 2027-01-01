@@ -42,8 +42,8 @@ import type {
  * Browser-safe surface for the host gate, update banner, Settings → Host,
  * and the Doctor failure card. Query commands resolve once with the CLI's
  * final NDJSON `result` data payload; mutation intents resolve a
- * `MutationOutcome` (the mutation lane never rejects - "wait-never-reject",
- * Host Update Layer Redesign Tech Plan). Live status (both lanes) is
+ * `MutationOutcome` for controller failures. IPC faults can still reject
+ * these calls. Live status for both lanes is
  * consumed via `getHostControllerStatus` + the desktop-only
  * `hostControllerStatus` push bridge (see `desktop-runner-host.ts`).
  *
@@ -280,9 +280,8 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
 }
 
 /**
- * Push subscription for the two-lane `HostControllerStatus`. Desktop-only
- * (mirrors the `hostRegistryUpdates`/`hostOperationStatus` duck-typed
- * bridges it replaces) - not part of the cross-shell `IHostManagement`.
+ * Desktop-only status updates for both HostController lanes, outside
+ * the cross-shell IHostManagement interface.
  */
 export interface HostControllerStatusBridgeSurface {
   onChange(handler: (status: HostControllerStatus) => void): {

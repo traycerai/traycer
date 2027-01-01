@@ -11,9 +11,7 @@
  * Whichever SQLite the RUNTIME already has, resolved once per survey:
  * `bun:sqlite` under Bun, Node's built-in `node:sqlite` otherwise. Never
  * `better-sqlite3`. The CLI is a Node SEA with no native addons on purpose
- * (`scripts/build-cli-sea.cjs`), and a separately shipped `.node` file is the
- * exact shape that failed to load pre-3.0 (a code-signing mismatch on the
- * extension-era `sqlite3` addon). Both built-ins are compiled into their own
+ * (`scripts/build-cli-sea.cjs`). Each built-in ships inside its own
  * runtime, so there is no second file to be mis-signed or wrong-arch, and
  * neither costs the binary anything.
  *
@@ -695,9 +693,7 @@ function renderEpicId(epicId: string): string {
 /**
  * Absent, and nothing else - ENOENT alone.
  *
- * The only "this is legitimately not here" answer either caller accepts. There
- * used to be a second, laxer predicate that also took ENOTDIR as absence, for
- * the per-epic probe; it is gone with the probe it served. ENOTDIR now means a
+ * ENOTDIR means a
  * component of the path is not a directory, which `inspectChatDbPath`
  * classifies deliberately rather than swallowing - reading it as "no store
  * here" is precisely the bug that let an otherwise empty survey clear.

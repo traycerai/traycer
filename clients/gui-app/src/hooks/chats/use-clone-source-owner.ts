@@ -12,7 +12,7 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
  *
  * The clone's cloud tier refuses to seed history unless the host can check the
  * resolved publication's owner against an expectation it holds locally - the
- * anti-squatting guard (B2). A host with no registry facts for the
+ * anti-squatting guard. A host with no registry facts for the
  * source (a post-restart swept chat, a fresh identity) refuses correctly and
  * the clone degrades to settings-only, losing the transcript. The client knew
  * the owner the whole time: it is on the record it projected, or on the cloud
@@ -75,7 +75,7 @@ export interface ResolveCloneSourceOwnerArgs {
  * precisely what this function is trying to learn, which is why the list is
  * scanned by the other two. When that scan is ambiguous the honest answer is
  * `null`, exactly as the header says: a fabricated owner is TRUSTED by the host
- * where an absent one merely degrades to settings-only, and (since this PR) it
+ * where an absent one merely degrades to settings-only, and the owner
  * also decides whether the dead-tile banner calls a chat the viewer's own.
  *
  * `sourceOwnerHostId` breaks the tie rather than pre-filtering, so the ordinary

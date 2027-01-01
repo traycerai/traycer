@@ -651,6 +651,65 @@ for (const withNewReply of [false, true]) {
   });
 }
 
+for (const withNewReply of [false, true]) {
+  test(`the steered row stays on screen when the index resets again as its replacement arrives${withNewReply ? " with a newer reply" : ""}`, async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.holdResnapshots();
+    });
+    await startSampling(page, "steered-person-message", false);
+    await runBurst(page, [
+      { atMs: 150, op: "bot-send", text: "Earlier reply 1" },
+      { atMs: 250, op: "bot-send", text: "Earlier reply 2" },
+      { atMs: 350, op: "bot-send", text: "Earlier reply 3" },
+      ...BURST.filter((step) => step.atMs <= 3400),
+      ...(withNewReply
+        ? [{ atMs: 3500, op: "bot-send" as const, text: "Newer reply" }]
+        : []),
+    ]);
+    await nextFrames(page, 4);
+    // One update draws the replacement's rows and voids the index again.
+    const firstEpoch = await page.evaluate(() => {
+      const probe = window.__chatScrollProbe;
+      const epoch = probe.windowState()?.epoch;
+      probe.releaseResnapshots();
+      probe.reindex();
+      return epoch;
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const state = window.__chatScrollProbe.windowState();
+          return state?.invalidated === false ? state.epoch : null;
+        }),
+      )
+      .toBeGreaterThan(firstEpoch ?? Infinity);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectSuffixDrawn(page, [
+      "Earlier reply 3",
+      "Bot sends 2: the tests pass",
+      PERSON_TEXT,
+      STEER_TEXT,
+      ...(withNewReply ? ["Newer reply"] : []),
+    ]);
+    const frames = await stopSampling(page);
+    const first = frames.findIndex(
+      (frame) => frame.watchedVisible && frame.steerSeen,
+    );
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(
+      frames
+        .slice(first)
+        .filter((frame) => !frame.watchedVisible || !frame.steerSeen)
+        .map((frame) => Math.round(frame.t)),
+      "frames missing the steered row",
+    ).toEqual([]);
+  });
+}
+
 // At the longer delay the send can be acknowledged before the previous
 // ranges arrive. Both the live projection and the rebuilt list must keep
 // the steer ahead of the send.

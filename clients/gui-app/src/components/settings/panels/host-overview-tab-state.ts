@@ -129,10 +129,7 @@ export function useHostOverviewTabSelection(
   return useSyncHostTabSelection(scope, tab, setTab);
 }
 
-/**
- * Zustand-backed host tab state for `HostsPage`, surviving modal→tab promotion
- * (`#6570`) and host switches.
- */
+/** Zustand preserves the tab through modal promotion and host switches. */
 export function useHostsPageTabSelection(
   scope: HostScope,
 ): HostOverviewTabSelection {

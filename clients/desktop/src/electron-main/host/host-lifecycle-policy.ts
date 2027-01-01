@@ -597,7 +597,7 @@ function salvageRev(text: string): number {
   return salvaged.success ? salvaged.data.rev : 0;
 }
 
-async function writeTextAtomically(
+export async function writeTextAtomically(
   destination: string,
   text: string,
 ): Promise<void> {

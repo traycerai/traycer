@@ -127,7 +127,6 @@ describe("desktop state own proto field", () => {
         importReport: { kind: "complete", values: {} },
       });
       const value = snapshot.records[THEME_KEY]?.value ?? null;
-      expect(value).not.toBeNull();
       expect(Object.hasOwn(value ?? {}, "__proto__")).toBe(true);
       expect(value?.["__proto__"]).toEqual({ label: "own data" });
     } finally {

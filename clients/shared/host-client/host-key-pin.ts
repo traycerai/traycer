@@ -43,17 +43,10 @@ export interface HostKeyPinStore {
   /** The key pinned for `hostId`, or `null` when this host has never been seen. */
   read(hostId: string): Promise<string | null>;
   /**
-   * Records `publicKey` as `hostId`'s pin on FIRST SIGHT, and answers with the
-   * key that is pinned once it returns - which is `publicKey` only when this
-   * call is the one that established it.
-   *
-   * Read-and-first-write in one store operation, rather than a `read` here and
-   * a `pin` there, because two registry reads run concurrently (the renderer's
-   * directory poll and main's own jar-stream resolve). Split in two, both see
-   * an unpinned host and both write, and the second key silently replaces the
-   * first - which is precisely the enrolment race this pin exists to make
-   * one-shot. A store that loses the race returns the winner's key and the
-   * caller refuses the host.
+   * Atomically install the first key and return the winning key. Renderer
+   * polling and main's session lookup can race. Separate reads and writes
+   * would let a later key overwrite the first. The caller refuses a host
+   * whose offered key differs from the winner.
    */
   pin(hostId: string, publicKey: string): Promise<string>;
   /** PQ pin access follows the same atomic first-write rule as the static pin. */

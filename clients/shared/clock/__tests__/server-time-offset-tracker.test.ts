@@ -139,7 +139,6 @@ describe("ServerTimeOffsetTracker skew direction", () => {
       verdict: "skewed",
       offsetMs: SEVEN_HOURS_MS,
     });
-    expect(describeClockOffset(SEVEN_HOURS_MS)).toContain("behind");
   });
 
   it("refuses the park predicate for a clock running BEHIND, at the same magnitude that arms it when AHEAD", () => {

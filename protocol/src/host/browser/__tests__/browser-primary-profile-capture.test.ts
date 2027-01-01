@@ -96,7 +96,7 @@ describe("browser.sessions@2.0 primary profile capture frames (ticket 06)", () =
   });
 
   it("strips Chromium's unmodelled cookie fields instead of rejecting them", () => {
-    const parsed = browserSessionsClientFrameSchema.safeParse({
+    const parsed = browserSessionsClientFrameSchema.parse({
       ...CAPTURED_RESPONSE,
       storageState: {
         ...CAPTURED_RESPONSE.storageState,
@@ -108,18 +108,16 @@ describe("browser.sessions@2.0 primary profile capture frames (ticket 06)", () =
         ],
       },
     });
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    if (parsed.data.kind !== "primaryProfileCaptured") {
+    if (parsed.kind !== "primaryProfileCaptured") {
       throw new Error("expected a primaryProfileCaptured frame");
     }
-    expect(parsed.data.storageState?.cookies[0]).toEqual(
+    expect(parsed.storageState?.cookies[0]).toEqual(
       CAPTURED_RESPONSE.storageState.cookies[0],
     );
   });
 
   it("carries a partitioned cookie's key rather than silently unpartitioning it", () => {
-    const parsed = browserSessionsClientFrameSchema.safeParse({
+    const parsed = browserSessionsClientFrameSchema.parse({
       ...CAPTURED_RESPONSE,
       storageState: {
         ...CAPTURED_RESPONSE.storageState,
@@ -131,12 +129,10 @@ describe("browser.sessions@2.0 primary profile capture frames (ticket 06)", () =
         ],
       },
     });
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    if (parsed.data.kind !== "primaryProfileCaptured") {
+    if (parsed.kind !== "primaryProfileCaptured") {
       throw new Error("expected a primaryProfileCaptured frame");
     }
-    expect(parsed.data.storageState?.cookies[0]?.partitionKey).toBe(
+    expect(parsed.storageState?.cookies[0]?.partitionKey).toBe(
       "https://example.com",
     );
   });
@@ -147,19 +143,17 @@ describe("browser.sessions@2.0 primary profile capture frames (ticket 06)", () =
     // "+ Add browser" button rather than as a version skew.
     const { partitionKey: _partitionKey, ...withoutPartitionKey } =
       CAPTURED_RESPONSE.storageState.cookies[0];
-    const parsed = browserSessionsClientFrameSchema.safeParse({
+    const parsed = browserSessionsClientFrameSchema.parse({
       ...CAPTURED_RESPONSE,
       storageState: {
         ...CAPTURED_RESPONSE.storageState,
         cookies: [withoutPartitionKey],
       },
     });
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    if (parsed.data.kind !== "primaryProfileCaptured") {
+    if (parsed.kind !== "primaryProfileCaptured") {
       throw new Error("expected a primaryProfileCaptured frame");
     }
-    expect(parsed.data.storageState?.cookies[0]?.partitionKey).toBe(null);
+    expect(parsed.storageState?.cookies[0]?.partitionKey).toBe(null);
   });
 
   it("rejects CDP's object partitionKey, which a producer must flatten first", () => {
@@ -214,13 +208,11 @@ describe("browser.sessions@2.0 primary profile capture frames (ticket 06)", () =
       hasBinaryPayload: false,
       requestId: CAPTURE_REQUEST.requestId,
     } as const;
-    const parsed = browserSessionsServerFrameSchema.safeParse(ack);
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    if (parsed.data.kind !== "primaryProfileCaptureAck") {
+    const parsed = browserSessionsServerFrameSchema.parse(ack);
+    if (parsed.kind !== "primaryProfileCaptureAck") {
       throw new Error("expected a primaryProfileCaptureAck frame");
     }
-    expect(parsed.data.requestId).toBe(CAPTURE_REQUEST.requestId);
+    expect(parsed.requestId).toBe(CAPTURE_REQUEST.requestId);
     expect(browserSessionsClientFrameSchema.safeParse(ack).success).toBe(false);
     const { requestId: _requestId, ...withoutId } = ack;
     expect(browserSessionsServerFrameSchema.safeParse(withoutId).success).toBe(

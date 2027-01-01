@@ -44,7 +44,6 @@ export interface VersionChange {
   readonly restores: boolean;
 }
 
-/** Two versions being read for a comparison, or what the later one changes once both are read. */
 export type ComparedChange =
   | { readonly kind: "reading" }
   | {
@@ -216,7 +215,6 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
     : { version: version.version, sha256: file.sha256 };
 }
 
-/** The version changes where the skill applies and no file, as "Who gets it" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
 }

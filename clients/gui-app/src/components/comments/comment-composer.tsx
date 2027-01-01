@@ -177,11 +177,9 @@ function SubmitButton(props: {
  * local user until they hit Submit; the thread Y.Map only learns about it
  * through the host RPC.
  *
- * Mention picker uses the canonical Tiptap v3 suggestion → React bridge:
- * the suggestion plugin's `render` lifecycle lifts state into the
- * composer's React tree (`setSuggestionState`), and a ref-forwarded list
- * component handles arrow / Enter / Escape via `onKeyDown`. Positioning
- * uses `@floating-ui/dom` (Tippy was removed in Tiptap v3).
+ * Render the mention list in React so the plugin can delegate arrows and
+ * Enter through its ref. The plugin clears the list itself on Escape.
+ * Floating UI positions the list.
  */
 export function CommentComposer(props: CommentComposerProps) {
   const {

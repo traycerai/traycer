@@ -137,13 +137,9 @@ import {
  * flag, so offering the checkbox there would send a request the host silently
  * discards.
  *
- * Exhaustive rather than the `providerId === "claude-code"` test it replaces.
- * The old check would have kept quietly answering "no" for a future provider on
- * the partial-overlay layout - a checkbox that should render and doesn't is
- * invisible, so nothing would ever have reported it. This is still a second
- * registration point for a host-side fact; a capability flag on the wire would
- * be the deeper fix, and is deliberately not being minted for a single-member
- * set on a released schema.
+ * Keep registration exhaustive so new partial-overlay providers cannot
+ * silently lose the checkbox. This mirrors host layout to avoid changing
+ * the released wire schema for a single provider.
  */
 const PROVIDER_SHARES_SKILLS_AND_PLUGINS: Record<
   ProviderCliState["providerId"],
@@ -453,13 +449,9 @@ function ProviderProfileSignInDialog({
     renameError: renameProfile.error,
   });
 
-  // Post-auth naming step: a freshly created (non-duplicate) profile whose
-  // resolved email matches another active profile of the same provider -
-  // the split-by-organization case now possible now that same-email,
-  // different-org sign-ins mint distinct profiles instead of deduping. Holds
-  // the dialog open on the resolved identity so the user can tell the two
-  // apart before the default label sticks. Once naming is committed, a later
-  // recolor retry never re-shows it.
+  // Prompt when a new profile shares another profile's email, as can happen
+  // across organizations. Keep the committed name through a recolor retry
+  // to avoid prompting again.
   const naming = resolveNamingStep(
     flow.state,
     namingCommittedProfile?.profileId ?? null,

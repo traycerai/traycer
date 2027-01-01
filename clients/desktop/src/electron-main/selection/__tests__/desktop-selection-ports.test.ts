@@ -209,27 +209,14 @@ function nextSnapshotWhere(
  *
  * ## Why the obvious shape is a deadlock
  *
- * The natural double for "two overlapping refreshes" is one keyed on call
- * order - `calls.length === 1 ? firstCall : secondCall`. It encodes an
- * assumption that is not true: WHICH refresh arrives first is decided by an
- * async race, not by the order the test started them. `refreshWith` awaits
- * `readLocalHostId()` - a REAL filesystem read - before it ever calls this
- * double, so two overlapping refreshes are both suspended in libuv's
- * threadpool, and under a saturated pool their reads complete out of
- * submission order. When the second refresh wins, it receives `firstCall`, the
- * test resolves `firstCall` believing it belongs to the first refresh, and
- * `await inFlight` then waits on a deferred the test only resolves AFTER that
- * await. That is a HANG, not slowness - no timeout budget can fix an await
- * that never settles, which is why this is a fixture bug and not a timing one.
+ * A real filesystem read precedes each fetch and can reorder overlapping
+ * refreshes. Resolving the wrong deferred by launch order can leave the
+ * test waiting on a promise it will only resolve after that wait.
  *
  * ## What this replaces it with
  *
- * Per-call deferreds (so no call can be mistaken for another) plus a start
- * signal per call, so a test can WAIT for the fact it needs - "refresh #1 is
- * now inside the fetch" - instead of assuming it. The signal is resolved from
- * inside the double itself, so it is exact under any load. A fixed sleep is
- * the weaker form of the same barrier and is deliberately not used for this:
- * a sleep long enough today is a sleep too short on a busier machine.
+ * Wait for each fetch's start signal before launching the next refresh.
+ * A fixed sleep cannot guarantee that order under load.
  */
 interface RecordingRegistry {
   readonly fetch: () => Promise<HostListFetchResult>;
@@ -473,12 +460,7 @@ function deferred<T>(): Deferred<T> {
  *
  * `set` alone leaves `verified: false` - main only marks a bearer verified
  * after it has checked it against JWKS (`auth-ipc`'s `authSessionSet` calls
- * `beginSet` then `setVerified`). These fixtures used the bare `set`, so every
- * one of them described a session main does not vouch for, which stopped
- * mattering the moment a consumer started reading `verified`: the fleet
- * source now declines its cloud registry read on exactly that flag, and 12 of
- * these tests were asserting registry behaviour for a session that would
- * never reach the registry in the field.
+ * `beginSet` then `setVerified`). Registry reads require verification.
  */
 function setVerifiedSession(
   session: DesktopAuthSession,
@@ -531,10 +513,7 @@ function buildFleetSource(overrides: {
 }
 
 /**
- * Same composition as {@link buildFleetSource}, but hands back the recording
- * array too - for the P4.1/F22 `publishRegistryResponse` assertions, which
- * need to inspect what actually got published rather than just that the
- * option was wired.
+ * Like {@link buildFleetSource}, also returning the recorded pushes.
  *
  * The clock is a CONTROLLABLE double (`setNow`), not `Date.now()`: the
  * `acceptPushedRows` ordering rule (a push's `readAtMs` versus a poll's own
@@ -1392,11 +1371,8 @@ describe("DesktopHostFleetSource", () => {
     });
 
     const inFlight = fleet.refresh();
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - so the identity change below
-    // cannot race ahead of it and take call #0 for itself.
+    // Wait past the disk read so the identity change cannot take call #0.
     await registry.started(0);
-    // Identity moves on WHILE the first fetch is in flight.
     identity.set("user-b", 1);
     await registry.started(1);
 
@@ -1439,12 +1415,9 @@ describe("DesktopHostFleetSource", () => {
     fleet.onChanged((snapshot) => snapshots.push(snapshot));
 
     const inFlightA = fleet.refresh(); // call #1, captured generation 0.
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - so it cannot be mistaken for a
-    // call that has not been made yet under a loaded runner.
+    // A's disk read must finish before B can start a competing fetch.
     await registry.started(0);
 
-    // Switch to account B WHILE A's fetch is still in flight.
     identity.set("user-b", 1);
     expect(snapshots.at(-1)).toMatchObject({
       identityGeneration: 1,
@@ -1455,7 +1428,6 @@ describe("DesktopHostFleetSource", () => {
     // B's own auto-triggered refresh (call #2) reaches listRegisteredHosts too.
     await registry.started(1);
 
-    // Resolve A's STALE fetch first.
     registry.calls[0]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-a")] },
@@ -1466,7 +1438,6 @@ describe("DesktopHostFleetSource", () => {
       hosts: [],
     });
 
-    // THEN complete B's own refresh with B's rows.
     registry.calls[1]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-b")] },
@@ -1520,17 +1491,13 @@ describe("DesktopHostFleetSource", () => {
     fleet.onChanged((snapshot) => snapshots.push(snapshot));
 
     const inFlightA = fleet.refresh(); // call #1, captured generation 0.
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - rather than a fixed sleep that
-    // is long enough today and too short on a busier runner.
+    // Wait for A's fetch because disk reads can finish out of order.
     await registry.started(0);
 
-    // Switch to account B WHILE A's fetch is still in flight - triggers B's
-    // own auto-refresh (call #2).
+    // Switching accounts starts B's refresh.
     identity.set("user-b", 1);
     await registry.started(1);
 
-    // Resolve B's fetch FIRST and wait for its admission to publish.
     const accountBPublished = nextSnapshotWhere(
       fleet,
       (snapshot) =>
@@ -1553,7 +1520,6 @@ describe("DesktopHostFleetSource", () => {
       route: "relay",
     });
 
-    // ...THEN resolve A's now-doubly-stale fetch LAST.
     registry.calls[0]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-a")] },
@@ -1614,13 +1580,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("a failed fetch on a COLD source still publishes this machine's local host - usability does not wait on the cloud", async () => {
-    // The old pin here said "publishes nothing", and that absolutism was the
-    // regression: at cold boot the source's default is an EMPTY fleet, so a
-    // flaky registry read left `effectiveHostId` null - "No host is
-    // available" over a machine with a durable, dialable local host - until
-    // the 60s poll or a host-change event happened to rescue it. The local
-    // id was already read from disk before the fetch; a cloud failure keeps
-    // the rows unknown, not the machine.
+    // The cold fleet starts empty. The local id read before the fetch lets
+    // the machine stay usable without waiting for the next poll.
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -1667,11 +1628,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("a failed fetch AFTER adopted membership keeps the rows and publishes nothing new - known membership is not clobbered", async () => {
-    // The half of the old pin that was always right, now stated on the
-    // fixture that actually exercises it: membership has to exist before a
-    // failure can be accused of clobbering it. The failed refresh re-adopts
-    // the same local id (a no-op by the value guard) and leaves the rows
-    // alone, so no snapshot is published at all.
+    // Seed membership first. Re-adopting the same local id on failure is
+    // a no-op, so the failed refresh should publish nothing.
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -1831,10 +1789,7 @@ describe("DesktopHostFleetSource", () => {
       "utf8",
     );
     const authSession = new DesktopAuthSession();
-    // Signed IN at the start so `refreshLocalIdentity` is eligible and
-    // actually starts an enrollment read. Signed-out-throughout skipped the
-    // read (`eligible === false`), which made the contamination assertions
-    // vacuous.
+    // Start signed in so the enrollment read actually runs.
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-a"));
     const identity = new FakeIdentitySource("user-a", 0);
     const host = new FakeHostLifecycle();
@@ -1951,11 +1906,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("keeps a NEWER local identity when an older refresh completes after it", async () => {
-    // The two writers of `localHostId` race: `refresh()` reads the id BEFORE
-    // its registry fetch and adopts it AFTER, so a local-host change that
-    // lands during that fetch was published and then overwritten by the id the
-    // refresh had already read - the authority then called the stale host
-    // local and this machine remote until the next event or the 60s poll.
+    // A refresh reads the local id before fetching. Adopting it afterwards
+    // must preserve a newer enrollment that arrived during the fetch.
     const dir = await makeTempDir();
     const enrollmentFile = join(dir, "enrollment.json");
     await writeFile(
@@ -2069,8 +2021,6 @@ describe("DesktopHostFleetSource", () => {
     });
     expect(snapshots).toEqual([]);
 
-    // Real change: rewrite the enrollment file, then fire the local-host
-    // change signal again.
     await writeFile(
       enrollmentFile,
       JSON.stringify({ hostId: "local-host-2" }),
@@ -2537,21 +2487,8 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     fleet.dispose();
   });
 
-  /**
-   * ONE fetch per refresh - the arithmetic the whole move rests on.
-   *
-   * Added after a probe: doubling the fetch inside `refreshWith` DID turn
-   * this suite red, but for the wrong reason. The arm it broke drives
-   * `listRegisteredHosts` with a CALL-ORDERED fake (`calls.length === 1 ? … : …`),
-   * so an extra call shifts which promise each caller gets and the failure is
-   * the fixture's sequencing, not a statement about how many requests the app
-   * makes. Nothing asserted the count itself.
-   *
-   * That distinction matters here more than usual: "N windows now produce ONE
-   * poll" is this change's entire claim, and a claim whose only guard is a
-   * fixture's call ordering would survive any refactor that kept the ordering
-   * and doubled the requests.
-   */
+  // Assert the request count directly instead of relying on fixture call
+  // ordering, because all windows share one poll per refresh.
   it("issues exactly ONE registry request per refresh - the claim the move rests on", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
@@ -2644,13 +2581,9 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     });
 
     const inFlight = fleet.refresh();
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - rather than assuming the
-    // refreshes reach the registry in the order the test started them.
+    // Disk reads can reorder fetches. Wait until account A has started.
     await registry.started(0);
-    // Identity moves on WHILE the first fetch is in flight - this fires the
-    // port's own identity-change subscription, which starts a SECOND fetch
-    // (account B's own refresh) immediately.
+    // The identity-change subscription starts account B's refresh.
     identity.set("user-b", 1);
     await registry.started(1);
 
@@ -3025,7 +2958,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }),
     });
 
-    // The poll observed the registry at T1_MS and its rows were adopted.
     setNow(T1_MS);
     await fleet.refresh();
     expect(published).toHaveLength(1);
@@ -3036,8 +2968,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         .sort(),
     ).toEqual(["host-a", "host-b"]);
 
-    // The push's rows were read at T0_MS - STRICTLY BEFORE the poll already
-    // adopted above (T0_MS < T1_MS).
     await fleet.acceptPushedRows({
       response: { hosts: [rowA, rowB, rowC] },
       readAtMs: T0_MS,
@@ -3075,20 +3005,21 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }),
     });
 
-    // The poll observed the registry at T1_MS and its rows were adopted.
     setNow(T1_MS);
     await fleet.refresh();
     expect(published).toHaveLength(1);
 
-    // The push's rows were read at T2_MS - STRICTLY AFTER the poll above
-    // (T2_MS > T1_MS).
     await fleet.acceptPushedRows({
       response: { hosts: [rowA, rowB, rowC] },
       readAtMs: T2_MS,
       openedAtGeneration: 0,
     });
 
-    expect(published.at(-1)?.response.hosts).toEqual([rowA, rowB]);
+    // The status update and the account confirmation both omit host-c.
+    expect(published.slice(1).map((push) => push.response.hosts)).toEqual([
+      [rowA, rowB],
+      [rowA, rowB],
+    ]);
     expect(
       fleet
         .snapshot()
@@ -4443,16 +4374,9 @@ describe("createDesktopLocalHostEnsurePort", () => {
   it("does NOT treat a busy refusal as proof of life - E_HOST_BUSY is a fail-safe", async () => {
     const controller = new FakeHostController();
     const port = createDesktopLocalHostEnsurePort(controller);
-    // The tempting reading is "a host that is up with active work", and an
-    // earlier revision of this port resolved `{ok: true}` on it to spare a
-    // non-target local host one CLI spawn per pacing hold. `assertHostNotBusy`
-    // says otherwise in its own words: it raises `E_HOST_BUSY` when a live
-    // PID's idle state CANNOT BE DETERMINED - `/activity` timed out, refused,
-    // answered malformed, or 404'd - exactly as it does when the host reports
-    // real work. A WEDGED host is the first case, so `{ok: true}` handed
-    // `onHostProvedAlive` a host that cannot serve: refusal evidence cleared,
-    // lease usable, failover free to choose it, and each later ensure clearing
-    // the refusals its failed dials had just rebuilt.
+    // `assertHostNotBusy` also raises `E_HOST_BUSY` when `/activity` fails
+    // or returns an invalid answer. Treating that as proof of life would
+    // clear refusal evidence and let failover choose a wedged host.
     controller.outcome = {
       kind: "busy",
       continuation: "retry-with-force",
@@ -4749,14 +4673,12 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     });
     const engine = openPoolEngine(identity, fleet);
 
-    // Verification starts initial discovery read #0 with token-1.
     setVerifiedSession(
       authSession,
       signedInSnapshot("user-a", "a.eyJmYW1pbHlJZCI6ImEifQ.first"),
     );
     await registry.started(0);
 
-    // Same-user verified rotation arrives before read #0 finishes.
     setVerifiedSession(
       authSession,
       signedInSnapshot("user-a", "a.eyJmYW1pbHlJZCI6ImEifQ.second"),

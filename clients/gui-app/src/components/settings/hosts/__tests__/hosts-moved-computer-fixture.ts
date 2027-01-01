@@ -175,6 +175,13 @@ export const machine: {
   failPersonalHostList: () => false,
 };
 
+export function refuseInitialStatusReads(): void {
+  // Bound the outage so repeatedly mounting a live preview fails the Retry
+  // assertion instead of exhausting the worker.
+  let failures = 0;
+  machine.failStatus = () => ++failures <= 2;
+}
+
 let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {

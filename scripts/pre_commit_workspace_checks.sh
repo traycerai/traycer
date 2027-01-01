@@ -77,17 +77,18 @@ run_lint_checks() {
 run_format_checks() {
   if is_ci; then
     bun run format:check
-  else
+  elif [ -z "${PRE_COMMIT:-}" ]; then
+    # A manual workspace check has no preceding format hook.
     bun run format
   fi
 }
 
-# Formats the files the commit stages. The whole repository is formatted in a run
-# by hand, when the formatter or its rules change, and when the commit stages
-# more files than one command line should carry.
+# A manual pre-commit run checks the whole tree, as do formatter changes
+# and commits with more files than one command line should carry.
 run_local_format() {
   local file files=()
-  # Git sets this for the hook of every commit.
+  # Git supplies the index to commit hooks. A manual --all-files run can
+  # have nothing staged even when tracked files need formatting.
   if [ -z "${GIT_INDEX_FILE:-}" ]; then
     bun run format
     return
@@ -169,12 +170,19 @@ run_local_affected() {
   local base="$1"
   shift
   run_local_lint_checks "${base}"
-  run_local_format
+  run_format_checks
   run_compile_checks --base="${base}" "$@"
   run_local_protocol_build "${base}"
 }
 
-if is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then
+# The format hook runs before, and independently of, the workspace slot.
+if [ "${1:-}" = --format ]; then
+  if is_ci; then
+    run_format_checks
+  else
+    run_local_format
+  fi
+elif is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then
   echo "Affected workspace checks (${NX_BASE}..${NX_HEAD})..."
   run_affected --base="${NX_BASE}" --head="${NX_HEAD}" --tui=false
 else

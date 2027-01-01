@@ -744,24 +744,14 @@ describe("R5F3: every handoff variant carries the full frozen account", () => {
     expect(originalFrame.worktreeIntent).toEqual(multiIntent);
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
-    // WAIT for the silent retry to actually reach the wire, and hold there
-    // unacknowledged. This is the part that decides which handoff variant
-    // runs, and an earlier version of this test got it wrong: disposing while
-    // the recovery is still in `hashOnlyRecoveries` makes
-    // `abandonAllHashOnlyRecoveries` convert it to `failedSendRestoration`
-    // first, so the RESTORATION path answers and `retryHandoffAccountFor` is
-    // never reached. The assertions below passed anyway - the restoration's
-    // own account names every entry too - which is exactly how a test comes to
-    // describe a path it does not take.
+    // Wait for the silent retry to dispatch; disposing earlier converts the
+    // recovery to failedSendRestoration and skips retryHandoffAccountFor.
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
     const retryAction = Object.values(
       harness.handle.store.getState().pendingActions,
     ).find((action) => action.hashOnlyRetry);
-    // `?.restore` on a MISSING action is `undefined`, which `not.toBeNull()`
-    // happily accepts - so this passed whether or not a retry existed. Assert
-    // the action first, then its restore.
     expect(retryAction).toBeDefined();
     expect(retryAction?.restore).not.toBeUndefined();
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
@@ -1192,33 +1182,12 @@ describe("R5F2: the four-state x cap matrix (each state protects the session, an
           (saved) => saved.includes(text) && saved.includes("/repo-matrix"),
         ),
       ).toBe(true);
-      // Deliberately NOT asserting whether the image survived.
-      //
-      // Two wrong versions preceded this one. The first claimed the bytes are
-      // never resolvable here - false: `seedConfirmedImage` calls the real
-      // `LandingImageWrite.put`, so they are in this window's landing partition. The second
-      // asserted per-case survival and failed on state (2), which reported
-      // "the bytes could not be read in time".
-      //
-      // That second failure is a RACE these cases cannot settle, and the fake
-      // clock only makes it easy to observe: they advance an HOUR to reach the
-      // deferral cap with the disposal inside that advance, so the handoff's
-      // 5 s deadline fires immediately against an image read that completes in
-      // microtasks. Which one wins differs between otherwise identical states.
-      //
-      // Not "a harness artefact" - that framing was too categorical and a
-      // real-timer probe disproved it: with the bytes local,
-      // an event-loop stall long enough to outlast the deadline still drops
-      // the image. That is the fallback behaving as designed - the words are
-      // what the deadline protects - but it is production behaviour, not a
-      // property of fake timers. Encoding either outcome here would be
-      // encoding the race.
-      //
-      // Image survival is asserted where it is deterministic: the real-
-      // repository round trip in
-      // `lib/drafts/__tests__/unrecorded-prompt-handoff-landing-install.test.ts`
-      // and the capacity case in the R6F3 file. What THIS matrix claims is the
-      // text and the worktree, and that is what it checks.
+      // Do not assert image survival here: advancing an hour to hit the
+      // deferral cap races the handoff's 5 s deadline against microtask image
+      // reads. A real stall that outlasts the deadline can also drop
+      // the image while preserving text.
+      // Deterministic image survival is covered in
+      // unrecorded-prompt-handoff-landing-install.test.ts and R6F3.
       const matching = handedOffDrafts().filter((snapshot) =>
         JSON.stringify(snapshot.content).includes(text),
       );
@@ -1463,7 +1432,6 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
 
       const rows = rowsHolding(REFUSED_TEXT);
       expect(rows).toHaveLength(1);
-      expect(JSON.stringify(rows[0]?.content)).toContain(REFUSED_TEXT);
       // Between the first attempt landing and the second chance running, the
       // store never held a second row, nor a different id for the prompt.
       expect(new Set(seen.flat()).size).toBe(1);

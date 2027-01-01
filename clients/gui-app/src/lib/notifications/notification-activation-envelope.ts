@@ -8,6 +8,8 @@
 import {
   chatLinkSchema,
   type ChatLink,
+  taskLinkSchema,
+  type TaskLink,
 } from "@traycer-clients/shared/platform/chat-link";
 import {
   addToBotLinkSchema,
@@ -93,6 +95,7 @@ export function feedIdFromEnvelopeFeed(
 export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
+  | { readonly kind: "taskLink"; readonly link: TaskLink }
   | { readonly kind: "chatLink"; readonly link: ChatLink }
   | { readonly kind: "connectorLink"; readonly link: AddToBotLink }
   | { readonly kind: "unknown" };
@@ -181,6 +184,8 @@ export function parseNotificationActivationPayload(
   }
   const legacy = parseNotificationPayload(value);
   if (legacy !== null) return { kind: "legacy", payload: legacy };
+  const task = taskLinkSchema.safeParse(value);
+  if (task.success) return { kind: "taskLink", link: task.data };
   const chat = chatLinkSchema.safeParse(value);
   if (chat.success) return { kind: "chatLink", link: chat.data };
   const connector = addToBotLinkSchema.safeParse(value);

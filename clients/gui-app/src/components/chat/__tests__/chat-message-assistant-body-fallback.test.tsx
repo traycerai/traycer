@@ -54,10 +54,7 @@ describe("AssistantMessageBody fallback notice frames", () => {
     cleanup();
   });
 
-  // Clutter cuts (2026-09-27): `fallback_wait_resumed` is the same one-line
-  // hairline divider as `fallback_applied`, not the bordered SegmentCard marker
-  // it used to be. Each is rendered in its own body so the rule count is read
-  // over the whole document, not over an ancestor.
+  // Render each divider in its own body because the count spans the document.
   it.each([
     ["fallback_wait_resumed", WAIT_RESUMED, "Resumed after waiting"],
     ["fallback_applied", FALLBACK_APPLIED, "Switched providers"],
@@ -105,7 +102,6 @@ describe("AssistantMessageBody fallback notice frames", () => {
   });
 });
 
-/** The body under test, with everything but `segments` held fixed. */
 function Body({
   segments,
 }: {

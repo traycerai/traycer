@@ -89,7 +89,6 @@ function emptyAccount(): Account {
   };
 }
 
-/** What the account's cloud answers. */
 export const account: Account = emptyAccount();
 
 interface Machine {
@@ -104,7 +103,6 @@ function answeringMachine(): Machine {
   return { settings: "moved", statusFails: false, holdStatus: null };
 }
 
-/** What the host's own machine answers. */
 export const machine: Machine = answeringMachine();
 
 // The tier plan is settled once for each process.

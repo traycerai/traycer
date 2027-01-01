@@ -34,10 +34,8 @@ import {
   TEST_LOCAL_ACTIVITY_HOST_ID,
 } from "@/stores/agent-activity-store";
 
-// `useSideTabLiveAgents` reads `useAccountActivityCoverage`, which asks the
-// host directory (via `useHostBinding()`) for the account's known hosts. This
-// suite has no `HostRuntimeProvider`, so the binding is `null` - an unsettled
-// fleet - throughout.
+// Without HostRuntimeProvider, useHostBinding returns null. Account activity
+// coverage treats the host directory as unsettled.
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
@@ -171,7 +169,6 @@ describe("SideTabMeter", () => {
       <SideTabMeter agents={NO_LIVE_AGENTS} attention={badge} size="tile" />,
     );
     expect(pipKinds(meter())).toEqual([pip]);
-    expect(pipKinds(meter())).not.toContain("unread");
   });
 
   it("breathes turn pips only while motion is enabled", () => {
@@ -354,11 +351,7 @@ describe("useSideTabLiveAgents", () => {
       "connected",
     );
     const { result } = renderHook(() => useSideTabLiveAgents("epic-1"));
-    // `useAccountActivityCoverage` reads the host directory through
-    // `useHostBinding()`, which is `null` with no `HostRuntimeProvider`
-    // ancestor (the default this bare `renderHook` gives it) - an unsettled
-    // fleet, so `selectKnownHostsActivityCoverage` reads "indeterminate"
-    // regardless of what this slice's own union says.
+    // An unsettled fleet overrides the local slice’s coverage.
     expect(result.current).toEqual({
       turn: 2,
       background: 1,
@@ -550,7 +543,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(new Set(initial).size).toBe(4);
     expect(initial[0]).toBeCloseTo(0.35, 4);
 
-    // Held for the full 50 ms: 49 ms moves nothing.
     act(() => {
       vi.advanceTimersByTime(49);
     });
@@ -698,7 +690,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(afterDemote[0].style.opacity).toBe(slot0At250);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Off-screen via IntersectionObserver: timer stops and opacity holds frozen until re-entry.
     io.report(afterDemote[0], false);
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
@@ -708,7 +699,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     io.report(afterDemote[0], true);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Document hidden & desktop window off-screen each pause the timer (holding last opacity).
     setDocumentHidden(true);
     expect(vi.getTimerCount()).toBe(0);
     expect(afterDemote[0].style.opacity).toBe(slot0At250);
@@ -721,7 +711,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     setDesktopWindowOnScreen(true);
     expect(vi.getTimerCount()).toBe(1);
 
-    // App panelAnimations switch toggled off mid-run clears inline opacity and stops timer.
     act(() => {
       useThemeLibraryStore.setState({ panelAnimations: false });
     });
@@ -734,7 +723,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(afterDemote[0].style.opacity).not.toBe("");
     expect(vi.getTimerCount()).toBe(1);
 
-    // OS prefers-reduced-motion toggled on mid-run clears inline opacity and stops timer.
     reduced.setMatches(true);
     act(() => {
       reduced.fireChange();
@@ -787,7 +775,6 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(afterDemote[0].style.opacity).toBe("");
     expect(vi.getTimerCount()).toBe(0);
 
-    // Back to visible, then idle (0 turn agents): timer stops and remaining pip has empty opacity.
     rerender(
       renderMeter({
         agents: agents(1, 0, "covered"),

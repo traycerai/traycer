@@ -13,17 +13,17 @@ import type { AutoRailRegionId, RailRegionId } from "@/lib/layout/region-id";
  */
 
 /**
- * The rail as one flat list of items (L-155, L-166, L-181): a panel, a
+ * The rail as one flat list of items, each a panel, a
  * divider, or a stack.
  *
  * Two independent notions, and they stay independent.
  *
  * A DIVIDER is a SPACER and nothing more - the user adds one, drags it and
- * removes it, and the rail draws it as a gap at rest (L-140). It groups
+ * removes it, and the rail draws it as a gap at rest. It groups
  * nothing, and the shipped rail ships with none.
  *
- * A STACK joins two or more adjacent panels that share the sidebar body, top to bottom, with a resize handle between each two
- * (L-166, L-181). It is an entry rather than a flag on a panel so that both
+ * A STACK joins two or more adjacent panels top to bottom in one body.
+ * Resize handles separate members. It has its own entry so that both
  * lists the user reads - the inspector index and the Position list - get its
  * row for free, and so `moveCanvasOrderMember` keeps placing one member by id
  * whatever kind it is. It sits directly after its first member, and its ID
@@ -32,7 +32,7 @@ import type { AutoRailRegionId, RailRegionId } from "@/lib/layout/region-id";
  * still stand side by side.
  *
  * The rail draws a stack as one icon, the top member's, named for every
- * member (L-181); the whole stack moves when it is dragged.
+ * member. Dragging that icon moves the whole stack.
  */
 export type RailEntry =
   | { readonly kind: "panel"; readonly id: RailRegionId }
@@ -89,7 +89,7 @@ const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, RailPanelId>> = {
 /**
  * Exported for the one caller that walks it rather than asking about a panel
  * it already knows: the shipped-key carry, which reads a persisted map keyed
- * by panel id (L-61).
+ * by panel id.
  */
 export const RAIL_REGION_BY_PANEL: Readonly<Record<RailPanelId, RailRegionId>> =
   {
@@ -118,7 +118,7 @@ export function railRegionForLeftPanelId(panelId: RailPanelId): RailRegionId {
   return RAIL_REGION_BY_PANEL[panelId];
 }
 
-/** The panels with a presence rule of their own, and so an `auto` (L-47). */
+/** Panels with their own presence rules support auto. */
 export const AUTO_RAIL_REGION_IDS: ReadonlyArray<AutoRailRegionId> = [
   "railSimulators",
   "railPullRequests",
@@ -162,16 +162,6 @@ export function railVisibilityFor(override: boolean): Visibility {
 }
 
 /**
- * Whether this panel is the last one the rail draws, so it cannot be hidden
- * (T3): the sidebar body always draws some panel, and an empty rail would
- * leave the two disagreeing with no icon to click back.
- *
- * ONE rule for every surface that offers Hidden - the layout form and the
- * rail's menu - and both pass {@link railPanelShownByValue}: the saved layout
- * has to hold in a task with no pull requests or comments, so the menu does
- * not count what this task happens to draw.
- */
-/**
  * The panel the rail always draws: Bots lists the task's bots with their
  * workers, and every reveal of a bot, a thread or a worker can land there.
  */
@@ -179,7 +169,9 @@ export const ALWAYS_SHOWN_RAIL_REGION: RailRegionId = "railBots";
 
 /**
  * Whether a panel's Hidden is off, wherever it is offered, and why: Bots
- * always, and the last panel shown (T3). `null` while it can be hidden.
+ * always, and the last shown panel to keep the sidebar reachable. Use
+ * railPanelShownByValue so the rule holds across tasks. Return null
+ * when hiding is allowed.
  */
 export function railPanelLockReason(
   regionId: RailRegionId,
@@ -205,7 +197,7 @@ export function isLastShownRailPanel(
 
 /**
  * Whether a panel is drawn whatever the task holds, read off the values: an
- * `auto` panel may draw nothing (L-47), so the form counts on `shown` alone.
+ * `auto` panel may draw nothing, so the form counts on `shown` alone.
  */
 export function railPanelShownByValue(
   values: Pick<LayoutValues, RailRegionId>,
@@ -241,8 +233,8 @@ export function highestDividerSeq(rail: ReadonlyArray<RailEntry>): number {
  * A stack's id NAMES ITS MEMBERS, in order, which is the whole of its
  * identity: it needs no counter, no persisted field and no re-minting, and a
  * duplicate is impossible because a panel appears in the rail once. A shipped
- * pair's id (`stack:railAgents+railArtifacts`) is the two-member case of the
- * same shape, so every stored pair reads back unchanged (L-181).
+ * pair uses the same two-member format. Both panels must still be known
+ * for the pair to survive, so a pair naming railAgents no longer does.
  *
  * Naming every member rather than counting positions is what makes "a panel
  * that moves away leaves the stack" a fact the entry itself carries: a
@@ -301,8 +293,8 @@ export function railStackOf(
 }
 
 /**
- * The shipped rail: every panel in canonical order, no dividers (L-155), and
- * three stacks (L-166): Bots with Artifacts, Browsers with Simulators, and Git
+ * The shipped rail uses canonical order, no dividers and three stacks,
+ * pairing Bots with Artifacts, Browsers with Simulators, and Git
  * Diff with Pull Requests; Terminals stands alone. A stack shares one body so
  * that a panel with little to show in a task takes no rail slot of its own, and
  * the rail names it by its top member. Where Simulators or Pull Requests does
@@ -351,18 +343,18 @@ export function visibleRailPanelIds(
 
 /**
  * One thing a rail SURFACE draws: a panel, a divider, or a stack's one icon,
- * the top member's, named for every member (L-181). The three surfaces that draw the rail - the epic
+ * the top member's, named for every member. Three surfaces - the epic
  * sidebar's column, the sample scene's copy of it and the preset card's
  * miniature - walk this rather than `arrangement.rail` directly.
  *
  * The visibility filter is applied HERE rather than by each surface, which is
  * what makes "a hidden panel drops out of its stack for display, and a lone
- * visible partner stands alone" one rule instead of three (L-166). The member
+ * visible partner stands alone" one rule for all three. The member
  * itself stays in the model: hiding a panel is not unstacking it, and showing
  * it again puts it back.
  *
  * Dividers follow the same rule. At rest a divider is space BETWEEN two
- * drawn icons (L-140), so `"spacing"` drops one at either end and one right
+ * drawn icons, so `"spacing"` drops one at either end and one right
  * after another: with the panels around it hidden it would only pad an edge or
  * widen a gap nothing marks. While customizing every divider is a handle the
  * user grabs, so `"handles"` draws each one wherever it sits.
@@ -401,7 +393,7 @@ export function railDisplayEntries(
 /**
  * Whether a stack draws as a stack: two or more of its members are shown.
  * Fewer and its lone shown member stands alone, or nothing does, so the
- * stack's own row has nothing to act on (T3).
+ * stack's own row has nothing to act on.
  */
 export function isRailStackDrawn(
   stackId: string,
@@ -459,20 +451,15 @@ export function railStackMembersFor(
 }
 
 /**
- * Where "Add divider" puts a new one (L-159): immediately before the last
- * panel, never after it.
- *
- * Appending was right while an edge divider was inert and the gesture that
- * mattered was dragging it into place. Under L-155 a divider is a spacer the
- * user adds to SEE, and one past the last icon in a `justify-start` column
- * spaces nothing, so the press reads as a no-op and the user presses again.
+ * Insert before the last panel. A trailing spacer in a justify-start
+ * column would be invisible and make Add divider look ineffective.
  */
 export function railDividerInsertIndex(rail: ReadonlyArray<RailEntry>): number {
   const lastPanel = rail.findLast((entry) => entry.kind === "panel");
   if (lastPanel === undefined) return rail.length;
   // Never between a stack's members: a divider there would break the join the
   // user made rather than space two icons apart, so when the last panel is in
-  // a stack the insert lands before the whole stack (L-166).
+  // a stack the insert lands before the whole stack.
   const stack = railStackOf(rail, lastPanel.id);
   const before = stack === null ? lastPanel.id : stack.members[0];
   return rail.findIndex(
@@ -537,7 +524,7 @@ function railRegionForPanelId(panelId: string): RailRegionId | null {
  * Dividers keep their positions and their ids; a duplicate id is dropped,
  * because one divider drawn twice is not a shape the rail has.
  *
- * Stacks are re-placed rather than carried (L-166, L-181). What a stack IS is
+ * Rebuild stacks from their members. A stack's identity comes from
  * the members its id names, so the stacks are read off the input first, the
  * panels and dividers are normalised without them, and each stack is put back
  * as the runs of its members that still stand side by side, in the order they
@@ -644,9 +631,7 @@ function normalizedPanelsAndDividers(
  * stack is a view group, and reordering members within it is how the user
  * picks which panel sits on top.
  *
- * A stack has no cap (L-181). It had one of four, so each section kept three
- * rows at the window's 600px minimum height, but the sidebar's groups never
- * had one and users stack more: the split shrinks each section toward its
+ * Stack size is uncapped. The split shrinks each section toward its
  * header, and a section's own body scrolls. Every panel's 36px header fits
  * the minimum height's ~460px body.
  */

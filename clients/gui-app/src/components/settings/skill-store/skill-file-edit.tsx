@@ -16,7 +16,6 @@ import { SkillFilePreview } from "./skill-files-tab";
 import { unavailableAria } from "./unavailable-aria";
 import type { SkillEditing } from "./use-skill-editing";
 
-/** One file of an opened skill that the person can edit: its text with Edit beside it, or the text as they type it. */
 export function EditableSkillFile(props: {
   readonly path: string;
   /** Null for a file that is not text. */
