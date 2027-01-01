@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import {
   useCallback,
   useEffect,
@@ -249,6 +250,7 @@ function useAgentWorking(
   epicId: string,
   agentId: string | null,
 ): boolean | null {
+  useHoldChat(agentId);
   const nodeHostId = useEpicNodeHostId(agentId ?? "");
   const ownerHostId = agentId === null ? null : nodeHostId;
   const session = useExistingChatSessionHandle(

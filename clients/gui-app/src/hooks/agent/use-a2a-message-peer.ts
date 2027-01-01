@@ -6,6 +6,7 @@ import type {
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import {
@@ -24,6 +25,7 @@ export function useA2AMessagePeer(
   const epicId = useMaybeOpenEpicId();
   // A bot's transcript keys its routing records by the bot, not a task.
   const containerId = useChatContainerId();
+  useHoldChat(agentId);
   const local = useEpicAgentReference(agentId);
   const hostId = useTabHostId();
   const transcript = useMaybeChatTranscript();

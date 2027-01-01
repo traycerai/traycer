@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useCallback } from "react";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
@@ -32,6 +33,7 @@ export function useEpicAgentOpenRef(
   input: EpicAgentOpenInput,
 ): () => EpicArtifactRef | PublishedChatTileRef {
   const { epicId, nodeId, name } = input;
+  useHoldChat(nodeId);
   const projectedOwnerHostId = useEpicNodeHostId(nodeId);
   const ownerUserId = useEpicNodeOwnerUserId(nodeId);
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;

@@ -27,6 +27,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  useHoldChat,
+  useHoldRegisteredChats,
+} from "@/hooks/chats/use-chat-lookups";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createSelector, lruMemoize } from "reselect";
@@ -1975,6 +1979,7 @@ function useRegisteredAgentsIn(
   view: TaskView,
   refs: readonly RegisteredEpicAgentRef[],
 ): readonly (RegisteredEpicLiveAgent | null)[] {
+  useHoldRegisteredChats(refs);
   const registry = getOpenEpicRegistry();
   const encodedAgents = useSyncExternalStore(
     (listener) =>
@@ -3182,6 +3187,7 @@ export function useEpicDeletedArtifact(
 }
 
 export function useChatById(id: string | null): ChatProjection | null {
+  useHoldChat(id);
   return useEpicStore((s) => {
     if (id === null) return null;
     if (Object.hasOwn(s.chats.byId, id)) return s.chats.byId[id];

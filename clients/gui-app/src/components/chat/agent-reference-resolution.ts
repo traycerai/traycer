@@ -132,6 +132,15 @@ function matchablePublicId(row: ListedChatRow): string | null {
     : null;
 }
 
+export function isExactChatReference(
+  text: string,
+  row: ListedChatRow,
+): boolean {
+  return (
+    row.record.id === text || matchablePublicId(row) === text.toLowerCase()
+  );
+}
+
 function wholeChatMatch(
   text: string,
   chats: ReadonlyArray<ListedChatRow>,

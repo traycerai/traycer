@@ -59,10 +59,6 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
     4,
     "The picker derives candidates from the list and the active feed holds.",
   ],
-  "components/chat/drawn-reply-quote.ts": [
-    1,
-    "The displayed tab holds its chat and ancestors through the task tab reader.",
-  ],
   "components/chat/quote/worker-quote.tsx": [
     1,
     "The displayed tab holds its chat and ancestors through the task tab reader.",
@@ -259,15 +255,7 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
     1,
     "The bot or thread is present in the short list. The owner key still selects its copy.",
   ],
-  "components/task-bots/bot-channels/gitlab/gitlab-panel.tsx": [
-    1,
-    "The bot or thread is present in the short list. The owner key still selects its copy.",
-  ],
   "components/task-bots/bot-channels/jira-listening.tsx": [
-    1,
-    "The bot or thread is present in the short list. The owner key still selects its copy.",
-  ],
-  "components/task-bots/bot-channels/listening/listening-row.tsx": [
     1,
     "The bot or thread is present in the short list. The owner key still selects its copy.",
   ],
@@ -281,10 +269,6 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
   ],
   "components/task-bots/bot-settings-dialog.tsx": [
     5,
-    "The bot or thread is present in the short list. The owner key still selects its copy.",
-  ],
-  "components/task-bots/bot-triggers/webhook/bot-webhooks.tsx": [
-    1,
     "The bot or thread is present in the short list. The owner key still selects its copy.",
   ],
   "components/task-bots/chat-rows.ts": [
@@ -383,10 +367,6 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
     1,
     "The displayed tab holds its chat and ancestors through the task tab reader.",
   ],
-  "hooks/chats/use-continued-chat.ts": [
-    1,
-    "A click reads the selected row. Its mounted tab, retained graph endpoints, or named open owns the hold.",
-  ],
   "hooks/chats/use-held-chat-deletions.ts": [
     1,
     "The replica reconciles facts for this ID. The UI caller owns any named hold.",
@@ -401,7 +381,7 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
   ],
   "hooks/composer/use-mention-names-in-text.ts": [
     1,
-    "Legacy UI and search use rows present in the drawn task, with a saved label or cache fallback for names.",
+    "The displayed text holds its scoped chat IDs through the task's named reader.",
   ],
   "hooks/epic/use-bot-delete-refusal.ts": [
     1,
@@ -505,7 +485,7 @@ const READS: Readonly<Partial<Record<string, readonly [number, string]>>> = {
   ],
   "lib/worktree/teardown-agent-names.ts": [
     1,
-    "The move supplies its own bot and thread references, host, and saved label.",
+    "The holder dialog retains each named chat owner while it shows them.",
   ],
   "providers/support-context-registry-bridge.tsx": [
     1,
@@ -596,4 +576,237 @@ it("accounts for each direct read of a projected chat by ID", () => {
       changed.push(`${name} no longer reads the projection directly`);
   }
   expect(changed).toEqual([]);
+});
+
+const SHARED_READERS = new Set([
+  "useChatById",
+  "ensureChatsHeld",
+  "useHoldChat",
+  "useHoldChats",
+  "useHoldChatsWithAncestors",
+  "useHoldChatForSession",
+  "useHoldRegisteredChats",
+  "useNamedChat",
+]);
+
+/** These boundaries receive named IDs independently of the current inventory. */
+const NAMED_BOUNDARIES: ReadonlyArray<{
+  readonly file: string;
+  readonly name: string;
+  readonly through: string | null;
+}> = [
+  {
+    file: "hooks/composer/use-mention-names-in-text.ts",
+    name: "subscribeToNames",
+    through: null,
+  },
+  {
+    file: "components/task-bots/bot-triggers/webhook/bot-webhooks.tsx",
+    name: "useWebhookReceiver",
+    through: null,
+  },
+  {
+    file: "components/task-bots/bot-channels/listening/listening-row.tsx",
+    name: "ReceiverLine",
+    through: null,
+  },
+  {
+    file: "components/task-bots/bot-channels/gitlab/gitlab-panel.tsx",
+    name: "Receiver",
+    through: null,
+  },
+  {
+    file: "components/task-bots/use-task-chat-mark.ts",
+    name: "useTabChatMark",
+    through: "useAnsweredTaskChatMark",
+  },
+  {
+    file: "hooks/agent/use-a2a-message-peer.ts",
+    name: "useA2AMessagePeer",
+    through: null,
+  },
+  {
+    file: "lib/epic-selectors.ts",
+    name: "useRegisteredEpicLiveAgents",
+    through: "useRegisteredAgentsIn",
+  },
+  {
+    file: "lib/epic-selectors.ts",
+    name: "useRegisteredEpicDrawnAgents",
+    through: "useRegisteredAgentsIn",
+  },
+  {
+    file: "lib/worktree/teardown-agent-names.ts",
+    name: "useTeardownAgentNames",
+    through: null,
+  },
+  { file: "lib/epic-selectors.ts", name: "useChatById", through: null },
+  {
+    file: "hooks/epic/use-epic-agent-open-ref.ts",
+    name: "useEpicAgentOpenRef",
+    through: null,
+  },
+  {
+    file: "components/usage-analytics/usage-chat-breakdown.tsx",
+    name: "useUsageChatTitle",
+    through: null,
+  },
+  {
+    file: "components/sandboxes/sandbox-worker.tsx",
+    name: "SandboxWorkerLink",
+    through: null,
+  },
+  {
+    file: "components/factory-dashboard/changes/request-bars.tsx",
+    name: "useAgentWorking",
+    through: null,
+  },
+  {
+    file: "components/chat/drawn-reply-quote.ts",
+    name: "useQuotedAnswerPeople",
+    through: null,
+  },
+];
+
+function functionCalls(
+  source: ts.SourceFile,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const functions = new Map<string, Set<string>>();
+  function inspect(node: ts.Node, owner: string | null): void {
+    let active = owner;
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+      active = node.name.text;
+      functions.set(active, new Set());
+    }
+    if (
+      active !== null &&
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression)
+    ) {
+      functions.get(active)?.add(node.expression.text);
+    }
+    ts.forEachChild(node, (child) => inspect(child, active));
+  }
+  inspect(source, null);
+  return functions;
+}
+
+it("requires a hold at each named read boundary, including readers reached through selectors", () => {
+  const unheld: string[] = [];
+  for (const { file, name, through } of NAMED_BOUNDARIES) {
+    const filename = path.join(ROOT, APP, file);
+    const source = ts.createSourceFile(
+      filename,
+      readFileSync(filename, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const calls = functionCalls(source);
+    const direct = calls.get(name) ?? new Set<string>();
+    let readers = direct;
+    if (through !== null) {
+      readers =
+        (direct.has(through) ? calls.get(through) : undefined) ??
+        new Set<string>();
+    }
+    if (![...readers].some((call) => SHARED_READERS.has(call))) {
+      unheld.push(`${file} ${name} needs a shared named hold`);
+    }
+  }
+  expect(unheld).toEqual([]);
+});
+
+// Trace calls to projection selectors that do not themselves hold their IDs.
+// A new caller must hold its IDs, delegate to a holder, or account for where
+// its ID already has evidence for the lifetime of that surface.
+const SELECTORS_WITHOUT_HOLDS = [
+  "mentionNamesFromOpenTasks",
+  "useEpicAgentReference",
+  "useEpicChatPendingMove",
+  "useEpicNodeArchived",
+  "useEpicNodeHostId",
+  "useEpicNodeOwnerUserId",
+  "useEpicTabDisplayTitle",
+  "useMaybeEpicTreeNodeTitle",
+  "useOwnerCheckedLiveChatTitle",
+  "useRegisteredEpicAgentUpdatedAts",
+];
+
+const INDIRECT_EVIDENCE: Readonly<Partial<Record<string, string>>> = {
+  "components/chat/drawn-reply-quote.ts drawnReplyQuote":
+    "The find projection reads the quote strip's text. The displayed Courier strip calls useMentionNamesInText for its quoted block.",
+  "components/chat/segments/answer-mention-doc.ts nameOf":
+    "The mounted answer content uses subscribeToMentionNames for the answer text.",
+  "components/courier/use-courier-names.ts threadWordsAt":
+    "The find projection reads mounted Courier chips' preview words. CourierThreadChip calls useMentionNamesInText on its preview.",
+  "components/epic-canvas/canvas/tab-strip.tsx useTabRenameControl":
+    "The canvas's useHoldTaskChats retains its tab IDs through rename.",
+  "components/epic-canvas/mobile/mobile-tile-label.tsx TileLabelBody":
+    "The canvas's useHoldTaskChats retains the displayed tile ID.",
+  "components/epic-canvas/mobile/switcher-last-tile-row.tsx SwitcherLastTileRowBody":
+    "The last tile comes from the task's saved canvas and useHoldTaskChats retains it.",
+  "components/epic-canvas/mobile/switcher-row-actions.tsx SwitcherRowActionsBody":
+    "A chat action is created from a task canvas tab or a displayed task row. The tab is held by useHoldTaskChats and a worker list row is in the requested whole inventory.",
+  "components/epic-canvas/mobile/use-tile-title-rename.ts useTileTitleRename":
+    "The title is the active canvas tile. useHoldTaskChats retains that tile's ID.",
+  "components/epic-canvas/renderers/chat-tile.tsx ChatTileForChat":
+    "The task canvas holds the tile's ID through useHoldTaskChats, including during a move.",
+  "components/epic-canvas/renderers/chat-tile.tsx useChatTileSessionViewModel":
+    "The task canvas holds the tile's ID through useHoldTaskChats, including while its title resolves.",
+  "components/epic-canvas/sidebar/chat-row-actions.tsx useChatRowManage":
+    "Manages the displayed row. Worker rows are already held by inventory demand or by the caller's named tab or action.",
+  "components/layout/tabs/side-strip/strip-task-agents.ts useStripTaskAgents":
+    "The same refs are passed to useRegisteredEpicDrawnAgents, which holds them for the strip.",
+  "hooks/composer/use-mention-names-in-text.ts useMentionNamesInText":
+    "The hook's external subscription supplies all its scoped chat IDs to subscribeToNames.",
+  "lib/epic-selectors.ts useEpicTabDisplayTitle":
+    "Its tab callers pass a saved canvas tile and are checked separately.",
+};
+
+it("accounts for indirect projection lookups that do not own a named hold", () => {
+  const candidates = execFileSync(
+    "git",
+    [
+      "grep",
+      "--untracked",
+      "-l",
+      "-E",
+      SELECTORS_WITHOUT_HOLDS.join("|"),
+      "--",
+      APP,
+    ],
+    {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  )
+    .split("\n")
+    .filter(
+      (file) =>
+        /\.tsx?$/.test(file) && !/\/(?:__tests__|test-support)\//.test(file),
+    );
+  const selectors = new Set(SELECTORS_WITHOUT_HOLDS);
+  const accounted = new Set<string>();
+  const unheld: string[] = [];
+  for (const file of candidates) {
+    const calls = functionCalls(
+      ts.createSourceFile(
+        file,
+        readFileSync(path.join(ROOT, file), "utf8"),
+        ts.ScriptTarget.Latest,
+        true,
+      ),
+    );
+    for (const [name, called] of calls) {
+      if (![...called].some((call) => selectors.has(call))) continue;
+      if ([...called].some((call) => SHARED_READERS.has(call))) continue;
+      const location = `${file.slice(APP.length)} ${name}`;
+      if (!Object.hasOwn(INDIRECT_EVIDENCE, location)) unheld.push(location);
+      else accounted.add(location);
+    }
+  }
+  expect(unheld).toEqual([]);
+  expect([...accounted].sort()).toEqual(Object.keys(INDIRECT_EVIDENCE).sort());
 });

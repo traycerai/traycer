@@ -1218,6 +1218,7 @@ export interface OpenEpicState {
    */
   refusesChatRow: (
     row: ChatRowIdentity & Pick<ChatRecordSummaryV116, "ownerEpoch">,
+    readAfterSeq: number | null,
   ) => boolean;
   /**
    * Takes chat rows a read by id brought, and drops the `ended` rows, which
@@ -1229,7 +1230,11 @@ export interface OpenEpicState {
     rows: readonly ChatRecordSummaryV116[],
     ended: readonly ChatRowIdentity[],
     evidence:
-      | { readonly outdated: ReadonlySet<string>; readonly requestedAt: number }
+      | {
+          readonly outdated: ReadonlySet<string>;
+          readonly requestedAt: number;
+          readonly refsIssuedAtSeq?: number;
+        }
       | undefined,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
@@ -7691,6 +7696,17 @@ export function createOpenEpicStore(
               : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
+        const readCanEndRevocation = (
+          key: string,
+          readAfterSeq: number | null,
+        ): boolean => {
+          const revokedAfterSeq = mainThreadRevocations.get(key);
+          return (
+            readAfterSeq !== null &&
+            revokedAfterSeq !== undefined &&
+            readAfterSeq > revokedAfterSeq
+          );
+        };
         /** Ends each revocation that a list asked after it shows to be over. */
         const endMainThreadRevocations = (
           rows: readonly CompatibleChatRecordSummary[],
@@ -7706,13 +7722,7 @@ export function createOpenEpicStore(
               row.originHostId,
               row.chatId,
             );
-            const revokedAfterSeq = mainThreadRevocations.get(key);
-            if (
-              revokedAfterSeq === undefined ||
-              refsIssuedAtSeq <= revokedAfterSeq
-            ) {
-              continue;
-            }
+            if (!readCanEndRevocation(key, refsIssuedAtSeq)) continue;
             mainThreadRevocations.delete(key);
             mainThreadRemovalWatermarks.delete(key);
           }
@@ -8507,21 +8517,38 @@ export function createOpenEpicStore(
             );
             chatRecordListAnswerSequence.setState(answerSequence);
           },
-          refusesChatRow: ({
-            ownerUserId,
-            originHostId,
-            chatId,
-            ownerEpoch,
-          }) => {
+          refusesChatRow: (
+            { ownerUserId, originHostId, chatId, ownerEpoch },
+            readAfterSeq,
+          ) => {
             const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            if (ownerEpoch === null || confirmedDeletedChatKeys.has(key))
+              return true;
+            const rank = chatRecordWatermarkRank(ownerEpoch);
+            if (!mainThreadRevocations.has(key))
+              return isSupersededCopy(key, rank);
             return (
-              ownerEpoch === null ||
-              confirmedDeletedChatKeys.has(key) ||
-              isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
+              !readCanEndRevocation(key, readAfterSeq) ||
+              rank < (mainThreadRemovalWatermarks.get(key) ?? rank) ||
+              rank < (mainThreadRowWatermarks.get(key) ?? rank)
             );
           },
           applyChatRowsReadById: (brought, ended, evidence) => {
-            const read = brought.filter((row) => !get().refusesChatRow(row));
+            const revocationsEnded: ChatRowIdentity[] = [];
+            const read = brought.filter((row) => {
+              const seq =
+                evidence?.outdated.has(row.chatId) === false
+                  ? (evidence.refsIssuedAtSeq ?? null)
+                  : null;
+              if (get().refusesChatRow(row, seq)) return false;
+              const { ownerUserId, originHostId, chatId } = row;
+              const key = chatRecordKey(ownerUserId, originHostId, chatId);
+              if (readCanEndRevocation(key, seq)) {
+                endMainThreadRevocations([row], seq);
+                revocationsEnded.push({ ownerUserId, originHostId, chatId });
+              }
+              return true;
+            });
             if (read.length === 0 && ended.length === 0) return;
             writeStatePatch(endedRowsPatch(ended));
             const current = get();
@@ -8574,7 +8601,13 @@ export function createOpenEpicStore(
                 ? read
                 : read.filter(({ chatId }) => !evidence.outdated.has(chatId)),
             );
-            sendUnlistedRows({ read, kept: [], streamed: [], ended });
+            sendUnlistedRows({
+              read,
+              kept: [],
+              streamed: [],
+              ended,
+              ...(revocationsEnded.length > 0 && { revocationsEnded }),
+            });
           },
           applyConfirmedChatMutation: (mutation) => {
             if (mutation.kind === "remove") {

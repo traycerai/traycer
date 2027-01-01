@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { use, useState, type ReactNode } from "react";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
@@ -112,6 +113,7 @@ function useUsageChatTitle(
   chatId: string,
   chatTitles: ReadonlyMap<string, string> | null,
 ): string | null {
+  useHoldChat(chatId);
   const treeTitle = useMaybeEpicTreeNodeTitle(chatId);
   const title = (treeTitle ?? chatTitles?.get(chatId) ?? "").trim();
   return title === "" ? null : title;

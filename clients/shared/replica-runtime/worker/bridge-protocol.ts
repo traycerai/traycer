@@ -396,6 +396,8 @@ export interface ChatRowIdentity {
 export interface UnlistedChatRows {
   /** Rows reads by id brought. */
   readonly read: readonly CompatibleChatRecordSummary[];
+  /** Exact revocations ended by an authoritative read sent after the removal. */
+  readonly revocationsEnded?: readonly ChatRowIdentity[];
   /** Rows held now that the next list answer leaves out. */
   readonly kept: readonly ChatRowIdentity[];
   /**

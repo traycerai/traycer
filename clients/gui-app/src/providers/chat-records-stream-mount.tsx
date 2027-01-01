@@ -72,10 +72,10 @@ function applyShortFrame(
   );
   const change = takeShortChatListDelta(handle.store, delta);
   const concernsList = change?.concernsList ?? false;
-  if (delta.kind === "upsert" && state.refusesChatRow(delta.record)) {
+  const worker = delta.kind === "upsert" && delta.record.chatKind === "agent";
+  if (delta.kind === "upsert" && shortUpsertRefused(handle, delta)) {
     return { revision, concernsList, applied: false };
   }
-  const worker = delta.kind === "upsert" && delta.record.chatKind === "agent";
   const route =
     (!worker && concernsList) || shortWorkerDeltaIsHeld(handle, delta);
   if (change !== null && change.leaving.length > 0) {
@@ -106,6 +106,22 @@ function applyShortFrame(
     if (worker) noteShortWorkerUpsert(handle, delta.record);
   }
   return { revision, concernsList, applied: true };
+}
+
+function shortUpsertRefused(
+  handle: OpenEpicStoreHandle,
+  delta: Extract<ChatRecordDelta, { kind: "upsert" }>,
+): boolean {
+  const state = handle.store.getState();
+  if (!state.refusesChatRow(delta.record, null)) return false;
+  // A point read can re-establish access. The stream alone cannot.
+  if (
+    delta.record.chatKind === "agent" &&
+    !state.refusesChatRow(delta.record, state.chatRecordRefs.seq)
+  ) {
+    shortWorkerDeltaIsHeld(handle, delta);
+  }
+  return true;
 }
 
 function applyRecordDeltas(

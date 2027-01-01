@@ -523,6 +523,7 @@ export interface RecordTable<TRow, TSlice> {
   ): RecordTablePublication<TSlice> | null;
   /** A single authoritative list row, retaining snapshot supersession rules. */
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
+  endPointReadRevocation(id: string): void;
   /**
    * Holds a row the plane's list leaves out through the next snapshot, which
    * then neither drops it nor is incomplete for it. A delta of the row ends
@@ -1036,6 +1037,9 @@ export function createRecordTable<TRow, TSlice>(
       if (completeness === "introduces-unstated") deltaIncompleteSeq += 1;
       hooks.onUpsertAdmitted(row);
       return recompute(false);
+    },
+    endPointReadRevocation(id) {
+      if (retractions.get(id)?.reason === "revoked") forgetRetraction(id);
     },
     applyPointRead(row) {
       if (isAbsorbed(row)) return null;

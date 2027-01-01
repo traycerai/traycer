@@ -1051,8 +1051,20 @@ function noteWholeListAnswer(
       demand.confirmationOpen() ? answer.answerSequence : 0,
     );
   }
-  if (tookWhole && answer.listRequest !== null) {
-    demand.noteAnsweredAt(answer.listRequest.sentAt);
+  const { chats, listRequest, askedForViewer } = answer;
+  if (tookWhole && listRequest !== null && chats !== null) {
+    demand.finishSnapshot(listRequest.sentAt, () =>
+      chats
+        .filter((row) =>
+          isChatVisibleToUser(
+            row.origin,
+            row.ownerUserId,
+            askedForViewer,
+            askedForViewer,
+          ),
+        )
+        .map(({ chatId, originHostId }) => ({ chatId, hostId: originHostId })),
+    );
   }
 }
 

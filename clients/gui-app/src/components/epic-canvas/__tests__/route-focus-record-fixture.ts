@@ -121,7 +121,7 @@ const continuedChat = vi.hoisted(() => {
 });
 
 vi.mock("@/hooks/chats/use-continued-chat", () => ({
-  useContinuedChatFirstId: () => ({
+  useExplicitContinuedChat: () => ({
     firstId: useSyncExternalStore(continuedChat.subscribe, continuedChat.get),
     waiting: false,
   }),

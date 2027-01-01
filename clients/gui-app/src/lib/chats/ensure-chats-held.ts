@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -115,6 +116,8 @@ interface SentBatch {
 }
 
 interface LookupDebt {
+  /** A readable event makes the host decide again even after retracting a copy. */
+  recheckRetracted: boolean;
   /** The observation that made an earlier answer insufficient. */
   readonly observedAt: number;
   ready: boolean;
@@ -749,7 +752,7 @@ function readUnlistedAgain(reader: ChatLookupReader): void {
   const observedAt = nextRecordObservation();
   for (const id of idsBesideList(reader)) {
     if (!out.has(id) && !reader.owed.has(id))
-      reader.owed.set(id, { observedAt, ready: true });
+      oweLookup(reader, id, observedAt, true);
   }
   schedulePump(reader);
 }
@@ -771,6 +774,7 @@ function oweLookup(
   reader.owed.set(id, {
     observedAt,
     ready,
+    recheckRetracted: reader.owed.get(id)?.recheckRetracted === true,
   });
 }
 
@@ -827,8 +831,18 @@ export function shortWorkerDeltaIsHeld(
     key,
   );
   const wanted = isWanted(reader, row.chatId);
+  if (
+    delta.kind === "upsert" &&
+    reader.settled.get(row.chatId)?.kind === "absent"
+  ) {
+    reader.settled.delete(row.chatId);
+  }
   if (wanted && (!held || delta.kind === "remove")) {
-    rearmUnlistedRead(reader, row.chatId);
+    const revoked = delta.kind === "remove" && delta.reason === "revoked";
+    rearmUnlistedRead(reader, row.chatId, {
+      ready: !revoked,
+      recheckRetracted: delta.kind === "upsert" || revoked,
+    });
   }
   if (delta.kind === "remove" && reader.inFlight?.ids.includes(row.chatId)) {
     reader.inFlight.removed.add(key);
@@ -836,10 +850,14 @@ export function shortWorkerDeltaIsHeld(
   return held || (wanted && delta.kind === "remove");
 }
 
-function rearmUnlistedRead(reader: ChatLookupReader, chatId: string): void {
+function rearmUnlistedRead(
+  reader: ChatLookupReader,
+  chatId: string,
+  options: { readonly ready: boolean; readonly recheckRetracted: boolean },
+): void {
   if (reader.settled.get(chatId)?.kind === "notChat") return;
   reader.settled.delete(chatId);
-  oweLookup(reader, chatId, nextRecordObservation(), true);
+  reader.owed.set(chatId, { observedAt: nextRecordObservation(), ...options });
   schedulePump(reader);
 }
 
@@ -872,6 +890,24 @@ export function noteShortWorkerUpsert(
   );
 }
 
+/** A retained foreign reference alone cannot route an open on a pool task. */
+function poolOpenNeedsRow(
+  session: ChatLookupSession,
+  state: OpenEpicState,
+  chatId: string,
+): boolean {
+  if (session.hostId !== POOL_HOST_ID || !holdsShortChatList(session.store))
+    return false;
+  if (Object.hasOwn(state.chats.byId, chatId)) return false;
+  const listed = state.poolChatList?.chats.some(
+    (row) => row.identity.chatId === chatId,
+  );
+  if (listed) return false;
+  return !Object.values(state.chatRecordRefs.byKey).some(
+    (ref) => ref.chatId === chatId && ref.poolRow !== undefined,
+  );
+}
+
 /** Holds a chat the person asks to open, renewing a failed or deferred read. */
 export function holdChatForOpen(
   session: ChatLookupSession,
@@ -881,7 +917,10 @@ export function holdChatForOpen(
   const reader = readerOf(session);
   const release = holdChats(reader, [chatId], hostId, true);
   const state = session.store.getState();
-  if (!holdsChat(state, chatId) && !removedOn(state, chatId, hostId)) {
+  if (
+    (!holdsChat(state, chatId) || poolOpenNeedsRow(session, state, chatId)) &&
+    !removedOn(state, chatId, hostId)
+  ) {
     requestLookupNow(reader, chatId);
     tell(reader);
   }
@@ -1055,7 +1094,11 @@ function lookupOrder(reader: ChatLookupReader, state: OpenEpicState): string[] {
       const debt = reader.owed.get(id);
       if (!(debt?.ready ?? needsLookup(reader, id))) continue;
       const readable = !removedOn(state, id, want.hostId);
-      if (!readable && !(debt?.ready && beside.has(id))) continue;
+      if (
+        !readable &&
+        !(debt?.ready && (beside.has(id) || debt.recheckRetracted))
+      )
+        continue;
       const foreground = readable && want.foreground;
       queued.set(id, foreground || queued.get(id) === true);
     }
@@ -1308,7 +1351,9 @@ function takeRows(
   const before = session.store.getState();
   const listLanded = reader.listsTaken !== sent.listsTaken;
   const beside = idsBesideList(reader);
-  const refused = rows.filter(before.refusesChatRow);
+  const refused = rows.filter((row) =>
+    before.refusesChatRow(row, outdated.has(row.chatId) ? null : sent.refsSeq),
+  );
   const current = rows.filter(
     (row) =>
       !sent.removed.has(rowKey(row)) &&
@@ -1352,6 +1397,7 @@ function takeRows(
   before.applyChatRowsReadById(taken, [...ended, ...replaced], {
     outdated,
     requestedAt: sent.sentAt,
+    refsIssuedAtSeq: sent.refsSeq,
   });
   noteUnlisted(reader, taken, decidedKeys);
   for (const { chatId } of refused) {

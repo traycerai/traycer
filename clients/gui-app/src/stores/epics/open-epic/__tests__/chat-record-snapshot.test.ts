@@ -392,7 +392,7 @@ describe("applyChatRecordSnapshot", () => {
         modes: Object.keys(state.chatRecordInitialPermissionModes).length,
         evicted: state.evictedChatIds.size,
         refs: Object.keys(state.chatRecordRefs.byKey).length,
-        refused: state.refusesChatRow(shared),
+        refused: state.refusesChatRow(shared, null),
       };
     }
 

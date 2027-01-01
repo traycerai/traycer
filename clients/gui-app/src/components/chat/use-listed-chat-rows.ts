@@ -12,6 +12,7 @@ import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
+  isExactChatReference,
   resolveAgentReference,
   resolveLegacyAgentReference,
   type ListedChatRow,
@@ -199,6 +200,11 @@ export function legacyWinnerAt(input: {
   readonly chatId: string;
 }): boolean {
   const { state } = input;
+  if (
+    state.chatRecordListWithoutAgents &&
+    input.text.toLowerCase() !== input.chatId.toLowerCase()
+  )
+    return false;
   const legacy = resolveLegacyAgentReference({
     referenceId: input.text,
     records: chatTreeRecordsOf(state),
@@ -228,6 +234,8 @@ export function listedChipStillNamedAt(input: {
   });
   return (
     resolution.kind === "listed-chat" &&
+    (!input.state.chatRecordListWithoutAgents ||
+      isExactChatReference(input.text, resolution.chat)) &&
     resolution.chat.record.id === input.chatId &&
     resolution.chat.ownerUserId === input.ownerUserId &&
     (input.hostId === null || resolution.chat.record.hostId === input.hostId)

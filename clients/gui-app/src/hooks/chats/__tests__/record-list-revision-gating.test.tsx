@@ -52,6 +52,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useHoldChatsWithAncestors } from "@/hooks/chats/use-hold-task-chats";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useTaskFeedChatIds } from "@/hooks/chats/use-task-feed-chat-ids";
 import {
   __resetAgentActivityStoreForTests,
@@ -83,6 +84,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  POOL_HOST_ID,
   poolHostDirectoryEntry,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
@@ -413,7 +415,12 @@ function requesterForList(
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === host.hostId ? host : null),
+    findHostById: (hostId) => {
+      if (hostId === host.hostId) return host;
+      if (host.hostId === POOL_HOST_ID && hostId === HOST_ID)
+        return mockLocalHostEntry;
+      return null;
+    },
     messenger,
   });
   spine.setRequestContext(
@@ -6409,7 +6416,12 @@ async function modelPoll(): Promise<void> {
   const before = chatCalls(fixture.messenger).length;
   const answers = fixture.handle.store.getState().chatRecordListAnswerSequence;
   const previous = answers.getState();
-  repollChatRecords(fixture.queryClient);
+  void fixture.queryClient.invalidateQueries({
+    queryKey: hostQueryKeys.methodScope(
+      fixture.handle.hostId,
+      "epic.listChatRecords",
+    ),
+  });
   await waitForRecordEvent(() => {
     expect(chatCalls(fixture.messenger).length).toBeGreaterThan(before);
     expect(answers.getState()).toBeGreaterThan(previous);
@@ -6635,20 +6647,25 @@ async function openModelHost(
   });
   const { handle } = fixture;
   fixture.chatHandler.impl = (params) => model.respond(params);
-  recordNegotiatedHostManifest(HOST_ID, {
+  const manifest = {
     "epic.listChatRecords": { major: 1, minor: short ? 18 : 17 },
     "epic.listChatPublicationTargets": { major: 1, minor: 0 },
-  });
+  };
+  recordNegotiatedHostManifest(handle.hostId, manifest);
+  if (handle.hostId !== HOST_ID)
+    recordNegotiatedHostManifest(HOST_ID, manifest);
   handle.store.setState({ hostTransportStatus: "open" });
   const stream = new FakeStreamClient(true);
   recordStreamClientViewer(stream, VIEWER_ID);
   recordStream.client = stream;
   getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
-  handleHostIds.set(handle, HOST_ID);
-  render(createElement(ChatRecordsStreamMount), {
-    wrapper: fixture.Wrapper,
-  });
-  noteRecordStream(HOST_ID, true, short);
+  handleHostIds.set(handle, handle.hostId);
+  if (handle.hostId === HOST_ID) {
+    render(createElement(ChatRecordsStreamMount), {
+      wrapper: fixture.Wrapper,
+    });
+    noteRecordStream(HOST_ID, true, short);
+  }
   beforeList?.();
   renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
   const computer = lookupComputer(VIEWER_ID);
@@ -6831,11 +6848,231 @@ it("applies an exact worker frame between two holds while the list stays short",
   expect(computer.requests).toHaveLength(1);
 });
 
+async function reacquireWorkerAfterAbsent(
+  model: ModelRecordHost,
+  short: boolean,
+  title: string,
+): Promise<string> {
+  const chatId = "worker-visible-again";
+  const { handle } = fixture;
+  if (short) {
+    const release = ensureChatsHeld(handle, [chatId], HOST_ID);
+    await waitForRecordEvent(() =>
+      expect(chatLookupVerdict(handle, chatId, HOST_ID)).toBe("absent"),
+    );
+    release();
+  }
+  model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
+  frameOf(model, model.update(chatId, title));
+  const stop = ensureChatsHeld(handle, [chatId], HOST_ID);
+  try {
+    await waitForRecordEvent(() =>
+      expect(handle.store.getState().chats.byId[chatId]?.title).toBe(title),
+    );
+    await modelPoll();
+    if (short) expect(model.replies.at(-1)).toBe("unchanged");
+    return handle.store.getState().chats.byId[chatId].title;
+  } finally {
+    stop();
+  }
+}
+
+it("reads a previously absent worker again on reacquiring it under a quiet short stamp", async () => {
+  const model = new ModelRecordHost();
+  await openModelHost(model, null, true);
+  await reacquireWorkerAfterAbsent(model, true, "Visible during the gap");
+});
+
+it("holds the idle worker named in a Courier preview", async () => {
+  const model = new ModelRecordHost();
+  const chatId = "preview-worker";
+  model.listed.set(
+    chatId,
+    chatRow({ chatId, chatKind: "agent", title: "Release Helper" }),
+  );
+  const computer = await openModelHost(model, null, true);
+  const text = `Ask @chat:${EPIC_ID}/${chatId} next.`;
+  const preview = renderHook(() => useMentionNamesInText(text, "kept"), {
+    wrapper: fixture.Wrapper,
+  });
+  await waitForRecordEvent(() => {
+    expect(preview.result.current).toBe("Ask @Release Helper next.");
+  });
+  expect(computer.requests).toHaveLength(1);
+  expect(
+    chatCalls(fixture.messenger).map(({ select }) => select?.kind),
+  ).toEqual(["without-agents"]);
+});
+
+async function restoreHeldWorker(
+  model: ModelRecordHost,
+  workerId: string,
+): Promise<void> {
+  const { handle } = fixture;
+  const original = model.listed.get(workerId);
+  if (original === undefined)
+    throw new Error("Expected a worker before revocation.");
+  frameOf(model, model.retract(workerId, original.originHostId, "revoked"));
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chats.byId[workerId]).toBeUndefined(),
+  );
+
+  model.listed.set(workerId, original);
+  // A fresh answer, not this frame, may restore a copy after revocation.
+  frameOf(model, model.update(workerId, "Shared again"));
+  await modelPoll();
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chats.byId[workerId]?.title).toBe(
+      "Shared again",
+    ),
+  );
+}
+
+it("restores a held worker by an authoritative read after a same-epoch revocation", async () => {
+  const chatId = "shared-worker";
+  const model = new ModelRecordHost();
+  model.listed.set(
+    chatId,
+    chatRow({ chatId, chatKind: "agent", visibility: "task" }),
+  );
+  const computer = await openModelHost(model, null, true);
+  const stop = ensureChatsHeld(fixture.handle, [chatId], HOST_ID);
+  onTestFinished(stop);
+  await waitForRecordEvent(() =>
+    expect(fixture.handle.store.getState().chats.byId[chatId]).toBeDefined(),
+  );
+  const before = computer.requests.length;
+  await restoreHeldWorker(model, chatId);
+  expect(computer.requests.length).toBeGreaterThan(before);
+  expect(model.replies.at(-1)).toBe("unchanged");
+});
+
+async function moveHeldWorker(
+  model: ModelRecordHost,
+  workerId: string,
+  short: boolean,
+): Promise<void> {
+  const { handle } = fixture;
+  const original = model.listed.get(workerId);
+  if (original === undefined)
+    throw new Error("Expected a worker before the move.");
+  frameOf(model, model.retract(workerId, original.originHostId, "deleted"));
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chats.byId[workerId]).toBeUndefined(),
+  );
+  model.listed.set(workerId, {
+    ...original,
+    originHostId: MODEL_NEXT_HOST,
+    ownerEpoch: 4,
+  });
+  frameOf(model, model.update(workerId, "Moved worker"));
+  await waitForRecordEvent(() => {
+    expect(handle.store.getState().chats.byId[workerId]?.hostId).toBe(
+      MODEL_NEXT_HOST,
+    );
+  });
+  await modelPoll();
+  if (short) expect(model.replies.at(-1)).toBe("unchanged");
+}
+
+it("checks the new computer of a moved worker without another click", async () => {
+  const chatId = "moving-worker";
+  const model = new ModelRecordHost();
+  model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
+  await openModelHost(model, null, true);
+  const stop = ensureChatsHeld(fixture.handle, [chatId], HOST_ID);
+  onTestFinished(stop);
+  await waitForRecordEvent(() =>
+    expect(fixture.handle.store.getState().chats.byId[chatId]).toBeDefined(),
+  );
+  await moveHeldWorker(model, chatId, true);
+});
+
+it("verifies a retained teammate on the pool after changing from whole to short", async () => {
+  const pool = poolHostDirectoryEntry("wss://pool.example.test");
+  if (pool === null) throw new Error("Expected the pool requester.");
+  fixture.handle.dispose();
+  fixture = createFixture(false, pool);
+  const { handle } = fixture;
+  handleHostIds.set(handle, pool.hostId);
+  handle.store.setState({ hostTransportStatus: "open" });
+  const manifest = { "epic.listChatRecords": { major: 1, minor: 18 } };
+  recordNegotiatedHostManifest(pool.hostId, manifest);
+  recordNegotiatedHostManifest(HOST_ID, manifest);
+
+  const model = new ModelRecordHost();
+  const chatId = "held-pool-teammate";
+  const row = chatRow({
+    chatId,
+    chatKind: "agent",
+    ownerUserId: "teammate",
+    originHostId: MODEL_OTHER_HOST,
+    origin: "foreign",
+    visibility: "task",
+    evicted: true,
+  });
+  model.listed.set(chatId, row);
+  fixture.chatHandler.impl = (params) => model.respond(params);
+  const key = chatRecordKey(row.ownerUserId, row.originHostId, chatId);
+  const held = Promise.withResolvers<LookupReply>();
+  const computer = lookupComputer(VIEWER_ID);
+  computer.answer = () => held.promise;
+  const releaseWhole = wholeChatListDemand(handle.store).acquire();
+  onTestFinished(
+    attachChatLookupSender(handle, {
+      client: computer.client,
+      viewerUserId: VIEWER_ID,
+    }),
+  );
+  renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
+  await waitForRecordEvent(() =>
+    expect(
+      handle.store
+        .getState()
+        .poolChatList?.chats.map(({ identity }) => identity.chatId),
+    ).toContain(chatId),
+  );
+  const graph = ensureChatsHeld(handle, [chatId], pool.hostId);
+  onTestFinished(graph);
+  act(releaseWhole);
+  await waitForRecordEvent(() => {
+    const state = handle.store.getState();
+    expect(state.chatRecordListWithoutAgents).toBe(true);
+    expect(
+      state.poolChatList?.chats.map(({ identity }) => identity.chatId),
+    ).not.toContain(chatId);
+    expect(state.chatRecordRefs.byKey[key]?.poolRow).toBeUndefined();
+  });
+
+  const stop = holdChatForOpen(handle, chatId, pool.hostId);
+  onTestFinished(stop);
+  try {
+    await waitForRecordEvent(() =>
+      expect(computer.asked()).toContainEqual([chatId]),
+    );
+  } finally {
+    held.resolve(model.readNames([chatId]));
+  }
+  await waitForRecordEvent(() => {
+    const state = handle.store.getState();
+    expect(state.chatRecordRefs.byKey[key]?.poolRow).toMatchObject({
+      identity: { chatId, ownerUserId: row.ownerUserId },
+      ownerHostId: row.originHostId,
+    });
+    expect(state.evictedChatIds.has(chatId)).toBe(true);
+  });
+});
+
 it("asks for a whole list once for a missing saved chat across polls and reconnect", async () => {
   const model = new ModelRecordHost();
   await openModelHost(model, null, true);
   const missing = renderHook(
-    () => useExplicitContinuedChat(fixture.handle, "missing-saved-chat", true),
+    () =>
+      useExplicitContinuedChat(
+        fixture.handle,
+        "missing-saved-chat",
+        "missing-saved-chat",
+      ),
     { wrapper: fixture.Wrapper },
   );
   const wholeRequests = () =>
@@ -6863,9 +7100,20 @@ it("asks for a whole list once for a missing saved chat across polls and reconne
   });
 });
 
-it.each([false, true])(
-  "reopens an omitted worker's continued tab and link with one whole read (archived=%s)",
-  async (archived) => {
+it.each([
+  { archived: false, onPool: false },
+  { archived: true, onPool: false },
+  { archived: false, onPool: true },
+  { archived: true, onPool: true },
+])(
+  "reopens an omitted worker's tab and link with one whole read (archived=$archived, pool=$onPool)",
+  async ({ archived, onPool }) => {
+    if (onPool) {
+      const pool = poolHostDirectoryEntry("wss://pool.example.test");
+      if (pool === null) throw new Error("Expected the pool requester.");
+      fixture.handle.dispose();
+      fixture = createFixture(false, pool);
+    }
     const model = new ModelRecordHost();
     const chatId = "continued-first";
     const secondId = "continued-second";
@@ -6920,7 +7168,7 @@ it.each([false, true])(
       { wrapper: fixture.Wrapper },
     );
     const link = renderHook(
-      () => useExplicitContinuedChat(handle, secondId, true),
+      () => useExplicitContinuedChat(handle, secondId, secondId),
       { wrapper: fixture.Wrapper },
     );
     await waitFor(() => {
@@ -6949,6 +7197,131 @@ it.each([false, true])(
     expect(link.result.current.firstId).toBe(chatId);
   },
 );
+
+function publicationAnswerFor(workerId: string, secondId: string): void {
+  fixture.targetRedirects.value = fixture.targetRequests
+    .at(-1)
+    ?.includes(workerId)
+    ? [{ chatId: workerId, publicationChatId: secondId }]
+    : [];
+}
+
+it("returns to the short list while a captured continuation lookup is still out", async () => {
+  const workerId = "slow-continuation-worker";
+  const secondId = "slow-continuation-publication";
+  const model = new ModelRecordHost();
+  model.listed.set(workerId, chatRow({ chatId: workerId, chatKind: "agent" }));
+  await openModelHost(model, null, true);
+  const { handle, targetRequests, targetBeforeReply } = fixture;
+  const slow = Promise.withResolvers<void>();
+  targetBeforeReply.run = async () => {
+    if (targetRequests.at(-1)?.includes(workerId)) await slow.promise;
+    publicationAnswerFor(workerId, secondId);
+  };
+  const alias = renderHook(
+    () => useExplicitContinuedChat(handle, secondId, "saved-tile"),
+    { wrapper: fixture.Wrapper },
+  );
+  try {
+    await waitForRecordEvent(() => {
+      expect(targetRequests.some((ids) => ids.includes(workerId))).toBe(true);
+      expect(handle.store.getState().chatRecordListWithoutAgents).toBe(true);
+      expect(alias.result.current.recovering).toBe(true);
+    });
+
+    const captured = targetRequests.filter((ids) =>
+      ids.includes(workerId),
+    ).length;
+    for (const chatId of ["new-worker-one", "new-worker-two"]) {
+      model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
+      frameOf(model, model.update(chatId, "New worker"));
+      // Only the list request finishes here. The reverse query remains out.
+      const sent = chatCalls(fixture.messenger).length;
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() =>
+        expect(chatCalls(fixture.messenger).length).toBeGreaterThan(sent),
+      );
+      expect(chatCalls(fixture.messenger).at(-1)?.select?.kind).toBe(
+        "without-agents",
+      );
+    }
+    expect(targetRequests.filter((ids) => ids.includes(workerId))).toHaveLength(
+      captured,
+    );
+  } finally {
+    slow.resolve();
+  }
+  await waitFor(() => {
+    expect(alias.result.current.row?.id).toBe(workerId);
+    expect(alias.result.current.waiting).toBe(false);
+  });
+});
+
+it("retries a failed reverse read on remount and reads a remembered first row again", async () => {
+  const workerId = "retry-continuation-worker";
+  const secondId = "retry-continuation-publication";
+  const model = new ModelRecordHost();
+  model.listed.set(
+    workerId,
+    chatRow({ chatId: workerId, chatKind: "agent", archived: true }),
+  );
+  const computer = await openModelHost(model, null, true);
+  const { handle, targetRequests, targetBeforeReply } = fixture;
+  const queryAlias = (occasion: string) =>
+    renderHook(() => useExplicitContinuedChat(handle, secondId, occasion), {
+      wrapper: fixture.Wrapper,
+    });
+  targetBeforeReply.run = () => {
+    if (targetRequests.at(-1)?.includes(workerId))
+      return Promise.reject(new Error("Temporary publication-target failure"));
+    return Promise.resolve();
+  };
+  const first = queryAlias("saved-copy");
+  await waitFor(() => {
+    expect(targetRequests.some((ids) => ids.includes(workerId))).toBe(true);
+    expect(first.result.current).toMatchObject({
+      firstId: null,
+      recovering: true,
+    });
+    expect(fixture.queryClient.isFetching()).toBe(0);
+  });
+  first.unmount();
+  targetBeforeReply.run = () => {
+    publicationAnswerFor(workerId, secondId);
+    return Promise.resolve();
+  };
+
+  const retried = queryAlias("retried-copy");
+  await waitFor(() => expect(retried.result.current.row?.id).toBe(workerId));
+  retried.unmount();
+  model.changeWithoutFrame();
+  await modelPoll();
+  expect(handle.store.getState().chats.byId[workerId]).toBeUndefined();
+
+  const held = Promise.withResolvers<LookupReply>();
+  computer.answer = (ids) =>
+    ids.includes(workerId) ? held.promise : model.readNames(ids);
+  const reopened = queryAlias("new-saved-copy");
+  try {
+    await waitForRecordEvent(() => {
+      expect(computer.asked().at(-1)).toEqual([workerId]);
+      expect(reopened.result.current).toMatchObject({
+        firstId: workerId,
+        waiting: true,
+        row: null,
+      });
+    });
+  } finally {
+    held.resolve(model.readNames([workerId]));
+  }
+  await waitFor(() => {
+    expect(reopened.result.current.row?.id).toBe(workerId);
+    expect(reopened.result.current.waiting).toBe(false);
+  });
+  expect(
+    chatCalls(fixture.messenger).filter(({ select }) => select === undefined),
+  ).toHaveLength(1);
+});
 
 const differentialSeedCount = 8;
 const firstDifferentialSeed = 1;
@@ -7012,6 +7385,108 @@ async function mixHeldWorkerEvents(input: {
   return late;
 }
 
+async function quietWorkerAccess(
+  model: ModelRecordHost,
+  short: boolean,
+  seed: number,
+): Promise<readonly string[]> {
+  const title = await reacquireWorkerAfterAbsent(
+    model,
+    short,
+    `Visible again: ${seed}`,
+  );
+  const workerId = "worker-visible-again";
+  const stop = ensureChatsHeld(fixture.handle, [workerId], HOST_ID);
+  try {
+    await restoreHeldWorker(model, workerId);
+    const afterSharing =
+      fixture.handle.store.getState().chats.byId[workerId].title;
+    await moveHeldWorker(model, workerId, short);
+    const row = fixture.handle.store.getState().chats.byId[workerId];
+    return [title, afterSharing, row.title, row.hostId ?? ""];
+  } finally {
+    stop();
+  }
+}
+
+async function settleModelContinuation(
+  model: ModelRecordHost,
+  input: {
+    readonly seed: number;
+    readonly workerId: string;
+    readonly secondId: string;
+    readonly short: boolean;
+  },
+): Promise<string | null> {
+  const { seed, workerId, secondId, short } = input;
+  const { handle, targetRequests, targetBeforeReply } = fixture;
+  if (short) {
+    model.changeWithoutFrame();
+    await modelPoll();
+    expect(handle.store.getState().chats.byId[workerId]).toBeUndefined();
+  }
+  const answer = Promise.withResolvers<void>();
+  let willFail = seed % 3 === 0;
+  targetBeforeReply.run = async () => {
+    if (!targetRequests.at(-1)?.includes(workerId)) {
+      fixture.targetRedirects.value = [];
+      return;
+    }
+    if (willFail) {
+      willFail = false;
+      throw new Error("The first reverse lookup did not answer");
+    }
+    await answer.promise;
+    fixture.targetRedirects.value = [
+      { chatId: workerId, publicationChatId: secondId },
+    ];
+  };
+  function mountAlias(occasion: string) {
+    return renderHook(
+      () => useExplicitContinuedChat(handle, secondId, occasion),
+      {
+        wrapper: fixture.Wrapper,
+      },
+    );
+  }
+  let alias = mountAlias(secondId);
+  try {
+    await waitForRecordEvent(() => {
+      expect(targetRequests.some((ids) => ids.includes(workerId))).toBe(true);
+      if (short)
+        expect(handle.store.getState().chatRecordListWithoutAgents).toBe(true);
+    });
+    if (seed % 3 === 0) {
+      alias.unmount();
+      alias = mountAlias("return-to-continuation");
+    }
+    if (seed % 3 === 1) {
+      const chatId = "new-worker-during-continuation";
+      model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
+      frameOf(model, model.update(chatId, "New worker"));
+    }
+  } finally {
+    answer.resolve();
+  }
+  await waitFor(() => {
+    expect(alias.result.current.row?.id).toBe(workerId);
+    expect(alias.result.current.waiting).toBe(false);
+  });
+  if (short) {
+    alias.unmount();
+    model.changeWithoutFrame();
+    await modelPoll();
+    expect(handle.store.getState().chats.byId[workerId]).toBeUndefined();
+    alias = mountAlias("cached-continuation");
+    await waitFor(() => expect(alias.result.current.row?.id).toBe(workerId));
+    const whole = chatCalls(fixture.messenger).filter(
+      ({ select }) => select === undefined,
+    );
+    expect(whole).toHaveLength(1);
+  }
+  return alias.result.current.firstId;
+}
+
 async function sampleHeldWorkerModel(seed: number, short: boolean) {
   const workerId = "random-worker";
   const teammateId = "random-teammate";
@@ -7039,6 +7514,7 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
   const computer = await openModelHost(model, null, short);
   const { handle } = fixture;
   const next = seedRecordEvents(seed);
+  const quiet = await quietWorkerAccess(model, short, seed);
   const setActivity = (working: readonly string[]) => {
     act(() =>
       __setAgentActivityStateForTests(
@@ -7111,38 +7587,21 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
         ownerUserId,
       }))
       .sort((a, b) => a.chatId.localeCompare(b.chatId));
-    fixture.targetBeforeReply.run = () => {
-      fixture.targetRedirects.value = fixture.targetRequests
-        .at(-1)
-        ?.includes(workerId)
-        ? [{ chatId: workerId, publicationChatId: secondId }]
-        : [];
-      return Promise.resolve();
-    };
-    const alias = renderHook(
-      () => useExplicitContinuedChat(handle, secondId, true),
-      { wrapper: fixture.Wrapper },
-    );
-    await waitFor(() => {
-      expect(
-        alias.result.current.firstId,
-        `short=${short}, requests=${JSON.stringify(fixture.targetRequests)}`,
-      ).toBe(workerId);
-      expect(alias.result.current.waiting).toBe(false);
+    setActivity([]);
+    const continued = await settleModelContinuation(model, {
+      seed,
+      workerId,
+      secondId,
+      short,
     });
-    if (short) {
-      await waitFor(() => {
-        expect(handle.store.getState().chatRecordListWithoutAgents).toBe(true);
-        expect(alias.result.current.firstId).toBe(workerId);
-      });
-    }
     expect(computer.requests.length).toBeGreaterThanOrEqual(short ? 1 : 0);
     return {
+      quiet,
       refs,
       worker: { title: row.title, owner: row.userId, host: row.hostId },
       workerEviction: projected.evictedChatIds.has(workerId),
       residentEviction: projected.evictedChatIds.has(MODEL_ROW),
-      continued: alias.result.current.firstId,
+      continued,
       teammate: chatLookupVerdict(handle, teammateId, MODEL_OTHER_HOST),
     };
   } finally {

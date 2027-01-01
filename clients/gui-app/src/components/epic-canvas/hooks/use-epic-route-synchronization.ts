@@ -306,7 +306,9 @@ function useRestoredRouteFocus(
     namedFocus ?? null,
     namedFocus !== undefined &&
       focusedAt !== undefined &&
-      hasChatLinkRequest({ epicId, chatId: namedFocus, focusedAt }),
+      hasChatLinkRequest({ epicId, chatId: namedFocus, focusedAt })
+      ? focusedAt
+      : null,
   );
   return {
     namedFocus,
@@ -3245,8 +3247,7 @@ function useMissingLinkedChatNotice(args: {
     poolServesTask,
     requestedChatUnanswered,
   } = args;
-  const waitingForRecord =
-    firstIdWaiting || (poolServesTask && requestedChatUnanswered);
+  const waitingForRecord = firstIdWaiting || requestedChatUnanswered;
   const { isEnabled, dataUpdatedAt, errorUpdatedAt, refetch } = args.cloudChats;
   const readAt =
     isEnabled && !poolServesTask

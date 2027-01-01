@@ -18,7 +18,12 @@ const world = vi.hoisted(
   (): {
     projection:
       | (Pick<OpenEpicState, "chats"> &
-          Partial<Pick<OpenEpicState, "chatRecordListFailed">>)
+          Partial<
+            Pick<
+              OpenEpicState,
+              "chatRecordListFailed" | "chatRecordListWithoutAgents"
+            >
+          >)
       | null;
     handle: OpenedStoreForTest | null;
   } => ({
@@ -160,10 +165,18 @@ afterEach(() => {
 describe("useLatestConversationWorkspaceSeed's pending", () => {
   it("settles an optional folder seed when the whole inventory read fails", () => {
     world.handle = openLookupSession();
+    world.projection = {
+      ...projectionOf(null),
+      chatRecordListWithoutAgents: true,
+    };
     const host = controllableHost();
     const { result, rerender } = mountSeed(host);
     expect(result.current).toEqual({ seed: null, pending: true });
-    world.projection = { ...projectionOf(HOST_ID), chatRecordListFailed: true };
+    world.projection = {
+      ...projectionOf(HOST_ID),
+      chatRecordListWithoutAgents: true,
+      chatRecordListFailed: true,
+    };
     rerender();
     expect(result.current).toEqual({ seed: null, pending: false });
     expect(host.reads).toHaveLength(0);

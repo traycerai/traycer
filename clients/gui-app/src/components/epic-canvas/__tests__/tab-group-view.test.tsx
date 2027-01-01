@@ -876,7 +876,24 @@ function retainedData(): { chats: CloudChatSummary[] } | undefined {
     : { chats: testState.retainedCloudRows };
 }
 
-vi.mock("@/hooks/chats/use-chat-lookups", () => ({
+const continuedRecovery = vi.hoisted(() => ({ waiting: false }));
+
+vi.mock("@/hooks/chats/use-continued-chat", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/chats/use-continued-chat")>();
+  return {
+    ...actual,
+    useReopenContinuedChatTab: (
+      tab: Parameters<typeof actual.useReopenContinuedChatTab>[0],
+    ) => {
+      const waiting = actual.useReopenContinuedChatTab(tab);
+      return continuedRecovery.waiting || waiting;
+    },
+  };
+});
+
+vi.mock("@/hooks/chats/use-chat-lookups", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/chats/use-chat-lookups")>()),
   useChatGoneFact: () => testState.chatGoneFact,
 }));
 
@@ -2695,6 +2712,30 @@ describe("<TabGroupView /> stable tile surface host routing", () => {
       container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
     ).toBeNull();
     expect(testState.mounts.get(CHAT.id)).toBeUndefined();
+  });
+
+  it("keeps a usable chat surface while continuation recovery waits", () => {
+    testState.sessionHostId = "other-computer";
+    const tabs = [CHAT];
+    seedCanvas(tabs, CHAT.instanceId);
+    const view = render(groupView(tabs, CHAT.instanceId, true));
+    const selector = '[data-testid="tile-surface-slot"]';
+    const original = view.container.querySelector(selector);
+    expect(original?.getAttribute("data-tile-instance-id")).toBe(
+      CHAT.instanceId,
+    );
+
+    try {
+      // Pending and retryable failures both keep continuation unresolved.
+      continuedRecovery.waiting = true;
+      view.rerender(groupView(tabs, CHAT.instanceId, true));
+      expect(view.container.querySelector(selector)).toBe(original);
+      expect(
+        view.container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    } finally {
+      continuedRecovery.waiting = false;
+    }
   });
 
   it("keeps a remote-deleted chat on DeletedArtifactBody (not hosted)", async () => {

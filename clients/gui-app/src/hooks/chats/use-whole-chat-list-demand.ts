@@ -3,12 +3,25 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
+export interface ChatPublicationCandidate {
+  readonly chatId: string;
+  readonly hostId: string;
+}
+
 export interface WholeChatListDemand {
   readonly read: () => number;
   readonly subscribe: (notify: () => void) => () => void;
-  readonly readAnsweredAt: () => number;
-  readonly subscribeAnsweredAt: (notify: () => void) => () => void;
-  readonly noteAnsweredAt: (requestedAt: number) => void;
+  readonly captureSnapshot: (
+    after: number,
+    capture: (
+      requestedAt: number,
+      candidates: readonly ChatPublicationCandidate[],
+    ) => void,
+  ) => () => void;
+  readonly finishSnapshot: (
+    requestedAt: number,
+    readCandidates: () => readonly ChatPublicationCandidate[],
+  ) => void;
   readonly acquire: () => () => void;
   readonly confirm: () => () => void;
   readonly confirmationOpen: () => boolean;
@@ -18,9 +31,8 @@ const bySession = new WeakMap<StoreApi<OpenEpicState>, WholeChatListDemand>();
 const noDemand: WholeChatListDemand = {
   read: () => 0,
   subscribe: () => () => undefined,
-  readAnsweredAt: () => 0,
-  subscribeAnsweredAt: () => () => undefined,
-  noteAnsweredAt: () => undefined,
+  captureSnapshot: () => () => undefined,
+  finishSnapshot: () => undefined,
   acquire: () => () => undefined,
   confirm: () => () => undefined,
   confirmationOpen: () => false,
@@ -34,15 +46,40 @@ export function wholeChatListDemand(
   const existing = bySession.get(session);
   if (existing !== undefined) return existing;
   const epoch = createStore<number>()(() => 0);
-  const lastAnswer = createStore<number>()(() => 0);
+  const captures = new Set<{
+    readonly after: number;
+    readonly note: (
+      requestedAt: number,
+      candidates: readonly ChatPublicationCandidate[],
+    ) => void;
+    readonly stop: () => void;
+  }>();
   let readers = 0;
   let confirmations = 0;
   const demand: WholeChatListDemand = {
     read: epoch.getState,
     subscribe: epoch.subscribe,
-    readAnsweredAt: lastAnswer.getState,
-    subscribeAnsweredAt: lastAnswer.subscribe,
-    noteAnsweredAt: lastAnswer.setState,
+    captureSnapshot(after, note) {
+      const release = demand.acquire();
+      const capture = {
+        after,
+        note,
+        stop: () => {
+          if (captures.delete(capture)) release();
+        },
+      };
+      captures.add(capture);
+      return capture.stop;
+    },
+    finishSnapshot(requestedAt, readCandidates) {
+      const ready = [...captures].filter(({ after }) => requestedAt > after);
+      if (ready.length === 0) return;
+      const candidates = readCandidates();
+      for (const capture of ready) {
+        capture.note(requestedAt, candidates);
+        capture.stop();
+      }
+    },
     confirmationOpen: () => confirmations > 0,
     confirm() {
       confirmations += 1;

@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useMemo, type ReactNode } from "react";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -66,6 +67,7 @@ function SandboxWorkerLink(props: {
   readonly workerId: string;
 }): ReactNode {
   const { epicId, workerId } = props;
+  useHoldChat(workerId);
   const name = displayTitle(useMaybeEpicTreeNodeTitle(workerId) ?? "", "chat");
   const openRef = useEpicAgentOpenRef({ epicId, nodeId: workerId, name });
   const { openTile } = useEpicTileNavigation();

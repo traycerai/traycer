@@ -1,10 +1,11 @@
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 import { postsIn24h } from "@/components/chat/external-sender-label";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
-import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import {
   placeGroup,
   rowTitle,
@@ -85,10 +86,7 @@ export function ReceiverLine(props: {
   const { bot, provider, beside, cut } = props;
   const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
-  const title = useMaybeEpicStore(
-    (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
-    "",
-  );
+  const title = useNamedChat(chatId, true)?.title ?? "";
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       {role === null ? (

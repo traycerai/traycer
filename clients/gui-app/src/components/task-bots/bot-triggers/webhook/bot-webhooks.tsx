@@ -17,7 +17,7 @@ import {
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
 import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -28,7 +28,6 @@ import {
 } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { computerNameFromLabel } from "@/lib/host/host-name";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 
 /**
@@ -126,11 +125,8 @@ function useWebhookReceiver(
   chatId: string | null,
   onLeave: LeaveSettings,
 ): WebhookReceiver | null {
-  const name = useEpicStore((state) =>
-    chatId === null || chatId === bot.botChatId
-      ? null
-      : (chatRow(state.chats.byId, chatId)?.title ?? null),
-  );
+  const name =
+    useNamedChat(chatId === bot.botChatId ? null : chatId, true)?.title ?? null;
   if (chatId === null || name === null) return null;
   return {
     name,

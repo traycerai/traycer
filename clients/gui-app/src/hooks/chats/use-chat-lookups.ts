@@ -18,6 +18,8 @@ import {
   type ChatLookupSession,
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
@@ -67,6 +69,50 @@ export function useHoldChatForSession(
     if (session === null || chatId === null || hostId === null) return;
     return ensureChatsHeld(session, [chatId], hostId);
   }, [session, chatId, hostId]);
+}
+
+/** Hold explicit chat references in any task that is open in this window. */
+export function useHoldRegisteredChats(
+  refs: readonly { readonly epicId: string; readonly agentId: string | null }[],
+): void {
+  useEffect(() => {
+    const byTask = new Map<string, string[]>();
+    for (const { epicId, agentId } of refs) {
+      if (agentId === null) continue;
+      const ids = byTask.get(epicId);
+      if (ids === undefined) byTask.set(epicId, [agentId]);
+      else ids.push(agentId);
+    }
+    if (byTask.size === 0) return;
+    const registry = getOpenEpicRegistry();
+    const holds = new Map<
+      string,
+      {
+        readonly handle: OpenEpicStoreHandle | null;
+        readonly release: () => void;
+      }
+    >();
+    const follow = () => {
+      for (const [epicId, ids] of byTask) {
+        const handle = registry.peek(epicId);
+        const previous = holds.get(epicId);
+        if (previous?.handle === handle) continue;
+        previous?.release();
+        if (handle === null) holds.delete(epicId);
+        else
+          holds.set(epicId, {
+            handle,
+            release: ensureChatsHeld(handle, ids, handle.hostId),
+          });
+      }
+    };
+    const unsubscribe = registry.subscribe(follow);
+    follow();
+    return () => {
+      unsubscribe();
+      for (const { release } of holds.values()) release();
+    };
+  }, [refs]);
 }
 
 function useChatLookups<T extends string | null>(
@@ -167,9 +213,7 @@ export function useRequestedChat(
     waiting,
     unanswered:
       chatId !== null &&
-      (verdict === "unknown" ||
-        verdict === "undecided" ||
-        verdict === "failed"),
+      (pending || verdict === "undecided" || verdict === "failed"),
   };
 }
 

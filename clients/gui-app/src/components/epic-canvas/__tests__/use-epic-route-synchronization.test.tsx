@@ -3971,7 +3971,7 @@ describe("useEpicRouteSynchronization", () => {
   });
 
   it.each([false, true])(
-    "opens a teammate's named worker after a quiet pool poll (archived=%s)",
+    "waits for route evidence after leaving the whole pool list (archived=%s)",
     async (archived) => {
       const told = vi.spyOn(chatLinkMissingToast, "info");
       try {
@@ -3991,45 +3991,53 @@ describe("useEpicRouteSynchronization", () => {
             worker.ownerHostId,
             worker.identity.chatId,
           );
+          const retained = {
+            ownerUserId: worker.identity.ownerUserId,
+            hostId: worker.ownerHostId,
+            chatId: worker.identity.chatId,
+            title: worker.title ?? "",
+            ownerEpoch: 0,
+            publicId: null,
+            pendingMove: false,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: 1,
+          };
+          const initial = routeIntent(tabId, undefined, undefined);
+          const hook = mount({ ...initial, poolChats: [...ordinary, worker] });
           testState.openEpicState = {
             ...testState.openEpicState,
             poolChatList: {
               viewerUserId: testState.viewerUserId,
               chats: ordinary,
             },
-            chatRecordRefs: {
-              byKey: {
-                [refKey]: {
-                  ownerUserId: worker.identity.ownerUserId,
-                  hostId: worker.ownerHostId,
-                  chatId: worker.identity.chatId,
-                  title: worker.title ?? "",
-                  ownerEpoch: 0,
-                  publicId: null,
-                  pendingMove: false,
-                  listedHarnessId: null,
-                  runSettingsSummary: null,
-                  deltaSeq: 1,
-                  poolRow: worker,
-                },
-              },
-            },
+            chatRecordRefs: { byKey: { [refKey]: retained } },
           };
-          const initial = routeIntent(tabId, undefined, undefined);
-          const hook = mount({ ...initial, poolChats: ordinary });
-          hook.rerender({ ...initial, poolChats: null });
+          hook.rerender({ ...initial, poolChats: ordinary });
           const focusedAt = 906;
           markChatLinkRequest({
             epicId: EPIC_ID,
             chatId: worker.identity.chatId,
             focusedAt,
           });
-          hook.rerender({
+          const link = {
             ...initial,
             focusArtifactId: worker.identity.chatId,
             focusedAt,
             poolChats: null,
-          });
+          };
+          hook.rerender(link);
+          expect(told).not.toHaveBeenCalled();
+          expect(
+            openedTileRefs().some(({ id }) => id === worker.identity.chatId),
+          ).toBe(false);
+          testState.openEpicState = {
+            ...testState.openEpicState,
+            chatRecordRefs: {
+              byKey: { [refKey]: { ...retained, poolRow: worker } },
+            },
+          };
+          hook.rerender(link);
           await waitFor(() => {
             expect(openedTileRefs()).toContainEqual(
               expect.objectContaining({

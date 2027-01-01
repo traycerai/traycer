@@ -1,3 +1,4 @@
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import type { ReactNode } from "react";
 import { Check, ChevronDown, Copy } from "lucide-react";
 import { toast } from "sonner";
@@ -14,7 +15,7 @@ import {
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
-import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { GitlabWrite } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
@@ -293,10 +294,7 @@ function Receiver(props: {
   const chatId = receiverChatId ?? bot.botChatId;
   const isBot = receiverChatId === null || chatId === bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
-  const chat = useMaybeEpicStore(
-    (state) => chatRow(state.chats.byId, chatId),
-    null,
-  );
+  const chat = useNamedChat(chatId, true);
   const label = receiverLabel(isBot, name, role, chat?.title ?? "");
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">

@@ -971,6 +971,13 @@ function useAnsweredTaskChatMark(
     remembered,
     directMark === undefined,
   );
+  const listedRole =
+    directMark?.kind === "bot" || directMark?.kind === "thread";
+  useHoldChatForSession(
+    handle,
+    listedRole || chatId.length === 0 ? null : chatId,
+    hostId ?? handle?.hostId ?? null,
+  );
   return directMark ?? movedMark;
 }
 
@@ -978,11 +985,6 @@ export function useResolvedTaskChatMark(
   handle: OpenEpicStoreHandle | null,
   chat: TaskChatTabIdentity,
 ): ResolvedTaskChatMark | null {
-  useHoldChatForSession(
-    handle,
-    chat.chatId || null,
-    chat.hostId ?? handle?.hostId ?? null,
-  );
   return useAnsweredTaskChatMark(handle, chat, null) ?? null;
 }
 

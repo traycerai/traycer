@@ -8,6 +8,7 @@ import {
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
+import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -25,11 +26,11 @@ export function useMentionNamesInText(
   text: string,
   marks: MentionLineMarks,
 ): string {
-  const { epicIdsKey, artifactsKey } = mentionKeys(text);
+  const { epicIdsKey, artifactsKey, chatsKey } = mentionKeys(text);
   const subscribe = useCallback(
     (listener: () => void): (() => void) =>
-      subscribeToNames({ epicIdsKey, artifactsKey }, listener),
-    [epicIdsKey, artifactsKey],
+      subscribeToNames({ epicIdsKey, artifactsKey, chatsKey }, listener),
+    [epicIdsKey, artifactsKey, chatsKey],
   );
   const getSnapshot = useCallback(
     () => mentionNamesFromOpenTasks(text, marks),
@@ -44,7 +45,7 @@ const KEY_ENTRY = "\u0001";
 
 /**
  * Calls `listener` when a name `mentionNamesFromOpenTasks` gives a mention in
- * `text` may have changed, and holds its artifacts' titles until it is stopped.
+ * `text` may have changed, and holds its named rows until it is stopped.
  */
 export function subscribeToMentionNames(
   text: string,
@@ -57,33 +58,56 @@ export function subscribeToMentionNames(
 interface MentionKeys {
   readonly epicIdsKey: string;
   readonly artifactsKey: string;
+  readonly chatsKey: string;
 }
 
 function mentionKeys(text: string): MentionKeys {
+  const artifacts = new Set<string>();
+  const chats = new Set<string>();
+  mentionNamesInText(
+    text,
+    {
+      chatTitle: (epicId, chatId) => {
+        chats.add(`${epicId}${KEY_PART}${chatId}`);
+        return null;
+      },
+      artifactTitle: (epicId, artifactId) => {
+        artifacts.add(`${epicId}${KEY_PART}${artifactId}`);
+        return null;
+      },
+      taskTitle: () => null,
+    },
+    "kept",
+  );
   return {
     epicIdsKey: mentionedEpicIds(text).join(" "),
-    artifactsKey: mentionedArtifacts(text)
-      .map((mention) => `${mention.epicId}${KEY_PART}${mention.artifactId}`)
-      .join(KEY_ENTRY),
+    artifactsKey: [...artifacts].join(KEY_ENTRY),
+    chatsKey: [...chats].join(KEY_ENTRY),
   };
 }
 
+function namesByTask(key: string): ReadonlyMap<string, readonly string[]> {
+  const byTask = new Map<string, string[]>();
+  for (const entry of key.split(KEY_ENTRY)) {
+    if (entry.length === 0) continue;
+    const cut = entry.indexOf(KEY_PART);
+    const epicId = entry.slice(0, cut);
+    const id = entry.slice(cut + KEY_PART.length);
+    const ids = byTask.get(epicId);
+    if (ids === undefined) byTask.set(epicId, [id]);
+    else ids.push(id);
+  }
+  return byTask;
+}
+
 function subscribeToNames(
-  { epicIdsKey, artifactsKey }: MentionKeys,
+  { epicIdsKey, artifactsKey, chatsKey }: MentionKeys,
   listener: () => void,
 ): () => void {
   if (epicIdsKey.length === 0) return () => undefined;
   const epicIds = epicIdsKey.split(" ");
-  const artifacts = artifactsKey
-    .split(KEY_ENTRY)
-    .filter((entry) => entry.length > 0)
-    .map((entry): ArtifactMention => {
-      const cut = entry.indexOf(KEY_PART);
-      return {
-        epicId: entry.slice(0, cut),
-        artifactId: entry.slice(cut + KEY_PART.length),
-      };
-    });
+  const artifacts = namesByTask(artifactsKey);
+  const chats = namesByTask(chatsKey);
   const registry = getOpenEpicRegistry();
   const controller = getEpicSessionController();
   let boundTo: ReadonlyArray<object | null> = [];
@@ -105,17 +129,19 @@ function subscribeToNames(
     unbindStores = epicIds.flatMap((epicId, index) => {
       const handle = handles[index];
       const bound = handle === null ? [] : [handle.store.subscribe(listener)];
+      const chatIds = chats.get(epicId);
+      if (handle !== null && chatIds !== undefined) {
+        bound.push(ensureChatsHeld(handle, chatIds, handle.hostId));
+      }
       // A task read through the index lane names its artifacts from
       // their pins, held while the text is shown.
       const indexSession = indexSessions[index];
       if (indexSession === null) return bound;
-      const pins = artifacts
-        .filter((mention) => mention.epicId === epicId)
-        .map(
-          (mention) =>
-            indexSession.labels?.hold(mention.artifactId) ??
-            indexSession.acquirePin(mention.artifactId, "row"),
-        );
+      const pins = (artifacts.get(epicId) ?? []).map(
+        (artifactId) =>
+          indexSession.labels?.hold(artifactId) ??
+          indexSession.acquirePin(artifactId, "row"),
+      );
       return [...bound, indexSession.store.subscribe(listener), ...pins];
     });
     return true;
@@ -147,29 +173,6 @@ export function mentionNamesFromOpenTasks(
 
 function openTask(epicId: string): OpenEpicState | null {
   return getOpenEpicRegistry().peek(epicId)?.store.getState() ?? null;
-}
-
-interface ArtifactMention {
-  readonly epicId: string;
-  readonly artifactId: string;
-}
-
-/** The artifact mentions in `text`, in the order they are read. */
-function mentionedArtifacts(text: string): ReadonlyArray<ArtifactMention> {
-  const found: ArtifactMention[] = [];
-  mentionNamesInText(
-    text,
-    {
-      chatTitle: () => null,
-      artifactTitle: (epicId, artifactId) => {
-        found.push({ epicId, artifactId });
-        return null;
-      },
-      taskTitle: () => null,
-    },
-    "kept",
-  );
-  return found;
 }
 
 /**

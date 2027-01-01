@@ -95,6 +95,59 @@ describe("two owners' chats under one storage id", () => {
   );
 });
 
+describe("a storage prefix with a short list", () => {
+  const prefix = CHAT_A_ID.slice(0, 8);
+  const omittedWorkerId = `${prefix}-5555-4999-8333-444455556666`;
+
+  it.each([false, true])(
+    "keeps the ambiguous prefix plain (host connected=%s)",
+    async (online) => {
+      const handle = openEpicListing({ chats: [CHAT_A] });
+      handle.store.setState({ chatRecordListWithoutAgents: true });
+      // The idle worker is the second match. Its row is deliberately absent
+      // from the short list and its distinct public id cannot resolve the tie.
+      expect(omittedWorkerId).not.toBe(CHAT_A_ID);
+      answerReference("none", {});
+      setHostReady(online);
+
+      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+
+      if (online) {
+        await waitFor(() =>
+          expect(askedTexts(mocks.request)).toContain(prefix),
+        );
+      } else {
+        expect(resolveCalls(mocks.request)).toBe(0);
+      }
+      expect(container.textContent).toBe(`Ask ${prefix} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("draws a chip once the task's host confirms a unique match", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    handle.store.setState({ chatRecordListWithoutAgents: true });
+    const pending = Promise.withResolvers<unknown>();
+    mocks.request.mockImplementation(() => pending.promise);
+    const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+    expect(container.textContent).toBe(`Ask ${prefix} now.`);
+    act(() => {
+      pending.resolve({
+        result: {
+          match: "agent",
+          agent: referencedAgent({
+            taskId: OPEN_TASK_ID,
+            chatId: CHAT_A_ID,
+            publicId: PUBLIC_A,
+          }),
+        },
+      });
+    });
+    expect(await chipOfChatA()).toBeTruthy();
+  });
+});
+
 describe.each([
   ["the host is not connected", () => setHostReady(false)],
   [

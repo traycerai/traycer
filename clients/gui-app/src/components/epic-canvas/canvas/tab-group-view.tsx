@@ -3395,7 +3395,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     revoked: isRetractedAsRevoked,
     deleted,
     waiting: continuedChatWaiting,
-    showLoading: continuationLoading,
   } = useActiveChatRecovery(activeTab, epicId, tabId, groupId);
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
@@ -3477,7 +3476,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     bodyHeld: heldRecordIds.has(activeTab.id),
     projectedArtifact: liveArtifact,
   });
-  const removal = tabRemoval(artifactTabAnswer, projectedRemoteDeleted);
+  const removal = tabRemoval(
+    artifactTabAnswer,
+    projectedRemoteDeleted && !continuedChatWaiting,
+  );
   const isRemoteDeleted = removal === "deleted";
   // The swap to the copy removes the live tile's message box, and a word
   // still being composed in it with it: the live tile stays until it is in.
@@ -3515,7 +3517,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   useChatBodyCover({
     activeTab,
     epicId,
-    continuedChatWaiting,
     isRemoteDeleted,
     isRetractedAsRevoked,
     publishedFallbackRef,
@@ -3528,7 +3529,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     publishedFallbackRef !== null,
     !hosted,
   ]);
-  if (continuationLoading || artifactTabAnswer === "pending")
+  if (artifactTabAnswer === "pending")
     return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
   const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
   if (removalCard !== null) {
@@ -3677,7 +3678,6 @@ function useActiveChatRecovery(
     gone: waiting ? null : gone,
     revoked: retraction === "revoked",
     deleted: !waiting && retraction === "deleted",
-    showLoading: waiting && retraction !== "revoked",
   };
 }
 
@@ -3685,7 +3685,6 @@ function useActiveChatRecovery(
 function useChatBodyCover(input: {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
-  readonly continuedChatWaiting: boolean;
   readonly isRemoteDeleted: boolean;
   readonly isRetractedAsRevoked: boolean;
   readonly publishedFallbackRef: PublishedChatTileRef | null;
@@ -3693,14 +3692,12 @@ function useChatBodyCover(input: {
   const {
     activeTab,
     epicId,
-    continuedChatWaiting,
     isRemoteDeleted,
     isRetractedAsRevoked,
     publishedFallbackRef,
   } = input;
   const { instanceId, type } = activeTab;
-  const hidden =
-    continuedChatWaiting || isRemoteDeleted || isRetractedAsRevoked;
+  const hidden = isRemoteDeleted || isRetractedAsRevoked;
   const covered = hidden || publishedFallbackRef !== null;
   // Report before paint so the hosted chat cannot cover the inline body.
   useLayoutEffect(() => {

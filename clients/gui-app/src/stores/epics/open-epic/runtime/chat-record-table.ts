@@ -1759,7 +1759,7 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
-    applyUnlistedRows: ({ read, kept, streamed, ended }) => {
+    applyUnlistedRows: ({ read, kept, streamed, ended, revocationsEnded }) => {
       observeViewer();
       return published(
         table.applyTogether(() => {
@@ -1767,6 +1767,9 @@ export function createChatRecordTable(
             const key = chatRefKey(row);
             pendingExternalConfirmation.delete(key);
             table.removeRow(key);
+          }
+          for (const row of revocationsEnded ?? []) {
+            table.endPointReadRevocation(chatRefKey(row));
           }
           for (const record of read) {
             const key = chatRefKey(record);
