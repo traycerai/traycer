@@ -3,12 +3,14 @@
  * one order for a new bot answers for the chip, for the reads and for the
  * create alike. A host that was picked is never replaced by it.
  */
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   accountFactsOverride,
   resetAccountFacts,
 } from "@/hooks/host/__tests__/new-task-host-seams";
+import { useAwayComputerNotice } from "@/hooks/composer/use-away-computer-notice";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import {
   accountFacts,
@@ -16,6 +18,7 @@ import {
   sandboxOption,
 } from "@/lib/composer/__tests__/new-task-host-fixture";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { setWebApp } from "@/lib/mobile-app";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { markSuggestion } from "@/lib/sandboxes/sandbox-suggestions";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -33,6 +36,12 @@ vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: () => () => {},
+}));
+vi.mock("@/hooks/host/use-open-connect-computer", () => ({
+  useOpenConnectComputer: () => () => undefined,
+}));
+vi.mock("@/lib/bots-in-tasks/older-computer", () => ({
+  useOlderTraycerHostIds: () => new Set<string>(),
 }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () =>
@@ -504,5 +513,46 @@ describe("a New task draft on a computer", () => {
     });
     expect(one.result.current.target.resolvedHostId).toBe(other);
     expect(readComposerHostIdSnapshot(occupied)).toBe(other);
+  });
+
+  it("lets go of an offline computer with the website's Use another computer", () => {
+    setWebApp(true);
+    try {
+      const authority = mountPair();
+      const drafts = useLandingDraftStore.getState();
+      const id = drafts.createDraft(null);
+      const page = renderHook(() => {
+        const placement = useComposerPlacement(null, id);
+        const { shown } = useAwayComputerNotice(
+          { shown: null, dismiss: null },
+          placement,
+          { id, namedHostId: null },
+          // The notice reads a computer's directory entry.
+          hosts.map((host) => ({
+            ...host,
+            entry: { ...mockLocalHostEntry, hostId: host.hostId },
+          })),
+        );
+        return { placement, shown };
+      });
+      act(() => drafts.setDraftRunSelection(id, PICKED_SETTINGS, true));
+      act(() => {
+        serving(other);
+        authority.goCold(MAC);
+        authority.stopComputer(MAC, "snapshot");
+        authority.finishReturnDamping();
+      });
+      expect(page.result.current.placement.target.resolvedHostId).toBe(MAC);
+      const action = page.result.current.shown?.action;
+      expect(action?.label).toBe("Use another computer");
+
+      act(() => action?.onAction());
+
+      expect(page.result.current.placement.target.resolvedHostId).toBe(other);
+      expect(readComposerHostIdSnapshot(id)).toBe(other);
+      expect(page.result.current.shown).toBeNull();
+    } finally {
+      setWebApp(false);
+    }
   });
 });

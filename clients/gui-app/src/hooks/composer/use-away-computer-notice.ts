@@ -10,6 +10,7 @@ import {
 } from "@/lib/composer/away-computer-notice";
 import { isWebApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNoHostAnswersLeftToPage } from "@/stores/host/no-host-answers-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -26,7 +27,7 @@ interface ComposerNoticeSlot {
 export function useAwayComputerNotice(
   raised: ComposerNoticeSlot,
   { pin, target }: ComposerPlacement,
-  namedHostId: string | null,
+  draft: { readonly id: string | null; readonly namedHostId: string | null },
   hosts: readonly HostScopeOption[],
 ): ComposerNoticeSlot {
   const accountId = useAuthStore(
@@ -54,14 +55,19 @@ export function useAwayComputerNotice(
     showAway ? hosts.map((host) => host.hostId) : [],
   );
   if (!showAway) return raised;
+  const letGoOfPick = (): void => {
+    pin.setSelection(null);
+    if (draft.id !== null)
+      useLandingDraftStore.getState().setHeldComputer(draft.id, null);
+  };
   const input = {
     authority,
     accountId,
     hosts,
     olderHostIds,
     isPinned: target.isPinned,
-    pickedHostId: namedHostId ?? pin.honoredSelection,
-    letGoOfPick: namedHostId === null ? () => pin.setSelection(null) : null,
+    pickedHostId: draft.namedHostId ?? pin.honoredSelection,
+    letGoOfPick: draft.namedHostId === null ? letGoOfPick : null,
     connectComputer,
   };
   const shown =

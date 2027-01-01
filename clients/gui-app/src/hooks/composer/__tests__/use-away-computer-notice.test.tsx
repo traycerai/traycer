@@ -59,7 +59,7 @@ describe("useAwayComputerNotice", () => {
         return useAwayComputerNotice(
           { shown: null, dismiss: null },
           PLACEMENT,
-          null,
+          { id: null, namedHostId: null },
           [],
         );
       });
