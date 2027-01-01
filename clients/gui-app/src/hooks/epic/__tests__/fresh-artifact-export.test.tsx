@@ -367,6 +367,20 @@ async function prepareExportEdit(
   };
 }
 
+function exportObservedEdit(handle: OpenEpicStoreHandle, artifactId: string) {
+  const read = handle.readBodyDelivery;
+  if (read === undefined) throw new Error("Expected an edit delivery reader");
+  const observed = Promise.withResolvers<void>();
+  const spy = vi.spyOn(handle, "readBodyDelivery").mockImplementation((id) => {
+    const delivery = read(id);
+    if (id === artifactId && (delivery.owed || delivery.inFlight))
+      observed.resolve();
+    return delivery;
+  });
+  dispose.push(() => spy.mockRestore());
+  return observed.promise;
+}
+
 it.each([
   ["whole", false],
   ["whole", true],
@@ -384,17 +398,19 @@ it.each([
     rig.stream.serveBodies(({ artifactId: id, emitDoc }) =>
       emitDoc(id === artifactId ? edit.hostMarkdown() : "Root"),
     );
-    act(() => {
-      edit.type(" and typed just now");
-      rig.start();
-    });
+    act(() => edit.type(" and typed just now"));
     expect(rig.handle.readBodyDelivery?.(artifactId).owed).toBe(true);
+    const observed = exportObservedEdit(rig.handle, artifactId);
+    const completed = rig.nextExportResult();
+    act(() => rig.start());
+    await act(() => observed);
     expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
       artifactId,
     );
     expect(saves).toHaveLength(0);
     await edit.deliver();
-    expect(await savedText(nested)).toContain("Before and typed just now");
+    expect(await act(() => completed)).toBe("success");
+    expect(await readSavedText(nested)).toContain("Before and typed just now");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledOnce();
   },
 );
@@ -718,7 +734,10 @@ it.each([
     });
     if (timing === "after the plan answer") {
       expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
-      expect(rig.stream.bodies).toHaveLength(0);
+      await act(() => exportObservedEdit(rig.handle, ROOT));
+      expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
+        ROOT,
+      );
       await edit.deliver();
     }
     expect(await act(() => completed)).toBe("success");
