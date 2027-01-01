@@ -174,8 +174,9 @@ export function TaskMoveFrame(props: {
     if (
       (previousStep !== undefined && previousStep !== step) ||
       (previous &&
-        !previous.isConnected &&
-        document.activeElement === document.body)
+        (!previous.isConnected || previous.matches(":disabled")) &&
+        (document.activeElement === document.body ||
+          document.activeElement === previous))
     ) {
       heading.focus();
     }

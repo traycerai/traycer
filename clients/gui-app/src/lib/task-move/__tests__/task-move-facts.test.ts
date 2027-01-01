@@ -11,7 +11,6 @@ import {
   namesOf,
   type SourceComputer,
 } from "../task-move-facts";
-import { buildMoveOverview as overview } from "../task-move-overview";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
@@ -159,9 +158,6 @@ describe("task move facts", () => {
       "c-api",
       "c-notes",
     ]);
-    expect(
-      model.previewSetup.slackImpacts.map((row) => row.bot.chatId),
-    ).toEqual(["c-pool"]);
     expect(model.setup.slackImpacts).toEqual([]);
     expect(tree?.offline?.disabledBy?.reason).toBe("no-synced-copy");
     expect(model.ready).toMatchObject({
@@ -258,7 +254,7 @@ describe("task move facts", () => {
       { kind: "team", members: [{ name: "Sam" }, { name: "Nia" }] },
     ]);
     expect(facts.access.inBothTeams).toEqual([
-      { kind: "person", userId: "user-shared", name: "Sam" },
+      { kind: "person", userId: "user-shared", name: "Sam", viewer: false },
     ]);
     const unresolvedMember = {
       ...collaborators,
@@ -368,14 +364,6 @@ describe("task move facts", () => {
         missing: [{ kind: "owner-clash", chatId: root.chatId }],
       });
       expect(left.otherPrivateChats).toBeNull();
-      const adapter = overview(inputs, leave);
-      expect(adapter.bots.countLine).toBe("0 bots");
-      expect(adapter.bots.extraNotes).toEqual([]);
-      expect(adapter.blockers).toEqual([
-        twin === "hidden"
-          ? `“${root.title}” can't move: its ID is already in use.`
-          : "A bot in this task can't move: its ID is already in use.",
-      ]);
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
         ...choices,
@@ -414,37 +402,30 @@ describe("task move facts", () => {
           bindingImpacts: [],
         },
       };
-      const adapter = overview(inputs, {
+      const facts = buildMoveOverview(inputs, {
         ...INITIAL_MOVE_CHOICES,
         privateTicked: new Set(ticked ? [privateRoot.chatId] : []),
       });
       if (ticked) {
-        expect(adapter.plan).toBeNull();
-        expect(adapter.blockers).toEqual([
-          `${INPUTS.teamName} already has ${privateRoot.title} in this task.`,
-        ]);
-        expect(adapter.privateSection?.privateBots[0]).toMatchObject({
-          ticked: true,
-          refusal: null,
+        expect(facts.draftPlan?.privateChatIds).toEqual([privateRoot.chatId]);
+        expect(facts.ready.plan).toBeNull();
+        expect(facts.ready.missing).toContainEqual({
+          kind: "owner-clash",
+          chatId: privateRoot.chatId,
         });
       } else {
-        expect(adapter.plan?.privateChatIds).toEqual([]);
-        expect(adapter.setupSnapshot.movingBots).toMatchObject([
+        expect(facts.otherPrivateChats).toBe(2);
+        expect(facts.setupSnapshot.movingBots).toMatchObject([
           { chatId: shared.chatId },
         ]);
-        expect(adapter.blockers).toEqual([]);
-        expect(adapter.privateSection?.privateBots[0]?.refusal).toBe(
-          `“${privateRoot.title}” can't move: its ID is already in use.`,
-        );
-        expect(adapter.bots.extraNotes).toContain(
-          "2 private bots of other people stay with them.",
-        );
+        expect(facts.ready.plan?.privateChatIds).toEqual([]);
+        expect(facts.ready.missing).toEqual([]);
       }
     },
   );
 
   it.each(["outdated", "off"] as const)(
-    "keeps the existing clash warning for an %s source before any choice",
+    "records a clash for an %s source before any choice",
     (state) => {
       const root = INPUTS.chats[2];
       const inputs: MoveInputs = {
@@ -459,17 +440,20 @@ describe("task move facts", () => {
           bindingImpacts: [],
         },
       };
-      const adapter = overview(inputs, INITIAL_MOVE_CHOICES);
-      expect(adapter.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
-      expect(adapter.choicesLeft).toBe(state === "off" ? 1 : 0);
-      expect(adapter.plan).toBeNull();
-      expect(adapter.blockers).toEqual([
-        `${INPUTS.teamName} already has ${root.title} in this task.`,
-      ]);
+      const facts = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+      expect(facts.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
+      expect(facts.trees[0]?.fate.kind).toBe(
+        state === "off" ? "awaiting-choice" : "saved",
+      );
+      expect(facts.ready.plan).toBeNull();
+      expect(facts.ready.missing).toContainEqual({
+        kind: "owner-clash",
+        chatId: root.chatId,
+      });
     },
   );
 
-  it("uses the oldest saved date across the tree while the dialog shows the root date", () => {
+  it("dates the offline answer and the saved tree by their oldest message sync", () => {
     const root = { ...INPUTS.chats[0], publishedAt: 300 };
     const member = {
       ...INPUTS.chats[2],
@@ -481,13 +465,12 @@ describe("task move facts", () => {
       ...INITIAL_MOVE_CHOICES,
       offline: { [root.chatId]: "sync" as const },
     };
-    expect(buildMoveOverview(inputs, choices).trees[0]?.fate).toEqual({
+    const tree = buildMoveOverview(inputs, choices).trees[0];
+    expect(tree.offline?.publishedAt).toBe(100);
+    expect(tree.fate).toEqual({
       kind: "saved",
       publishedAt: 100,
     });
-    expect(overview(inputs, choices).bots.offlineChoices[0]?.publishedAt).toBe(
-      300,
-    );
     const unknownDate = {
       ...inputs,
       chats: [{ ...root, publishedAt: null }, member],
@@ -503,7 +486,6 @@ describe("task move facts", () => {
     expect(buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).work).toMatchObject([
       { hostId: LAPTOP, state: "unasked", status: "unchecked" },
     ]);
-    expect(overview(inputs, INITIAL_MOVE_CHOICES).localGit).toBeNull();
   });
 
   it.each(["missing chat", "missing folder", "truncated"])(
@@ -528,7 +510,7 @@ describe("task move facts", () => {
     },
   );
 
-  it("orders Git warnings by the first moving reference to each folder", () => {
+  it("lists each folder once, including a folder referenced by a private bot", () => {
     const laptop = INPUTS.sources[0];
     if (laptop.state !== "ok") throw new Error("expected laptop source facts");
     const [api, notes, scratch] = laptop.facts.chats;
@@ -540,13 +522,14 @@ describe("task move facts", () => {
         uncommittedFiles: 1,
       })),
     };
-    const adapter = overview(
+    const model = buildMoveOverview(
       { ...INPUTS, sources: [{ ...laptop, facts }] },
       INITIAL_MOVE_CHOICES,
     );
-    expect(
-      adapter.localGit?.dirtyWorkspaces.map((workspace) => workspace.name),
-    ).toEqual(["latency-notes", "checkout-api"]);
+    expect(model.work[0]?.folders.map((folder) => folder.folderPath)).toEqual([
+      "/code/checkout-api",
+      "/code/latency-notes",
+    ]);
   });
 
   it.each(["NOT_OWNER", "ADMIN_REQUIRED"] as const)(
@@ -580,7 +563,7 @@ describe("task move facts", () => {
     expect(facts.ready.plan?.privateChatIds).toEqual([shared.chatId]);
   });
 
-  it("filters blocked and unanswered trees out of missing accounts but keeps the preview warning", () => {
+  it("filters blocked and unanswered trees out of missing accounts", () => {
     const preview = INPUTS.preview;
     if (preview === null) throw new Error("expected preview");
     const [blocked, moving, waiting] = INPUTS.chats.map((chat) => ({
@@ -601,12 +584,6 @@ describe("task move facts", () => {
     expect(
       buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).missingAccounts,
     ).toEqual([moving]);
-    const notes = overview(inputs, INITIAL_MOVE_CHOICES).bots.extraNotes.join(
-      " ",
-    );
-    expect(notes).toContain(blocked.title);
-    expect(notes).toContain(waiting.title);
-    expect(notes).toContain("will ask for a model");
   });
 
   it.each(["dirty", "clean", "unchecked"] as const)(

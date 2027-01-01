@@ -5,10 +5,18 @@ import { fixture, nextFrames, settledLayer } from "./support/fixtures.ts";
 test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
 
 async function open(page: import("@playwright/test").Page, state: string) {
-  await page.goto(`${fixture("task-move-dialog")}?state=${state}&theme=dark`);
+  await page.goto(
+    `${fixture("task-move-dialog")}?state=${state === "review-outdated-confirmed" ? "review-outdated" : state}&theme=dark`,
+  );
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await nextFrames(page, 6);
+  if (state === "review-outdated-confirmed")
+    await dialog.getByRole("checkbox", { name: /Move .* as saved on/ }).check();
+  if (state === "review-left")
+    await dialog.getByRole("button", { name: /^Stays/ }).click();
+  if (state === "review-private")
+    await dialog.getByRole("button", { name: /Add private bots/ }).click();
   return dialog;
 }
 
@@ -17,37 +25,42 @@ async function openTask(page: import("@playwright/test").Page, state: string) {
   await nextFrames(page, 6);
 }
 
-test("answering the offline choice enables Move on the single-screen review", async ({
-  page,
-}) => {
-  const dialog = await open(page, "choices");
+test("a saved-copy answer enables Move on the review", async ({ page }) => {
+  const dialog = await open(page, "review-outdated");
   const move = dialog.getByTestId("task-move-start");
-  await expect(dialog.getByTestId("task-move-choices-left")).toHaveText(
-    "1 choice left",
-  );
   await expect(move).toBeDisabled();
-  await expect(dialog.getByTestId("task-move-git")).toContainText(
-    "web-storefront · 3 uncommitted files, 1 unpushed commit",
-  );
-  await expect(dialog.getByTestId("task-move-slack-warning")).toContainText(
-    "Slack #checkout-alerts may pause unless Acme Platform connects Slack first.",
-  );
-
-  await dialog.getByRole("radio", { name: /Move last synced copy/ }).click();
+  const savedCopy = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  await expect(savedCopy).toBeVisible();
+  await savedCopy.check();
   await expect(move).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 560 });
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: /api-dev-sandbox/ }).click();
+  await expect(savedCopy).toBeChecked();
+  await expect(move).toHaveAccessibleDescription(
+    /lost for good.*Earlier bot changes.*Bots wait until it’s on.*team credits/,
+  );
+  await expect(dialog.getByRole("combobox")).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText(/Uses team credits/)).toBeInViewport({
+    ratio: 1,
+  });
 });
 
-test("breadcrumb Integrations & secrets sub-view shows surgical Slack link-out", async ({
+test("the setup disclosure names what will need setup and links to Slack", async ({
   page,
 }) => {
-  const dialog = await open(page, "details");
-  await expect(dialog.getByTestId("task-move-crumb")).toHaveText(
-    "Move to Acme Platform",
-  );
-  await expect(dialog.getByTestId("task-move-open-connectors")).toHaveCount(1);
+  const dialog = await open(page, "review-connector");
+  await expect(
+    dialog.getByRole("button", { name: /To set up/ }),
+  ).toHaveAttribute("aria-expanded", "true");
+
   await expect(dialog).toContainText("STRIPE_SECRET_KEY");
   await expect(dialog).toContainText("Figma");
-  await expect(dialog).toContainText("2 already configured in Acme Platform");
+  await expect(
+    dialog.getByRole("button", { name: /Connect now/ }),
+  ).toBeVisible();
 });
 
 test("a shared bot over the size limit blocks the move", async ({ page }) => {
@@ -56,17 +69,125 @@ test("a shared bot over the size limit blocks the move", async ({ page }) => {
   await expect(dialog.getByTestId("task-move-start")).toBeDisabled();
 });
 
-for (const state of ["checking", "clean", "outdated"]) {
+test("a missing offline answer keeps Move disabled until the person chooses", async ({
+  page,
+}) => {
+  const dialog = await open(page, "choices");
+  const move = dialog.getByTestId("task-move-start");
+  await expect(move).toBeDisabled();
+  await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
+  await dialog
+    .getByRole("radio", { name: /Move .*Newer messages are lost for good/ })
+    .click();
+  await expect(move).toBeEnabled();
+});
+
+test("simple and full reviews show different supported facts", async ({
+  page,
+}) => {
+  const simple = await open(page, "review-small");
+  const table = simple.getByRole("table");
+  await expect(
+    table.getByRole("columnheader", { name: /After Acme Platform/ }),
+  ).toBeVisible();
+  await expect(
+    table.getByRole("columnheader", { name: /Now Personal/ }),
+  ).toBeVisible();
+  await expect(table.getByRole("rowheader")).toHaveText([
+    "Owns and pays",
+    "Can open it",
+    "Can move it",
+    "Bots run on",
+  ]);
+  await expect(simple).not.toContainText("Maya Chen");
+
+  const full = await open(page, "review-rich");
+  await expect(full.getByRole("table")).toHaveCount(1);
+  const access = full.getByText("3 people lose access");
+  const people = full.getByText("Maya Chen, Kai Li and Belle Roy", {
+    exact: true,
+  });
+  await expect(people).toBeHidden();
+  await access.press("Enter");
+  await expect(people).toBeVisible();
+  await expect(full.getByTestId("task-move-start")).toHaveAccessibleDescription(
+    /1 private chat of Checkout Architect.*Running commands stop for Checkout Architect.*Cancelling won’t restart them.*access and links/,
+  );
+  await expect(full).toContainText("Newer messages");
+  await expect(full.getByRole("button", { name: /Stays/ })).toBeVisible();
+});
+
+test("private, kept, shared and team-to-team reviews show their own rows", async ({
+  page,
+}) => {
+  const added = await open(page, "review-private");
+
+  await expect(
+    added.getByRole("checkbox", { name: /Flame graph scratch/ }),
+  ).toBeChecked();
+
+  const stays = await open(page, "review-left");
+  const staysRow = stays.getByRole("button", { name: /Stays/ });
+
+  await expect(staysRow).toHaveAttribute("aria-expanded", "true");
+  await expect(stays).toContainText("3 uncommitted files");
+
+  const shared = await open(page, "review-shared");
+  await expect(shared).toContainText("everyone in Acme Platform as Editor");
+
+  const teams = await open(page, "review-teams");
+  await expect(teams).toContainText("Meridian Labs");
+});
+
+test("self-return, offline, old-copy, Slack and computer collision states keep their guards", async ({
+  page,
+}) => {
+  const back = await open(page, "review-return");
+  await expect(back.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await expect(
+    back.getByRole("button", { name: "Move to Personal" }),
+  ).toBeVisible();
+
+  const offline = await open(page, "review-return-off");
+  await expect(
+    offline.getByRole("checkbox", { name: /Move .* as saved on/ }),
+  ).toBeVisible();
+
+  const slack = await open(page, "review-connector");
+  await expect(
+    slack.getByRole("button", { name: /Connect now/ }),
+  ).toBeVisible();
+  const connected = await open(page, "review-connector-ready");
+  await expect(connected).toContainText("Connected");
+
+  const collision = await open(page, "review-host-conflict");
+  await expect(collision.getByTestId("task-move-start")).toBeDisabled();
+});
+
+test("the recipient review and phone review use the correct mode and viewport", async ({
+  page,
+}) => {
+  const accept = await open(page, "review-request");
+  await expect(accept.getByRole("button", { name: "Decline" })).toBeVisible();
+  await expect(accept.getByTestId("task-move-start")).toHaveText(
+    "Accept and move",
+  );
+
+  await page.setViewportSize({ width: 390, height: 740 });
+  const phone = await open(page, "review-rich");
+  const box = await phone.boundingBox();
+  expect(box?.width).toBe(390);
+  expect(box?.height).toBe(740);
+});
+
+for (const state of ["checking", "review-small"]) {
   test(`draws the ${state} state`, async ({ page }) => {
     const dialog = await open(page, state);
-    if (state === "clean") {
+    if (state === "review-small") {
       await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
     }
     if (state === "checking") {
       await expect(dialog.getByTestId("task-move-checking")).toBeVisible();
-    }
-    if (state === "outdated") {
-      await expect(dialog).toContainText("needs an update");
     }
   });
 }
@@ -134,9 +255,10 @@ test("recipient screen enables Decline immediately and guards physical host secr
   await expect(dialog.getByTestId("task-move-start")).toHaveText(
     "Accept and move",
   );
-  await expect(dialog).toContainText(
-    "Check STRIPE_SECRET_KEY on Personal MacBook Pro",
-  );
+  await dialog.getByRole("button", { name: /To set up/ }).click();
+  await expect(
+    dialog.getByRole("listitem").filter({ hasText: "STRIPE_SECRET_KEY" }),
+  ).toContainText("Check on Personal MacBook Pro");
   await expect(dialog).not.toContainText("Add variable");
 });
 
@@ -165,8 +287,8 @@ test("team-source omits raw emails and sub-agents discloses private visibility",
 
   const subDialog = await open(page, "sub-agents");
   await expect(
-    subDialog.getByTestId("task-move-private-under-shared"),
-  ).toContainText("1 private sub-bot under shared bots will move");
+    subDialog.locator('[data-slot="task-move-strip"]'),
+  ).toContainText("1 private chat of Checkout Architect");
 });
 
 test("walks review, Move, progress, and non-blocking Moved toast", async ({
@@ -184,15 +306,25 @@ test("walks review, Move, progress, and non-blocking Moved toast", async ({
 });
 
 const boxStates = [
+  "review-small",
+  "review-rich",
+  "review-private",
+  "review-left",
+  "review-setup",
+  "review-shared",
+  "review-teams",
+  "review-return",
+  "review-return-off",
+  "review-outdated",
+  "review-outdated-confirmed",
+  "review-connector",
+  "review-connector-ready",
+  "review-host-conflict",
+  "review-request",
   "choices",
-  "clean",
-  "details",
-  "checking",
   "blocker",
-  "outdated",
-  "team-source",
-  "sub-agents",
-  "person-local",
+  "checking",
+
   "person",
   "accept",
   "request-ended",
@@ -210,6 +342,11 @@ for (const state of boxStates) {
     page,
   }) => {
     const content = await open(page, state);
+    if (state.startsWith("review-") || state === "choices") {
+      await expect(
+        content.getByRole("table", { name: "What changes" }),
+      ).toBeVisible();
+    }
     const header = content.locator('[data-slot="dialog-header"]');
     const footer = content.locator('[data-slot="dialog-footer"]');
     const rootFontSize = await page.evaluate(() =>
@@ -245,7 +382,7 @@ for (const state of boxStates) {
       expect(head.height).toBe(4.75 * rootFontSize);
       expect(foot.height).toBe(4 * rootFontSize);
       expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
-      if (state === "checking") {
+      if (state === "checking" || state.startsWith("review-")) {
         const after = content.getByText(/^After/);
         await expect(after).toHaveCount(1);
         expect(
@@ -274,20 +411,10 @@ for (const state of boxStates) {
     }
 
     await expect(header).toContainText("Move “Checkout Flow Redesign”");
-    if (state === "details") {
-      const toggle = page.getByTestId("task-move-already-configured-toggle");
-      await toggle.focus();
-      await toggle.click();
-      await expect(toggle).toBeFocused();
-      const after = await content.boundingBox();
-      expect(after?.width).toBe(390);
-      expect(after?.height).toBe(560);
-      await expect(toggle).toBeInViewport({ ratio: 1 });
-      const body = page.getByTestId("task-move-setup-details");
-      expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
-        0,
-      );
-    }
+    if (state === "review-setup")
+      await expect(
+        content.getByRole("button", { name: /To set up/ }),
+      ).toHaveAttribute("aria-expanded", "true");
   });
 }
 
@@ -308,7 +435,7 @@ test("the review can scroll from the keyboard and the margin arrow clears at the
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
-  const dialog = await open(page, "choices");
+  const dialog = await open(page, "review-rich");
   const body = dialog.getByTestId("task-move-overview");
   const cue = body.locator("..").locator(":scope > svg");
   await expect(body).toHaveAttribute("tabindex", "0");
@@ -473,21 +600,23 @@ test("keeps long person routes readable and leaves the unknown source out", asyn
   ).toHaveCount(2);
 });
 
-test("keeps breadcrumb step and footer controls fitted at large text size", async ({
+test("keeps the Computer selector and setup disclosure fitted at large text size", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
   const dialog = await open(page, "layout-crumb");
-  const breadcrumb = dialog.getByTestId("task-move-crumb");
-  const step = dialog.getByText("Integrations & secrets", { exact: true });
-  expect(await step.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  const computer = dialog.getByRole("combobox", { name: "Computer" });
+  await expect(computer).toBeVisible();
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
     0,
   );
-  const crumbText = breadcrumb.locator("span.truncate");
-  expect(
-    await crumbText.evaluate((el) => el.scrollWidth > el.clientWidth),
-  ).toBe(true);
+  const after = dialog
+    .getByRole("columnheader", { name: /After Meridian/ })
+    .locator("span.truncate");
+  await expect(after).toHaveCSS("text-overflow", "ellipsis");
+  expect(await after.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
   const overview = await open(page, "layout-overview");
   const overviewButtons = overview
     .locator('[data-slot="dialog-footer"]')
@@ -510,34 +639,21 @@ test("keeps breadcrumb step and footer controls fitted at large text size", asyn
   ).toBe(true);
 });
 
-test("preserves deliberate middle scrolling and keeps a focused control visible after resize", async ({
+test("opens the setup disclosure by keyboard and preserves its focus after resize", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
-  const dialog = await open(page, "layout-crumb");
-  const body = dialog.getByTestId("task-move-setup-details");
-  const control = dialog.getByTestId("task-move-already-configured-toggle");
+  const dialog = await open(page, "review-rich");
+  const body = dialog.getByTestId("task-move-overview");
+  const control = dialog.getByRole("button", { name: /To set up/ });
   await control.focus();
   await expect(control).toBeInViewport();
-  await body.evaluate((el) => {
-    el.scrollTop = 0;
-  });
-  await nextFrames(page, 3);
-  await expect(control).not.toBeInViewport();
+  await control.press("Enter");
+  await expect(control).toHaveAttribute("aria-expanded", "true");
   await page.setViewportSize({ width: 390, height: 520 });
   await nextFrames(page, 3);
-  expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
   await expect(control).toBeFocused();
-  await expect(control).not.toBeInViewport();
-
-  await body.evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
   await expect(control).toBeInViewport({ ratio: 1 });
-  await nextFrames(page, 3);
-  await page.setViewportSize({ width: 390, height: 390 });
-  await nextFrames(page, 3);
-  await expect(control).toBeInViewport({ ratio: 1 });
-  expect(await dialog.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });

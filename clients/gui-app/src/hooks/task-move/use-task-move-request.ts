@@ -22,6 +22,7 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly checking: boolean;
   readonly startedByViewer: boolean;
+  readonly selfReturn: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
   readonly retryPersonal: (() => void) | null;
@@ -44,6 +45,7 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   return {
     checking: !open && closedLine === null && !startedByViewer,
     startedByViewer,
+    selfReturn: open && move.requestedByUserId === viewerId,
     closedLine,
     ...destination,
     ...askedOf(move, members),
@@ -60,7 +62,7 @@ function useHandoffEnvironments(fromId: string | null) {
     (environment) => environment.kind === "personal",
   );
   return {
-    teamName: team?.label ?? null,
+    teamName: team?.label === fromId ? null : displayPersonName(team?.label),
     retryPersonal:
       personal === undefined &&
       !directory.isFetching &&
@@ -85,7 +87,10 @@ function askedOf(
     (member) => member.userId === move.requestedByUserId,
   );
   return {
-    askedBy: displayPersonName(asker?.displayName),
+    askedBy:
+      asker?.displayName === asker?.userId
+        ? null
+        : displayPersonName(asker?.displayName),
     expiresAt: move.expiresAt,
   };
 }

@@ -175,8 +175,6 @@ describe("task move setup dependencies", () => {
     expect(model.alreadyConfigured.map((item) => item.label)).toEqual([
       "STRIPE_KEY",
     ]);
-    expect(model.summaryLine).toContain("1 secret missing");
-    expect(model.summaryLine).not.toContain("MacBook");
   });
 
   it.each([
@@ -412,61 +410,6 @@ describe("task move setup dependencies", () => {
     ).toBe(false);
   });
 
-  it("counts only the link that will pause and reports the one that keeps running last", () => {
-    const model = pre({
-      sourceFactsByChatId: new Map(),
-      bindingImpacts: [
-        {
-          chatId: "a",
-          provider: "linear",
-          scopeLabel: "OPS",
-          outcome: "may_pause",
-          keepsRunning: true,
-          canConnectToPrevent: false,
-        },
-        {
-          chatId: "a",
-          provider: "linear",
-          scopeLabel: "ENG",
-          outcome: "will_pause",
-          canConnectToPrevent: false,
-        },
-      ],
-    });
-    expect(model.summaryLine).toBe(
-      "1 trigger will pause · 1 connection keeps running",
-    );
-    expect(model.hasGaps).toBe(true);
-  });
-
-  it("reports rows but no gaps when every link keeps running", () => {
-    const model = pre({
-      sourceFactsByChatId: new Map(),
-      bindingImpacts: [
-        {
-          chatId: "a",
-          provider: "slack",
-          scopeLabel: "#eng",
-          outcome: "may_pause",
-          keepsRunning: true,
-          canConnectToPrevent: false,
-        },
-        {
-          chatId: "a",
-          provider: "jira",
-          scopeLabel: "PAY",
-          outcome: "may_pause",
-          keepsRunning: true,
-          canConnectToPrevent: false,
-        },
-      ],
-    });
-    expect(model.hasGaps).toBe(false);
-    expect(model.hasRows).toBe(true);
-    expect(model.summaryLine).toBe("2 connections keep running");
-    expect(model.slackWarningLine).toBeNull();
-  });
-
   it("keeps an unscoped link that keeps running apart from one that will pause", () => {
     const model = pre({
       sourceFactsByChatId: new Map(),
@@ -494,7 +437,7 @@ describe("task move setup dependencies", () => {
     ]);
   });
 
-  it("still counts a will_pause link as pausing when it also says it keeps running", () => {
+  it("respects a definite pause even with a conflicting keeps-running hint", () => {
     const model = pre({
       sourceFactsByChatId: new Map(),
       bindingImpacts: [
@@ -508,8 +451,9 @@ describe("task move setup dependencies", () => {
         },
       ],
     });
-    expect(model.summaryLine).toBe("1 trigger will pause");
-    expect(model.hasGaps).toBe(true);
+    expect(model.otherBindings.map((row) => row.outcome)).toEqual([
+      "will_pause",
+    ]);
   });
 
   it("captures safe snapshots and filters private or left-behind dependencies", () => {

@@ -80,7 +80,6 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "lib/comm-graph/held-feed.ts": "card-contract",
   "lib/comm-graph/held-stretch.ts": "held-cards",
   "lib/task-move/task-move-facts.ts": "task-move-plan",
-  "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",
   "stores/epics/open-epic/runtime/chat-record-table.ts": "merge",
