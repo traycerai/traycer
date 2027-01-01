@@ -88,6 +88,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { EditLosesCommentsNotice } from "@/components/chat/edit-loses-comments-notice";
 import { sentPrQuotes } from "@/lib/composer/attached-pr-quotes";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
@@ -305,6 +306,16 @@ interface UserBodyProps {
   actions: ChatMessageUserActions | null;
 }
 
+/** Whether the message has comments that its computer drops from an edit. */
+function editLosesComments(
+  editing: ChatMessageEditing,
+  message: ChatMessageModel,
+): boolean {
+  return (
+    editing.comments === null && (message.browserAnnotations ?? []).length > 0
+  );
+}
+
 export function UserMessageBody({
   actions,
   message,
@@ -343,10 +354,17 @@ export function UserMessageBody({
   }
 
   if (editing !== null) {
+    const losesComments = editLosesComments(editing, message);
     return courierSkin ? (
-      <CourierUserMessageEditor editing={editing} />
+      <CourierUserMessageEditor
+        editing={editing}
+        losesComments={losesComments}
+      />
     ) : (
-      <InlineUserMessageEditor editing={editing} />
+      <InlineUserMessageEditor
+        editing={editing}
+        losesComments={losesComments}
+      />
     );
   }
 
@@ -2484,9 +2502,8 @@ function CourierUserMessageEditButton(props: {
  */
 function CourierUserMessageEditor({
   editing,
-}: {
-  readonly editing: ChatMessageEditing;
-}): ReactNode {
+  losesComments,
+}: InlineUserMessageEditorProps): ReactNode {
   const phone = useIsMobileViewport();
   return (
     <div
@@ -2497,7 +2514,10 @@ function CourierUserMessageEditor({
       data-courier-user-message-editor=""
     >
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
-        <InlineUserMessageEditor editing={editing} />
+        <InlineUserMessageEditor
+          editing={editing}
+          losesComments={losesComments}
+        />
       </div>
       {editing.clearsLaterMessages ? (
         <p
@@ -2513,9 +2533,14 @@ function CourierUserMessageEditor({
   );
 }
 
-function InlineUserMessageEditor(props: {
-  editing: ChatMessageEditing;
-}): ReactNode {
+interface InlineUserMessageEditorProps {
+  readonly editing: ChatMessageEditing;
+  readonly losesComments: boolean;
+}
+
+function InlineUserMessageEditor(
+  props: InlineUserMessageEditorProps,
+): ReactNode {
   const { editing, quote } = useReplyQuoteEdit(props.editing);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
@@ -2796,6 +2821,9 @@ function InlineUserMessageEditor(props: {
           onReplaceContent={replaceContent}
           locked={editing.pending}
         />
+        {props.losesComments ? (
+          <EditLosesCommentsNotice hostId={tabHostId} />
+        ) : null}
       </>
     ),
     [
@@ -2805,9 +2833,11 @@ function InlineUserMessageEditor(props: {
       editing.currentEpicId,
       editing.onCommentsChange,
       editing.pending,
+      props.losesComments,
       quote,
       removeImageAttachment,
       replaceContent,
+      tabHostId,
     ],
   );
   const toolbar = useMemo(
