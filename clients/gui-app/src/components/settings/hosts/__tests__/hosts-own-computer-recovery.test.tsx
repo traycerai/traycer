@@ -296,7 +296,36 @@ describe("Settings waiting for this computer's first environment status", () => 
     await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
     expect(screen.queryByText(/quit Traycer/i)).toBeNull();
     expect(
-      screen.getByText("You removed Traycer from this computer"),
+      screen.getByText("Removing Traycer from this computer didn't finish"),
+    ).toBeTruthy();
+  });
+
+  it("restores the unfinished removal notice when Reinstall cannot clear it", async () => {
+    const page = await mountRecovery({
+      state: "incomplete",
+      section: "providers",
+      status: "local",
+    });
+    vi.mocked(page.management.clearRemoval).mockImplementationOnce(async () => {
+      await page.clear.promise;
+      throw new Error("Could not clear removal");
+    });
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Reinstall Traycer" },
+        FAST_WAIT,
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Reinstall Traycer" }),
+      ).toBeNull();
+    }, FAST_WAIT);
+    page.clear.resolve();
+    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    expect(
+      screen.getByText("Removing Traycer from this computer didn't finish"),
     ).toBeTruthy();
   });
 

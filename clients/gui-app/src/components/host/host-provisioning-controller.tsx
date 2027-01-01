@@ -12,6 +12,7 @@ import type {
   ConvergeReadyOk,
   HostControllerStatus,
   HostEnsureFailure,
+  HostRemovalState,
   IRunnerHost,
   LocalHostSnapshot,
   MutationOutcome,
@@ -392,10 +393,10 @@ function useHostProvisioning(args: {
     // provisioning spinner immediately. Also mirror it into the removal-state
     // query cache - otherwise a `true` it fetched before this click would
     // still OR back in below and hold the surface on `removed`.
+    const removalKey = runnerQueryKeys.hostRemovalState(management);
+    const previous = queryClient.getQueryData<HostRemovalState>(removalKey);
     setRemoved(false);
-    queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
-      removedByUser: false,
-    });
+    queryClient.setQueryData(removalKey, { removedByUser: false });
     void management.clearRemoval().then(
       () => run(false, "reinstall"),
       (error: unknown) => {
@@ -404,9 +405,10 @@ function useHostProvisioning(args: {
         // surface instead of flashing a spinner through a wasted round-trip;
         // the user can retry Reinstall.
         setRemoved(true);
-        queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
-          removedByUser: true,
-        });
+        queryClient.setQueryData(
+          removalKey,
+          previous ?? { removedByUser: true },
+        );
         // The restore alone was the entire feedback, and it is ambiguous: the
         // Reinstall button reappearing looks identical to a click that never
         // registered. Say the request failed, through the shared runner

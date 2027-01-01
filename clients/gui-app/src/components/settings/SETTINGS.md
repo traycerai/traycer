@@ -843,10 +843,11 @@ then a failed status read shows the usual error and Retry.
 
 While that computer's host is unavailable, every waiting Environment page on
 desktop offers **Start Traycer** once the startup wait expires. A recorded
-removal shows “You removed Traycer from this computer” and **Reinstall
-Traycer**, even if removal did not finish. If clearing the removal fails,
-the app shows a toast and offers Reinstall again. When the host lists fail
-and there is no host row, the list notice and its retry stay above the card.
+removal offers **Reinstall Traycer** under “You removed Traycer from this
+computer” or, for an unfinished removal, “Removing Traycer from this computer
+didn't finish”. If clearing the removal fails, the app shows a toast and
+offers Reinstall again. When the host lists fail and there is no host row,
+the list notice and its retry stay above the card.
 
 The button is busy while the host starts. A failed start shows the reason and
 **Try again** even after leaving and reopening Settings. A change between

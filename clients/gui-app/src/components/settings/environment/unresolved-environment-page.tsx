@@ -194,13 +194,14 @@ function OwnComputerWait(props: {
 
   const action = recoveryAction(host, removal.isLoading);
   if (action === null) return props.children;
+  const removedTitle = removal.data?.removalIncomplete
+    ? "Removing Traycer from this computer didn't finish"
+    : "You removed Traycer from this computer";
   const card = (
     <HostScopeNotice
       tone="idle"
       title={
-        host.removed
-          ? "You removed Traycer from this computer"
-          : "Traycer isn't running on this computer"
+        host.removed ? removedTitle : "Traycer isn't running on this computer"
       }
       detail={action.detail}
       testId="settings-start-traycer"
