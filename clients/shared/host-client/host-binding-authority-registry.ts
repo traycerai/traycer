@@ -64,21 +64,23 @@ export class HostBindingAuthorityRegistry {
     requested: HostDirectoryEntry,
     current: HostDirectoryEntry | null,
   ): HostBindingAuthority {
-    if (this.disposed || current === null) {
-      const stale = this.bindings.get(requested.hostId);
-      stale?.withdrawal.abort();
-      stale?.controller.abort("host-binding-stale");
-      this.bindings.delete(requested.hostId);
-      throw new StaleHostBindingAuthorityError(requested.hostId);
-    }
-    if (!sameTransport(requested, current)) {
-      // The caller's routed entry is stale, not the stored binding. Keep the
-      // latter live for default and other routed requests that already hold it.
+    const transport = !this.disposed && current ? snapshot(current) : null;
+    if (!transport || !sameSnapshot(snapshot(requested), transport)) {
+      // A stale request cannot retire a usable binding. A confirmed refusal
+      // for that host still withdraws it, even if the requested route is stale.
+      if (
+        !transport ||
+        (transport.hostId === requested.hostId && transport.refused)
+      ) {
+        const stale = this.bindings.get(requested.hostId);
+        this.bindings.delete(requested.hostId);
+        stale?.withdrawal.abort();
+        stale?.controller.abort("host-binding-stale");
+      }
       throw new StaleHostBindingAuthorityError(requested.hostId);
     }
 
-    const transport = snapshot(current);
-    const previous = this.bindings.get(current.hostId);
+    const previous = this.bindings.get(transport.hostId);
     if (previous !== undefined && sameSnapshot(previous.transport, transport)) {
       return previous;
     }
@@ -110,7 +112,7 @@ export class HostBindingAuthorityRegistry {
       withdrawal,
       transport,
     };
-    this.bindings.set(current.hostId, binding);
+    this.bindings.set(transport.hostId, binding);
     return binding;
   }
 
@@ -138,13 +140,6 @@ function snapshot(entry: HostDirectoryEntry): HostTransportSnapshot {
       hasReadyRemoteSession(entry.hostId),
     ),
   };
-}
-
-function sameTransport(
-  requested: HostDirectoryEntry,
-  current: HostDirectoryEntry,
-): boolean {
-  return sameSnapshot(snapshot(requested), snapshot(current));
 }
 
 function sameSnapshot(

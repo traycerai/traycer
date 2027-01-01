@@ -1,5 +1,4 @@
 import { hostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import { HOST_BINDING_DISPLACED } from "../../host-client/host-binding-authority-error";
 import {
   observeHostRegistrations,
   type RemoteContext,
@@ -475,8 +474,7 @@ function mayDeliverReply(
     // Dispatch can end before a successful reply. Only the registry's
     // displacement carries a separate lifetime for the original request.
     (!signal?.aborted ||
-      (signal.reason === HOST_BINDING_DISPLACED &&
-        hostWithdrawal(signal)?.aborted === false) ||
+      hostWithdrawal(signal)?.aborted === false ||
       (signal.reason instanceof DOMException &&
         signal.reason.name === "TimeoutError")) &&
     entry.retirement !== "refusal" &&

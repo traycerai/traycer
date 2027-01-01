@@ -784,9 +784,10 @@ function combineAbortSignals(
         (signal) => signal !== undefined,
       );
       withHostWithdrawal(controller.signal, AbortSignal.any(remaining));
-      controller.abort(HOST_BINDING_DISPLACED);
-    } else controller.abort();
+    }
     dispose();
+    // A queued caller can receive the reason directly. Keep its AbortError.
+    controller.abort();
   }
   // Dispatch cancellation carries the caller's own reason.
   function abortDispatch(): void {

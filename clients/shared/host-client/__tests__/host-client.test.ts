@@ -1097,6 +1097,21 @@ describe("HostClient", () => {
       rig.client.dispose();
     });
 
+    it("returns AbortError without dispatching a queued call on a replaced binding", async () => {
+      const rig = await queueBehindActive();
+      const refused = expect(rig.queued).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      const next = { ...mockLocalHostEntry, version: "0.0.1-mock" };
+      rig.client.getAuthorityRegistry().capture(next, next);
+      rig.release();
+      await refused;
+      await rig.active;
+      expect(rig.ping).toHaveBeenCalledTimes(1);
+      expect(rig.handedOff).not.toHaveBeenCalled();
+      rig.client.dispose();
+    });
+
     it("never tells the caller when its guard stops it in the queue", async () => {
       const rig = await queueBehindActive();
       const refused = expect(rig.queued).rejects.toBeInstanceOf(

@@ -446,6 +446,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
       "replace-only",
       "caller-cancel",
       "refused-then-back",
+      "stale-refused-then-back",
     ] as const)(
       "borrower checks withdrawal independently of replacement %s",
       async (order) => {
@@ -474,6 +475,8 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         const row = keyedRow(relay, hostId);
         const host = hostListItemToDirectoryEntry(row, input.relayAttachUrl);
         const binding = bindings.capture(host, host);
+        const refused =
+          order === "refused-then-back" || order === "stale-refused-then-back";
         const send = RemoteSession.prototype.sendUnary;
         vi.spyOn(RemoteSession.prototype, "sendUnary").mockImplementation(
           async function (
@@ -506,14 +509,16 @@ describe("createRemoteHostTransport old and new handshakes", () => {
             if (changed.hosts.length !== 1) throw new Error("no successor");
             if (order === "replace-first") control.abort();
             if (order === "caller-cancel") caller.abort();
-            if (order === "refused-then-back") {
+            if (refused) {
               const next = { ...host, websocketUrl: SECOND_ROUTE };
               bindings.capture(next, next);
               const offline = hostListItemToDirectoryEntry(
                 { ...row, status: { ...row.status, connectivity: "offline" } },
                 input.relayAttachUrl,
               );
-              bindings.capture(offline, offline);
+              if (order === "stale-refused-then-back")
+                expect(() => bindings.capture(next, offline)).toThrow();
+              else bindings.capture(offline, offline);
               bindings.capture(host, host);
             }
             return result;
@@ -523,7 +528,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
           const reply = borrow.sendUnary(
             "host.status",
             {},
-            order === "refused-then-back" ? binding.abortSignal : caller.signal,
+            refused ? binding.abortSignal : caller.signal,
             undefined,
           );
           if (order === "replace-only")
