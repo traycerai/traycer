@@ -1227,6 +1227,93 @@ describe("desktop registration settlement", () => {
     expect(await list(seven)).toMatchObject({ kind: "present" });
   });
 
+  it("keeps the first registration usable when the same pair arrives during sync", async () => {
+    const views: Extract<DirectoryResult, { kind: "partial" | "complete" }>[] =
+      [];
+    const reader = new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: logger.info,
+        live: {
+          current: () => true,
+          bearer: () => "test",
+          changed: (view) => views.push(view),
+        },
+      },
+      false,
+    );
+    const gate = pause("sync");
+    const saving = reader.accept([seven]);
+    await gate.entered;
+    const status = () => views[0].lookup(seven.hostId).kind;
+    const initial = status();
+    const duplicate = list(seven);
+    const during = status();
+    gate.release();
+    await saving;
+    reader.finish();
+    expect(await duplicate).toMatchObject({ kind: "present" });
+    expect([initial, during, status()]).toEqual([
+      "present",
+      "present",
+      "present",
+    ]);
+  });
+
+  it("isolates a damaged registration without losing or overwriting its neighbor", async () => {
+    const path = join(directoryPath, "host-key-pins.json");
+    const bad = { ...seven, hostId: "damaged" };
+    await list(seven);
+    await list(bad);
+    const disk = saved();
+    const damaged = {
+      [registry]: { registrationRevision: "invalid", extra: "preserved" },
+    };
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...disk,
+        registrations: { ...disk.registrations, damaged },
+      }),
+    );
+    reopen();
+    expect(await list({ ...fifteen, registrationRevision: "7" })).toMatchObject(
+      { reason: "conflict" },
+    );
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+    expect(await list(bad)).toMatchObject({ kind: "withheld" });
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(saved().registrations).toMatchObject({
+      damaged,
+      [seven.hostId]: { [registry]: { registrationRevision: "15" } },
+    });
+    expect(changes()).toHaveLength(1);
+    reopen();
+    expect(await list(seven)).toMatchObject({ reason: "stale" });
+  });
+
+  it("keeps stored pins and refuses first contact with an unreadable registration section", async () => {
+    await list(seven);
+    const path = join(directoryPath, "host-key-pins.json");
+    const before = JSON.stringify({ ...saved(), registrations: [] });
+    writeFileSync(path, before);
+    reopen();
+    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
+    expect(await list({ ...seven, hostId: "unknown" })).toMatchObject({
+      kind: "withheld",
+    });
+    expect(await installedStore.current?.read(seven.hostId)).toBe(
+      seven.publicKey,
+    );
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
   const replacement = {
     ...hostRow(fifteen.pqPublicKey),
     owner,

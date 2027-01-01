@@ -78,17 +78,24 @@ const metadataSchema = z.object({
 const payloadSchema = z.object({
   pins: z.record(z.string(), z.string()).default({}),
   pqPins: z.record(z.string(), pqPinSchema).nullable().default({}).catch(null),
-  registrations: z
-    .record(z.string(), z.record(z.string(), metadataSchema))
-    .optional(),
+  // Keep unreadable hosts verbatim when saving a different computer.
+  registrations: z.record(z.string(), z.unknown()).nullish().catch(null),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
 
 const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
-function parsePayload(value: unknown): Payload {
-  return payloadSchema.parse(value);
+const histories = z.record(z.string(), metadataSchema).optional();
+
+function historiesFor({ registrations }: Payload, id: string) {
+  if (registrations === null)
+    throw new Error("unreadable registration history");
+  return histories.parse(registrations?.[id]);
+}
+
+function hasHistory({ registrations }: Payload, id: string) {
+  return registrations === null || registrations?.[id] !== undefined;
 }
 
 function copyPayload(payload: Payload): Payload {
@@ -105,7 +112,7 @@ function historyFor(
   registry: string,
   hostId: string,
 ): RegistrationHistory | null {
-  const entries = payload.registrations?.[hostId];
+  const entries = historiesFor(payload, hostId);
   const metadata = entries?.[registry];
   if (entries && !metadata) return null;
   const { keys, pending, registrationRevision } = metadata ?? {};
@@ -125,7 +132,7 @@ function historyFor(
 }
 
 function requiresPq(payload: Payload, registry: string, hostId: string) {
-  const entries = payload.registrations?.[hostId];
+  const entries = historiesFor(payload, hostId);
   return (
     !!entries?.[registry]?.pending ||
     (!!payload.pqPins?.[hostId] &&
@@ -141,7 +148,7 @@ function writeHistory(
   history: RegistrationHistory,
 ): void {
   const { publicKey, pqPublicKey, registrationRevision } = history.accepted;
-  const entries = payload.registrations?.[hostId];
+  const entries = historiesFor(payload, hostId);
   const separate =
     entries !== undefined &&
     (!Object.hasOwn(entries, registry) || entries[registry].keys !== undefined);
@@ -255,7 +262,7 @@ export async function verifyDesktopHostKey(request: Review): Promise<boolean> {
 
 export function installDesktopHostKeyPins(): void {
   const filePath = join(app.getPath("userData"), STORE_FILE_NAME);
-  const file = createJsonFileStore<Payload>(filePath, FALLBACK, parsePayload);
+  const file = createJsonFileStore(filePath, FALLBACK, payloadSchema.parse);
   // Concurrent first contacts must share the same initial read.
   let initialized = false;
   let cached = FALLBACK;
@@ -273,14 +280,10 @@ export function installDesktopHostKeyPins(): void {
     pendingWrites += 1;
     writeEpoch += 1;
     const result = writes.then(action);
-    writes = result.then(
-      () => {
-        pendingWrites -= 1;
-      },
-      () => {
-        pendingWrites -= 1;
-      },
-    );
+    const finish = () => {
+      pendingWrites -= 1;
+    };
+    writes = result.then(finish, finish);
     return result;
   };
   const loaded = (): Promise<Payload> => {
@@ -302,8 +305,8 @@ export function installDesktopHostKeyPins(): void {
   // The same queue also serializes first contact and manual review. Reserve
   // by value before joining it: a second equal answer owns its own access.
   const registrations = new Map<string, Map<string, Entry>>();
-  const hasRegistration = (id: string) =>
-    registrations.has(id) || cached.registrations?.[id] !== undefined;
+  const registered = (id: string, disk: Payload) =>
+    registrations.has(id) || hasHistory(cached, id) || hasHistory(disk, id);
 
   function entryFor(registry: string, offer: RegistrationOffer): Entry {
     const { hostId, minimum } = offer;
@@ -311,7 +314,7 @@ export function installDesktopHostKeyPins(): void {
     const existing = entries.get(registry);
     if (existing) return existing;
     const durable = historyFor(cached, registry, hostId);
-    const held = cached.registrations?.[hostId] ? null : minimum;
+    const held = hasHistory(cached, hostId) ? null : minimum;
     const prior = durable?.accepted;
     const same = held && prior && held.accepted.publicKey === prior.publicKey;
     if (
@@ -334,12 +337,10 @@ export function installDesktopHostKeyPins(): void {
 
   let dispatched: Dispatch | null = null;
 
-  function awaitingInstall(registry: string, hostId: string) {
-    return (
-      !!dispatched &&
-      dispatched.registry === registry &&
-      dispatched.writes.has(hostId)
-    );
+  function competingSave(registry: string, offer: RegistrationOffer) {
+    const prior =
+      dispatched?.registry === registry && dispatched.writes.get(offer.hostId);
+    return !!prior && replaces(prior.accepted, offer.value);
   }
 
   function installed(disk: Payload, registry: string, hostId: string) {
@@ -475,16 +476,14 @@ export function installDesktopHostKeyPins(): void {
   const ordered: RegistrationStore = {
     get(registry, hostId) {
       const state = visible(registry, hostId);
-      return state &&
-        (state.pending ?? state.accepted).registrationRevision !== undefined
-        ? state
-        : null;
+      if (!state) return null;
+      const floor = state.pending ?? state.accepted;
+      return floor.registrationRevision === undefined ? null : state;
     },
     legacy(registry, hostId) {
       const state = visible(registry, hostId);
-      return state &&
-        !state.pending &&
-        state.accepted.registrationRevision === undefined
+      if (!state || state.pending) return null;
+      return state.accepted.registrationRevision === undefined
         ? state.accepted
         : null;
     },
@@ -528,7 +527,7 @@ export function installDesktopHostKeyPins(): void {
           const previous =
             registrations.get(hostId)?.get(registry)?.history ?? null;
           const entry = entryFor(registry, offer);
-          const item = reserve(entry, offer, awaitingInstall(registry, hostId));
+          const item = reserve(entry, offer, competingSave(registry, offer));
           if (typeof item === "string") receipts.set(hostId, { kind: item });
           else batch.push(item);
           if (!isDeepStrictEqual(previous, entry.history)) changed.push(hostId);
@@ -548,7 +547,7 @@ export function installDesktopHostKeyPins(): void {
           if (
             !live(item) ||
             entry.conflict ||
-            awaitingInstall(registry, hostId)
+            competingSave(registry, item.offer)
           )
             continue;
           if (item.target.pending) ready.set(hostId, { kind: "missing-key" });
@@ -673,7 +672,7 @@ export function installDesktopHostKeyPins(): void {
         // Do not save a fallback-empty load over an unreadable file. The
         // classical read still has its historical fallback behavior.
         const disk = copyPayload(await compare());
-        if (hasRegistration(hostId) || disk.registrations?.[hostId])
+        if (registered(hostId, disk))
           throw new Error("host registration superseded pin");
         const incumbent = disk.pins[hostId];
         if (incumbent !== undefined) {
@@ -700,7 +699,7 @@ export function installDesktopHostKeyPins(): void {
       await loaded();
       return serialize(async () => {
         const disk = copyPayload(await compare());
-        if (hasRegistration(hostId) || disk.registrations?.[hostId])
+        if (registered(hostId, disk))
           throw new Error("host registration superseded pin");
         const pinnedStatic = disk.pins[hostId];
         if (
@@ -738,7 +737,7 @@ export function installDesktopHostKeyPins(): void {
     // Manual review ends at the first numbered reservation.
     const entries = () => Array.from(registrations.get(hostId)?.values() ?? []);
     const legacyOnly = () =>
-      !current.registrations?.[hostId] &&
+      !hasHistory(current, hostId) &&
       !entries().some(
         ({ history }) =>
           history?.pending ||
@@ -749,7 +748,7 @@ export function installDesktopHostKeyPins(): void {
     const canConfirm = (disk: Payload) =>
       isCurrent() &&
       legacyOnly() &&
-      !disk.registrations?.[hostId] &&
+      !hasHistory(disk, hostId) &&
       current.pins[hostId] === incumbent;
     const matchingHost = async (): Promise<HostListItem | null> => {
       const host = await readHost();
