@@ -854,6 +854,8 @@ function omissionMessage(group: ConnectorOmissionGroup): string {
   return why + " Give the connectors different names.";
 }
 
+const connectorNames = new Intl.ListFormat("en");
+
 function connectorCard(
   group: ConnectorOmissionGroup,
   id: string,
@@ -871,7 +873,7 @@ function connectorCard(
     const id = catalogueId(key);
     return id ? (connectorCatalogueName(id) ?? key) : key;
   });
-  const names = new Intl.ListFormat("en").format(labels);
+  const names = connectorNames.format(labels);
   let subject = names;
   if (!settings && !keys.includes("A connector")) {
     subject = (single ? "The connector " : "The connectors ") + names;
