@@ -1,8 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  deriveHarnessModelPickerPresentation,
-  modelPickerLabel,
-} from "@/components/home/pickers/harness-model-picker-presentation";
+import { deriveHarnessModelPickerPresentation } from "@/components/home/pickers/harness-model-picker-presentation";
 import { chatMaxModeContextForToolbar } from "@/components/home/data/model-max-mode";
 import type { SavedModelLook } from "@/components/chat/chat-model-label";
 import type { ModelOption } from "@/components/home/data/landing-options";
@@ -24,6 +21,14 @@ const MODEL: ModelOption = {
     { id: "ultrafast", label: "Ultrafast", description: null },
   ],
   metadata: maxModeOf([null, "medium"]),
+};
+
+const CLAUDE_DEFAULT: ModelOption = {
+  ...MODEL,
+  harnessId: "claude",
+  slug: "default",
+  label: "Default (Sonnet 4.6)",
+  metadata: { resolvedModel: "claude-opus-5-6" },
 };
 
 function maxModeOf(efforts: ReadonlyArray<string | null>) {
@@ -57,6 +62,7 @@ function chipOf(input: {
     selection: { harnessId: "cursor", modelSlug: "m", profileId: "p" },
     models: [],
     selectedModel,
+    listedModel: null,
     heldModelName: "Model",
     savedLook,
     reasoningFooter: {
@@ -76,17 +82,40 @@ function chipOf(input: {
 }
 
 describe("the model chip before the computer's lists are there", () => {
-  it("names Claude's default as last seen, and plainly when never seen", () => {
-    const selection = {
-      harnessId: "claude",
-      modelSlug: "default",
-      profileId: null,
-    } as const;
-    expect(modelPickerLabel(selection, "Default (Opus 5.6)")).toBe(
-      "Default (Opus 5.6)",
-    );
-    expect(modelPickerLabel(selection, "default")).toBe("Default");
-  });
+  it.each([
+    { held: "", listedModel: null, label: "Default" },
+    { held: "Default (Opus 5.6)", listedModel: null, label: "Default" },
+    {
+      held: "Default",
+      listedModel: CLAUDE_DEFAULT,
+      label: "Default (Opus 5.6)",
+    },
+  ])(
+    "names Claude's default from its listed row alone ($held, $label)",
+    ({ held, listedModel, label }) => {
+      expect(
+        deriveHarnessModelPickerPresentation({
+          selection: {
+            harnessId: "claude",
+            modelSlug: "default",
+            profileId: null,
+          },
+          models: [],
+          selectedModel: null,
+          listedModel,
+          heldModelName: held,
+          savedLook: null,
+          reasoningFooter: null,
+          serviceTierFooter: null,
+          harnessesPending: false,
+          modelsPending: true,
+          selectedHarnessAvailable: true,
+          selectedHarnessProfiles: [],
+          selectedHarnessRemovedProfiles: [],
+        }).label,
+      ).toBe(label);
+    },
+  );
 
   it("draws the chat's own effort and speed on the row its tab kept", () => {
     expect(

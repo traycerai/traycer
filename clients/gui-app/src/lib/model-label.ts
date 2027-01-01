@@ -14,7 +14,7 @@ export function modelLabelForDisplay(
 }
 
 /** Family and version in a Claude model id. A date after them is no version. */
-const CLAUDE_MODEL_ID = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/;
+const CLAUDE_MODEL_ID = /claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?!\d)/;
 
 /**
  * Claude's `default` with the model it runs on this account, such as

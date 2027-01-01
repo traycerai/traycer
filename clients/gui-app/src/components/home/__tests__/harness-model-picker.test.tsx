@@ -6782,6 +6782,11 @@ describe("<HarnessModelPicker />", () => {
       expect(
         screen.getByText("Not offered for Default (Opus 5.6)"),
       ).toBeDefined();
+      act(() => harness.store.setState({ sandboxRunTarget: "staged" }));
+      expect(chipText("Default")).not.toContain("Opus");
+      expect(screen.getByText("Not offered for Default")).toBeDefined();
+      act(() => harness.store.setState({ sandboxRunTarget: null }));
+      expect(chipText("Default")).toContain("Default (Opus 5.6)");
       expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
       expect(
         screen.getByRole("option", { name: OFFERING.label, selected: false }),

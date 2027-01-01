@@ -16,7 +16,7 @@ import {
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   findSelectedModel,
-  modelChipLabel,
+  modelDisplayLabel,
   autoModeOfferableHere,
   normalizePermissionMode,
   normalizeReasoningForModel,
@@ -1050,7 +1050,7 @@ export function withoutDefaultAccount(
 export function chipModelName(state: ComposerToolbarState): string {
   return state.selectedModel === null
     ? state.selection.modelSlug
-    : modelChipLabel(state.selectedModel);
+    : modelDisplayLabel(state.selectedModel);
 }
 
 export function settingsFromDerived(

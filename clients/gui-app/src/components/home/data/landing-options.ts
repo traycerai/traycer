@@ -17,8 +17,7 @@ import {
   type PermissionMode as ProtocolPermissionMode,
   type SelectablePermissionMode,
 } from "@traycer/protocol/persistence/epic/foundation";
-import { claudeDefaultLabel, modelLabelForDisplay } from "@/lib/model-label";
-import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
+import { modelLabelForDisplay } from "@/lib/model-label";
 import { sortReasoningEffortOptions } from "@traycer/protocol/host/agent/gui/reasoning-effort-order";
 import {
   agentGuiListHarnessesV100,
@@ -594,14 +593,7 @@ export function findModelLabel(
   selection: HarnessModelSelection,
 ): string {
   const model = findSelectedModel(models, selection);
-  return model === null ? "Select model" : modelChipLabel(model);
-}
-
-/** The name of a pick: Claude's `default` also says which model it runs. */
-export function modelChipLabel(model: ModelOption): string {
-  return isClaudeDefaultModel(model.harnessId, model.slug)
-    ? claudeDefaultLabel(model)
-    : modelDisplayLabel(model);
+  return model === null ? "Select model" : modelDisplayLabel(model);
 }
 
 export function modelDisplayLabel(model: ModelOption): string {

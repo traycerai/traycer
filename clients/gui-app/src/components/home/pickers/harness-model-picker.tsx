@@ -45,7 +45,8 @@ import {
   serviceTierControlForModel,
   standardServiceTierLabel,
   findReasoningOptionsForModel,
-  modelChipLabel,
+  findSelectedModel,
+  modelDisplayLabel,
   type HarnessModelSelection,
   type HarnessOption,
   type ModelOption,
@@ -463,6 +464,7 @@ function useUltracodePickerControls(
   selection: HarnessModelSelection,
   models: {
     readonly selected: ModelOption | null;
+    readonly listed: ModelOption | null;
     readonly saved: SavedModelLook | null;
   },
 ): {
@@ -500,7 +502,8 @@ function useUltracodePickerControls(
               selection,
               selectedModel === null
                 ? selection.modelSlug
-                : modelChipLabel(selectedModel),
+                : modelDisplayLabel(selectedModel),
+              models.listed,
             ),
             onChange,
           }
@@ -649,7 +652,7 @@ function useChipLook(
     if (key && row && catalogAt) {
       const display = {
         slug: modelSlug,
-        label: modelChipLabel(row),
+        label: modelDisplayLabel(row),
         catalogAt,
         account: null,
         accountAt: 0,
@@ -1215,6 +1218,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   }, [refreshCatalog]);
   const selected = selectedModelsState({
     sandboxPick,
+    selection,
     hostCatalog: selectedModelsQuery.data,
     hostModelsPending: selectedModelsQuery.isPending,
     hostFetchEnabled: selectedHarnessRefetchGate,
@@ -1281,7 +1285,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     store,
     withUltracode,
     selection,
-    { selected: selectedModel, saved: savedLook },
+    { selected: selectedModel, listed: selected.listed, saved: savedLook },
   );
   const presentation = useMemo(
     () =>
@@ -1289,6 +1293,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         ...selectedProfiles,
         models: selectedModels,
         selectedModel,
+        listedModel: selected.listed,
         heldModelName,
         savedLook,
         reasoningFooter,
@@ -1306,6 +1311,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       selected.available,
       selectedModels,
       selectedModel,
+      selected.listed,
       selectedProfiles,
       serviceTierFooter,
       heldModelName,
@@ -2646,6 +2652,7 @@ function hostAnswersSelectedHarness(
 /** The selected harness's models, from the cloud for a sandbox's Traycer pick. */
 function selectedModelsState(input: {
   readonly sandboxPick: SandboxTraycerPick;
+  readonly selection: HarnessModelSelection;
   readonly hostCatalog:
     | { readonly models: ReadonlyArray<ModelOption> }
     | undefined;
@@ -2655,13 +2662,22 @@ function selectedModelsState(input: {
   readonly activityEnabled: boolean;
 }): {
   readonly models: ReadonlyArray<ModelOption>;
+  /** The pick's row in the list of where the send runs; `null` without one. */
+  readonly listed: ModelOption | null;
   readonly pending: boolean;
   readonly available: boolean;
 } {
-  const { sandboxPick } = input;
+  const { sandboxPick, selection } = input;
   if (sandboxPick.models === null) {
+    const models = input.hostCatalog?.models ?? EMPTY_MODELS;
     return {
-      models: input.hostCatalog?.models ?? EMPTY_MODELS,
+      models,
+      // A staged sandbox runs the pick on its own account, which the source
+      // computer's list does not speak for.
+      listed:
+        sandboxPick.target === "staged"
+          ? null
+          : findSelectedModel(models, selection),
       // A disabled query without cached data still reports pending, even
       // though it will make no fetch and must not draw a spinner.
       pending: input.hostFetchEnabled && input.hostModelsPending,
@@ -2670,6 +2686,7 @@ function selectedModelsState(input: {
   }
   return {
     models: sandboxPick.models,
+    listed: findSelectedModel(sandboxPick.models, selection),
     pending: input.activityEnabled && !sandboxPick.modelsLoaded,
     available: true,
   };

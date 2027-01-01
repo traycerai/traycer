@@ -28,6 +28,7 @@ describe("claudeDefaultLabel", () => {
     ["claude-haiku-4-5-20251001", "Default (Haiku 4.5)"],
     ["claude-sonnet-4-20250514", "Default (Sonnet 4)"],
     ["us.anthropic.claude-opus-5-6-v1:0", "Default (Opus 5.6)"],
+    ["anthropic/claude-opus-4.8", "Default (Opus 4.8)"],
     ["gateway-routed-model", "Default"],
   ])("names %s from the id, not from the row's label", (id, label) => {
     expect(claudeDefaultLabel(claudeDefault({ resolvedModel: id }))).toBe(
