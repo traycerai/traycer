@@ -402,17 +402,18 @@ function useTaskMoveWrite(
       if (disposition === "ignore") return refresh(taskId);
       const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
       if (disposition === "verify") {
-        // The poll saw another finished move while Start was pending. Only
-        // a fresh read can tell which came last. If it fails, the accepted
-        // start keeps polling until the server can confirm the move.
+        // A poll saw another finished move during Start. Check which came
+        // last, but let a later poll win even if it returned identical data.
         await queryClient.cancelQueries({ queryKey, exact: true });
         if (!current()) return;
-        const latest = await readTaskMove(session.auth, taskId).catch(
+        const before = queryClient.getQueryState(queryKey)?.dataUpdateCount;
+        const checked = await readTaskMove(session.auth, taskId).catch(
           () => answer,
         );
         if (!current()) return;
-        queryClient.setQueryData(queryKey, latest);
-        if (isReadForMove(latest, call.body.moveId))
+        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before)
+          queryClient.setQueryData(queryKey, checked);
+        if (cachedMove(taskId)?.moveId === call.body.moveId)
           overMenu(() => onAnswer?.(answer, call));
         return;
       }

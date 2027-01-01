@@ -494,12 +494,13 @@ describe("useTaskMoveSendMutation", () => {
     expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
 
     async function finish(result: TaskMoveRead | { kind: "unavailable" }) {
+      const callsBefore = getCalls().length;
       await act(async () => {
         fresh.resolve(result);
         await pending;
         olderPoll.resolve(otherMove);
       });
-      expect(getCalls()).toHaveLength(4);
+      expect(getCalls()).toHaveLength(callsBefore);
       return queryClient.getQueryData<TaskMoveRead>(queryKey);
     }
     return { finish, onAnswer, read, queryKey };
@@ -559,6 +560,64 @@ describe("useTaskMoveSendMutation", () => {
     const { finish, onAnswer } = await startWhilePollFindsEndedMove();
     act(() => useAuthStore.setState({ status: "signed-out" }));
     expect(await finish(accepted)).toEqual(otherMove);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  async function finishAfterPoll(
+    polled: TaskMoveRead,
+    verification: TaskMoveRead | { kind: "unavailable" },
+  ) {
+    const { finish, onAnswer, queryKey } = await startWhilePollFindsEndedMove();
+    harness.taskMove.mockResolvedValueOnce(polled);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(getCalls()).toHaveLength(5);
+    expect(queryClient.getQueryData(queryKey)).toEqual(polled);
+    const count = queryClient.getQueryState(queryKey)?.dataUpdateCount;
+    const cached = await finish(verification);
+    expect(cached).toEqual(polled);
+    expect(queryClient.getQueryState(queryKey)?.dataUpdateCount).toBe(count);
+    return { cached, onAnswer };
+  }
+
+  it.each([
+    { outcome: "returns preparing", result: accepted },
+    { outcome: "fails", result: { kind: "unavailable" } as const },
+  ])(
+    "keeps Cancel unavailable after a poll sees the commit and verification $outcome",
+    async ({ result }) => {
+      const { cached, onAnswer } = await finishAfterPoll(
+        answered(moveIn("committed"), false),
+        result,
+      );
+      if (cached?.kind !== "move" || !cached.move)
+        throw new Error("Missing move");
+      expect(
+        buildTaskMoveMovingModel(cached.move, surroundingsOf({})).canCancel,
+      ).toBe(false);
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith(accepted, {
+        op: "start",
+        body: startBody,
+      });
+    },
+  );
+
+  it("keeps a running move when verification returns an older cancellation", async () => {
+    const { onAnswer } = await finishAfterPoll(
+      answered(baseMove({ moveId: "move-c", state: "preparing" }), false),
+      answered(
+        baseMove({
+          moveId: "move-b",
+          state: "cancelled",
+          endReason: "cancelled",
+        }),
+        true,
+      ),
+    );
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("keeps a later poll even when it repeats the same ended move", async () => {
+    const { onAnswer } = await finishAfterPoll(otherMove, accepted);
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
