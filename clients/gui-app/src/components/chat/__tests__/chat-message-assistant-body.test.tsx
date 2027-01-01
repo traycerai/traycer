@@ -466,6 +466,54 @@ describe("AssistantMessageBody promoted subagent controls", () => {
   });
 });
 
+describe("AssistantMessageBody of a chat that another computer takes over", () => {
+  /** Serves `cloud` first, and its parts as records of a computer on a press. */
+  function TakenOver(props: { readonly cloud: readonly MessageSegment[] }) {
+    const [segments, setSegments] = useState(props.cloud);
+    const takeOver = () =>
+      setSegments(
+        props.cloud.map((segment) => {
+          const own = { ...segment };
+          setSegmentSource(own, "record-1");
+          return own;
+        }),
+      );
+    return (
+      <>
+        <button type="button" onClick={takeOver}>
+          Take over
+        </button>
+        <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
+      </>
+    );
+  }
+
+  it("keeps each part of the turn mounted", () => {
+    render(
+      <OpenSubagentAsChatContext.Provider value={vi.fn()}>
+        <TakenOver
+          cloud={[TEXT_SEGMENT, PROMOTED_SUBAGENT_SEGMENT, ERROR_SEGMENT]}
+        />
+      </OpenSubagentAsChatContext.Provider>,
+    );
+    const drawn = () => [
+      screen.getByText("Here is the answer."),
+      screen.getByRole("button", { name: "Open as an agent" }),
+      screen.getByText("The provider stream ended unexpectedly."),
+    ];
+    const before = drawn();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+
+    const after = drawn();
+    expect(after.map((element, at) => element === before[at])).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+});
+
 describe("AssistantMessageBody reply-only promoted subagent", () => {
   it("offers Open as chat on a finished card with no nested activity", () => {
     const open = vi.fn<OpenSubagentAsChat>();

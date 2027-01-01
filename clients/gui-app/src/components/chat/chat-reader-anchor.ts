@@ -13,6 +13,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { startsPart } from "@/stores/chats/assistant-turn-parts";
 import {
   type SegmentBlockNode,
   localBlockTarget,
@@ -1074,11 +1075,14 @@ export function placeInOtherView(
   const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
   // The key of a turn's later part ends in the block it starts with.
   const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
-  const readAt = shown[at].segments.findIndex((segment) =>
-    segmentContainsBlockId(segment, read),
-  );
+  const { segments } = shown[at];
+  const startsAt = segments.findIndex((segment) => startsPart(segment, read));
+  const readAt =
+    startsAt !== -1
+      ? startsAt
+      : segments.findIndex((segment) => segmentContainsBlockId(segment, read));
   const block =
-    nearestIn(message.segments, shown[at].segments, readAt) ??
+    nearestIn(message.segments, segments, readAt) ??
     message.segments.at(isBelow ? 0 : -1);
   // The list that opens says which part of the turn draws the block
   // (`placeInDrawnPart`): what the Focused view holds of a turn can be cut
