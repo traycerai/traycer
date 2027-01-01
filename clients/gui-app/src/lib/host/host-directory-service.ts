@@ -767,6 +767,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.markedEra = { identity, credentialGeneration };
+    this.afterProbe = false;
     this.order += 1;
     this.latestMark = this.order;
   }
@@ -806,6 +807,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private probing = false;
+  private afterProbe = false;
 
   hasCurrentListing(userId: string): boolean {
     return (
@@ -1300,6 +1302,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.cancelFailedReadRetry();
     this.failedReads = 0;
     this.rowsAreRemembered = false;
+    this.afterProbe = !!accept;
     this.recordCommit(era, outcome.kind === "signed-out");
     // Captured BEFORE the overwrite: this is the only place that holds both
     // sides of a membership transition.
@@ -1635,9 +1638,23 @@ export class HostDirectoryService implements IHostDirectoryService {
     independent: boolean,
   ): Promise<DirectoryResult> {
     try {
-      return await (independent
-        ? this.remoteFetcher(era, read, true)
-        : this.remoteFetcher(era, read));
+      if (independent) return await this.remoteFetcher(era, read, true);
+      if (!this.afterProbe || typeof read !== "object")
+        return await this.remoteFetcher(era, read);
+
+      // Another window's arrival can predate the probe, even after cancellation.
+      // The probe itself claimed any older unmarked verification read.
+      const receipt = {
+        stale: false,
+        joined() {
+          this.stale = true;
+        },
+      };
+      const first = await this.remoteFetcher(era, receipt);
+      if (!receipt.stale) return first;
+      if (!this.started || !this.isCurrentEra(era))
+        return { kind: "not-asked" };
+      return await this.remoteFetcher(era, "registry-directory:timer", true);
     } catch (error) {
       appLogger.warn("[host-directory] remote fetcher threw", {
         error: describeLogError(error),

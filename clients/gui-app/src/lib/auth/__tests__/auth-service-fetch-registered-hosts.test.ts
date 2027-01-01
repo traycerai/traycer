@@ -22,6 +22,8 @@ import {
   it,
   vi,
 } from "vitest";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -397,6 +399,97 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
     expect(directory.findById("first")).not.toBeNull();
     return { service, host, requests, directory, open };
   }
+
+  it.each(["waiting", "cancelled", "verifying", "failed"] as const)(
+    "never publishes another window's earlier arrival after a probe (%s)",
+    async (state) => {
+      const a = await signedInDirectory();
+      const b = await signedInDirectory();
+      const old = Promise.withResolvers<HostListResponse>();
+      const verification = Promise.withResolvers<HostListResponse>();
+      const reachable = (await hostsResponseFor(
+        "second",
+      ).json()) as HostListResponse;
+      const previous = (await hostsResponseFor(
+        "first",
+      ).json()) as HostListResponse;
+      let arrival: Promise<HostListResponse> | null = null;
+      let pending: Promise<HostListResponse> | null = null;
+      const reads: string[] = [];
+      const list: IRunnerHost["listRegisteredHosts"] = async (_, read) => {
+        if (typeof read === "object") {
+          if (arrival) {
+            reads.push("joined");
+            read.joined();
+            return { kind: "ok", response: await arrival };
+          }
+          reads.push("arrival");
+          arrival = old.promise;
+          return { kind: "ok", response: await arrival };
+        }
+        if (pending) {
+          reads.push("verification");
+          const response = await pending;
+          pending = null;
+          return { kind: "ok", response };
+        }
+        reads.push(String(read));
+        if (state === "failed" && reads.includes("joined"))
+          return { kind: "network-error" };
+        return { kind: "ok", response: reachable };
+      };
+      const windowA: IRunnerHost = a.host;
+      const windowB: IRunnerHost = b.host;
+      windowA.listRegisteredHosts = list;
+      windowB.listRegisteredHosts = list;
+      const earlier = a.directory.refresh({ missing: () => false });
+      if (state === "verifying") pending = verification.promise;
+      expect(b.directory.refreshIf(() => true)).toBe(true);
+      verification.resolve(reachable);
+      await vi.waitFor(() =>
+        expect(b.directory.findById("second")).not.toBeNull(),
+      );
+      const lost = vi.fn();
+      const subscription = b.directory.onChange(() => {
+        const entry = b.directory.findById("second");
+        if (
+          !entry ||
+          !isRemoteHostDirectoryEntry(entry) ||
+          entry.remoteStatus.connectivity !== "connectable"
+        )
+          lost();
+      });
+      let waiting = true;
+      const later = b.directory.refresh({ missing: () => waiting });
+      const push = b.directory.refresh("registry-directory:ring");
+      waiting = state !== "cancelled";
+      old.resolve(previous);
+      await Promise.all([earlier, later, push]);
+      subscription.dispose();
+      expect(lost).not.toHaveBeenCalled();
+      expect(b.directory.findById("second")).not.toBeNull();
+      expect(reads).toEqual([
+        "arrival",
+        state === "verifying" ? "verification" : "registry-directory:timer",
+        "joined",
+        "registry-directory:timer",
+      ]);
+
+      if (state === "verifying") {
+        await b.directory.refresh("registry-directory:ring");
+        expect(reads.at(-1)).toBe("registry-directory:ring");
+        expect(b.directory.findById("second")).not.toBeNull();
+      }
+
+      // A never probed. B's first own successful answer ends the same protection.
+      arrival = Promise.resolve(previous);
+      await b.directory.refresh({ missing: () => false });
+      expect(b.directory.findById("second") !== null).toBe(state === "failed");
+      arrival = Promise.resolve(reachable);
+      await a.directory.refresh({ missing: () => false });
+      expect(a.directory.findById("second")).not.toBeNull();
+    },
+  );
 
   it("skips a probe while a push can still join an older Settings request", async () => {
     const { service, requests, directory } = await signedInDirectory();
