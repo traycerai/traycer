@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
 import type {
   ChatRunSettings,
   ChatActiveTurn,
@@ -19,6 +20,9 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { chatSendSettled } from "@/stores/chats/chat-session-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { takeRequestsFromQueue } from "@/lib/factory-dashboard/drafted-requests";
 
 /**
@@ -138,14 +142,35 @@ function tracked<Result>(
 }
 
 export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
+  const shareExtension = useRunnerHostOrNull()?.shareExtension;
   return useMemo<ChatActions>(
     () => ({
-      sendMessage: (input) =>
-        tracked(handle.store.getState().sendMessage(input), () => {
+      sendMessage: (input) => {
+        const sent = handle.store.getState().sendMessage(input);
+        const { sender } = input;
+        if (
+          sent !== null &&
+          shareExtension !== undefined &&
+          sender.type === "user" &&
+          isAssistantTaskId(handle.epicId, sender.userId)
+        ) {
+          void chatSendSettled(handle.store, sent.messageId, "custody").then(
+            (outcome) => {
+              if (
+                outcome === "accepted" &&
+                useSettingsStore.getState().tracyEnabled
+              ) {
+                void shareExtension.messagedTracy(sender.userId);
+              }
+            },
+          );
+        }
+        return tracked(sent, () => {
           Analytics.getInstance().track(AnalyticsEvent.ChatMessageSent, {
             harness: input.settings.harnessId,
           });
-        }),
+        });
+      },
       deleteMessageSuffix: (fromMessageId) =>
         tracked(
           handle.store.getState().deleteMessageSuffix(fromMessageId),
@@ -334,7 +359,7 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
       messageDeliveryRestored: (input) =>
         handle.store.getState().messageDeliveryRestored(input),
     }),
-    [handle.epicId, handle.store],
+    [handle.epicId, handle.store, shareExtension],
   );
 }
 

@@ -261,6 +261,7 @@
         "capacitor-secure-storage-plugin": "0.15.0",
         "react": "catalog:",
         "react-dom": "catalog:",
+        "zod": "catalog:",
       },
       "devDependencies": {
         "@capacitor/cli": "9.2.1",

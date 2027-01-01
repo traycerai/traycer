@@ -1,3 +1,5 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -1292,6 +1294,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `null` on desktop and in the browser, which have none to give.
    */
   readonly haptics: IHapticsHost | null;
+  /**
+   * The iPhone app's share extension, which sends from other apps while this
+   * one is closed and so reads what it needs beforehand. Every other shell
+   * omits it.
+   */
+  readonly shareExtension?: IShareExtensionHost;
 }
 
 /**
@@ -1549,6 +1557,33 @@ export interface IStatusBarTapHost {
    * touch itself.
    */
   onTap(handler: (x: number | null) => void): Disposable;
+}
+
+/** What the signed-in person chose in the app that a share follows. */
+export interface ShareChoices {
+  readonly userId: string;
+  readonly tracyEnabled: boolean;
+  /** The account a message is billed to, as the app stamps it on a send. */
+  readonly accountContext: AccountContext;
+  /** What their Tracy starts with before its first message, by its computer. */
+  readonly tracySettings: {
+    readonly byHostId: Readonly<Record<string, ChatRunSettings>>;
+    /** For a computer not listed. */
+    readonly other: ChatRunSettings | null;
+  };
+}
+
+export interface IShareExtensionHost {
+  /**
+   * Called again on each change. Turning Tracy off also withdraws the
+   * suggestion. Never rejects.
+   */
+  setChoices(choices: ShareChoices): Promise<void>;
+  /**
+   * Their own Tracy took a message from the person, which is what lets iOS suggest
+   * that conversation in the share sheet. Never rejects.
+   */
+  messagedTracy(userId: string): Promise<void>;
 }
 
 export interface IHapticsHost {

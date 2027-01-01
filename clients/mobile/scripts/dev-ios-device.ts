@@ -26,6 +26,7 @@
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  buildShareScript,
   mobileRoot,
   readDevRun,
   readFlag,
@@ -130,6 +131,7 @@ if (!authnAlive) {
 }
 
 buildLanWebAssets(env);
+buildShareScript(env);
 
 console.log(`[device] slot=${slot}`);
 console.log(`[device] vite:   ${lanUrls.guiAppBaseUrl.origin}`);

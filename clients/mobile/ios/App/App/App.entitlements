@@ -22,5 +22,13 @@
 		<string>applinks:traycer.ai</string>
 		<string>applinks:dev.traycer.ai</string>
 	</array>
+	<!-- The app's own group stays first: it is where every keychain item goes
+	     that names no group. The second is the share extension's, which only
+	     SharedKeychain.swift writes to. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).share</string>
+	</array>
 </dict>
 </plist>

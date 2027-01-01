@@ -17,6 +17,7 @@ import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
 import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
+import { useShareExtensionChoices } from "@/components/layout/shell/use-share-extension-choices";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { useDesktopMenuBarActive } from "@/components/layout/header/use-desktop-menu-bar-active";
@@ -133,6 +134,7 @@ export function RootComponent() {
   // answer too, and outside HostReadyGate like the bridges below. Self-gated
   // on the shell capability, so every other shell attaches nothing.
   useStatusBarTapScrollToTop();
+  useShareExtensionChoices();
 
   return (
     <>

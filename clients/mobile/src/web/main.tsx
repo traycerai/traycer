@@ -69,6 +69,7 @@ import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
 import { CoveredAreasNative, startCoveredAreas } from "../covered-areas";
+import { MobileSharedSignIn, ShareExtension } from "../shared-sign-in";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
@@ -522,6 +523,10 @@ async function mount(input: {
     // Both shells give the tick; the dev web entry is a browser tab with none.
     haptics: Capacitor.isNativePlatform()
       ? new MobileHaptics(TouchFeedback)
+      : null,
+    // Present where the app project carries the share extension (iOS).
+    shareExtension: Capacitor.isPluginAvailable("ShareExtension")
+      ? new MobileSharedSignIn(ShareExtension)
       : null,
   });
   // After the host exists: registration follows the token store (sign-in,

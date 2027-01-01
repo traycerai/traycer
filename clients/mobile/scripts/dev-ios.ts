@@ -8,6 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 import {
+  buildShareScript,
   ensureWebAssets,
   readDevRun,
   readFlag,
@@ -73,6 +74,10 @@ const options = parseOptions(process.argv.slice(2));
 const { urls } = readDevRun(options.slot);
 await waitForGuiApp(urls.guiAppBaseUrl);
 ensureWebAssets(options.slot, urls);
+buildShareScript({
+  ...process.env,
+  TRAYCER_DEV_AUTHN_BASE_URL: urls.authnBaseUrl,
+});
 console.log(
   `[gui-app] slot=${options.slot} simulator=${options.target} url=${urls.guiAppBaseUrl.origin}`,
 );
