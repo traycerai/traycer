@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useId,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,14 +15,24 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
   useChatMove,
-  invalidateTaskLists,
   type ChatMoveResult,
 } from "@/hooks/chats/use-chat-continue-here";
 import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  rowsAnswerForIds,
+} from "@traycer/protocol/host/epic/chat-records";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   type ChatLiveMoveState,
+  getChatLiveMove,
   readNumberedChatMove,
   useChatLiveMove,
 } from "@/lib/chats/chat-live-move-state";
@@ -39,6 +50,7 @@ import {
 import {
   MoveProgress,
   ThreadPicker,
+  SeparationWarning,
   type MoveProgressRow,
   type ThreadChoice,
 } from "./move-threads";
@@ -55,6 +67,7 @@ interface Job extends MoveProgressRow {
 interface Batch {
   target: HostScopeOption;
   jobs: Job[];
+  skipped: { id: string; note: string }[];
 }
 function titleOf(row: ChatProjection) {
   return displayTitle(
@@ -62,7 +75,12 @@ function titleOf(row: ChatProjection) {
     "thread",
   );
 }
+function serviceOf(row: ChatProjection) {
+  if (row.external) return connectorProviderLabel(row.external.provider);
+  return row.externalThread ? "chat service" : null;
+}
 function unavailable(row: ChatProjection) {
+  if (!row.chatKind) return "Chat type unknown";
   if (!row.hostId) return "Computer unknown";
   if (!row.ownedByViewer) return "Not yours to move";
   if (row.pendingMove) return "Move in progress";
@@ -95,7 +113,7 @@ export function BotMoveDialog(
             .map((id) => chats.byId[id])
             .filter(
               ({ chatKind, threadOf, hostId, userId }) =>
-                chatKind === "thread" &&
+                (chatKind === "thread" || chatKind === undefined) &&
                 threadListedUnderBot({ threadOf, hostId, userId }, currentBot),
             ),
     [chats, currentBot],
@@ -124,6 +142,9 @@ export function BotMoveDialog(
   const changes = additions.map((r) => (
     <p key={r.id} className="text-ui-sm wrap-anywhere">
       {titleOf(r)} was added. It won’t move.
+      {!batch && target && r.hostId !== target.hostId ? (
+        <SeparationWarning service={serviceOf(r)} />
+      ) : null}
     </p>
   ));
   if (batch)
@@ -148,7 +169,7 @@ export function BotMoveDialog(
     else if (host && hostAnswersNow(host) && gives.get(host.hostId) === false)
       reason = "Update Traycer there";
     else reason = unavailable(row);
-    const service = row?.externalThread ? "chat service" : null;
+
     return {
       id: item.id,
       title: titleOf(item),
@@ -156,9 +177,7 @@ export function BotMoveDialog(
       computer: host?.name ?? "Unknown computer",
       working: working.has(item.id),
       archived: item.archivedAt !== null,
-      service: row?.external
-        ? connectorProviderLabel(row.external.provider)
-        : service,
+      service: row ? serviceOf(row) : null,
       reason,
     };
   });
@@ -197,7 +216,13 @@ export function BotMoveDialog(
       });
     }
     props.onBatchStart();
-    setBatch({ target, jobs });
+    const skipped = choices
+      .filter((row) => picks.has(row.id) && !selected.includes(row))
+      .map((row) => ({
+        id: row.id,
+        note: row.title + " — " + (row.reason ?? "Already there"),
+      }));
+    setBatch({ target, jobs, skipped });
   }
   let description = props.description;
   if (props.move && target) {
@@ -238,6 +263,7 @@ export function BotMoveDialog(
               <div className="min-w-0 divide-y rounded-lg border">
                 <Folders
                   title={botName}
+                  sourceName={props.source?.name}
                   target={target}
                   workspace={workspace}
                   boundary={boundary}
@@ -268,12 +294,18 @@ interface FolderProps {
 function Folders({
   workspace,
   title,
+  sourceName,
   target,
   boundary,
-}: FolderProps & { workspace: MoveWorkspace; title: string }) {
+}: FolderProps & {
+  workspace: MoveWorkspace;
+  title: string;
+  sourceName: string | undefined;
+}) {
   return workspace.pairs ? (
     <ChatMoveFolders
       name={title}
+      sourceName={sourceName}
       target={target}
       workspace={workspace}
       boundary={boundary}
@@ -321,7 +353,14 @@ function ThreadFolders({
     () => register(row.id, workspace),
     [register, row.id, workspace],
   );
-  return <Folders {...props} title={row.title} workspace={workspace} />;
+  return (
+    <Folders
+      {...props}
+      sourceName={row.computer}
+      title={row.title}
+      workspace={workspace}
+    />
+  );
 }
 
 interface RunProps {
@@ -333,8 +372,7 @@ interface RunProps {
 }
 function RunBatch({ batch, setBatch, source, close, changes }: RunProps) {
   const { jobs, target } = batch;
-  const queryClient = useQueryClient();
-  const [refreshing, setRefreshing] = useState(false);
+
   const finish = useCallback(
     (job: Job, result: ChatMoveResult) => {
       setBatch((previous) => {
@@ -344,7 +382,7 @@ function RunBatch({ batch, setBatch, source, close, changes }: RunProps) {
             ? {
                 ...row,
                 status: result.kind,
-                reason: result.kind === "failed" ? result.reason : undefined,
+                reason: "reason" in result ? result.reason : undefined,
                 operationId:
                   result.kind === "checking" ? result.operationId : undefined,
               }
@@ -354,7 +392,9 @@ function RunBatch({ batch, setBatch, source, close, changes }: RunProps) {
         if (
           updated[0]?.status === "moved" &&
           next &&
-          !updated.some((row) => row.status === "moving")
+          !updated.some(
+            (row) => row.status === "moving" || row.status === "checking",
+          )
         ) {
           updated[updated.indexOf(next)] = { ...next, status: "moving" };
         }
@@ -364,39 +404,44 @@ function RunBatch({ batch, setBatch, source, close, changes }: RunProps) {
     [setBatch],
   );
   function retry(id: string) {
-    if (refreshing) return;
-    setRefreshing(true);
-    void invalidateTaskLists(queryClient, source.epicId, [
-      "epic.listCloudChats",
-      "epic.listTaskHosts",
-      "epic.listChatRecords",
-    ])
-      .then(() => {
-        setBatch(
-          (prev) =>
-            prev && {
-              ...prev,
-              jobs: prev.jobs.map((job) =>
-                job.id === id
-                  ? {
-                      ...job,
-                      attempt: job.attempt + 1,
-                      status: "moving",
-                      reason: undefined,
-                    }
-                  : job,
-              ),
-            },
-        );
-      })
-      .finally(() => setRefreshing(false));
+    setBatch((prev) => {
+      if (
+        !prev ||
+        prev.jobs.some(
+          (row) => row.status === "moving" || row.status === "checking",
+        )
+      )
+        return prev;
+      return {
+        ...prev,
+        jobs: prev.jobs.map((job) =>
+          job.id === id
+            ? {
+                ...job,
+                attempt: job.attempt + 1,
+                status: "moving",
+                reason: undefined,
+              }
+            : job,
+        ),
+      };
+    });
   }
   return (
     <>
       <MoveProgress
         rows={jobs}
         target={target.name}
-        changes={changes}
+        changes={
+          <>
+            {changes}
+            {batch.skipped.map(({ id, note }) => (
+              <p key={id} className="wrap-anywhere">
+                {note}
+              </p>
+            ))}
+          </>
+        }
         retry={retry}
         close={close}
       />
@@ -428,10 +473,37 @@ function RunMove({
   const { epicId } = source;
   const queryClient = useQueryClient();
   const bot = job.id === source.chatId;
-  const row = useMaybeEpicStore((s) => s.chats.byId[job.id] ?? null, null);
+  const handle = useMaybeOpenEpicHandle();
+  const readPlacement = useChatPlacementOnRetry(source, job, target.hostId);
+  const sourceHost = useHostOptions().hosts.find(
+    (host) => host.hostId === job.source,
+  );
+  const sourceOnline = useRef(false);
+  useLayoutEffect(() => {
+    sourceOnline.current = !!sourceHost && hostAnswersNow(sourceHost);
+  }, [sourceHost]);
   const records = useMaybeEpicStore((s) => s.chatRecordRefs, null);
   const live = useChatLiveMove(epicId, job.id);
   const started = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const readOwner = useCallback(
+    () =>
+      resolveCurrentChatOwnerHostId({
+        queryClient,
+        epicId,
+        chatId: job.id,
+        publicId: bot ? source.publicId : null,
+        staleHostId: job.source,
+        ownerUserId: job.owner ?? undefined,
+      }),
+    [queryClient, epicId, job, source.publicId, bot],
+  );
   const { move } = useChatMove({
     epicId,
     chatId: job.id,
@@ -447,19 +519,33 @@ function RunMove({
         : `${target.name} can’t take this chat.`,
     onClose: () => {},
     onResult: (result) => finish(job, result),
+    beforeSend: (send) => {
+      const check = (placement: string | null) => {
+        if (!mounted.current) return;
+        const row = handle?.store.getState().chats.byId[job.id];
+        const result = checkSelection(job, source, row, {
+          target: target.hostId,
+          placement,
+          route: readOwner(),
+        });
+        if (result) finish(job, result);
+        else if (
+          sourceOnline.current &&
+          readNegotiatedMethodVersion(job.source, "chat.give") === false
+        )
+          finish(job, {
+            kind: "failed",
+            reason: `Update Traycer on ${job.sourceName ?? "the original computer"}.`,
+          });
+        else send();
+      };
+      if (job.attempt === 0) check(job.source);
+      else void readPlacement().then(check, () => check(null));
+    },
   });
   useEffect(() => {
-    const fail = (reason: string) => finish(job, { kind: "failed", reason });
-    const readOwner = () =>
-      resolveCurrentChatOwnerHostId({
-        queryClient,
-        epicId,
-        chatId: job.id,
-        publicId: bot ? source.publicId : null,
-        staleHostId: job.source,
-        ownerUserId: job.owner ?? undefined,
-      });
     if (job.status === "checking") {
+      // Reconcile numbered task records. A tab route alone can still be pending.
       readOwner();
       const result = confirmation(epicId, job, target.hostId, live);
       if (result) finish(job, result);
@@ -467,42 +553,111 @@ function RunMove({
     }
     if (started.current) return;
     started.current = true;
-    if (!row || !sameChat(job, source, row)) {
-      fail(
-        bot
-          ? "Bot no longer available."
-          : "This is no longer a thread of this bot.",
-      );
-      return;
-    }
-    const host = readOwner() ?? row.hostId;
-    if (host === target.hostId && job.attempt > 0 && !row.pendingMove) {
-      finish(job, { kind: "moved" });
-      return;
-    }
-    if (host !== job.source || row.hostId !== job.source) {
-      fail("This chat moved elsewhere.");
-      return;
-    }
-    if (row.pendingMove || live?.phase === "moving") {
-      fail("This chat is already moving.");
-      return;
-    }
     move();
-  }, [
-    bot,
-    epicId,
-    finish,
-    job,
-    live,
-    move,
-    queryClient,
-    records,
-    row,
-    source,
-    target.hostId,
-  ]);
+  }, [readOwner, epicId, finish, job, live, move, records, target.hostId]);
   return null;
+}
+
+// Read the receiving computer’s current record, before the tab resolver can
+// substitute a pending destination or the task’s previous projection.
+function useChatPlacementOnRetry(
+  source: ChatOfferSource,
+  job: Job,
+  targetId: string,
+) {
+  const client = useHostClientForHostId(targetId);
+  const viewer = useCloudChatViewerId();
+  const attempt = useId();
+  const version = readHostMethodSchemaVersion(targetId, "epic.listChatRecords");
+  const ids = [job.id];
+  const query = useHostQuery({
+    client: job.attempt && viewer ? client : null,
+    method: "epic.listChatRecords",
+    params: {
+      epicId: source.epicId,
+      hasDocReplica: false,
+      knownRevision: null,
+      ...(version && version.minor >= CHAT_RECORD_SELECT_LIST_MINOR
+        ? { select: { kind: "ids" as const, ids } }
+        : {}),
+    },
+    cacheKeyIdentity: [viewer, attempt],
+    options: { enabled: false, retry: false, poll: false, gcTime: 0 },
+  });
+  return async () => {
+    if (!client || !viewer) return null;
+    const result = await query.refetch();
+    if (!result.isSuccess || result.fetchStatus !== "idle") return null;
+    const answer = result.data;
+    const rows =
+      answer.kind === "snapshot"
+        ? answer.chats
+        : rowsAnswerForIds(ids, answer)?.chats;
+    const matches = rows?.filter(
+      (r) => r.chatId === job.id && r.ownerUserId === job.owner,
+    );
+    if (matches?.length !== 1) return null;
+    const [record] = matches;
+    if (record.pendingMove || record.firstMessageAt === null) return null;
+    if (
+      job.id === source.chatId
+        ? record.chatKind !== "bot"
+        : record.chatKind !== "thread" || record.threadOf !== source.chatId
+    )
+      return null;
+    return record.originHostId;
+  };
+}
+
+function checkSelection(
+  job: Job,
+  source: ChatOfferSource,
+  row: ChatProjection | undefined,
+  {
+    target,
+    placement,
+    route,
+  }: { target: string; placement: string | null; route: string | null },
+): ChatMoveResult | null {
+  const bot = job.id === source.chatId;
+  if (!row || !sameChat(job, source, row))
+    return {
+      kind: "failed",
+      reason: bot
+        ? "Bot no longer available."
+        : "This is no longer a thread of this bot.",
+    };
+  if (row.pendingMove || hasOutstandingMove(source.epicId, job.id))
+    return { kind: "unconfirmed", reason: "This chat is already moving." };
+  if (!placement)
+    return {
+      kind: "unconfirmed",
+      reason: "Couldn’t check where this chat is. Try again.",
+    };
+  // A stale source projection may trail a fresh destination record, but
+  // no other computer can agree with that placement.
+  if (
+    job.attempt &&
+    placement === target &&
+    [job.source, target].includes(row.hostId ?? "") &&
+    (route ?? target) === target
+  )
+    return { kind: "moved" };
+  if (
+    ![placement, row.hostId, route ?? job.source].every(
+      (host) => host === job.source,
+    )
+  )
+    return { kind: "failed", reason: "This chat moved elsewhere." };
+  const reason = unavailable(row);
+  return reason ? { kind: "failed", reason } : null;
+}
+
+function hasOutstandingMove(epicId: string, chatId: string) {
+  return (
+    getChatLiveMove(epicId, chatId)?.phase === "moving" ||
+    !!readNumberedChatMove(epicId, chatId)?.pending
+  );
 }
 
 function sameChat(job: Job, source: ChatOfferSource, row: ChatProjection) {
@@ -524,14 +679,12 @@ function confirmation(
     live?.phase === "failed"
   )
     return {
-      kind: "failed",
+      kind: "unconfirmed",
       reason: live?.errorMessage ?? "Couldn’t confirm the move.",
     };
-  // A successful destination snapshot clears the live move before the
-  // numbered record arrives. A failed or expired wait sets waitEnded first.
   if (stay.pending)
-    return live === null && stay.pending.ownerHostId === target
-      ? { kind: "moved" }
+    return live === null
+      ? { kind: "unconfirmed", reason: "Couldn’t confirm the move." }
       : null;
   if (stay.confirmed?.ownerHostId === target) return { kind: "moved" };
   return { kind: "failed", reason: "The chat moved elsewhere." };

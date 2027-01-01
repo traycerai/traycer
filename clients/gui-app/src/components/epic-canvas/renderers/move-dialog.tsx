@@ -1,4 +1,13 @@
-import { useState, useRef, type MouseEvent, type ReactNode } from "react";
+import {
+  useState,
+  useRef,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { moveDialogSize } from "@/components/task-move/task-move-frame";
+import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
 import { Laptop, Server, ChevronDown } from "lucide-react";
 import {
   PickerPopover,
@@ -136,21 +145,36 @@ function useHostOptionGuard(open: boolean) {
   };
 }
 
+export function MoveDialogContent({
+  group,
+  ...props
+}: ComponentProps<typeof DialogContent> & { group: boolean }) {
+  const phone = useIsMobileViewportWhen(group);
+  return (
+    <DialogContent
+      {...props}
+      fillsScreen={phone}
+      className={
+        group
+          ? cn(
+              "flex flex-col overflow-hidden",
+              !phone && [moveDialogSize, "sm:max-w-none"],
+            )
+          : "sm:max-w-3xl"
+      }
+    />
+  );
+}
+
 export function MoveDialog(props: MoveDialogProps) {
   const [open, setOpen] = useState(false);
   const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
   const { workspace, target, busy, moving } = props;
   const selectedId = target?.hostId ?? null;
   const guard = useHostOptionGuard(open);
-  const layout = props.renderPreview
-    ? {
-        dialog: "flex flex-col sm:max-w-3xl",
-        body: "@container flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto *:shrink-0 max-sm:gap-1",
-      }
-    : {
-        dialog: "sm:max-w-3xl",
-        body: "@container flex min-w-0 flex-col gap-2",
-      };
+  const body = props.renderPreview
+    ? "@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto *:shrink-0 max-sm:gap-1"
+    : "@container flex min-w-0 flex-col gap-2";
   return (
     <Dialog
       open
@@ -158,10 +182,10 @@ export function MoveDialog(props: MoveDialogProps) {
         if (!next && !moving) props.onClose();
       }}
     >
-      <DialogContent
+      <MoveDialogContent
         ref={setBoundary}
         closeDisabled={moving}
-        className={layout.dialog}
+        group={!!props.renderPreview}
         onPointerDownCapture={guard}
         onClickCapture={guard}
       >
@@ -170,7 +194,7 @@ export function MoveDialog(props: MoveDialogProps) {
           <DialogDescription>{props.description}</DialogDescription>
         </DialogHeader>
         {props.showPicker ? (
-          <div className={layout.body}>
+          <div className={body}>
             <MovePairLayout
               header
               left={
@@ -269,7 +293,7 @@ export function MoveDialog(props: MoveDialogProps) {
             />
           ) : null}
         </DialogFooter>
-      </DialogContent>
+      </MoveDialogContent>
     </Dialog>
   );
 }

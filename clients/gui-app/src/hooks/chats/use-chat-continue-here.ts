@@ -233,7 +233,7 @@ function movePreview(
 export type ChatMoveResult =
   | { kind: "moved" }
   | { kind: "checking"; operationId: string }
-  | { kind: "failed"; reason: string };
+  | { kind: "failed" | "unconfirmed"; reason: string };
 
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
@@ -246,6 +246,8 @@ export type ChatMoveResult =
 export function useChatMove(args: {
   /** A group move owns the progress display and only swaps existing tabs. */
   readonly onResult?: (result: ChatMoveResult) => void;
+  /** Check a queued selection after waking the target, before starting its operation. */
+  readonly beforeSend?: (send: () => void) => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
@@ -274,6 +276,7 @@ export function useChatMove(args: {
     target,
     refusalMessage,
     onResult,
+    beforeSend,
     onClose,
   } = args;
   const targetHostId = target?.hostId ?? null;
@@ -318,7 +321,7 @@ export function useChatMove(args: {
       readonly operationId: string;
       readonly press: number;
       readonly worktreeIntent: WorktreeIntent | undefined;
-      readonly retry: () => void;
+      readonly retry: (() => void) | null;
       readonly publicId: string | null;
     }) => ({
       epicId,
@@ -507,7 +510,7 @@ export function useChatMove(args: {
           toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
         onResult?.({
-          kind: "failed",
+          kind: inlineErrorMessage === null ? "unconfirmed" : "failed",
           reason:
             inlineErrorMessage ??
             "Couldn’t reach the new computer or confirm the move.",
@@ -544,7 +547,7 @@ export function useChatMove(args: {
         targetHostId,
         targetLabel,
         ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
-        retry: sendMove,
+        retry: onResult ? null : sendMove,
       });
       resolveCurrentChatOwnerHostId({
         queryClient,
@@ -560,11 +563,12 @@ export function useChatMove(args: {
         press,
         publicId: sourcePublicId ?? null,
         worktreeIntent: args.worktreeIntent,
-        retry: sendMove,
+        retry: onResult ? null : sendMove,
       });
     },
     [
       args.worktreeIntent,
+      onResult,
       chatId,
       epicId,
       mutate,
@@ -582,8 +586,12 @@ export function useChatMove(args: {
   }, [targetHostId]);
   const move = useCallback(() => {
     if (target === null) return;
+    const send = () => {
+      if (beforeSend) beforeSend(start);
+      else start();
+    };
     if (hostAnswersNow(target)) {
-      start();
+      send();
       return;
     }
     const wait = new AbortController();
@@ -592,11 +600,11 @@ export function useChatMove(args: {
     void wakeSandboxOnPickAndReach(target, wait.signal).then((reached) => {
       if (wait.signal.aborted) return;
       setWaking(false);
-      if (reached && currentTarget.current === target.hostId) start();
+      if (reached && currentTarget.current === target.hostId) send();
       else
         onResult?.({ kind: "failed", reason: "Couldn’t wake the computer." });
     });
-  }, [start, target, onResult]);
+  }, [start, target, onResult, beforeSend]);
   return {
     move,
     waking,

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   MapPin,
   ChevronRight,
@@ -11,12 +11,12 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   Dialog,
-  DialogContent,
   DialogHeader,
   DialogTitle,
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { MoveDialogContent } from "./move-dialog";
 import { cn } from "@/lib/utils";
 import { useAgentActivityCoverage } from "@/stores/agent-activity-store";
 
@@ -48,12 +48,13 @@ function Activity({ row }: { row: ThreadChoice }) {
   return "Idle";
 }
 
-function warning(row: ThreadChoice) {
+export function SeparationWarning({ service }: { service: string | null }) {
+  if (!service) return null;
   return (
     <span className="flex gap-1.5 text-ui-xs text-warning-foreground">
       <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-      New {row.service} messages get no answer while this thread and its bot are
-      on different computers.
+      New {service} messages get no answer while this thread and its bot are on
+      different computers.
     </span>
   );
 }
@@ -70,6 +71,7 @@ export function ThreadPicker({
   targetId: string | null;
   children: ReactNode;
 }) {
+  const prefix = useId();
   const [expanded, expand] = useState(false);
   const archived = rows.filter((row) => row.archived);
   function warns(row: ThreadChoice) {
@@ -82,6 +84,8 @@ export function ThreadPicker({
   }
   function renderRow(row: ThreadChoice) {
     const checked = selected.has(row.id);
+    const details = prefix + "-" + encodeURIComponent(row.id);
+    const warn = warns(row);
     const there = targetId !== null && row.hostId === targetId;
     return (
       <label
@@ -101,23 +105,38 @@ export function ThreadPicker({
             <Checkbox
               disabled={!!row.reason}
               aria-label={row.title}
+              aria-describedby={
+                details +
+                "-computer " +
+                details +
+                "-status" +
+                (warn ? " " + details + "-warning" : "")
+              }
               checked={checked}
               onCheckedChange={() => toggle(row.id)}
             />
           )}
           <span className="grid min-w-0 @min-[34rem]:contents">
             <span className="font-medium">{row.title}</span>
-            <span className="text-muted-foreground max-sm:text-ui-xs">
+            <span
+              id={details + "-computer"}
+              className="text-muted-foreground max-sm:text-ui-xs"
+            >
               {row.computer}
             </span>
           </span>
-          <span className="flex min-w-0 flex-col items-end text-right text-ui-xs text-muted-foreground">
+          <span
+            id={details + "-status"}
+            className="flex min-w-0 flex-col items-end text-right text-ui-xs text-muted-foreground"
+          >
             {there ? null : <Activity row={row} />}
             {there ? "Already there" : row.reason}
           </span>
         </span>
-        {warns(row) ? (
-          <span className="mt-1 block pl-7">{warning(row)}</span>
+        {warn ? (
+          <span id={details + "-warning"} className="mt-1 block pl-7">
+            <SeparationWarning service={row.service} />
+          </span>
         ) : null}
       </label>
     );
@@ -143,7 +162,7 @@ export function ThreadPicker({
               : archived.filter(warns).map((row) => (
                   <div className="px-3 pb-2 wrap-anywhere" key={row.id}>
                     {row.title}
-                    {warning(row)}
+                    <SeparationWarning service={row.service} />
                   </div>
                 ))}
           </div>
@@ -153,12 +172,19 @@ export function ThreadPicker({
     </>
   );
 }
-export type MoveStatus = "queued" | "moving" | "moved" | "checking" | "failed";
+export type MoveStatus =
+  | "queued"
+  | "moving"
+  | "moved"
+  | "checking"
+  | "failed"
+  | "unconfirmed";
 export interface MoveProgressRow {
   id: string;
   title: string;
   status: MoveStatus;
   reason?: string | undefined;
+  sourceName?: string | undefined;
 }
 
 function progressSummary(
@@ -173,15 +199,22 @@ function progressSummary(
   const progress = `${moved} of ${total} chats moved.`;
   if (busy || checking) {
     let description = total === 1 ? "Moving the bot." : progress;
-    if (rows[0]?.status === "checking") {
+    if (checking) {
       description =
         total === 1
           ? "Checking the bot’s move."
-          : progress +
-            " Threads wait until the bot’s move is confirmed. Closing now leaves them where they are.";
+          : progress + " Closing now leaves waiting threads where they are.";
     }
     return { title: `Moving to ${target}`, description };
   }
+  if (rows.some((row) => row.status === "unconfirmed"))
+    return {
+      title:
+        total === 1
+          ? "Bot move unconfirmed"
+          : `Moved ${moved} of ${total} chats`,
+      description: `Couldn’t confirm every move to ${target}.`,
+    };
   if (total === 1) {
     if (failed)
       return {
@@ -219,13 +252,17 @@ export function MoveProgress({
   close: () => void;
 }) {
   const busy = rows.some((row) => row.status === "moving");
-  const blocked = rows[0]?.status === "failed";
+  const prefix = useId();
+  const checking = rows.some((row) => row.status === "checking");
+  const blocked =
+    rows[0]?.status === "failed" || rows[0]?.status === "unconfirmed";
   const statuses = {
     queued: blocked ? "Not moved" : "Waiting",
     moving: "Moving",
     moved: "Moved",
     checking: "Still checking",
     failed: "Not moved",
+    unconfirmed: "Unconfirmed",
   };
   const { title, description } = progressSummary(rows, target, busy);
   return (
@@ -235,67 +272,77 @@ export function MoveProgress({
         if (!open && !busy) close();
       }}
     >
-      <DialogContent closeDisabled={busy}>
+      <MoveDialogContent group closeDisabled={busy}>
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {description}
           </DialogDescription>
         </DialogHeader>
-        <div className="divide-y rounded-lg border" aria-live="polite">
-          {rows.map((row) => (
-            <div
-              key={row.id}
-              className="flex flex-wrap items-center gap-2 px-3 py-3 wrap-anywhere"
-            >
-              {row.status === "moved" && (
-                <CircleCheck className="size-4 text-success-foreground" />
-              )}
-              {row.status === "failed" && (
-                <CircleAlert className="size-4 text-destructive" />
-              )}
-              {row.status === "moving" && (
-                <AgentSpinningDots
-                  variant="ring"
-                  tone="inherit"
-                  testId="move-progress"
-                  className="size-4"
-                />
-              )}
-              <span className="min-w-0 flex-1 font-medium">{row.title}</span>
-              <span
-                className={cn(
-                  "text-ui-sm text-muted-foreground",
-                  row.status === "moved" && "text-success-foreground",
-                )}
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto *:shrink-0">
+          <div className="divide-y rounded-lg border" aria-live="polite">
+            {rows.map((row, index) => (
+              <div
+                key={row.id}
+                className="flex flex-wrap items-center gap-2 px-3 py-3 wrap-anywhere"
               >
-                {statuses[row.status]}
-              </span>
-              {row.status === "failed" ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => retry(row.id)}
+                {row.status === "moved" && (
+                  <CircleCheck className="size-4 text-success-foreground" />
+                )}
+                {(row.status === "failed" || row.status === "unconfirmed") && (
+                  <CircleAlert className="size-4 text-destructive" />
+                )}
+                {row.status === "moving" && (
+                  <AgentSpinningDots
+                    variant="ring"
+                    tone="inherit"
+                    testId="move-progress"
+                    className="size-4"
+                  />
+                )}
+                <span className="min-w-0 flex-1 font-medium">{row.title}</span>
+                <span
+                  className={cn(
+                    "text-ui-sm text-muted-foreground",
+                    row.status === "moved" && "text-success-foreground",
+                  )}
                 >
-                  Try again
-                </Button>
-              ) : null}
-              {row.reason ? (
-                <span className="w-full text-ui-sm text-muted-foreground">
-                  {row.reason}
+                  {statuses[row.status]}
                 </span>
-              ) : null}
-            </div>
-          ))}
+                {row.status === "failed" || row.status === "unconfirmed" ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={"Try again for " + row.title}
+                    aria-describedby={prefix + index}
+                    disabled={busy || checking}
+                    onClick={() => retry(row.id)}
+                  >
+                    Try again
+                  </Button>
+                ) : null}
+                {row.reason ? (
+                  <span
+                    id={prefix + index}
+                    className="w-full text-ui-sm text-muted-foreground"
+                  >
+                    {row.sourceName ? (
+                      <span className="sr-only">{row.sourceName}. </span>
+                    ) : null}
+                    {row.reason}
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          {changes}
         </div>
-        {changes}
         <DialogFooter>
           <Button disabled={busy} onClick={close}>
-            Done
+            {checking ? "Close" : "Done"}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </MoveDialogContent>
     </Dialog>
   );
 }

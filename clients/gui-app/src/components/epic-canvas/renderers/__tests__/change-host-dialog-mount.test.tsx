@@ -48,7 +48,11 @@ import {
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import type { ChatOfferSource } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
-import { resetChatLiveMovesForTests } from "@/lib/chats/chat-live-move-state";
+import {
+  getChatLiveMove,
+  settleChatLiveMoveFromStream,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import {
   openChangeHost,
@@ -584,6 +588,12 @@ it("keeps the group move after the source tab closes", async () => {
   const reached = Promise.withResolvers<boolean>();
   harness.reach.mockReturnValue(reached.promise);
   openChatTab(TAB_ID);
+  openMovedChatTab({
+    tabId: "thread-tab",
+    epicId: CHAT.epicId,
+    chatId: thread.id,
+    hostId: SOURCE_HOST_ID,
+  });
   requestDialog(CHAT);
   render(
     <EpicSessionContext value={task}>
@@ -593,7 +603,8 @@ it("keeps the group move after the source tab closes", async () => {
     </EpicSessionContext>,
   );
   pickHost(/Box/);
-  fireEvent.click(button("Move bot only"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Notes" }));
+  fireEvent.click(button("Move bot and 1 thread"));
   const pane = collectPanes(
     useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root ?? null,
   ).at(0);
@@ -607,4 +618,16 @@ it("keeps the group move after the source tab closes", async () => {
   await answer(reached);
   expect(await screen.findByText("Still checking")).toBeTruthy();
   expect(request).toHaveBeenCalledTimes(1);
+  const live = getChatLiveMove(CHAT.epicId, CHAT_ID);
+  if (!live) throw new Error("missing bot move");
+  act(() => settleChatLiveMoveFromStream(live, null));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  const moved = useEpicCanvasStore.getState().canvasByTabId["thread-tab"];
+  expect(Object.values(moved?.tilesByInstanceId ?? {})).toEqual([
+    expect.objectContaining({
+      type: "chat",
+      id: thread.id,
+      hostId: SANDBOX_HOST_ID,
+    }),
+  ]);
 });

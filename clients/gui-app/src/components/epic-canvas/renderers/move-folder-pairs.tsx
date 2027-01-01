@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -464,26 +464,35 @@ export function MoveFolderPairs(props: MoveFolderProps) {
 }
 export function ChatMoveFolders({
   name,
+  sourceName,
   target,
   workspace,
   boundary,
 }: {
   name: string;
+  sourceName: string | undefined;
   target: { hostId: string; name: string };
   workspace: MoveWorkspace;
   boundary: HTMLElement | null;
 }) {
+  const description = useId();
   const [open, setOpen] = useState(false);
   const pairs = workspace.pairs ?? [];
   const first = pairs.at(0);
   const intent = first?.intent;
   const branch = folderBranch(first);
   return (
-    <div className="py-1.5 wrap-anywhere">
+    <div className="py-1 wrap-anywhere">
       <div className="flex items-center gap-2.5 px-2.5">
         <div className="grid min-w-0 flex-1 items-center gap-1 @min-[34rem]:grid-cols-[36%_1fr]">
           <span className="font-medium">{name}</span>
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground">
+          <span
+            id={description}
+            className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground"
+          >
+            {sourceName ? (
+              <span className="sr-only">From {sourceName}. </span>
+            ) : null}
             <Folder className={ICON} />
             {pairs.length > 1
               ? pairs.length + " folders"
@@ -506,6 +515,10 @@ export function ChatMoveFolders({
           size="sm"
           variant="ghost"
           aria-expanded={open}
+          aria-describedby={description}
+          aria-label={
+            (open ? "Done changing folders for " : "Change folders for ") + name
+          }
           onClick={() => setOpen(!open)}
         >
           {open ? "Done" : "Change"}
@@ -517,7 +530,11 @@ export function ChatMoveFolders({
         </p>
       ) : null}
       {open ? (
-        <fieldset disabled={workspace.preparing} className="min-w-0 p-2">
+        <fieldset
+          aria-label={"Folders for " + name}
+          disabled={workspace.preparing}
+          className="min-w-0 p-2"
+        >
           <MoveFolderPairs
             workspace={workspace}
             pairs={pairs}

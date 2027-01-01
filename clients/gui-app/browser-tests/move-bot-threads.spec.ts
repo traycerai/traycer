@@ -12,6 +12,17 @@ for (const width of [1280, 390]) {
         page,
         page.getByRole("dialog", { name: "Move bot" }),
       );
+      const initial = await boxOf(dialog);
+      const expectSameFrame = async () => {
+        expect(await boxOf(page.getByRole("dialog"))).toEqual(initial);
+      };
+      const rem = await page.evaluate(() =>
+        Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      );
+      expect(initial.width).toBe(width === 390 ? width : 42 * rem);
+      expect(initial.height).toBe(
+        width === 390 ? page.viewportSize()?.height : 44 * rem,
+      );
       const first = dialog.getByRole("checkbox", { name: "Release checklist" });
       await expect(first).not.toBeChecked({ timeout: 2000 });
       if (width === 1280) {
@@ -40,6 +51,7 @@ for (const width of [1280, 390]) {
         .getByRole("button", { name: "Change" })
         .last()
         .scrollIntoViewIfNeeded();
+      await expectSameFrame();
       await page.screenshot({ path: testInfo.outputPath("selected.png") });
       await dialog.getByRole("button", { name: /archived/ }).press("Enter");
       await expect(dialog.getByRole("checkbox")).toHaveCount(44);
@@ -56,6 +68,7 @@ for (const width of [1280, 390]) {
         page.getByRole("dialog", { name: "Moving to Office Linux" }),
       ).toBeVisible();
       await expect(page.getByText("2 of 3 chats moved.")).toBeVisible();
+      await expectSameFrame();
       await page.screenshot({ path: testInfo.outputPath("moving.png") });
       await page.evaluate(() =>
         window.dispatchEvent(new Event("move-finished")),
@@ -67,9 +80,11 @@ for (const width of [1280, 390]) {
       await expect(
         page.getByText("One thread couldn’t move to Office Linux."),
       ).toBeVisible();
+      await expectSameFrame();
       await page.screenshot({ path: testInfo.outputPath("partial.png") });
       await page.getByRole("button", { name: "Try again" }).press("Enter");
       await expect(page.getByText("Moved", { exact: true })).toHaveCount(3);
+      await expectSameFrame();
     },
   );
 }

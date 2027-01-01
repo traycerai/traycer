@@ -262,6 +262,7 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
             {names.map((name, i) => (
               <ChatMoveFolders
                 key={name}
+                sourceName={i === 0 ? source.name : chosen[i - 1].computer}
                 name={name}
                 target={target}
                 boundary={boundary}
