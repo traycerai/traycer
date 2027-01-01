@@ -84,7 +84,7 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
     },
     null,
   );
-  const changed = new Set(review.paths);
+  const changed = new Set(review.changes.map((change) => change.filePath));
   const selected = revertArtifacts
     ? entries
     : entries.filter((entry) => !entry.artifact);
@@ -136,7 +136,7 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
         </DialogHeader>
 
         <div className="-m-1 min-h-0 min-w-0 space-y-3 overflow-y-auto px-7 pt-1 pb-3">
-          <UndoWarning paths={review.paths} failed={review.failed} markRows />
+          <UndoWarning changes={review.changes} markRows />
           <div className="max-h-[min(45vh,22rem)] min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border border-border/60 bg-foreground/3">
             {groupArtifactFolderChanges(
               entries,

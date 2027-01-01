@@ -852,7 +852,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     registry,
     requestId: () => `chat-unlabelled-closed-${String(++requestCounter)}`,
     handlers: {
-      "chat.previewUndo": () => ({ revision: "first", changedPaths }),
+      "chat.previewUndo": () => ({
+        changes: changedPaths.map((filePath) => ({ filePath, artifact: null })),
+      }),
       "agent.gui.listHarnesses": async () => {
         if (holdReads) await models.promise;
         return { harnesses: [HARNESS] };

@@ -1,5 +1,5 @@
 import { UndoWarning } from "./undo-review";
-import { useUndoReview, type PreviewUndo } from "./use-undo-review";
+import { useUndoReview, type UndoReview } from "./use-undo-review";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
@@ -95,6 +95,63 @@ interface DiffCounts {
   readonly deletions: number;
 }
 
+function usePanelUndo(restore: ChatRestoreContextValue) {
+  const [selection, setSelection] = useState<string[] | null | undefined>(
+    undefined,
+  );
+  function undoFiles(paths: readonly string[]): void {
+    if (restore.previewUndo) setSelection([...paths]);
+    else restore.revertFileChanges(null, paths, true);
+  }
+  const chatKind = useTileChatTitleKind();
+  const gate = useMemo(
+    () => revertGate(restore, chatKind),
+    [chatKind, restore],
+  );
+  const [revertArtifacts, setRevertArtifacts] = useState(true);
+  function commitUndo() {
+    if (selection === undefined) return;
+    if (gate.enabled)
+      restore.revertFileChanges(
+        null,
+        selection,
+        selection === null ? revertArtifacts : true,
+      );
+    setSelection(undefined);
+  }
+  const review = useUndoReview(
+    selection !== undefined,
+    restore.previewUndo,
+    {
+      checkpointId: null,
+      fromMessageId: null,
+      filePaths: selection ?? null,
+      revertArtifacts: selection === null ? revertArtifacts : true,
+    },
+    Array.isArray(selection) ? commitUndo : null,
+  );
+  const rowPending =
+    Array.isArray(selection) &&
+    restore.previewUndo !== undefined &&
+    review.changes.length === 0;
+  const rowGate = rowPending
+    ? { enabled: false, tooltip: "Revert in progress." }
+    : gate;
+  return {
+    selection,
+    setSelection,
+    revertArtifacts,
+    setRevertArtifacts,
+    commitUndo,
+    review,
+    undoFiles,
+    gate,
+    rowGate,
+    checkingPaths: rowPending ? selection : null,
+    showDialog: selection !== undefined && !rowPending,
+  };
+}
+
 /**
  * Pinned summary of every file changed across the chat (first-in-chat
  * snapshot → current). Collapsed by default, and open on arrival when a
@@ -112,18 +169,19 @@ export function ChatAccumulatedChangesPanel(
   // no header of its own, actions in the open list's bar, body resizable.
   const attached = useChatDockSectionAttached("filesChanged");
   const [open, setOpen] = useState(false);
-  const [selection, setSelection] = useState<string[] | null | undefined>(
-    undefined,
-  );
-  function undoFiles(paths: readonly string[]): void {
-    if (restore.previewUndo) setSelection([...paths]);
-    else restore.revertFileChanges(null, paths, true);
-  }
-  const chatKind = useTileChatTitleKind();
-  const gate = useMemo(
-    () => revertGate(restore, chatKind),
-    [chatKind, restore],
-  );
+  const {
+    selection,
+    setSelection,
+    revertArtifacts,
+    setRevertArtifacts,
+    commitUndo,
+    review,
+    undoFiles,
+    gate,
+    rowGate,
+    checkingPaths,
+    showDialog,
+  } = usePanelUndo(restore);
   // CONTENT-BEARING rows only. A `hasContents: false` summary has no
   // before/after to fetch - `fetchableAccumulatedChanges` drops it and the
   // durable tile has no inline contents for it either - so including it here
@@ -221,12 +279,13 @@ export function ChatAccumulatedChangesPanel(
             type="button"
             variant="ghost"
             size="xs"
-            disabled={!gate.enabled || !hasUndoable}
+            disabled={checkingPaths !== null || !gate.enabled || !hasUndoable}
             aria-label="Undo all changes"
             data-testid="accumulated-undo-all"
             onClick={(event) => {
               event.stopPropagation();
               if (!gate.enabled || !hasUndoable) return;
+              setRevertArtifacts(true);
               setSelection(null);
             }}
           >
@@ -255,8 +314,8 @@ export function ChatAccumulatedChangesPanel(
             change={grouped.item}
             label={null}
             counts={grouped.item.counts ?? { additions: 0, deletions: 0 }}
-            gate={gate}
-            pending={restore.restoreActionPending}
+            gate={rowGate}
+            pending={checkingPaths?.includes(grouped.item.filePath) === true}
             target={rowTarget(opener, grouped.item)}
             onUndo={() =>
               // A per-row Undo targets this exact path, so artifacts are
@@ -268,13 +327,13 @@ export function ChatAccumulatedChangesPanel(
           <AccumulatedArtifactBundleRow
             key={`artifact:${grouped.artifactId}`}
             bundle={grouped}
-            gate={gate}
+            gate={rowGate}
             artifactUndoGate={
               // The artifact's Undo reverts the files listed under it, so a
               // list still arriving would revert only part of the artifact.
-              restore.accumulatedSetComplete ? gate : LOADING_CHANGES_GATE
+              restore.accumulatedSetComplete ? rowGate : LOADING_CHANGES_GATE
             }
-            pending={restore.restoreActionPending}
+            checkingPaths={checkingPaths}
             opener={opener}
             onUndo={(filePaths) => undoFiles(filePaths)}
           />
@@ -285,9 +344,11 @@ export function ChatAccumulatedChangesPanel(
 
   const undoAllDialog = (
     <UndoAllDialog
-      open={selection !== undefined}
-      previewUndo={restore.previewUndo}
-      filePaths={selection ?? null}
+      open={showDialog}
+      all={selection === null}
+      review={review}
+      revertArtifacts={revertArtifacts}
+      onRevertArtifactsChange={setRevertArtifacts}
       onOpenChange={() => setSelection(undefined)}
       isPending={restore.restoreActionPending}
       // `null` while the set is a prefix: the opt-out defaults to CHECKED and
@@ -298,11 +359,7 @@ export function ChatAccumulatedChangesPanel(
           ? null
           : artifactCount
       }
-      onConfirm={(revertArtifacts) => {
-        if (!gate.enabled || selection === undefined) return;
-        restore.revertFileChanges(null, selection, revertArtifacts);
-        setSelection(undefined);
-      }}
+      onConfirm={commitUndo}
     />
   );
 
@@ -413,38 +470,21 @@ function ReviewAllButton(props: { readonly target: DiffTarget }) {
 }
 
 interface UndoAllDialogProps {
-  readonly previewUndo: PreviewUndo | undefined;
-  readonly filePaths: string[] | null;
+  readonly all: boolean;
+  readonly review: UndoReview;
+  readonly revertArtifacts: boolean;
+  readonly onRevertArtifactsChange: (checked: boolean) => void;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly isPending: boolean;
   /** `null` when the accumulated set is still a prefix - see the call site. */
   readonly artifactCount: number | null;
-  readonly onConfirm: (revertArtifacts: boolean) => void;
+  readonly onConfirm: () => void;
 }
 
 function UndoAllDialog(props: UndoAllDialogProps) {
-  return (
-    <UndoAllDialogContent key={props.open ? "open" : "closed"} {...props} />
-  );
-}
-
-function UndoAllDialogContent(props: UndoAllDialogProps) {
   const chatKind = useTileChatTitleKind();
-  const [revertArtifacts, setRevertArtifacts] = useState(true);
-  const all = props.filePaths === null;
-  const review = useUndoReview(
-    props.open,
-    props.previewUndo,
-    {
-      checkpointId: null,
-      fromMessageId: null,
-      filePaths: props.filePaths,
-      revertArtifacts,
-    },
-    all ? null : () => props.onConfirm(true),
-  );
-  if (!all && !review.failed && review.paths.length === 0) return null;
+  const { all, review, revertArtifacts } = props;
   return (
     <Dialog
       open={props.open}
@@ -463,22 +503,21 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
           {all ? (
             <DialogDescription>
               This reverts every changed file to the snapshot from the first
-              time it was edited by this{" "}
-              {review.paths.length ? "agent" : chatNoun(chatKind)}.
+              time it was edited by this {chatNoun(chatKind)}.
             </DialogDescription>
           ) : null}
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
           <UndoWarning
-            paths={review.paths}
-            failed={review.failed}
+            changes={review.changes}
+
             markRows={false}
           />
           {all ? (
             <RevertArtifactsCheckbox
               count={props.artifactCount}
               checked={revertArtifacts}
-              onCheckedChange={setRevertArtifacts}
+              onCheckedChange={props.onRevertArtifactsChange}
               disabled={props.isPending}
             />
           ) : null}
@@ -501,9 +540,7 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
             variant="destructive"
             size="sm"
             disabled={props.isPending || review.busy}
-            onClick={() =>
-              review.confirm(() => props.onConfirm(revertArtifacts))
-            }
+            onClick={() => review.confirm(props.onConfirm)}
             data-testid="undo-all-confirm"
           >
             {props.isPending ? (
@@ -582,7 +619,7 @@ interface AccumulatedArtifactBundleRowProps {
   readonly bundle: ArtifactFolderBundle<AccumulatedChangeRow>;
   readonly gate: RevertGate;
   readonly artifactUndoGate: RevertGate;
-  readonly pending: boolean;
+  readonly checkingPaths: readonly string[] | null;
   readonly opener: ChatSnapshotDiffOpener | null;
   readonly onUndo: (filePaths: ReadonlyArray<string>) => void;
 }
@@ -595,7 +632,7 @@ interface AccumulatedArtifactBundleRowProps {
 function AccumulatedArtifactBundleRow(
   props: AccumulatedArtifactBundleRowProps,
 ) {
-  const { bundle, gate, onUndo, opener, pending } = props;
+  const { bundle, gate, onUndo, opener, checkingPaths } = props;
   const page = bundle.members[0].item;
   return useIsLooseFileArtifact(bundle.artifactId) ? (
     <AccumulatedChangeRow
@@ -603,7 +640,7 @@ function AccumulatedArtifactBundleRow(
       label={null}
       counts={page.counts ?? { additions: 0, deletions: 0 }}
       gate={gate}
-      pending={pending}
+      pending={checkingPaths?.includes(page.filePath) === true}
       target={rowTarget(opener, page)}
       onUndo={() => onUndo([page.filePath])}
     />
@@ -620,7 +657,7 @@ function AccumulatedArtifactBundleRow(
 function AccumulatedArtifactFolderRow(
   props: AccumulatedArtifactBundleRowProps,
 ) {
-  const { bundle, gate, onUndo, opener, pending } = props;
+  const { bundle, gate, onUndo, opener, checkingPaths } = props;
   const [expanded, setExpanded] = useState(false);
   const memberChanges = bundle.members.map((member) => member.item);
   const totals = accumulatedDiffTotals(memberChanges);
@@ -659,7 +696,12 @@ function AccumulatedArtifactFolderRow(
         <RowUndoButton
           undoable={memberChanges.some((change) => change.undoable)}
           gate={props.artifactUndoGate}
-          pending={pending}
+          pending={
+            checkingPaths !== null &&
+            memberChanges.every((change) =>
+              checkingPaths.includes(change.filePath),
+            )
+          }
           ariaLabel={`Undo changes to ${bundle.title ?? "this artifact"}`}
           testId="accumulated-undo-artifact"
           onUndo={() => onUndo(memberChanges.map((change) => change.filePath))}
@@ -673,7 +715,10 @@ function AccumulatedArtifactFolderRow(
               label={member.label}
               counts={member.item.counts ?? { additions: 0, deletions: 0 }}
               gate={gate}
-              pending={pending}
+              pending={
+                checkingPaths?.length === 1 &&
+                checkingPaths[0] === member.item.filePath
+              }
               target={rowTarget(opener, member.item)}
               onUndo={() => onUndo([member.item.filePath])}
             />
@@ -700,7 +745,12 @@ function RowUndoButton(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+      <span
+        className={cn(
+          "inline-flex transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100",
+          props.pending ? null : "opacity-0",
+        )}
+      >
         <Button
           type="button"
           variant="ghost"
@@ -714,7 +764,15 @@ function RowUndoButton(props: {
             onUndo();
           }}
         >
-          <RotateCcw className="size-3" aria-hidden />
+          {props.pending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="undo-row-spinner"
+              variant={undefined}
+            />
+          ) : (
+            <RotateCcw className="size-3" aria-hidden />
+          )}
         </Button>
       </span>
     </TooltipWrapper>

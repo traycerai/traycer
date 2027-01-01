@@ -109,8 +109,8 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               : null}
           </DialogDescription>
           <UndoWarning
-            paths={review.paths}
-            failed={review.failed}
+            changes={review.changes}
+
             markRows={false}
           />
 

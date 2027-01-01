@@ -24,8 +24,11 @@ for (const count of [0, 1, 6]) {
       if (count !== 0) {
         await expect(
           dialog.getByText(
-            "This reverts every changed file to the snapshot from the first time it was edited by this agent.",
+            "This reverts every changed file to the snapshot from the first time it was edited by this bot.",
           ),
+        ).toBeVisible();
+        await expect(
+          dialog.getByText(/changed after the bot’s last edit/),
         ).toBeVisible();
         await expect(dialog.getByRole("listitem")).toHaveText(
           ["launch", "checklist", "schedule", "speakers", "tickets", "venue"]

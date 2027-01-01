@@ -131,9 +131,9 @@ describe("RestoreCheckpointDialog artifact bundles", () => {
 });
 
 it("marks the changed row in the turn and rechecks only that checkpoint", async () => {
-  const previewUndo = vi
-    .fn()
-    .mockResolvedValue({ revision: "v", changedPaths: ["/repo/src/app.ts"] });
+  const previewUndo = vi.fn().mockResolvedValue({
+    changes: [{ filePath: "/repo/src/app.ts", artifact: null }],
+  });
   const restoreCheckpoint = vi.fn().mockReturnValue("request");
   render(
     <ChatRestoreContext.Provider

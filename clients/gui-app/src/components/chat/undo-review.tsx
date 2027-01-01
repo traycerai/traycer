@@ -1,11 +1,28 @@
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
+import type { UndoChanges } from "./use-undo-review";
+import { useArtifactRowDisplay } from "./segments/use-artifact-row-display";
+
+function PageTitle({
+  artifact,
+}: {
+  readonly artifact: NonNullable<UndoChanges[number]["artifact"]>;
+}) {
+  const display = useArtifactRowDisplay({
+    artifactId: artifact.artifactId,
+    artifactKind: artifact.kind,
+    fallbackTitle: artifact.title,
+    operation: "edit",
+  });
+  return <>{display.title}</>;
+}
+
 export function UndoWarning(props: {
-  readonly paths: readonly string[];
-  readonly failed: boolean;
+  readonly changes: UndoChanges;
   readonly markRows: boolean;
 }) {
-  if (props.failed)
-    return <p role="alert">Couldn’t check the files. Try again.</p>;
-  const count = props.paths.length;
+  const noun = chatNoun(useTileChatTitleKind());
+  const count = props.changes.length;
   if (count === 0) return null;
   return (
     <div
@@ -13,21 +30,20 @@ export function UndoWarning(props: {
       aria-live="polite"
     >
       <p>
-        {count === 1
-          ? "1 file changed after the agent’s last edit."
-          : String(count) + " files changed after the agent’s last edit."}
+        {count} {count === 1 ? "file" : "files"} changed after the {noun}’s last
+        edit.
       </p>
       {props.markRows ? null : (
         <ul
           aria-label="Files with later changes"
           className="mt-2.5 mb-3 max-h-[35dvh] overflow-y-auto rounded-lg bg-foreground/3.5 px-3 py-1.5"
         >
-          {props.paths.map((file) => (
+          {props.changes.map(({ filePath, artifact }) => (
             <li
-              key={file}
+              key={filePath}
               className="py-1.25 font-mono text-code leading-5 wrap-anywhere"
             >
-              {file}
+              {artifact ? <PageTitle artifact={artifact} /> : filePath}
             </li>
           ))}
         </ul>

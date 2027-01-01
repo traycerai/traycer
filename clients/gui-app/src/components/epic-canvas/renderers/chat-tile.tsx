@@ -7862,11 +7862,15 @@ function useChatTileSessionViewModel(
   const previewUndo = useMemo<ChatRestoreContextValue["previewUndo"]>(() => {
     if (!previewSupported || !tabHostClient) return undefined;
     return async (scope) => {
-      const answer = await tabHostClient.request("chat.previewUndo", {
-        epicId: currentEpicId,
-        chatId: node.id,
-        scope,
-      });
+      const answer = await tabHostClient.requestWithSignal(
+        "chat.previewUndo",
+        {
+          epicId: currentEpicId,
+          chatId: node.id,
+          scope,
+        },
+        AbortSignal.timeout(5000),
+      );
       const roots = state.worktreeBinding?.entries;
       if (roots?.length !== 1 || scope.checkpointId !== null) return answer;
       const prefix = (roots[0].worktreePath ?? roots[0].workspacePath).replace(
@@ -7875,11 +7879,13 @@ function useChatTileSessionViewModel(
       );
       return {
         ...answer,
-        changedPaths: answer.changedPaths.map((file) =>
-          file.startsWith(prefix + "/") || file.startsWith(prefix + "\\")
-            ? file.slice(prefix.length + 1)
-            : file,
-        ),
+        changes: answer.changes.map(({ filePath: file, artifact }) => ({
+          artifact,
+          filePath:
+            file.startsWith(prefix + "/") || file.startsWith(prefix + "\\")
+              ? file.slice(prefix.length + 1)
+              : file,
+        })),
       };
     };
   }, [

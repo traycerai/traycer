@@ -367,8 +367,12 @@ export type ChatPreviewUndoRequest = z.infer<
 
 const chatPreviewUndoResponseSchema = lazySchema(() =>
   z.object({
-    changedPaths: z.array(z.string()),
-    revision: z.string(),
+    changes: z.array(
+      z.object({
+        filePath: z.string(),
+        artifact: checkpointArtifactTagSchema.nullable(),
+      }),
+    ),
   }),
 );
 export type ChatPreviewUndoResponse = z.infer<

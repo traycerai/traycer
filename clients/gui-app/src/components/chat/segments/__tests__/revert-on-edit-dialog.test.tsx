@@ -292,12 +292,15 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
   });
 });
 
+afterEach(cleanup);
 it("checks the edited message again on Enter and cancels without sending", async () => {
   vi.clearAllMocks();
   const read = vi
     .fn()
-    .mockResolvedValueOnce({ revision: "before", changedPaths: [] })
-    .mockResolvedValue({ revision: "after", changedPaths: ["notes/draft.md"] });
+    .mockResolvedValueOnce({ changes: [] })
+    .mockResolvedValue({
+      changes: [{ filePath: "notes/draft.md", artifact: null }],
+    });
   await act(async () => {
     render(
       <RevertOnEditDialog
@@ -333,3 +336,51 @@ it("checks the edited message again on Enter and cancels without sending", async
   expect(onOpenChange).toHaveBeenCalledWith(false);
   expect(onDontRevert).not.toHaveBeenCalled();
 });
+
+it.each([true, false])(
+  "remembers early Enter unless a warning appears (%s)",
+  async (changed) => {
+    vi.clearAllMocks();
+    const check = Promise.withResolvers<{
+      changes: { filePath: string; artifact: null }[];
+    }>();
+    const read = vi.fn().mockReturnValue(check.promise);
+    render(
+      <RevertOnEditDialog
+        open
+        onOpenChange={onOpenChange}
+        revertArtifacts
+        onRevertArtifactsChange={vi.fn()}
+        onRevert={onRevert}
+        onDontRevert={onDontRevert}
+        artifactCount={0}
+        queuedCount={0}
+        targetMessageId="earlier"
+        previewUndo={read}
+      />,
+    );
+    const press = () =>
+      fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+        key: "Enter",
+      });
+    press();
+    expect(onRevert).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+      check.resolve({
+        changes: changed
+          ? [{ filePath: "notes/draft.md", artifact: null }]
+          : [],
+      });
+    });
+    if (changed) {
+      expect(screen.getByText("notes/draft.md")).toBeDefined();
+      expect(onRevert).not.toHaveBeenCalled();
+      await act(async () => {
+        await Promise.resolve();
+        press();
+      });
+    }
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
+  },
+);
