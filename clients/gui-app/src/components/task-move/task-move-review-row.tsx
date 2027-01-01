@@ -4,6 +4,7 @@ import { RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -85,7 +86,16 @@ export function CheckAgain({
       aria-busy={rechecking}
       onClick={rechecking ? undefined : onCheckAgain}
     >
-      <RefreshCw aria-hidden className="size-3.5" /> Check again
+      {rechecking ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="move-rechecking"
+          variant={undefined}
+        />
+      ) : (
+        <RefreshCw aria-hidden className="size-3.5" />
+      )}
+      Check again
     </Button>
   );
 }

@@ -482,12 +482,20 @@ describe("task move review", () => {
     await continueMove(user);
     await user.click(await screen.findByRole("button", { name: /Stays/ }));
     const computer = await screen.findByRole("group", { name: "Mac mini" });
+    const refresh = Promise.withResolvers<boolean>();
+    harness.refreshDestinationSetup.mockReturnValueOnce(refresh.promise);
     expect(computer.textContent).toContain("Off, not checked");
     const checkAgain = within(computer).getByRole("button", {
       name: "Check again",
     });
     await user.click(checkAgain);
-    expect(harness.refreshDestinationSetup).toHaveBeenCalled();
+    expect(
+      await within(checkAgain).findByTestId("move-rechecking"),
+    ).toBeTruthy();
+    refresh.resolve(true);
+    await waitFor(() =>
+      expect(checkAgain.getAttribute("aria-busy")).toBe("false"),
+    );
   });
 
   function outdatedTeamInputs(): MoveInputs {
@@ -545,6 +553,22 @@ describe("task move review", () => {
     expect(source.textContent).toContain("Off, not checked");
   });
 
+  it("distinguishes older saved copies from this year's copies", async () => {
+    const year = new Date().getFullYear();
+    harness.inputs = {
+      ...INPUTS,
+      chats: [year - 1, year].map((savedYear) => ({
+        ...INPUTS.chats[2],
+        title: "Copy " + String(year - savedYear),
+        chatId: "copy-" + String(savedYear),
+        publishedAt: new Date(savedYear, 4, 5, 11, 30).getTime(),
+      })),
+    };
+    mount();
+    await screen.findByText(new RegExp(`Saved 5 May ${year - 1}`));
+    expect(screen.getByText(/Saved 5 May, 11:30/)).toBeTruthy();
+  });
+
   it("requires consent before moving a private source team bot from an offline computer", async () => {
     const inputs = outdatedTeamInputs();
     harness.inputs = {
@@ -580,7 +604,7 @@ describe("task move review", () => {
       ),
     };
     mount();
-    await screen.findByText("We couldn’t check a member’s computer.");
+    await screen.findByText("We couldn’t check this computer.");
     expect(screen.queryByText(/is off\./)).toBeNull();
     expect(screen.getByTestId("task-move-start")).toHaveProperty(
       "disabled",
@@ -963,7 +987,7 @@ describe("task move review", () => {
     );
   });
 
-  it("requires every computer, remembers per-bot answers and drops only a reconnected source", async () => {
+  it("requires every computer and retains Keep when a source reconnects", async () => {
     const user = userEvent.setup();
     harness.inputs = {
       ...INPUTS,
@@ -1000,7 +1024,9 @@ describe("task move review", () => {
       expect(
         harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
       ).toMatchObject({
-        body: { plan: { leaveChatIds: ["c-pool"], cloudCopyChatIds: [] } },
+        body: {
+          plan: { leaveChatIds: ["c-notes", "c-pool"], cloudCopyChatIds: [] },
+        },
       }),
     );
   });
@@ -1125,36 +1151,59 @@ describe("task move review", () => {
     expect(within(access).getByText("4 people")).toBeTruthy();
   });
 
-  it("warns about private workers only after choosing to move the offline bot", async () => {
-    const user = userEvent.setup();
-    harness.inputs = {
-      ...INPUTS,
-      chats: [
-        ...INPUTS.chats,
-        {
-          ...INPUTS.chats[2],
-          isPrivate: true,
-          chatId: "child",
-          parentChatId: "c-pool",
-          chatKind: "agent",
-        },
-      ],
-    };
-    mount();
-    const sync = await screen.findByRole("radio", {
-      name: /Move the saved copies/,
-    });
-    const warning = /will see 1 private chat of Compare pool sizes/;
-    expect(screen.queryByText(warning)).toBeNull();
-    await user.click(sync);
-    await continueMove(user);
-    expect(screen.getByText(warning)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await user.click(screen.getByRole("radio", { name: /Keep them with me/ }));
-    await continueMove(user);
-    await screen.findByText("Last step");
-    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
-  });
+  it.each([false, true])(
+    "keeps Leave with me after a failed check unless explicitly changed (change %s)",
+    async (change) => {
+      const user = userEvent.setup();
+      harness.inputs = {
+        ...INPUTS,
+        chats: [
+          ...INPUTS.chats.slice(0, 3),
+          {
+            ...INPUTS.chats[2],
+            isPrivate: true,
+            chatId: "child",
+            parentChatId: "c-pool",
+            chatKind: "agent",
+          },
+        ],
+      };
+      const view = mount();
+      const warning = /will see 1 private chat of Compare pool sizes/;
+      await user.click(
+        await screen.findByRole("radio", { name: /Move the saved copies/ }),
+      );
+      await continueMove(user);
+      await screen.findByText(warning);
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      await user.click(
+        screen.getByRole("radio", { name: /Keep them with me/ }),
+      );
+      await continueMove(user);
+      expect(screen.queryByText(warning)).toBeNull();
+      harness.inputs = {
+        ...harness.inputs,
+        sources: INPUTS.sources.map((source) =>
+          source.hostId === MINI ? { ...source, state: "error" } : source,
+        ),
+      };
+      view.rerender(reviewDialog());
+      await screen.findByText(/Compare pool sizes, now private/);
+      expect(screen.queryByText(warning)).toBeNull();
+      expect(screen.getByRole("dialog").textContent).not.toMatch(
+        /is off|as saved|lost for good/,
+      );
+      if (change) {
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        act(openReview);
+        await screen.findByText(warning);
+      }
+      expect(await startMove(user)).toMatchObject({
+        leaveChatIds: change ? [] : ["c-pool"],
+        cloudCopyChatIds: [],
+      });
+    },
+  );
 
   it("reports worker counts beside private bot choices", async () => {
     const user = userEvent.setup();
@@ -2038,8 +2087,12 @@ describe("task move review", () => {
     });
     await waitFor(() => expect(reads).toBeGreaterThan(beforeReads + 1));
     view.rerender(reviewDialog());
-    expect(start).toHaveProperty("disabled", true);
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    expect(start.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(start);
+    await user.keyboard("{Enter} ");
+    await user.click(start);
+    expect(document.activeElement).toBe(start);
+    expect(starts).toBe(1);
     laterRead.resolve({ kind: "move", move: null, startsAllowed: false });
     await poll;
     expect(await screen.findByTestId("task-move-blocker")).toBeTruthy();

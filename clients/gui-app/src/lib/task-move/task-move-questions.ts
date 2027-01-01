@@ -93,7 +93,8 @@ function computersFor(
 
 export function moveSteps(facts: MoveFacts) {
   const bots = facts.trees.filter(
-    (tree): tree is OfflineBot => tree.offline !== null,
+    (tree): tree is OfflineBot =>
+      tree.offline !== null && tree.offline.hostId !== null,
   );
   if (bots.some((bot) => bot.offline.answer === null)) {
     const answers: Record<string, OfflineAnswer | null> = {};
@@ -108,7 +109,7 @@ export function moveSteps(facts: MoveFacts) {
     const computers = computersFor(facts, bots);
     const submit: ChangeChoices = (choices) => ({
       ...choices,
-      offline: answers,
+      offline: { ...choices.pendingOffline, ...choices.offline, ...answers },
       pendingOffline: {},
       privateTicked: new Set(
         [...choices.privateTicked].filter(

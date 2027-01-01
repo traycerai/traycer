@@ -50,8 +50,9 @@ interface TaskMoveOverviewProps {
   readonly rechecking: boolean;
   readonly starting: boolean;
   readonly resumedCopies?: ReadonlySet<string>;
-  readonly previewPending?: boolean;
-  readonly reviewError?: string | null;
+  readonly previewPending: boolean;
+  readonly polling: boolean;
+  readonly reviewError: string | null;
   readonly setupOpen: boolean;
   readonly actions: ReviewActions;
 }
@@ -141,7 +142,7 @@ function Review(
   const warnings = overview ? (
     <MoveWarnings
       facts={overview}
-      reviewError={props.reviewError ?? null}
+      reviewError={props.reviewError}
       computerError={computerError}
       saved={saved}
       locked={busy}
@@ -192,6 +193,7 @@ function Review(
           actions={actions}
           busy={busy}
           starting={props.starting}
+          guarded={disabled || props.polling}
           overview={overview}
           disabled={disabled}
           description={`${overview ? warningsId + " " : ""}${stripId} ${noteId}`}
@@ -298,6 +300,7 @@ function ReviewFooter(
   > & {
     readonly back: (() => void) | null;
     readonly disabled: boolean;
+    readonly guarded: boolean;
     readonly busy: boolean;
     readonly description: string;
   },
@@ -321,10 +324,11 @@ function ReviewFooter(
         <Button
           type="button"
           disabled={disabled}
+          aria-disabled={props.guarded}
           aria-describedby={props.description}
           className={mode.kind === "direct" ? "min-w-0" : undefined}
           aria-busy={props.starting}
-          onClick={disabled ? undefined : actions.onStart}
+          onClick={props.guarded ? undefined : actions.onStart}
           data-testid="task-move-start"
         >
           {props.starting ? (

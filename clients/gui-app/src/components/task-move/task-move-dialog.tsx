@@ -698,6 +698,7 @@ function useReviewedMove(
     answer,
     reason,
     plan,
+    polling: current.isRefetching,
     move,
     send,
     facts,
@@ -772,6 +773,7 @@ function TaskMoveOverviewDialog(props: {
     send,
     reason,
     plan,
+    polling,
     move,
     checking,
     facts,
@@ -1034,7 +1036,8 @@ function TaskMoveOverviewDialog(props: {
       taskId={target.taskId}
       setupOpen={setupOpen}
       resumedCopies={resumeOnDetails ? choices.confirmedCopies : undefined}
-      previewPending={plan === null}
+      previewPending={plan === null && !polling}
+      polling={polling}
       reviewError={reason?.kind === "inline" ? reason.error : null}
       computerError={reason?.kind === "computer" ? reason.error : null}
       overview={checking ? null : facts}
