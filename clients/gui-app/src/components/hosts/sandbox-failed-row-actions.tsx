@@ -349,9 +349,10 @@ export function SandboxFailedRow(
 
   const retry = async (): Promise<void> => {
     if (configuration === null || actions.primary !== "retry" || busy) return;
-    if (failedRowRetryScope(signedInUserId(), summary.id) !== accountAndRow)
-      return;
-    const claim = useSandboxFailedRowRetryStore
+    const sameAccount = (): boolean =>
+      failedRowRetryScope(signedInUserId(), summary.id) === accountAndRow;
+    if (!sameAccount()) return;
+    const claim = await useSandboxFailedRowRetryStore
       .getState()
       .claim(
         accountAndRow,
@@ -359,6 +360,13 @@ export function SandboxFailedRow(
       );
     if (claim === null) return;
     const { key: requestKey, account } = claim;
+    // The claim can wait for another window's, and the sign-in can end then.
+    if (!sameAccount()) {
+      useSandboxFailedRowRetryStore
+        .getState()
+        .settle(accountAndRow, requestKey, false);
+      return;
+    }
     const claimedCredits = accountCredits(configuration, account);
     await sendClaimedRetry(
       () =>

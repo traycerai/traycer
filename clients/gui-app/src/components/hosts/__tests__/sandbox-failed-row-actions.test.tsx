@@ -10,7 +10,16 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
 import {
@@ -1539,6 +1548,75 @@ describe("SandboxFailedRowActions Retry", () => {
       });
     },
   );
+
+  async function openPersonalRetry() {
+    const binding = createFakeSandboxBinding();
+    const create = binding.auth.createSandbox;
+    create.mockResolvedValue({ kind: "network-error", detail: "timeout" });
+    renderFailedRow(
+      binding,
+      PERSONAL_CONFIGURATION,
+      "editor",
+      createQueryClient(),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => {
+      signInAs("account-a");
+      chooseAcme();
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(screen.getByText("Retry uses your credits.")).toBeTruthy();
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+    });
+    const key = sandboxFailedRowRetryStorageKey(
+      `account-a:${FAILED_SANDBOX_ID}`,
+    );
+    return { create, retry, key };
+  }
+
+  it("waits for another window's Retry and shows its payer before reusing its request", async () => {
+    const { create, retry, key } = await openPersonalRetry();
+    await act(async () => {
+      await navigator.locks.request(key, async () => {
+        await userEvent.click(retry);
+        expect(create).not.toHaveBeenCalled();
+        localStorage.setItem(
+          key,
+          JSON.stringify({ attempt: 0, writtenAt: 1, account: ACME_ACCOUNT }),
+        );
+      });
+    });
+    expect(screen.getByText("Retry uses Acme's credits.")).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    await userEvent.click(retry);
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        accountContext: ACME_ACCOUNT,
+        clientRequestId: uuidv5(
+          `sandbox-failed-row-retry:${key}:0:${ACME_ACCOUNT.teamId}`,
+          uuidv5.URL,
+        ),
+      }),
+    );
+  });
+
+  it("sends one create for two quick Retry presses waiting on the same row lock", async () => {
+    const { create, retry, key } = await openPersonalRetry();
+    await act(async () => {
+      await navigator.locks.request(key, async () => {
+        await userEvent.dblClick(retry);
+        expect(create).not.toHaveBeenCalled();
+      });
+      // Take the lock after both presses so each has had its turn to claim the row.
+      await navigator.locks.request(key, () => undefined);
+    });
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ accountContext: { type: "PERSONAL" } }),
+    );
+  });
 
   it.each([true, false])(
     "shows another window's payer before sending its Retry, initially Acme: %s",

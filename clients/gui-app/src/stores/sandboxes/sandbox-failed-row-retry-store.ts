@@ -153,6 +153,23 @@ function trimAttempts(): void {
   }
 }
 
+/**
+ * Runs `claim` while no other window makes one for the same row: of two
+ * pressed at once, the second reads what the first saved.
+ */
+async function oneWindowAtATime(
+  key: string,
+  claim: () => SandboxFailedRowClaim | null,
+): Promise<SandboxFailedRowClaim | null> {
+  if (!("locks" in navigator)) return claim();
+  try {
+    return await navigator.locks.request(key, claim);
+  } catch {
+    // No lock to be had. The saved attempt still answers a later press.
+    return claim();
+  }
+}
+
 function writeAttempt(key: string, written: RetryAttempt): void {
   try {
     localStorage.setItem(
@@ -193,7 +210,7 @@ interface SandboxFailedRowRetryState {
   readonly claim: (
     accountAndRow: string | null,
     shown: AccountContext | null,
-  ) => SandboxFailedRowClaim | null;
+  ) => Promise<SandboxFailedRowClaim | null>;
   readonly settle: (
     accountAndRow: string | null,
     requestKey: string,
@@ -210,7 +227,7 @@ export const useSandboxFailedRowRetryStore =
   create<SandboxFailedRowRetryState>()((set, get) => ({
     byAccountAndRow: {},
     knownAttempts: {},
-    claim: (accountAndRow, shown) => {
+    claim: async (accountAndRow, shown) => {
       const asShown = (account: AccountContext): boolean =>
         shown === null ||
         sameCreatePayer({ createAccount: account }, { createAccount: shown });
@@ -218,33 +235,38 @@ export const useSandboxFailedRowRetryStore =
         const account = readDefaultTraycerAccount();
         return asShown(account) ? { key: uuidv4(), account } : null;
       }
-      const existing = get().byAccountAndRow[accountAndRow];
-      if (existing?.inFlight === true) return null;
       const id = rowKey(accountAndRow);
-      const stored = readAttempt(id);
-      const next = laterAttempt(stored, get().knownAttempts[accountAndRow]) ?? {
-        ...FIRST_ATTEMPT,
-        series: uuidv4(),
-      };
-      const account = next.account ?? readDefaultTraycerAccount();
-      if (!asShown(account)) {
+      return oneWindowAtATime(id, () => {
+        const existing = get().byAccountAndRow[accountAndRow];
+        if (existing?.inFlight === true) return null;
+        const stored = readAttempt(id);
+        const next = laterAttempt(
+          stored,
+          get().knownAttempts[accountAndRow],
+        ) ?? {
+          ...FIRST_ATTEMPT,
+          series: uuidv4(),
+        };
+        const account = next.account ?? readDefaultTraycerAccount();
+        if (!asShown(account)) {
+          set((state) => ({
+            knownAttempts: { ...state.knownAttempts, [accountAndRow]: next },
+          }));
+          return null;
+        }
+        const claimed = { ...next, account };
+        if (stored.kind !== "closed" && !holdsAttempt(stored, claimed))
+          writeAttempt(id, claimed);
+        const requestKey = requestKeyOf(id, next, account);
         set((state) => ({
-          knownAttempts: { ...state.knownAttempts, [accountAndRow]: next },
+          byAccountAndRow: {
+            ...state.byAccountAndRow,
+            [accountAndRow]: { key: requestKey, inFlight: true, sent: claimed },
+          },
+          knownAttempts: { ...state.knownAttempts, [accountAndRow]: claimed },
         }));
-        return null;
-      }
-      const claimed = { ...next, account };
-      if (stored.kind !== "closed" && !holdsAttempt(stored, claimed))
-        writeAttempt(id, claimed);
-      const requestKey = requestKeyOf(id, next, account);
-      set((state) => ({
-        byAccountAndRow: {
-          ...state.byAccountAndRow,
-          [accountAndRow]: { key: requestKey, inFlight: true, sent: claimed },
-        },
-        knownAttempts: { ...state.knownAttempts, [accountAndRow]: claimed },
-      }));
-      return { key: requestKey, account };
+        return { key: requestKey, account };
+      });
     },
     settle: (accountAndRow, requestKey, clearKey) => {
       if (accountAndRow === null) return;
