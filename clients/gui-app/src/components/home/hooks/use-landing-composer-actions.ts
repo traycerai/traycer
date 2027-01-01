@@ -545,6 +545,7 @@ function settleRetiredCreateResponse(input: {
     input.recordConfirmedDelivery();
   }
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     runtime.pendingTask.refused(
       attempt,
       response.refusal.kind,
@@ -583,6 +584,7 @@ function settleUncommittedLiveCreateResponse(input: {
     clientActionId,
   } = input;
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     if (response.refusal.kind === "mismatch") {
       keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
@@ -598,7 +600,6 @@ function settleUncommittedLiveCreateResponse(input: {
         response.refusal.kind,
         response.refusal.message,
       );
-      dropModelStandIn(chatId);
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
@@ -4534,7 +4535,6 @@ function discardRetiredLandingEpic(input: {
   useComposerRunSettingsStore.getState().clearEpicRunSettings([input.epicId]);
   useEpicCanvasStore.getState().clearEpicTitlePending(input.epicId);
   useEpicCanvasStore.getState().clearChatTitlePending(input.chatId);
-  dropModelStandIn(input.chatId);
 }
 
 /**
@@ -4561,6 +4561,7 @@ function settleUnlandedLandingEpic(
 ): void {
   keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
+  dropModelStandIn(input.chatId);
   useInitialChatHandoffStore
     .getState()
     .markFailed(
