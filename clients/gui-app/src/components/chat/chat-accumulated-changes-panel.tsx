@@ -763,9 +763,9 @@ function RowUndoButton(props: {
         >
           {props.pending ? (
             <AgentSpinningDots
-              className={undefined}
+              className="size-3"
               testId="undo-row-spinner"
-              variant={undefined}
+              variant="ring"
             />
           ) : (
             <RotateCcw className="size-3" aria-hidden />
