@@ -35,13 +35,13 @@ import {
 
 const BOOKING = BOOKED_MAC_ROW.booking;
 const HOURLY = { awakeMc: 1, suspendedMc: 1, stoppedMc: 1 };
-const OTHER_KEY = "0f3b2c1a-9d8e-4f7a-8b6c-5d4e3f2a1b0c";
+const OTHER_REQUEST_ID = "0f3b2c1a-9d8e-4f7a-8b6c-5d4e3f2a1b0c";
 const BAD_KEYS = [
   undefined,
   "",
   "request-3",
-  OTHER_KEY.toUpperCase(),
-  OTHER_KEY.replaceAll("-", ""),
+  OTHER_REQUEST_ID.toUpperCase(),
+  OTHER_REQUEST_ID.replaceAll("-", ""),
 ];
 const RETURNED = {
   termId: "term-1",
@@ -231,8 +231,8 @@ describe("booking requests", () => {
       ...PURCHASE_REQUEST,
       quote: { ...TERM_OFFER, payer },
     });
-    const userId = OTHER_KEY;
-    const teamId = OTHER_KEY;
+    const userId = OTHER_REQUEST_ID;
+    const teamId = OTHER_REQUEST_ID;
 
     for (const payer of [
       { kind: "personal", userId },
@@ -313,7 +313,7 @@ describe("booking requests", () => {
       inEnvironment,
     );
     for (const change of [
-      { clientRequestId: OTHER_KEY },
+      { clientRequestId: OTHER_REQUEST_ID },
       { environmentId: "environment-2" },
       { action: "start" },
     ]) {
