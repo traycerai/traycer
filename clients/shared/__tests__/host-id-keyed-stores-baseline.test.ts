@@ -431,6 +431,21 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The computers to watch, rebuilt on every reconcile from the selection's return-watch ids and the directory rows, and never kept",
   },
+  "gui-app/src/lib/host/selection-authority-bridge.ts::lostHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computers a failover gave up, for the recovery event. The next ready lease or another account clears them",
+  },
+  "gui-app/src/lib/host/selection-authority-bridge.ts::servedVersions": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The directory's version of each computer while it served, kept past its process on purpose: analytics names the process that was lost. Nothing else reads it",
+  },
+  "gui-app/src/lib/host/selection-authority-bridge.ts::readyHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The ready computers of the last lease list, replaced with every list",
+  },
   "gui-app/src/stores/host/host-door-state-store.ts::byHost": {
     class: "RULING",
     ruling: "G1",
@@ -509,6 +524,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "Selection history tracks departed computers and their return stability, not host answers",
+  },
+  "shared/host-selection/selection-authority-engine.ts::departureLosses": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Why each departed computer was given up, for analytics only. The engine's own finding, read only while the computer is in `departures`",
   },
   "shared/host-selection/selection-authority-engine.ts::dialStalls": {
     class: "HOST-ID-LIFETIME",

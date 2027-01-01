@@ -1604,6 +1604,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
+        hostVersionOf: () => null,
       });
       unmount = () => {
         bridge.dispose();
