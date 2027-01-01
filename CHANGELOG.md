@@ -11,4 +11,4 @@ Per-release notes and signed binaries are published on the
 
 ### Changed
 
-- `traycer agent list` now hides archived agents by default, including in JSON output. Add `--include-archived` to restore the previous listing. Combine it with `--all` to include other people's agents too.
+- `traycer agent list` now hides archived agents by default in text and JSON. The calling agent stays visible even if archived. Add `--include-archived` to restore the previous listing. Combine it with `--all` to include other people's agents too.

@@ -123,7 +123,7 @@ echo '[{"name":"tickets.triaged","version":1,"key":"PAY-123/triage","value":1,"o
 
 The same key for the same metric version counts once, so a script can safely publish it again with the entire observation unchanged, including its time, labels and any denominator.
 
-`traycer agent list` shows your non-archived agents in the Task, including idle agents.
+`traycer agent list` shows your non-archived agents in the Task, including idle agents. The calling agent stays visible even if archived.
 
 | Flag                 | Effect                                                               |
 | -------------------- | -------------------------------------------------------------------- |

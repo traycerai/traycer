@@ -3291,7 +3291,9 @@ function registerAgentCommands(program: Command): void {
   withRunner(
     agent
       .command("list")
-      .description("List your non-archived agents in this Task")
+      .description(
+        "List your agents in this Task. Hide archived agents except the caller.",
+      )
       .option("-a, --all", "Include other people's agents")
       .option("--include-archived", "Include archived agents, too")
       .addOption(new Option("--live").hideHelp().conflicts("includeArchived"))

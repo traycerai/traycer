@@ -53,7 +53,8 @@ export function buildAgentListCommand(opts: {
 }
 
 // A host can return every row even after negotiating the new request
-// schema. The host also keeps an archived caller in its filtered answer.
+// schema. Keep the caller even when archived so the formatter can show
+// relationships and delivery instructions relative to that agent.
 function liveAgentsOnly(
   response: ListAgentsResponse,
   requireStatus: boolean,
@@ -75,6 +76,8 @@ function liveAgentsOnly(
   }
   return {
     ...response,
-    agents: response.agents.filter((agent) => agent.archived !== true),
+    agents: response.agents.filter(
+      (agent) => agent.isSelf || agent.archived !== true,
+    ),
   };
 }

@@ -545,18 +545,62 @@ describe("agent list archive filtering", () => {
     });
   });
 
-  it("keeps --all filtered even when the host kept the archived caller", async () => {
-    rpcMock.mockResolvedValue(
-      listingWith(true, [{ id: "here", archived: false }]),
-    );
-    const result = await buildCommandWith({ all: true })(makeCtx(true));
-    expect(rpcMock).toHaveBeenCalledWith("agent.list", {
-      epicId: "epic-1",
-      senderAgentId: "agent-parent",
-      scope: "all",
-      excludeArchived: true,
+  it.each([false, true])(
+    "keeps an archived caller and terminal guidance with --live=%s",
+    async (live) => {
+      const [caller, peer, archivedPeer] = listingWith(true, [
+        { id: "here", archived: false },
+        { id: "gone", archived: true },
+      ]).agents;
+      rpcMock.mockResolvedValue({
+        ...LEGACY_LIST_RESPONSE,
+        scope: "all",
+        agents: [
+          { ...caller, surface: "tui" },
+          { ...peer, reach: "screened" },
+          archivedPeer,
+        ],
+      });
+      const result = await buildCommandWith({ all: true, live })(
+        makeCtx(false),
+      );
+      expect(rpcMock).toHaveBeenCalledWith("agent.list", {
+        epicId: "epic-1",
+        senderAgentId: "agent-parent",
+        scope: "all",
+        excludeArchived: true,
+      });
+      expect(result.data).toMatchObject({
+        agents: [
+          { id: "agent-parent", isSelf: true, archived: true },
+          { id: "here" },
+        ],
+      });
+      expect(result.human).toContain("after you move into a chat");
+      expect(writeStderr).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a visible child when its archived parent is filtered", async () => {
+    const listing = listingWith(false, [
+      { id: "parent-archived", archived: true },
+      { id: "visible-child", archived: false },
+    ]);
+    const [caller, parent, child] = listing.agents;
+    rpcMock.mockResolvedValue({
+      ...listing,
+      agents: [caller, parent, { ...child, parentId: parent.id }],
     });
-    expect(result.data).toMatchObject({ agents: [{ id: "here" }] });
+
+    const result = await buildCommand()(makeCtx(false));
+
+    expect(result.data).toMatchObject({
+      agents: [
+        { id: "agent-parent", isSelf: true },
+        { id: "visible-child", parentId: "parent-archived" },
+      ],
+    });
+    expect(result.human).toContain("Other agents:\nvisible-child ");
   });
 });
 
