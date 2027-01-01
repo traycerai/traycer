@@ -40,11 +40,10 @@ function queuedRowDelete(state: OpenEpicState, artifactId: string): boolean {
       command.intent.kind === "delete-artifact" &&
       command.intent.artifactId === artifactId &&
       command.intent.fromSelection !== true &&
-      (command.intent.confirmedWitness !== undefined ||
-        (state.artifactDeleteView?.pendingCommandIds.includes(
-          command.commandId,
-        ) ??
-          true)),
+      (state.artifactDeleteView?.pendingCommandIds.includes(
+        command.commandId,
+      ) ??
+        true),
   );
 }
 

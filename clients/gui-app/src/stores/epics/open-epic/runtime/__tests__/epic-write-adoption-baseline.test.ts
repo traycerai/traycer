@@ -24,7 +24,7 @@ import type { EpicRecordsReplica } from "../epic-records-replica";
 import { EMPTY_RECORDS_PROJECTION } from "../epic-runtime-projection";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
 import { createRendererRuntimeEnvironment } from "../runtime-environment";
-import { readEpicWriteAdoptionBaseline } from "../epic-write-adoption-baseline";
+import { readEpicWriteAdoptionProof } from "../epic-write-adoption-baseline";
 
 const TASK_ID = "adoption-task";
 const EPOCH = "adoption-epoch";
@@ -271,7 +271,7 @@ describe("worker write adoption against the raw records lane", () => {
       throw new Error("expected a captured rename baseline");
     if (baseline.kind !== "rename-artifact")
       throw new Error("expected rename evidence");
-    expect(readEpicWriteAdoptionBaseline(structuredClone(baseline))).toEqual(
+    expect(readEpicWriteAdoptionProof(structuredClone(baseline))).toEqual(
       baseline,
     );
     expect(
@@ -536,6 +536,36 @@ describe("worker write adoption against the raw records lane", () => {
     ).toBeNull();
   });
 
+  it("adopts a Delete with zero creation times for its root and child", () => {
+    const artifacts = [
+      olderArtifactWire({ id: "root", kind: "spec", createdAt: 0 }),
+      olderArtifactWire({
+        id: "child",
+        kind: "ticket",
+        parentId: "root",
+        createdAt: 0,
+      }),
+    ];
+    const source = rigWithState(artifacts, "Task title");
+    const successor = rigWithState(artifacts, "Task title");
+    const intent: EpicWriteCommandIntent = {
+      kind: "delete-artifact",
+      artifactId: "root",
+    };
+    const baseline = source.records.captureWriteAdoptionBaseline(intent);
+    const proof = readEpicWriteAdoptionProof(structuredClone(baseline));
+
+    if (proof?.kind !== "delete-artifact")
+      throw new Error("expected Delete adoption evidence");
+    expect(proof).toMatchObject({
+      artifact: { id: "root", createdAt: 0 },
+      descendants: [
+        { artifact: { id: "child", createdAt: 0 }, parentId: "root" },
+      ],
+    });
+    expect(successor.records.validateWriteAdoption(intent, proof)).toBe(true);
+  });
+
   it("rejects malformed structured-clone evidence", () => {
     const { records } = rig();
     const baseline = records.captureWriteAdoptionBaseline({
@@ -547,18 +577,16 @@ describe("worker write adoption against the raw records lane", () => {
     if (baseline === null) throw new Error("expected a captured baseline");
     if (baseline.kind !== "rename-artifact")
       throw new Error("expected rename evidence");
-    expect(readEpicWriteAdoptionBaseline(structuredClone(baseline))).toEqual(
+    expect(readEpicWriteAdoptionProof(structuredClone(baseline))).toEqual(
       baseline,
     );
+    expect(readEpicWriteAdoptionProof({ ...baseline, taskId: "" })).toBeNull();
     expect(
-      readEpicWriteAdoptionBaseline({ ...baseline, taskId: "" }),
-    ).toBeNull();
-    expect(
-      readEpicWriteAdoptionBaseline({
+      readEpicWriteAdoptionProof({
         ...baseline,
         artifact: { ...baseline.artifact, createdAt: 0 },
       }),
     ).toBeNull();
-    expect(readEpicWriteAdoptionBaseline(null)).toBeNull();
+    expect(readEpicWriteAdoptionProof(null)).toBeNull();
   });
 });

@@ -358,6 +358,13 @@ export const runnerQueryKeys = {
   // `ensureHost`'s one-shot auto-provision result.
   hostRemovalState: (management: object) =>
     ["runner.host.removalState", management] as const,
+  // What the last removal here left, kept for as long as the app runs. Only
+  // the mutation writes it; the saved removal state does not hold its details.
+  traycerRemoved: (management: object) =>
+    ["runner.host.traycerRemoved", management] as const,
+  // Same no-bridge placeholder contract as `hostInstalledRecordUnavailable`.
+  traycerRemovedUnavailable: () =>
+    ["runner.host.traycerRemoved", "unavailable"] as const,
   /**
    * Stable cache key for the placeholder ServiceStatusSnapshot used by
    * Settings → Host when the shell does not expose `IServiceHost`. The
