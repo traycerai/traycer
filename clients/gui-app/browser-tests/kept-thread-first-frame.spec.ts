@@ -295,6 +295,8 @@ interface KeyboardFrame {
   /** The browser's own animation clock in this frame. */
   readonly at: number;
   readonly fromEnd: number;
+  /** How far the last row's bottom is above the transcript's bottom. */
+  readonly lastRowUp: number;
   /** Of the two lines that fade (`putEvenFades`), or none. */
   readonly opacities: readonly number[];
 }
@@ -520,9 +522,16 @@ for (const device of DEVICES) {
       await showByKey(page, "short");
       await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const frames = await framesByKeyboard(page);
+      const rest = frames[frames.length - 1];
+      expect(rest.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      // By the last row: the list can hold empty space under it for a frame
+      // while it takes in the rows' new heights, and no one sees that.
       expect(
-        frames.filter(({ fromEnd }) => fromEnd > STRICT_BOTTOM_PX),
-        "every painted frame is at the end",
+        frames.filter(
+          ({ lastRowUp }) =>
+            !(Math.abs(lastRowUp - rest.lastRowUp) <= STRICT_BOTTOM_PX),
+        ),
+        `every painted frame has the last row ${rest.lastRowUp.toFixed(1)}px up`,
       ).toEqual([]);
     });
 
@@ -731,9 +740,15 @@ async function framesByKeyboard(page: Page): Promise<readonly KeyboardFrame[]> {
           resolve([...frames.values()]);
           return;
         }
+        const lastRow = probe.lastRow("long");
         frames.set(frame, {
           at: Number(document.timeline.currentTime),
           fromEnd: probe.view()?.fromEnd ?? Number.POSITIVE_INFINITY,
+          lastRowUp:
+            (lastRow
+              .closest('[data-testid="chat-messages-scroll"]')
+              ?.getBoundingClientRect().bottom ?? Number.NaN) -
+            lastRow.getBoundingClientRect().bottom,
           opacities: (window.__evenFades ?? []).map((line) =>
             Number(getComputedStyle(line).opacity),
           ),
