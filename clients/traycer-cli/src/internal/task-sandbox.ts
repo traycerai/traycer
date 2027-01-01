@@ -528,7 +528,10 @@ export async function readyTaskSandbox(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      requireTarget();
+      // The first PQ key can complete the same registration during the wait.
+      // Only the fresh admission can be used to connect.
+      if (typeof target !== "string" && target.status() === "stale")
+        throw unreachableTaskHost();
       if (host.status() !== "current") throw unreachableTaskHost();
       return host;
     }

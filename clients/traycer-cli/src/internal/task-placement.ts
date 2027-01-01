@@ -259,14 +259,6 @@ export function selectTaskHost(
       uncertain = true;
   }
   const selected = resolveHostSelector(candidates, requested);
-  if (selected.kind === "missing" || uncertain) {
-    throw cliError({
-      code: CLI_ERROR_CODES.NOT_FOUND,
-      message: "traycer: the requested computer isn't in your computer list.",
-      details: null,
-      exitCode: 1,
-    });
-  }
   if (selected.kind === "ambiguous") {
     const ids = selected.hostIds;
     const listedIds = ids.map((id) => JSON.stringify(id)).join(", ");
@@ -274,6 +266,14 @@ export function selectTaskHost(
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message: `traycer: more than one computer has that name. Pass one of these IDs to --host: ${listedIds}.`,
       details: { hostIds: ids },
+      exitCode: 1,
+    });
+  }
+  if (selected.kind === "missing" || uncertain) {
+    throw cliError({
+      code: CLI_ERROR_CODES.NOT_FOUND,
+      message: "traycer: the requested computer isn't in your computer list.",
+      details: null,
       exitCode: 1,
     });
   }
