@@ -6224,10 +6224,10 @@ export class HostController {
               `apply-carried:${carriedVersion}:${force}`,
               "defer",
               async () => {
-                const stopped = guard("start");
-                if (stopped) return stopped;
                 // Explicit update: no --keep-installed or --respect-hold.
                 const mac = await this.isPackagedMacOwned();
+                const stopped = guard("start");
+                if (stopped) return stopped;
                 if (mac) {
                   const swap = await this.prepareMacSwap();
                   if (swap.kind === "failed") return swap;
