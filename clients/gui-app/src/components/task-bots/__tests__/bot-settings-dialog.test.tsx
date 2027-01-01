@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -41,7 +42,8 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
-import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { botSettingsDialog } from "@/components/late-parts";
+import { BotSettingsWindow } from "@/components/task-bots/bot-settings-window";
 import {
   createServer,
   NOT_CONNECTED_SLACK,
@@ -532,12 +534,14 @@ function UsageAwareBotSettingsMount(props: {
       state.openTabOrder.includes(props.tabId),
   );
   return (
-    <BotSettingsDialogMount
+    <BotSettingsWindow
       epicId={props.epicId}
-      usageActive={props.enabled ? active : undefined}
+      usageActive={props.enabled ? active : false}
     />
   );
 }
+
+beforeAll(() => botSettingsDialog.preload());
 
 let viewerBefore: AuthContextMetadata | null = null;
 

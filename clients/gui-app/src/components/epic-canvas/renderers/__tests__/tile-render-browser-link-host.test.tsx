@@ -9,7 +9,16 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { browserSessionTile } from "@/components/late-parts";
 import type { ReactNode } from "react";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -324,6 +333,8 @@ function browserTileNode(hostId: string): EpicCanvasTileRef {
     tabId: "existing-tab",
   });
 }
+
+beforeAll(() => browserSessionTile.preload());
 
 describe("renderTile browser sessions host boundary", () => {
   beforeEach(() => {

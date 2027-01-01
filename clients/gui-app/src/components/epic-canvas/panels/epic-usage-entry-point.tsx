@@ -1,5 +1,5 @@
 import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
-import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { taskDashboard, usageOverview } from "@/components/late-parts";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useEffect,
@@ -21,7 +21,6 @@ import {
   type TaskActionSurface,
 } from "@/components/epic-canvas/panels/task-action-control";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
-import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
@@ -145,7 +144,7 @@ function UsageReport(props: {
   const dashboard = useHostSupportsMethod(hostId, "host.factory.metrics");
   if (hostId !== null && dashboard)
     return (
-      <TaskDashboardDialog
+      <taskDashboard.Component
         key={hostId}
         {...props}
         hostId={hostId}
@@ -153,7 +152,7 @@ function UsageReport(props: {
       />
     );
   return (
-    <EpicUsageDialog
+    <usageOverview.Component
       epicId={props.epicId}
       client={props.client}
       open={props.open}
@@ -333,7 +332,7 @@ export function TaskDashboardMenuDialog(props: {
   if (hostId === null || !supported) return null;
   return (
     <StatusRowChromeBoundary label="task dashboard">
-      <TaskDashboardDialog
+      <taskDashboard.Component
         {...props}
         key={hostId}
         hostId={hostId}

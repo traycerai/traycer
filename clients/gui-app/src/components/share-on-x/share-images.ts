@@ -1,8 +1,8 @@
-import { toBlob } from "html-to-image";
 import {
   canvasWindowCaptureBridge,
   nextPresentedFrame,
 } from "@/components/canvas-artifact/canvas-annotation-attach";
+import { elementToPng } from "@/lib/images/element-to-png";
 
 /**
  * Whether this app can screenshot its own window: the desktop app only. The
@@ -67,7 +67,7 @@ export function toShareImage(blob: Blob): Promise<ShareImage> {
  * components) into a PNG at twice its CSS size.
  */
 export async function renderShareImage(node: HTMLElement): Promise<Blob> {
-  const blob = await toBlob(node, {
+  const blob = await elementToPng(node, {
     pixelRatio: 2,
     // The node parks offscreen while it lays out; html-to-image copies
     // computed styles, so without this the clone keeps the offset and the

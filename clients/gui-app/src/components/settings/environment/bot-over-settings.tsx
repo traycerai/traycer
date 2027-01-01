@@ -7,7 +7,8 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { botSettingsDialog } from "@/components/late-parts";
+import { BotSettingsWindow } from "@/components/task-bots/bot-settings-window";
 import {
   BotWindowPlaceContext,
   type BotWindowPlace,
@@ -74,6 +75,11 @@ function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
       undefined,
     );
   };
+  useEffect(() => {
+    // Beside the task, which opens at the same time. The window reports a
+    // failure.
+    botSettingsDialog.preload().catch(() => undefined);
+  }, []);
   const drawn = useRef(false);
   useLayoutEffect(() => {
     drawn.current = true;
@@ -123,7 +129,9 @@ function BotOnceReady(props: {
   useEffect(() => {
     if (unwanted) closeOpening(opening);
   }, [unwanted, opening]);
-  return ready ? <BotSettingsDialogMount epicId={bot.taskId} /> : null;
+  return ready ? (
+    <BotSettingsWindow epicId={bot.taskId} usageActive={false} />
+  ) : null;
 }
 
 function closeOpening(opening: number): void {
