@@ -66,16 +66,22 @@ function makeHostManagement(
 ): IHostManagement {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`${name} not implemented in this test`));
+  let removedByUser = false;
   return {
     getHostControllerStatus: () => Promise.resolve(IDLE_CONTROLLER_STATUS),
-    convergeReady,
+    // The desktop answers `running: false` only while the removal is saved.
+    convergeReady: async (force) => {
+      const outcome = await convergeReady(force);
+      if (outcome.kind === "ok") removedByUser = !outcome.value.running;
+      return outcome;
+    },
     applyStaged: notImplemented("applyStaged"),
     activateInstalled: notImplemented("activateInstalled"),
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
     uninstallTraycer: notImplemented("uninstallTraycer"),
-    getRemovalState: () => Promise.resolve({ removedByUser: false }),
+    getRemovalState: () => Promise.resolve({ removedByUser }),
     clearRemoval: () => Promise.resolve(),
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
