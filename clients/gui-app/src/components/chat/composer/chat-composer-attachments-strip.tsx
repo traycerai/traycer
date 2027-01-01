@@ -92,7 +92,7 @@ export function ChatComposerAttachmentsStrip(
                   removeDraftComments(draftAddress, browserAnnotations, ids),
                 imageFetcher: annotationImageFetcher,
                 sessionObjectUrl,
-                opensIn: { epicId: draftAddress.epicId, uncover: null },
+                opensIn: { epicId: draftAddress.epicId, covers: [] },
               }
         }
       />

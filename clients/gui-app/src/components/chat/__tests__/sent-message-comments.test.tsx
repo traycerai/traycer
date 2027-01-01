@@ -491,6 +491,73 @@ describe("a sent message's comments read through the index lane", () => {
     };
   }
 
+  /**
+   * Makes the large view play an animation as it closes, which jsdom has none
+   * of: it stays in the document until the animation is reported over.
+   */
+  function animateClosing(): () => void {
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) => {
+        const style = computed(element, pseudo);
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () =>
+            element.getAttribute("data-state") === "closed"
+              ? "closing"
+              : "opening",
+        });
+        return style;
+      },
+    );
+    return () => {
+      for (const element of document.querySelectorAll(
+        "[data-state='closed']",
+      )) {
+        const ended = new Event("animationend", { bubbles: true });
+        Object.defineProperty(ended, "animationName", { value: "closing" });
+        act(() => {
+          element.dispatchEvent(ended);
+        });
+      }
+    };
+  }
+
+  it("opens nothing on an answer that comes while the view is still closing", async () => {
+    const endClosing = animateClosing();
+    const view = await openViewOnCanvas();
+
+    await userEvent.click(view.listedOpen);
+    await userEvent.keyboard("{Escape}");
+    await index.answer();
+
+    expect(screen.getByRole("dialog").getAttribute("data-state")).toBe(
+      "closed",
+    );
+    onlyChat();
+    expect(error).not.toHaveBeenCalled();
+    endClosing();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // A view that has closed runs what was left for it in a zero-delay timer.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    onlyChat();
+  });
+
+  it("keeps a bubble's press when the large view of its message is opened and closed", async () => {
+    renderSent([CANVAS_COMMENT], handle);
+
+    await userEvent.click(words(CANVAS_WORDS));
+    await userEvent.click(
+      words("Open picture: Make this bigger (image unavailable)"),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await index.answer();
+
+    opened(CANVAS_ARTIFACT_ID);
+  });
+
   it("ends the wait when the view is closed", async () => {
     const view = await openViewOnCanvas();
 
@@ -561,6 +628,19 @@ describe("what the view's Open buttons are called", () => {
         "Open in Checkout: Make this bigger, Pay now, 2",
       ],
     },
+    {
+      when: "a comment's own words end in the number another is given",
+      records: [
+        { ...note("first", "Pay now"), comment: "Fix it", elements: [] },
+        { ...note("second", "Pay now"), comment: "Fix it", elements: [] },
+        { ...note("third", "Pay now"), comment: "Fix it, 2", elements: [] },
+      ],
+      names: [
+        "Open in Checkout: Fix it",
+        "Open in Checkout: Fix it, 2",
+        "Open in Checkout: Fix it, 2, 2",
+      ],
+    },
   ])("tells them apart when $when", async ({ records, names }) => {
     const { handle } = openTaskWithChat({
       epicId: TASK,
@@ -568,7 +648,7 @@ describe("what the view's Open buttons are called", () => {
       userId: "user-sent",
     });
     renderSent(records, handle);
-    await userEvent.click(screen.getByRole("button", { name: /^2 comments/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^\d comments/ }));
     const reader = await screen.findByRole("dialog");
     const listed = within(
       within(reader).getByRole("navigation", { name: "Attachments" }),

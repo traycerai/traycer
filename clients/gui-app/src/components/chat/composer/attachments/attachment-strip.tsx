@@ -26,6 +26,7 @@ import type { AttachedCommentTask } from "@/components/chat/composer/use-open-at
 import { Dialog } from "@/components/ui/dialog";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { endLookUpsOf } from "@/lib/comments/comment-editor-registry";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
 import {
   attachedPrQuoteGroups,
@@ -187,7 +188,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     const restoreRecords =
       comments === null || taken.length === 0
         ? () => undefined
-        : comments.remove(removedRecordIds);
+        : takeOff(comments, removedRecordIds);
     setRemoval({
       content,
       recordIds: records.map((record) => record.annotationId),
@@ -331,6 +332,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
           };
         })}
         comments={comments}
+        open={viewer.open}
         shownKey={viewer.shownKey}
         onShow={openViewer}
         onClose={() => setViewer((current) => ({ ...current, open: false }))}
@@ -418,8 +420,7 @@ function ShelfComments(props: {
   readonly onOpenList: () => void;
   readonly onOpenPicture: (annotationId: string) => void;
 }): ReactNode {
-  const { records, remove, imageFetcher, sessionObjectUrl, opensIn } =
-    props.comments;
+  const { records, imageFetcher, sessionObjectUrl, opensIn } = props.comments;
   const [first] = records;
   if (records.length === 0) return null;
   return (
@@ -429,7 +430,7 @@ function ShelfComments(props: {
           layout="card"
           record={first}
           onRemove={(annotationId) => {
-            if (!props.locked) remove(new Set([annotationId]));
+            if (!props.locked) takeOff(props.comments, new Set([annotationId]));
           }}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
@@ -448,6 +449,15 @@ function ShelfComments(props: {
       )}
     </div>
   );
+}
+
+/** A press on a comment that still waits goes with the comment. */
+function takeOff(
+  comments: ComposerComments,
+  annotationIds: ReadonlySet<string>,
+): () => void {
+  endLookUpsOf(annotationIds);
+  return comments.remove(annotationIds);
 }
 
 function focusDraft(shelf: RefObject<HTMLElement | null>): void {

@@ -464,6 +464,70 @@ describe("the chip of an attached comment above a chat's box", () => {
     index.session.dispose();
   });
 
+  const removeFromList = async (place: number): Promise<void> => {
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    const list = screen.getByRole("group", { name: "Attachments" });
+    await userEvent.click(
+      within(list).getAllByRole("button", { name: "Remove annotation" })[place],
+    );
+  };
+  const attachSecond = (): void => {
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(ADDRESS, HTML_COMMENT);
+    });
+  };
+
+  it.each([
+    {
+      taken: "the pressed comment is taken off by the X on its card",
+      take: () =>
+        userEvent.click(
+          screen.getByRole("button", { name: "Remove annotation" }),
+        ),
+      left: [],
+      panes: [[CHAT]],
+    },
+    {
+      taken: "the pressed comment is taken off in the list",
+      take: async () => {
+        attachSecond();
+        await removeFromList(0);
+      },
+      left: [HTML_COMMENT],
+      panes: [[CHAT]],
+    },
+    {
+      taken: "another comment is taken off in the list",
+      take: async () => {
+        attachSecond();
+        await removeFromList(1);
+      },
+      left: [CANVAS_COMMENT],
+      panes: [[CHAT], [CANVAS_ARTIFACT_ID]],
+    },
+  ])(
+    "keeps or drops a press that still waits when $taken",
+    async ({ take, left, panes }) => {
+      const index = await readThroughIndexLane(TASK);
+      await typeAndAttach(CANVAS_COMMENT);
+      await userEvent.click(
+        screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
+      );
+
+      await take();
+      expect(draft().browserAnnotations).toEqual(left);
+      await index.answer();
+
+      expect(index.asked()).toEqual([CANVAS_ARTIFACT_ID]);
+      expect(paneTabs(viewTabId)).toEqual(panes);
+      index.session.dispose();
+    },
+  );
+
   it.each([
     {
       state: "the artifact was deleted",

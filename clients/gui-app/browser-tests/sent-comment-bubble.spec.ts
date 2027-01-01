@@ -10,7 +10,7 @@ import {
   type ProbeWindow,
 } from "./support/attached-comment.ts";
 import { boxOf, type Box } from "./support/fixtures.ts";
-import { PHONE, boxOnScreen } from "./support/phone-artifact.ts";
+import { PHONE, SIDEWAYS, boxOnScreen } from "./support/phone-artifact.ts";
 import { edgeApart } from "./support/selection-outline.ts";
 
 // Browser regression: a comment shown in a sent message has a button for its
@@ -351,5 +351,81 @@ test.describe("on a phone", () => {
     await expectFullScreen(page);
     expect(await focused.jsonValue()).toEqual([]);
     await backToChat(page);
+  });
+});
+
+test.describe("on a phone with two tiles, while a press waits for its look-up", () => {
+  test.use({ viewport: SIDEWAYS, hasTouch: true, isMobile: true });
+
+  const secondSide = (page: Page) =>
+    page.getByTestId("mobile-epic-second-tile");
+
+  /** Opens "Release plan" beside the chat, then taps the comment's words. */
+  async function pressBesideReleasePlan(page: Page): Promise<void> {
+    await openAttachedCommentPage(page, "?sent=one&phone=1&notes=1");
+    await page.getByTestId("mobile-tile-split").tap();
+    await page
+      .getByTestId("mobile-tile-chooser")
+      .getByRole("button", { name: "Release plan", exact: true })
+      .tap();
+    await expect(page.locator('iframe[title="Release plan"]')).toBeVisible();
+    await scrollToMiddle(page, words(page));
+    await page.evaluate(() =>
+      (window as ProbeWindow).__attachedCommentProbe?.holdLookUps(),
+    );
+    await words(page).tap();
+    await expect(words(page)).toHaveAttribute("aria-busy", "true");
+  }
+
+  async function answer(page: Page): Promise<void> {
+    expect(
+      await page.evaluate(() =>
+        (window as ProbeWindow).__attachedCommentProbe?.answerLookUp(),
+      ),
+    ).toBe(true);
+  }
+
+  test("closing the other side ends it, and that side stays closed", async ({
+    page,
+  }) => {
+    await pressBesideReleasePlan(page);
+
+    await page.getByTestId("mobile-secondary-tile-close").tap();
+
+    await answer(page);
+    await expect(words(page)).not.toHaveAttribute("aria-busy");
+    await expect(secondSide(page)).toHaveCount(0);
+    await expect(canvasPane(page)).toHaveCount(0);
+  });
+
+  test("choosing another document on the other side ends it, and that document stays", async ({
+    page,
+  }) => {
+    await pressBesideReleasePlan(page);
+
+    await secondSide(page).getByRole("button", { name: "Switch tab" }).tap();
+    const list = page.getByRole("dialog");
+    await list.getByRole("tab", { name: "Artifacts" }).tap();
+    await list
+      .getByRole("button", { name: "Sign-up notes", exact: true })
+      .tap();
+
+    await answer(page);
+    await expect(words(page)).not.toHaveAttribute("aria-busy");
+    await expect(secondSide(page)).toContainText("Sign-up notes");
+    await expect(canvasPane(page)).toHaveCount(0);
+  });
+
+  test("only turning the phone leaves it, and the canvas still opens", async ({
+    page,
+  }) => {
+    await pressBesideReleasePlan(page);
+
+    await page.setViewportSize(PHONE);
+    await expect(secondSide(page)).toBeHidden();
+    await expect(words(page)).toHaveAttribute("aria-busy", "true");
+
+    await answer(page);
+    await expectButtonOutlined(page);
   });
 });

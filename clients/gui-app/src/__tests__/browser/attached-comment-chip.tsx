@@ -6,6 +6,8 @@ import {
 } from "@tanstack/react-router";
 import { createRoot } from "react-dom/client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -43,11 +45,13 @@ import {
   setPhoneLayoutOnly,
 } from "@/lib/mobile-app";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -154,7 +158,23 @@ async function releasePlan(
     }),
   );
 }
-const ARTIFACTS = [canvas, await releasePlan(["Ada", "Bob"])];
+const ARTIFACTS = [
+  canvas,
+  await releasePlan(["Ada", "Bob"]),
+  // A document the comment has nothing to do with.
+  ...(PARAMS.has("notes")
+    ? [
+        artifactOf(
+          "notes",
+          "html",
+          "Sign-up notes",
+          await storeFiles({
+            "index.html": htmlPage("Sign-up notes", "<p>Ask Ada.</p>"),
+          }),
+        ),
+      ]
+    : []),
+];
 const canvasStore = openProofCanvas(canvas.id, {
   v: 1,
   title: canvas.title,
@@ -443,6 +463,34 @@ OPEN_SESSION.store.getState().applyChatRecords(
   ],
   null,
 );
+if (PARAMS.has("notes")) {
+  // The phone's list of tiles, which a second side opens on, sorts the
+  // artifacts by their places in the task's tree.
+  const { tree } = OPEN_SESSION.store.getState();
+  OPEN_SESSION.store.setState({
+    tree: {
+      rootIds: [...tree.rootIds, ...ARTIFACTS.map(({ id }) => id)],
+      childrenByParent: tree.childrenByParent,
+      nodeById: {
+        ...tree.nodeById,
+        ...Object.fromEntries(
+          ARTIFACTS.map((row) => [
+            row.id,
+            {
+              id: row.id,
+              parentId: null,
+              title: row.title,
+              type: row.kind,
+              status: row.status,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+            },
+          ]),
+        ),
+      },
+    },
+  });
+}
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   setTimeout(() => {
     deliverChatSnapshot(callbacks, {
@@ -484,6 +532,26 @@ const tiles = () =>
       {},
   ).filter((tile) => tile !== undefined);
 
+const indexLane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+function holdLookUps(): void {
+  indexLane.upsert([
+    entryOf(canvas.id, { kind: "canvas", title: canvas.title }),
+  ]);
+  const session = indexSessionOnLane(EPIC_ID, indexLane);
+  getEpicSessionController().readArtifactIndexSession = (epicId) =>
+    epicId === EPIC_ID ? session : null;
+}
+/** Lets what the app has sent reach the serving computer, and answers it. */
+async function answerLookUp(): Promise<boolean> {
+  await Promise.resolve();
+  indexLane.flush();
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  return indexLane.session
+    .sentOfKind("pin")
+    .some((frame) => frame.pins.some((pin) => pin.artifactId === canvas.id));
+}
+
 const artifactBridge = new FixtureArtifactBridge();
 // The mock declares `sandboxArtifacts` as null, and a frame would show a
 // placeholder instead of the page.
@@ -518,10 +586,19 @@ declare global {
       readonly settledArtifact: () => string | null;
       /** The artifact of the tile that holds the keyboard focus. */
       readonly focusedArtifact: () => string | null;
+      /**
+       * Reads the task through the index lane from now on, whose computer
+       * answers nothing until `answerLookUp`.
+       */
+      readonly holdLookUps: () => void;
+      /** Answers, and says whether the canvas was asked about. */
+      readonly answerLookUp: () => Promise<boolean>;
     };
   }
 }
 window.__attachedCommentProbe = {
+  holdLookUps,
+  answerLookUp,
   attachComment: () =>
     useComposerDraftStore
       .getState()

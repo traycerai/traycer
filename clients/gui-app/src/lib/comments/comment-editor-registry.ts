@@ -28,7 +28,7 @@ import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 
 /**
  * `false` while the surface cannot show the thread, `"in-page"` once it has
@@ -111,11 +111,16 @@ type PendingReveal = PendingThread | PendingAttached;
 
 /** A press whose artifact is still being looked up. */
 interface PendingLookUp extends ReaderPlace {
+  readonly annotationId: string;
   readonly ends: AbortController;
   /** What the person had in front of them at the press. */
   readonly threadId: string | null;
   readonly activeTabId: string | null;
   readonly chosenSeq: number;
+  /** The tile it was made in, and the one its artifact would open in or over. */
+  readonly tiles: ReadonlyArray<string>;
+  /** A phone's second tile, `null` for none. */
+  readonly secondTile: string | null;
 }
 
 /** By task: what is opened later replaces the one before. */
@@ -423,13 +428,45 @@ function retireRevealed(epicId: string): void {
   revealsChanged();
 }
 
-/** Whether the person opened or closed a thread, or went to another tile or task. */
+function secondTileOf(viewTabId: string): string | null {
+  return tilesOf(viewTabId).second?.ref.instanceId ?? null;
+}
+
+/**
+ * The tile in front, and the one the artifact would open in or over: its own,
+ * or else the one shown in the side pane.
+ */
+function tilesOfPress(viewTabId: string, artifactId: string): string[] {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  if (canvas === undefined) return [];
+  const own = Object.values(canvas.tilesByInstanceId).find(
+    (tile) => tile?.id === artifactId,
+  )?.instanceId;
+  const front = tilesOf(viewTabId).front?.ref.instanceId;
+  const beside = findPaneByRole(canvas.root, "threads")?.activeTabId;
+  return [front, own ?? beside].flatMap((tile) => tile ?? []);
+}
+
+/**
+ * Whether the person opened or closed a thread, went to another tile or task, or
+ * closed or replaced what the press was made in or would open in. A phone's
+ * second side counts as the same while the phone is turned.
+ */
 function isLookUpOver(lookUp: PendingLookUp): boolean {
+  const { epicId, viewTabId, tiles } = lookUp;
   return (
-    openThreadId(lookUp.epicId) !== lookUp.threadId ||
+    openThreadId(epicId) !== lookUp.threadId ||
     useEpicCanvasStore.getState().activeTabId !== lookUp.activeTabId ||
-    wentToAnotherTile(lookUp)
+    wentToAnotherTile(lookUp) ||
+    secondTileOf(viewTabId) !== lookUp.secondTile ||
+    !tiles.every((tile) => isInView(viewTabId, tile))
   );
+}
+
+/** Ends a press on one of these comments, which the person takes off. */
+export function endLookUpsOf(annotationIds: ReadonlySet<string>): void {
+  for (const [epicId, { annotationId }] of pendingLookUps)
+    if (annotationIds.has(annotationId)) endAttachedCommentLookUp(epicId);
 }
 
 /** Ends the look-up of a press, which then opens nothing. */
@@ -590,34 +627,44 @@ function startPress(epicId: string): symbol {
 
 /**
  * Starts a press on an attached comment whose artifact has to be looked up
- * before it opens. The signal aborts once the person opens something else in the
- * task, goes to another tile or another task, or picks something on a canvas.
+ * before it opens. The signal aborts once {@link isLookUpOver}, once the person
+ * opens something else in the task or picks something on a canvas, and with each
+ * of `within`, which stand for what covers the tiles where the press was made.
  * `finish` is for when the answer is in.
  */
 export function startAttachedCommentLookUp(
-  epicId: string,
-  viewTabId: string,
+  press: {
+    readonly epicId: string;
+    readonly viewTabId: string;
+    readonly artifactId: string;
+    readonly annotationId: string;
+  },
+  within: ReadonlyArray<AbortSignal>,
 ): { readonly signal: AbortSignal; readonly finish: () => void } {
+  const { epicId, viewTabId, artifactId, annotationId } = press;
   startPress(epicId);
   retirePending(epicId);
   const ends = new AbortController();
   pendingLookUps.set(epicId, {
     epicId,
     viewTabId,
+    annotationId,
     tileInstanceId: tilesOf(viewTabId).front?.ref.instanceId ?? null,
     ends,
     threadId: openThreadId(epicId),
     activeTabId: useEpicCanvasStore.getState().activeTabId,
     chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
+    tiles: tilesOfPress(viewTabId, artifactId),
+    secondTile: secondTileOf(viewTabId),
   });
   unsubscribePending ??= watchPending();
-  return {
-    signal: ends.signal,
-    finish: () => {
-      if (pendingLookUps.get(epicId)?.ends === ends)
-        endAttachedCommentLookUp(epicId);
-    },
+  const finish = (): void => {
+    if (pendingLookUps.get(epicId)?.ends === ends)
+      endAttachedCommentLookUp(epicId);
   };
+  for (const cover of within)
+    cover.addEventListener("abort", finish, { signal: ends.signal });
+  return { signal: ends.signal, finish };
 }
 
 function requestReveal(

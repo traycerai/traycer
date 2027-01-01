@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { AttachmentPicture } from "@/components/chat/attachments/attachment-image-tile";
 import {
   useAnnotationPicture,
@@ -8,6 +8,7 @@ import { CommentWarningLine } from "@/components/chat/attachments/comment-warnin
 import {
   openAttachedCommentLabel,
   useOpenAttachedComment,
+  useShownSignal,
   type AttachedCommentTask,
 } from "@/components/chat/composer/use-open-attached-comment";
 import {
@@ -17,7 +18,6 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { endAttachedCommentLookUp } from "@/lib/comments/comment-editor-registry";
 import {
   attachedCommentPlaces,
   attachedCommentText,
@@ -77,17 +77,21 @@ function commentItems({
   imageFetcher,
   sessionObjectUrl,
 }: ReaderComments): ReadonlyArray<ReaderItem> {
-  const seen = new Map<string, number>();
+  const taken = new Set<string>();
   return attachedCommentPlaces(records).flatMap((place) =>
     place.records.map((record) => {
       const { text, detail } = attachedCommentText(record);
       const words = text ?? "No comment";
       const name = [words, detail].filter(Boolean).join(", ");
       const onArtifact = "tabId" in record ? null : record;
-      const label =
-        onArtifact === null ? "" : openAttachedCommentLabel(onArtifact, name);
-      const count = (seen.get(label) ?? 0) + 1;
-      seen.set(label, count);
+      let openName = name;
+      if (onArtifact !== null) {
+        const label = (): string =>
+          openAttachedCommentLabel(onArtifact, openName);
+        for (let count = 2; taken.has(label()); count += 1)
+          openName = `${name}, ${String(count)}`;
+        taken.add(label());
+      }
       const source = { record, imageFetcher, sessionObjectUrl };
       return {
         key: record.annotationId,
@@ -101,7 +105,7 @@ function commentItems({
           placeKey: place.key,
           warning: <CommentWarningLine records={[record]} />,
           onArtifact,
-          openName: count === 1 ? name : `${name}, ${String(count)}`,
+          openName,
         },
       };
     }),
@@ -144,6 +148,8 @@ function OpenCommentButton(props: {
 export function AttachmentReader(props: {
   readonly images: ReadonlyArray<ReaderImage>;
   readonly comments: ReaderComments | null;
+  /** Not any more as it starts to close. */
+  readonly open: boolean;
   readonly shownKey: string | null;
   readonly onShow: (key: string) => void;
   readonly onClose: () => void;
@@ -155,16 +161,20 @@ export function AttachmentReader(props: {
   // back: what opens becomes the active pane, and a reader that closes in
   // another pane returns no focus.
   const nextRef = useRef<(() => void) | null>(null);
+  const shownSignal = useShownSignal(props.open ? shownKey : null);
   const opensIn = comments?.opensIn ?? null;
   const task: AttachedCommentTask | null = opensIn && {
     epicId: opensIn.epicId,
-    uncover: (open) => {
-      nextRef.current = () => {
-        if (opensIn.uncover === null) open();
-        else opensIn.uncover(open);
-      };
-      props.onClose();
-    },
+    covers: [
+      {
+        shown: shownSignal,
+        close: (next) => {
+          nextRef.current = next;
+          props.onClose();
+        },
+      },
+      ...opensIn.covers,
+    ],
   };
   const items: ReadonlyArray<ReaderItem> = [
     ...images.map((image) => ({ ...image, comment: null })),
@@ -217,15 +227,6 @@ function ReaderAside(props: {
   useLayoutEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
   }, [index]);
-  const shownKey = items.at(index)?.key;
-  const epicId = task?.epicId;
-  useEffect(
-    () => () => {
-      // A press on Open that still waits goes with the picture it was made at.
-      if (epicId !== undefined) endAttachedCommentLookUp(epicId);
-    },
-    [epicId, shownKey],
-  );
   const shown = items.at(index)?.comment ?? null;
   const entries = items.map((item, position) => ({ item, position }));
   const images = entries.filter(({ item }) => item.comment === null);

@@ -19,6 +19,8 @@ export interface ProbeWindow extends Window {
     readonly attachComment: () => void;
     readonly settledArtifact: () => string | null;
     readonly focusedArtifact: () => string | null;
+    readonly holdLookUps: () => void;
+    readonly answerLookUp: () => Promise<boolean>;
   };
   __photograph?: (clip: Box) => Promise<string>;
 }

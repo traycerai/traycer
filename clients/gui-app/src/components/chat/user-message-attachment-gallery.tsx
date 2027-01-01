@@ -183,7 +183,7 @@ function SentShelfWithComments(props: {
         findUnitId: props.findUnitId,
         imageFetcher: useChatImageFetcher(true),
         sessionObjectUrl: noSessionObjectUrl,
-        opensIn: epicId === null ? null : { epicId, uncover: null },
+        opensIn: epicId === null ? null : { epicId, covers: [] },
       }}
     />
   );
@@ -261,6 +261,7 @@ function SentShelf({
       <AttachmentReader
         images={images}
         comments={annotations}
+        open={viewer.open}
         shownKey={viewer.shownKey}
         onShow={(shownKey) => setViewer({ open: true, shownKey })}
         onClose={() => setViewer((current) => ({ ...current, open: false }))}
