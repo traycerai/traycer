@@ -44,7 +44,7 @@ export function useSavedSetupActions(input: {
     readonly buildId: string | undefined;
   } | null>(null);
   const { approved, setup } = settings;
-  if (approved === null || !settings.canEdit) return null;
+  if (os === "macos" || approved === null || !settings.canEdit) return null;
   const { turnOnCount } = setup;
   const approval = { os, turnOnCount, approvalNumber: approved.approvalNumber };
   const to = previousSetupBuild(input.builds, os, approved);

@@ -524,6 +524,30 @@ describe("the setup's repositories", () => {
     ]);
   });
 
+  it("names every base including the Mac while taking the image turn from Linux", async () => {
+    serveBoth(linux, linux);
+    const macId = "33333333-3333-4333-8333-333333333333";
+    serve("macos-settings", {
+      ...platformBody({ ...linux, versionId: macId }),
+      running: null,
+      setup: { enabled: true, turnOnCount: 0 },
+    });
+    serveGithub([widget]);
+    serveApproval(4);
+    renderSettings(queryClient());
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+    expect(callsOf("repositories")[0]?.body).toMatchObject({
+      turnOnCount: 4,
+      bases: [
+        { os: "linux", baseVersionId: linuxVersion },
+        { os: "windows", baseVersionId: windowsVersion },
+        { os: "macos", baseVersionId: macId },
+      ],
+    });
+  });
+
   it("keeps the picker open on a pick until the settings shown have it", async () => {
     serveLinux(linux);
     serveGithub([widget]);

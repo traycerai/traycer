@@ -835,6 +835,11 @@ Epic 4.0 retains its frozen pre-HTML chat message leaf. Its surface stays
 unchanged, and the live stamped leaf is used by the chat store and chat-sync.
 `chat.subscribe@1.48` carries the optional stamp in tool completions and
 message blocks. Earlier negotiated streams receive the ordinary tool call.
+The host prefixes a macOS proposal card’s block id with
+`traycer_propose_setup:macos:`. The stored stamp has the same shape.
+Only `chat.subscribe@1.85` and later receive that card. On tagged streams
+the host projects the message before calculating the body and manifest
+tags, so an upgrade can fetch the complete card.
 The offer's task links belong to the origin host's local offer record.
 
 ### Sandbox creation stamps (chat-sync 1.17)

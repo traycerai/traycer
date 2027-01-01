@@ -128,7 +128,10 @@ export type SandboxSetupBuild = z.infer<typeof buildSchema>;
  */
 export function sandboxSetupVersionBuild(
   builds: readonly SandboxSetupBuild[],
-  version: { readonly versionId: string; readonly os: SandboxSetupBuild["os"] },
+  version: {
+    readonly versionId: string;
+    readonly os: SandboxSetupBuild["os"] | "macos";
+  },
 ): SandboxSetupBuild | undefined {
   return builds.find(
     (build) =>

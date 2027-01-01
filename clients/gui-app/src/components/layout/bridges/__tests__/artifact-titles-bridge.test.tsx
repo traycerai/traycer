@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen } from "@testing-library/react";
-import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV118 } from "@traycer/protocol/host/notifications/contracts";
 import {
   commentEntry,
   publishCloudRows,
@@ -95,7 +95,7 @@ function offline(): Promise<string | null> {
 function revokedRow(
   id: string,
   epicId: string,
-): HostNotificationsCloudFeedRowV117 {
+): HostNotificationsCloudFeedRowV118 {
   return {
     entryId: id,
     originHostId: "00000000-0000-0000-0000-000000000000",

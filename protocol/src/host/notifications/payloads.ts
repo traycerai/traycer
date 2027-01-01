@@ -1905,6 +1905,7 @@ function payloadKindMatchesNotificationKind(
     case "setup.image.failed":
       return payloadKind === "setup_image_failed";
     case "setup.proposal.sent":
+    case "setup.macos.proposal.sent":
       return payloadKind === "setup_proposal_sent";
     case "bot.told":
       return payloadKind === "bot_told";

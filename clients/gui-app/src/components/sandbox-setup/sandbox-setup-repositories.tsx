@@ -58,7 +58,10 @@ function repositoryRows(
     return {
       platform,
       approved,
-      added: repositoriesWithout(approved, running),
+      added:
+        platform.target.os === "macos"
+          ? []
+          : repositoriesWithout(approved, running),
       removed: repositoriesWithout(running, approved),
     };
   });

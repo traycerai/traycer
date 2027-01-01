@@ -138,7 +138,7 @@ function usePastImage(
   environmentId: string,
   version: SandboxSetupVersionStatus,
 ): ReactNode {
-  const saved = version.state === "approved";
+  const saved = version.os !== "macos" && version.state === "approved";
   const builds = useSandboxSetupBuilds(environmentId, saved).data ?? [];
   const build = saved ? sandboxSetupVersionBuild(builds, version) : undefined;
   const image = build === undefined ? null : sandboxSetupImageStatus(build);

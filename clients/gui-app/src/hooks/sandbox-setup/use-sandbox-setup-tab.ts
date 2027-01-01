@@ -74,7 +74,9 @@ export interface SandboxSetupTab {
   readonly selectedOs: SandboxSetupOs;
   readonly selectOs: (os: SandboxSetupOs) => void;
   readonly history: SandboxSetupHistoryView;
-  readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
+  readonly edits: Readonly<
+    Record<Exclude<SandboxSetupOs, "macos">, SandboxSetupScriptEdit>
+  >;
   /** Some platform's script has text that is not saved. */
   readonly unsaved: boolean;
   readonly repositories: SandboxSetupRepositoriesEdit;
@@ -96,6 +98,7 @@ export function useSandboxSetupTab(
   const windowsRead = useSandboxSetupSettings(
     setupTarget(environmentId, "windows"),
   );
+  const macRead = useSandboxSetupSettings(setupTarget(environmentId, "macos"));
   const on =
     isSandboxSetupOn(linuxRead.data) || isSandboxSetupOn(windowsRead.data);
   const buildsRead = useSandboxSetupBuilds(environmentId, on);
@@ -107,6 +110,8 @@ export function useSandboxSetupTab(
   };
   const linux = settingsShown(linuxRead);
   const windows = settingsShown(windowsRead);
+  // The image service and its switch govern only Linux and Windows.
+  const macos = macRead.data;
   const [selectedOs, setSelectedOs] = useState<SandboxSetupOs>("linux");
   const linuxEdit = useScriptEdit(environmentId, "linux", linux);
   const windowsEdit = useScriptEdit(environmentId, "windows", windows);
@@ -117,6 +122,7 @@ export function useSandboxSetupTab(
           [
             ["linux", linux],
             ["windows", windows],
+            ["macos", macos],
           ] as const
         ).flatMap(([os, settings]) =>
           settings === null || settings === undefined
@@ -135,6 +141,7 @@ export function useSandboxSetupTab(
       settings: {
         linux: linuxRead.dataUpdatedAt,
         windows: windowsRead.dataUpdatedAt,
+        macos: macRead.dataUpdatedAt,
       },
       builds: buildsRead.dataUpdatedAt,
     },
@@ -146,15 +153,30 @@ export function useSandboxSetupTab(
     isSandboxSetupOn(windowsRead.data),
   );
   const buildsStale = useStaleSince(buildsRead, on);
+  const macStale = useStaleSince(macRead, isSandboxSetupOn(macos));
   const readAgain = useReadSandboxSetupAgain(environmentId);
   const unsaved = linuxEdit.draft !== null || windowsEdit.draft !== null;
-  const unread = linux === undefined || windows === undefined;
+  const unread =
+    linux === undefined || windows === undefined || macos === undefined;
+  // A repository write checks every approved base, including an image setup
+  // hidden by the switch. Only the changed systems decide if it needs a build.
+  const bases = [
+    ["linux", linuxRead.data],
+    ["windows", windowsRead.data],
+    ["macos", macos],
+  ] as const;
   const repositories = useSandboxSetupRepositoriesEdit({
     environmentId,
+    bases: bases.flatMap(([os, settings]) =>
+      settings?.approved
+        ? [{ os, baseVersionId: settings.approved.versionId }]
+        : [],
+    ),
     platforms,
     unanswered: {
       linux: linux === undefined,
       windows: windows === undefined,
+      macos: macos === undefined,
     },
     blocked: repositoriesBlock(platforms, unread, unsaved),
   });
@@ -164,6 +186,7 @@ export function useSandboxSetupTab(
       staleSince: {
         linux: oldest(linuxStale, buildsStale),
         windows: oldest(windowsStale, buildsStale),
+        macos: macStale,
       },
       // Until an answer says setup is on, a failure may be a person's without
       // it.

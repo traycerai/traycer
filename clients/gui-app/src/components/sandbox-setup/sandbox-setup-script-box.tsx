@@ -69,12 +69,14 @@ interface ScriptBoxProps {
   readonly useBuild: SandboxSetupUseBuild;
   readonly fix: SandboxSetupFix;
   readonly onOpenLog: (buildId: string) => void;
-  readonly onNewTask: Readonly<Record<SandboxSetupOs, (() => void) | null>>;
+  readonly onNewTask: Readonly<
+    Record<SandboxSetupBuild["os"], (() => void) | null>
+  >;
 }
 
 /** One system's part of the box. */
 interface ShownSystem {
-  readonly os: SandboxSetupOs;
+  readonly os: SandboxSetupBuild["os"];
   /** Undefined where its settings failed to load. */
   readonly shown: PlatformSetupSettings | undefined;
   readonly versions: readonly SetupHistoryVersion[];
@@ -93,7 +95,9 @@ export function SandboxSetupScriptBox(props: ScriptBoxProps) {
       reads.failedSystems.includes(os) ||
       platforms.some(({ target }) => target.os === os),
   );
-  const os = systems.includes(setup.selectedOs) ? setup.selectedOs : systems[0];
+  const os =
+    systems.find((system) => system === setup.selectedOs) ?? systems[0];
+  if (systems.length === 0) return null;
   const shown = platforms.find(({ target }) => target.os === os);
   const versions =
     shown === undefined ? [] : setupHistoryVersions(shown, userId);

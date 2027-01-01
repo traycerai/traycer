@@ -1,4 +1,4 @@
-import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV118 } from "@traycer/protocol/host/notifications/contracts";
 
 export const ENDED_ENTRY_ID = "request-ended-1";
 
@@ -6,7 +6,7 @@ export const ENDED_ENTRY_ID = "request-ended-1";
 export function connectorRequestEndedRow(
   environmentId: string,
   teamName: string | null,
-): HostNotificationsCloudFeedRowV117 {
+): HostNotificationsCloudFeedRowV118 {
   return {
     entryId: ENDED_ENTRY_ID,
     originHostId: "00000000-0000-0000-0000-000000000000",

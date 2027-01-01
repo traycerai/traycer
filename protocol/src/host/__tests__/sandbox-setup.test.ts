@@ -603,6 +603,35 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     return { ...row, blocks: [] };
   }
 
+  it("keeps the original rows for a reader that can open Mac proposals", () => {
+    const { call } = accumulatedProposalCall();
+    const mac = { ...call, blockId: "traycer_propose_setup:macos:one" };
+    const rows = { messages: [{ role: "assistant", blocks: [call, mac] }] };
+    const older = { major: 1, minor: 84 };
+    const latest = { major: 1, minor: 85 };
+    const before = { messages: [{ role: "assistant", blocks: [call] }] };
+    for (const [frame, expected] of [
+      [{ kind: "range", range: rows }, { range: before }],
+      [{ kind: "openingTranscript", tail: rows }, { tail: before }],
+      [
+        {
+          kind: "snapshot",
+          snapshot: { tail: rows, chat: rows, openingRows: [rows] },
+        },
+        { snapshot: { tail: before, chat: before, openingRows: [before] } },
+      ],
+    ] as const) {
+      const original = projectedFrame({ ...frame, hasBinaryPayload: false });
+      expect(projectChatServerFrameForVersion(original, older)).toMatchObject(
+        expected,
+      );
+      expect(projectChatServerFrameForVersion(original, latest)).toMatchObject(
+        frame,
+      );
+      expect(rows.messages[0]?.blocks).toEqual([call, mac]);
+    }
+  });
+
   it("keeps the proposal stamp on 1.48 and drops the stamped block on 1.47", () => {
     const liveSnapshot = projectedFrame(
       chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),

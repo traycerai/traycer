@@ -45,7 +45,9 @@ import {
 interface SetupSettingsProps {
   readonly environmentId: string;
   readonly setup: SandboxSetupTab;
-  readonly onNewTask: Readonly<Record<SandboxSetupOs, (() => void) | null>>;
+  readonly onNewTask: Readonly<
+    Record<Exclude<SandboxSetupOs, "macos">, (() => void) | null>
+  >;
   readonly beforeFixOpen: (() => void) | null;
 }
 
@@ -102,12 +104,13 @@ function SettingsReviewRequest(props: {
   const queryClient = useQueryClient();
   const linux = useSandboxSetupSettings({ environmentId, os: "linux" });
   const windows = useSandboxSetupSettings({ environmentId, os: "windows" });
+  const macos = useSandboxSetupSettings({ environmentId, os: "macos" });
   useEffect(() => {
     void queryClient.invalidateQueries({
       queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
     });
   }, [environmentId, queryClient, requestedAt, userId]);
-  const gone = [linux, windows].every(
+  const gone = [linux, windows, macos].every(
     ({ data, dataUpdatedAt }) =>
       data !== undefined &&
       dataUpdatedAt >= requestedAt &&
@@ -177,7 +180,7 @@ function SetupSettingsBody(
         now={now}
         rebuild={{
           start: ({ target, settings }) => {
-            if (settings.approved === null) return;
+            if (settings.approved === null || target.os === "macos") return;
             rebuild.mutate({
               os: target.os,
               approvalNumber: settings.approved.approvalNumber,
@@ -226,7 +229,8 @@ function SetupSettingsBody(
 function SetupIntro(props: { readonly canEdit: boolean }) {
   return (
     <p className="text-ui-sm text-muted-foreground">
-      New sandboxes start from an image, built by running your setup script.
+      Linux and Windows sandboxes start from an image, built by running your
+      setup script. A macOS sandbox runs its script when it is created.
       {props.canEdit ? null : (
         <>
           {" "}

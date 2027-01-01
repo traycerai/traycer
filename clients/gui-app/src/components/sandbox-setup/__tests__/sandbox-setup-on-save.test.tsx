@@ -41,6 +41,7 @@ type VersionFields = Pick<SandboxSetupVersion, "sourceHostId" | "current"> &
   Partial<
     Pick<
       SandboxSetupVersion,
+      | "os"
       | "state"
       | "approver"
       | "sender"
@@ -398,6 +399,32 @@ describe("what saving a proposed setup sets off", () => {
         `New sandboxes start with this setup once its image is built${end}`,
       ),
     );
+  });
+
+  it("names the Mac that checked the tools and keeps running Macs unchanged", async () => {
+    state.sandboxes = [
+      sandbox("here", { hostId: HERE, os: "macos", displayName: "ios-app" }),
+      sandbox("other", {}),
+    ];
+    state.builds = usualBuilds;
+    const view = renderProposal(
+      { installed: [{ tool: "cocoapods", version: "1.16", unpinned: false }] },
+      { ...here, os: "macos" },
+    );
+    await screen.findByText("Running sandboxes (1)");
+    expect(paragraph(/^Running sandboxes/)).toBe(
+      "Running sandboxes (1) keep the tools they have.",
+    );
+    expect(paragraph(/^New macOS sandboxes/)).toBe(
+      "New macOS sandboxes run this script when they are created. Saving is free.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Installs/ }));
+    expect(
+      await screen.findByText(
+        "ios-app already has them: they were installed there while the proposal was checked, and Discard does not remove them.",
+      ),
+    ).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/image|credits/i);
   });
 
   it("counts the awake sandboxes of this place and OS, and no build's own", async () => {

@@ -122,7 +122,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     ).toBe(2);
     // @1.82 carries relayed permissions.
     // @1.84 lets an edit keep its comments.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(84);
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(85);
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(17);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
@@ -140,7 +140,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries,
-    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.17 adds `team.computer.claimed`, @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.18 adds Mac setup proposals, @1.17 adds `team.computer.claimed`, @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
@@ -149,7 +149,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(17);
+    ).toBe(18);
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
     expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(0);
   });

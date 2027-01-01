@@ -58,6 +58,7 @@ const SILENT_KINDS = [
   "a2a.review.decided",
   "a2a.review.pending",
   "team.computer.claimed",
+  "setup.macos.proposal.sent",
 ] as const satisfies readonly HostNotificationKind[];
 
 const AGENT_ROW = {

@@ -1473,7 +1473,7 @@ describe("sandbox setup Settings boundary", () => {
     expect(state.accountCalls).toContainEqual({
       operation: "version",
       method: "POST",
-      body: { environmentId, versionId },
+      body: { environmentId, versionId, supportsMacOS: true },
     });
     expect(await screen.findByText("Setup for private-project")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
@@ -1795,7 +1795,14 @@ describe("sandbox setup Settings through failed checks", () => {
             }),
           });
         }
-        if (operation !== "settings") return base.transport(request);
+        if (
+          operation !== "settings" ||
+          (typeof request.body === "object" &&
+            request.body !== null &&
+            "os" in request.body &&
+            request.body.os === "macos")
+        )
+          return base.transport(request);
         const answer = answers[isWindowsRequest(request) ? "windows" : "linux"];
         return Promise.resolve({ status: 200, text: JSON.stringify(answer) });
       },
@@ -2352,19 +2359,19 @@ describe("sandbox setup Settings through failed checks", () => {
     const first = renderSettings(client);
     await act(() => vi.advanceTimersByTimeAsync(0));
     const reads = () => state.accountCalls.length;
-    expect(reads()).toBe(2);
+    expect(reads()).toBe(3);
 
     first.unmount();
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     renderSettings(client);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(reads()).toBe(2);
+    expect(reads()).toBe(3);
 
     cleanup();
     await act(() => vi.advanceTimersByTimeAsync(31_000));
     renderSettings(client);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(reads()).toBe(4);
+    expect(reads()).toBe(6);
     client.clear();
   });
 

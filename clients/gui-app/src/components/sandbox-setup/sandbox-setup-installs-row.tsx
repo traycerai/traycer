@@ -14,6 +14,7 @@ import {
 import { SandboxSetupCardRow } from "./sandbox-setup-card-row";
 
 export function SandboxSetupInstallsRow(props: {
+  readonly source?: string | null;
   readonly environmentId: string;
   readonly version: SandboxSetupVersion;
 }) {
@@ -30,9 +31,36 @@ export function SandboxSetupInstallsRow(props: {
     sandboxSetupSavedTools(version, base.data),
   );
   const packages = version.content.card.systemPackages ?? [];
+  if (version.os === "macos" && (tools.length > 0 || packages.length > 0)) {
+    const installed = [
+      ...tools.map((tool) => `${tool.tool} ${tool.version}`),
+      ...packages,
+    ];
+    const note =
+      version.state === "ready" && props.source
+        ? `${props.source} already has them: they were installed there while the proposal was checked, and Discard does not remove them.`
+        : packagesNotes[version.state];
+    return (
+      <SandboxSetupCardRow
+        stacked
+        label="Installs"
+        value={installed.join(" · ")}
+        action={null}
+        body={
+          <p className="text-ui-xs text-muted-foreground wrap-anywhere @md:pl-15">
+            {note}
+          </p>
+        }
+        open={open}
+        onOpenChange={setOpen}
+        stickyHeader={false}
+      />
+    );
+  }
   return (
     <SandboxSetupCardRow
       label="Installs"
+      stacked={version.os === "macos"}
       value={<InstallsSummary tools={tools} packages={packages.length} />}
       action={null}
       body={

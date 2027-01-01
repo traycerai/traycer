@@ -16,6 +16,8 @@ import {
   callsReach,
   cacheReaches,
   renderStampedProposal,
+  renderStampedProposalFor,
+  renderSettings,
   openSavedSetup,
   failedSavedSetup,
   contentProposal,
@@ -249,6 +251,66 @@ function approvedVersionStatus() {
 installSandboxSetupHooks();
 
 describe("sandbox setup Settings boundary", () => {
+  it("finds the same waiting Mac proposal in Settings and its chat with no notice or image service", async () => {
+    const setup = { enabled: true, turnOnCount: 0 };
+    const proposal = contentProposal("sent");
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...settings,
+        waiting: [],
+        setup: { enabled: false, turnOnCount: 4 },
+      },
+    });
+    state.accountResponses.set("macos-settings", {
+      status: 200,
+      body: { ...settings, setup },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup,
+        version: {
+          ...proposal.version,
+          os: "macos",
+          sentAt: settings.waiting[0].sentAt,
+        },
+      },
+    });
+    const client = queryClient();
+    const page = renderSettings(client);
+    const waiting = await screen.findByRole("region", {
+      name: "Waiting for you",
+    });
+    fireEvent.click(
+      await within(waiting).findByRole("button", { name: "Review" }),
+    );
+    const review = await screen.findByRole("dialog");
+    expect(await within(review).findByText("macOS")).toBeTruthy();
+    expect(review.textContent).not.toMatch(/image|credits/i);
+    page.unmount();
+    const chat = renderStampedProposalFor(client, {
+      ...sandboxSetupProposalStamp,
+      environmentId,
+    });
+    expect(await within(chat.container).findByText("macOS")).toBeTruthy();
+    expect(
+      await within(chat.container).findByRole("button", { name: "Save" }),
+    ).toBeTruthy();
+    expect(chat.container.textContent).not.toMatch(/image|credits/i);
+    const reads = state.accountCalls.filter(
+      ({ operation }) => operation === "version",
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const call of reads)
+      expect(call.body).toMatchObject({
+        versionId,
+        environmentId,
+        supportsMacOS: true,
+      });
+    expect(state.buildListCalls).toEqual([]);
+  });
+
   it("opens the platform failure log from the approved proposal card", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -402,6 +464,7 @@ describe("sandbox setup Settings boundary", () => {
       body: {
         environmentId: sandboxSetupProposalStamp.environmentId,
         versionId: sandboxSetupProposalStamp.versionId,
+        supportsMacOS: true,
       },
     };
     expect(state.accountCalls.length).toBeGreaterThan(0);

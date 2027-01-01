@@ -28,6 +28,7 @@ import {
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
   CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
+  CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -110,6 +111,7 @@ import {
   chatSubscribeV182,
   chatSubscribeV183,
   chatSubscribeV184,
+  chatSubscribeV185,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1628,6 +1630,7 @@ import {
   hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedSubscribeV116,
   hostNotificationsCloudFeedSubscribeV117,
+  hostNotificationsCloudFeedSubscribeV118,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -17733,7 +17736,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 17,
+      latestMinor: 18,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17777,6 +17780,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         16: { contract: hostNotificationsCloudFeedSubscribeV116 },
         // `@1.17`: `team.computer.claimed`.
         17: { contract: hostNotificationsCloudFeedSubscribeV117 },
+        18: { contract: hostNotificationsCloudFeedSubscribeV118 },
       },
     },
   },
@@ -18938,7 +18942,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19246,6 +19250,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         },
         [CHAT_SUBSCRIBE_RECORDS_MINOR]: { contract: chatSubscribeV183 },
         [CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR]: { contract: chatSubscribeV184 },
+        [CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV185,
+        },
       },
     },
   },

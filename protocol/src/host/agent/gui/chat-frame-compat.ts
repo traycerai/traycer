@@ -21,6 +21,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
+  CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -2808,6 +2809,23 @@ export function projectChatServerFrameForVersion(
 export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
 
 /**
+ * Only the host mints a card block. Its id survives chat sync, snapshots and
+ * live completions without widening the strict proposal stamp in old stores.
+ */
+export const MACOS_SETUP_CARD_PREFIX = "traycer_propose_setup:macos:";
+
+export function canReadSetupProposalCard(
+  version: SchemaVersion | null,
+  blockId: unknown,
+): boolean {
+  const minimum =
+    typeof blockId === "string" && blockId.startsWith(MACOS_SETUP_CARD_PREFIX)
+      ? CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR
+      : CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR;
+  return version?.major === 1 && version.minor >= minimum;
+}
+
+/**
  * A stamped block is a setup proposal's card, which the host writes beside
  * the agent's own call. A peer that cannot draw the card is sent no block:
  * without its stamp it would draw as a second tool row. In a transcript
@@ -2815,12 +2833,18 @@ export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
  * agent's own call; that block is dropped too, by decision (setup had only
  * been on in staging).
  */
-function dropSandboxSetupProposalBlocks(row: unknown): unknown {
+function dropSandboxSetupProposalBlocks(
+  row: unknown,
+  negotiated: SchemaVersion | null,
+): unknown {
   if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
     return row;
   const original = row.blocks;
   const blocks = original.filter(
-    (block) => !isRecord(block) || !("sandboxSetupProposal" in block),
+    (block) =>
+      !isRecord(block) ||
+      !("sandboxSetupProposal" in block) ||
+      canReadSetupProposalCard(negotiated, block.blockId),
   );
   return blocks.length === original.length ? row : { ...row, blocks };
 }
@@ -2873,7 +2897,7 @@ function projectSandboxSetupProposalFrame(
   if (
     negotiated !== null &&
     negotiated.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR
+    negotiated.minor >= CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR
   )
     return frame;
   // The host drops a stamped completion for such a peer before this
@@ -2882,12 +2906,15 @@ function projectSandboxSetupProposalFrame(
   if (
     frame.kind === "blockDelta" &&
     isRecord(frame.event) &&
-    "sandboxSetupProposal" in frame.event
+    "sandboxSetupProposal" in frame.event &&
+    !canReadSetupProposalCard(negotiated, frame.event.blockId)
   ) {
     const { sandboxSetupProposal: _stamp, ...event } = frame.event;
     return { ...frame, event };
   }
-  return projectTranscriptRows(frame, dropSandboxSetupProposalBlocks);
+  return projectTranscriptRows(frame, (row) =>
+    dropSandboxSetupProposalBlocks(row, negotiated),
+  );
 }
 
 export const CHAT_SUBSCRIBE_SANDBOX_CREATED_MINOR = 50;

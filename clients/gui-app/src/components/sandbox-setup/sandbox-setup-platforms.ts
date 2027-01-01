@@ -34,6 +34,7 @@ export function platformSetupSettings(
 }
 
 export function platformName(os: SandboxSetupOs): string {
+  if (os === "macos") return "macOS";
   return os === "linux" ? "Linux" : "Windows";
 }
 
@@ -97,6 +98,13 @@ type SetupImageStatus =
  * Null while only the unread builds could say.
  */
 export function setupImageStatus(
+  platform: PlatformSetupSettings,
+): SetupImageStatus | null {
+  if (platform.target.os === "macos") return null;
+  return imageSetupStatus(platform);
+}
+
+function imageSetupStatus(
   platform: PlatformSetupSettings,
 ): SetupImageStatus | null {
   const { approved, running } = platform.settings;

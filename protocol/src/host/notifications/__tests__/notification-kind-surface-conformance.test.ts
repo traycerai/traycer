@@ -562,6 +562,20 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       repositories: ["web"],
     },
   },
+  "setup.macos.proposal.sent": {
+    ...ENTRY_BASE,
+    kind: "setup.macos.proposal.sent",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "setup_proposal_sent",
+      environmentId: "environment-1",
+      versionId: "version-1",
+      actorName: "Ada",
+      repositories: ["web"],
+    },
+  },
   "bot.told": {
     ...ENTRY_BASE,
     kind: "bot.told",

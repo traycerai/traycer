@@ -27,27 +27,38 @@ import { SandboxSetupCardRow } from "./sandbox-setup-card-row";
  */
 export function SandboxSetupChecksRow(props: {
   readonly content: SandboxSetupVersion["content"];
+  readonly source?: string | null;
+  readonly mac?: boolean;
   readonly past: boolean;
 }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
   const { checks } = props.content.card;
   const failing = sandboxSetupFailingChecks(props.content);
   const others = checks.filter(({ outcome }) => outcome !== "failed");
+  let summary: ReactNode = "None";
+  if (checks.length > 0) {
+    summary =
+      props.source &&
+      !props.past &&
+      checks.every((check) => check.outcome === "passed") ? (
+        <span className="inline-flex items-center gap-1">
+          <Check className="size-3 text-success-foreground" />
+          {checks.length} passed on {props.source}
+        </span>
+      ) : (
+        <ChecksSummary
+          checks={checks}
+          failing={failing}
+          notRun={sandboxSetupChecksNotRun(props.content)}
+          past={props.past}
+        />
+      );
+  }
   return (
     <SandboxSetupCardRow
       label="Checks"
-      value={
-        checks.length === 0 ? (
-          "None"
-        ) : (
-          <ChecksSummary
-            checks={checks}
-            failing={failing}
-            notRun={sandboxSetupChecksNotRun(props.content)}
-            past={props.past}
-          />
-        )
-      }
+      stacked={props.mac === true}
+      value={summary}
       action={null}
       body={
         checks.length === 0 ? null : (

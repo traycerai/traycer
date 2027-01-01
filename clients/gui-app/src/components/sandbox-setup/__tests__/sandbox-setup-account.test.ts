@@ -83,6 +83,52 @@ describe("sandbox setup capability probe", () => {
     },
   );
 
+  it("retries only an older service's strict version request and leaves its two settings available", async () => {
+    const requests: unknown[] = [];
+    const invalid = {
+      statusCode: 400,
+      error: "Sandbox setup request is invalid",
+    };
+    const cloud: EnvironmentCloud = {
+      ...settingsCloud(400, invalid),
+      transport: (request) => {
+        requests.push(request.body);
+        return Promise.resolve({ status: 400, text: JSON.stringify(invalid) });
+      },
+    };
+    const input = { environmentId: target.environmentId, versionId };
+    await expect(
+      readSandboxSetupVersion(cloud, target.environmentId, versionId),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(requests).toEqual([{ ...input, supportsMacOS: true }, input]);
+    await expect(
+      readSandboxSetupSettings(cloud, { ...target, os: "macos" }),
+    ).resolves.toBeNull();
+    await expect(readSandboxSetupSettings(cloud, target)).rejects.toMatchObject(
+      { status: 400 },
+    );
+  });
+
+  it("surfaces a structured refusal without trying another contract", async () => {
+    const code = "setup_macos_unsupported";
+    const responses = settingsCloud(400, {
+      code,
+      error: "Sandbox setup request is invalid",
+    });
+    let calls = 0;
+    const cloud: EnvironmentCloud = {
+      ...responses,
+      transport: (request) => {
+        calls++;
+        return responses.transport(request);
+      },
+    };
+    await expect(
+      readSandboxSetupVersion(cloud, target.environmentId, versionId),
+    ).rejects.toMatchObject({ code, status: 400 });
+    expect(calls).toBe(1);
+  });
+
   it("treats an unavailable version as absent only on the version route", async () => {
     const versionUnavailable = settingsCloud(404, {
       code: "setup_version_unavailable",

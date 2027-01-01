@@ -99,14 +99,23 @@ export function SandboxSetupCardFooter(
         {props.message}
         {/* The cost is Save's, which an open form takes the place of. */}
         <SaveCost facts={hidden && form === null ? onSave : null} />
-        {form ?? <FooterButtons {...props} pinned={pinned} />}
+        {form ?? (
+          <FooterButtons
+            {...props}
+            pinned={pinned}
+            mac={onSave?.os === "macos"}
+          />
+        )}
       </div>
     </>
   );
 }
 
 function FooterButtons(
-  props: FooterButtonsProps & { readonly pinned: boolean },
+  props: FooterButtonsProps & {
+    readonly pinned: boolean;
+    readonly mac: boolean;
+  },
 ) {
   const { closedForm, onFocusReturned, pinned } = props;
   const { primary, secondary, openChat, discard } = props.actions;
@@ -117,6 +126,31 @@ function FooterButtons(
   };
   const refOf = ({ opens }: SandboxSetupFooterAction) =>
     opens !== null && opens === closedForm ? takeFocus : undefined;
+  if (
+    props.mac &&
+    primary &&
+    discard &&
+    !secondary &&
+    !openChat &&
+    props.to === null
+  ) {
+    return (
+      <div className="flex w-full flex-wrap items-center justify-end gap-2">
+        <SandboxSetupFooterButton
+          ref={refOf(discard)}
+          action={discard}
+          variant="outline"
+          className="min-w-0 @max-3xs:w-full"
+        />
+        <SandboxSetupFooterButton
+          ref={refOf(primary)}
+          action={primary}
+          variant="default"
+          className="min-w-0 @max-3xs:w-full"
+        />
+      </div>
+    );
+  }
   return (
     <div className="flex w-full flex-wrap items-center gap-2">
       {primary === null ? null : (

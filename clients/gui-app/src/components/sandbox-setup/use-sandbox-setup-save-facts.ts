@@ -26,6 +26,7 @@ import {
 
 /** What saving a proposal sets off. */
 export interface SandboxSetupSaveFacts {
+  readonly os: SandboxSetupOs;
   /** Whether the viewer saves it, rather than sending it to someone who can. */
   readonly saves: boolean;
   /** `null` when no image has been built to go by. */
@@ -71,7 +72,10 @@ export function useSandboxSetupSaveFacts(input: {
 }): SandboxSetupSaveFacts | null {
   const { environmentId, os, proposed, inUseId, receivedFrom } = input;
   const sourceHostId = proposed?.sourceHostId ?? null;
-  const builds = useSandboxSetupBuilds(environmentId, proposed !== null);
+  const builds = useSandboxSetupBuilds(
+    environmentId,
+    os !== "macos" && proposed !== null,
+  );
   const changes = useSandboxSetupRunningChanges({
     environmentId,
     setup: proposed,
@@ -89,6 +93,7 @@ export function useSandboxSetupSaveFacts(input: {
   else if (receivedFrom === null && here !== null && here === sourceHostId)
     writtenOn = "this one";
   return {
+    os,
     saves: input.saves,
     usual: sandboxSetupUsualBuild(builds.data ?? [], os),
     running,
@@ -100,6 +105,7 @@ export function useSandboxSetupSaveFacts(input: {
 
 /** What saving costs, in one line. */
 export function sandboxSetupSaveCost(facts: SandboxSetupSaveFacts): string {
+  if (facts.os === "macos") return "Saving is free.";
   const image =
     facts.usual === null
       ? "Builds an image."

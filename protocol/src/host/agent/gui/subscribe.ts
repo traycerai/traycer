@@ -42,6 +42,7 @@ import {
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
   CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
+  CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -11983,6 +11984,14 @@ export const chatSubscribeV184 = defineStreamRpcContract({
       releaseTurnSchema,
     ]),
   ),
+});
+/** 1.85 can open a Mac setup card. It uses the existing proposal stamp. */
+export const chatSubscribeV185 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR },
+  openRequestSchema: chatSubscribeV184.openRequestSchema,
+  serverFrameSchema: chatSubscribeV184.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV184.clientFrameSchema,
 });
 export type ChatSubscribeWindowedClientFrameV183 = z.infer<
   typeof chatSubscribeV183.clientFrameSchema

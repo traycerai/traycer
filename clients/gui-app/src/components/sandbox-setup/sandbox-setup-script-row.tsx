@@ -10,7 +10,10 @@ import { Button } from "@/components/ui/button";
 import { useDiffViewerPreferences } from "@/hooks/ui/use-diff-viewer-preferences";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
-import { diffLineCountsFromContents } from "@/lib/file-change-diff-hunks";
+import {
+  type DiffLineCounts,
+  diffLineCountsFromContents,
+} from "@/lib/file-change-diff-hunks";
 import type { SandboxSetupVersion } from "./sandbox-setup-account";
 import {
   sandboxSetupScriptFile,
@@ -40,35 +43,40 @@ export function SandboxSetupScriptRow(props: {
   const diffId = `setup-script:${version.versionId}${against === "saved" ? "" : ":previous"}`;
   const after = version.content.script;
   const changed = before !== after;
+  const counts = changed
+    ? diffLineCountsFromContents(before, after, ignoreWhitespace)
+    : null;
+  const mac = version.os === "macos";
   return (
     <SandboxSetupCardRow
       label="Script"
+      stacked={mac}
       value={
-        <span className="flex min-w-0 items-center gap-2">
-          <MaterialFileIcon
-            filename={filePath}
-            className="size-4 shrink-0 @max-md:hidden"
-          />
-          <span className="min-w-0 flex-1">
-            <span className="@max-md:hidden">{scriptTitle}</span>
-          </span>
-          {changed ? (
-            <DiffLineDeltas
-              counts={diffLineCountsFromContents(
-                before,
-                after,
-                ignoreWhitespace,
-              )}
-              className={undefined}
-              rolling={false}
+        mac ? (
+          macScriptSummary(version, against, counts)
+        ) : (
+          <span className="flex min-w-0 items-center gap-2">
+            <MaterialFileIcon
+              filename={filePath}
+              className="size-4 shrink-0 @max-md:hidden"
             />
-          ) : (
-            <span className="text-muted-foreground">No changes</span>
-          )}
-        </span>
+            <span className="min-w-0 flex-1">
+              <span className="@max-md:hidden">{scriptTitle}</span>
+            </span>
+            {counts !== null ? (
+              <DiffLineDeltas
+                counts={counts}
+                className={undefined}
+                rolling={false}
+              />
+            ) : (
+              <span className="text-muted-foreground">No changes</span>
+            )}
+          </span>
+        )
       }
       action={
-        changed ? (
+        changed && !mac ? (
           <OpenFullTextDiffControl
             textId={diffId}
             filePath={filePath}
@@ -110,6 +118,36 @@ export function SandboxSetupScriptRow(props: {
 
 type ScriptComparison = "saved" | "previous";
 
+function savedComparison(version: SandboxSetupVersion) {
+  if (version.baseScript === null) return "Whole script";
+  return version.state === "approved"
+    ? "Since previous setup"
+    : "Since saved setup";
+}
+
+function macScriptSummary(
+  version: SandboxSetupVersion,
+  against: ScriptComparison,
+  counts: DiffLineCounts | null,
+) {
+  const comparison =
+    against === "saved"
+      ? savedComparison(version)
+      : `Since ${sandboxSetupVersionName(version.previousVersion?.versionNumber) ?? "previous version"}`;
+  const changes: string[] = [];
+  if (counts?.additions)
+    changes.push(
+      `${counts.additions} ${counts.additions === 1 ? "line" : "lines"} added`,
+    );
+  if (counts?.deletions)
+    changes.push(
+      `${counts.deletions} ${counts.deletions === 1 ? "line" : "lines"} removed`,
+    );
+  return [comparison, ...(changes.length ? changes : ["No changes"])].join(
+    " · ",
+  );
+}
+
 function ScriptComparisonSwitch(props: {
   readonly version: SandboxSetupVersion;
   readonly value: ScriptComparison;
@@ -119,9 +157,7 @@ function ScriptComparisonSwitch(props: {
   const previous = sandboxSetupVersionName(
     version.previousVersion?.versionNumber,
   );
-  let saved = "Since saved setup";
-  if (version.baseScript === null) saved = "Whole script";
-  else if (version.state === "approved") saved = "Since previous setup";
+  const saved = savedComparison(version);
   const choices = [
     { choice: "saved", label: saved },
     { choice: "previous", label: `Since ${previous ?? "previous version"}` },
