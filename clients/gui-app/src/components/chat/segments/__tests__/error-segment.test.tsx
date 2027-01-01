@@ -47,10 +47,21 @@ import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { ErrorSegment } from "../error-segment";
 
 const billing = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
+  sandboxRow: undefined as SandboxSummary | undefined,
+}));
+
+// The sandbox list, which says who pays for a sandbox, is a server read.
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  useSandboxRow: () => billing.sandboxRow,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -67,6 +78,7 @@ describe("<ErrorSegment />", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     __resetSupportContextRegistryForTests();
     billing.binding = null;
+    billing.sandboxRow = undefined;
     environmentListRequests.length = 0;
     useAuthStore.setState({
       status: "signed-out",
@@ -830,6 +842,7 @@ describe("<ErrorSegment /> sandbox refusals", () => {
     cleanup();
     resetHostDirectoryRows();
     billing.binding = null;
+    billing.sandboxRow = undefined;
     environmentListRequests.length = 0;
     useAuthStore.setState({
       status: "signed-out",
@@ -868,6 +881,7 @@ describe("<ErrorSegment /> sandbox refusals", () => {
   }
 
   it("renders SANDBOX_FROZEN in the interrupted presentation with the frozen copy on the person's own sandbox", () => {
+    billing.sandboxRow = ownFrozenRow();
     const root = renderFrozenOnHostRows(
       [sandboxHostEntry(TRANSCRIPT_HOST_ID, null)],
       { code: "SANDBOX_FROZEN", message: RAW_MESSAGE },
@@ -963,6 +977,15 @@ describe("<ErrorSegment /> sandbox refusals", () => {
   });
 
   const TRANSCRIPT_HOST_ID = "sandbox-host-acme";
+
+  /** A listed row of the person's own that names no team as its payer. */
+  function ownFrozenRow(): SandboxSummary {
+    return sandboxSummaryFixture({
+      hostId: TRANSCRIPT_HOST_ID,
+      state: "suspended",
+      frozen: true,
+    });
+  }
 
   function renderFrozenOnHostRows(
     rows: ReadonlyArray<HostDirectoryEntry>,
@@ -1180,6 +1203,7 @@ describe("<ErrorSegment /> sandbox refusals", () => {
   it.each(["SANDBOX_FROZEN", null] as const)(
     "keeps Personal's transcript copy (%s)",
     async (code) => {
+      billing.sandboxRow = ownFrozenRow();
       renderTranscriptRow({
         team: null,
         code,
@@ -1230,6 +1254,15 @@ describe("<ErrorSegment /> sandbox refusals", () => {
       expectUnplacedRow();
     },
   );
+
+  it("keeps the neutral headline and the cut for the person's own sandbox before the list says who pays", () => {
+    renderFrozenOnHostRows([sandboxHostEntry(TRANSCRIPT_HOST_ID, null)], {
+      code: "SANDBOX_FROZEN",
+      message: RAW_MESSAGE,
+    });
+
+    expectUnplacedRow();
+  });
 
   it("keeps the neutral headline and the cut when the transcript host is a computer that is not a sandbox", () => {
     renderFrozenOnHostRows([plainHostEntry(TRANSCRIPT_HOST_ID)], {

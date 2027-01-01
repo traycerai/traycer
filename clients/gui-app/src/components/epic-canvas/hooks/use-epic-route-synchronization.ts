@@ -219,7 +219,10 @@ import {
   resolveNestedFocusTarget,
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
-import { consumeNestedRoutePrimaryEditorFocus } from "@/lib/nested-route-dom-focus";
+import {
+  consumeNestedRouteDomFocus,
+  type NestedRouteDomFocus,
+} from "@/lib/nested-route-dom-focus";
 import {
   beginNestedFocusNavigation,
   forgetExplicitNestedFocusIntents,
@@ -954,7 +957,7 @@ export function useEpicRouteSynchronization(
       lastRestoredNestedTargetRef.current = targetToFocus;
       focusNestedRouteTarget(
         targetToFocus,
-        consumeNestedRoutePrimaryEditorFocus(epicId, tabId, targetToFocus),
+        consumeNestedRouteDomFocus(epicId, tabId, targetToFocus),
       );
     });
     return () => {
@@ -3737,8 +3740,10 @@ function isNestedRouteTargetApplied(
 
 function focusNestedRouteTarget(
   target: NestedFocusTarget,
-  focusPrimaryEditor: boolean,
+  focus: NestedRouteDomFocus,
 ): void {
+  if (focus === "stays" && isFocusInSight()) return;
+  const focusPrimaryEditor = focus === "primary-editor";
   const element =
     target.tileInstanceId === undefined
       ? findActivePaneElement(target.paneId)
@@ -3768,6 +3773,19 @@ function focusNestedRouteTarget(
     return;
   }
   element.focus({ preventScroll: true });
+}
+
+/**
+ * Whether what has the focus is still on screen. A phone shows the opened tile
+ * in place of the one the person was in, whose keyboard must not stay up.
+ */
+function isFocusInSight(): boolean {
+  const focused = document.activeElement;
+  if (focused === null || focused === document.body) return false;
+  return (
+    !("checkVisibility" in focused) ||
+    focused.checkVisibility({ visibilityProperty: true })
+  );
 }
 
 function findActivePaneElement(paneId: string): HTMLElement | null {

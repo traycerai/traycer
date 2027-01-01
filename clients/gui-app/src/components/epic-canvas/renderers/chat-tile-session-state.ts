@@ -18,6 +18,7 @@ import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
@@ -37,7 +38,7 @@ import {
 } from "@/stores/chats/chat-run-activity";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { editIsSubmittable } from "@/lib/composer/composer-content";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import type {
   PendingInterviewView,
@@ -80,7 +81,13 @@ export interface InlineEditState {
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
   /**
-   * Which version of `currentContent` this is, counted from 0 at
+   * The message's comments the edit still holds, whose pictures are left out of
+   * the contents above. `null` on a host that keeps none through an edit: their
+   * pictures then stay in the text as its other images do.
+   */
+  readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
+  /**
+   * Which version of `currentContent` and `comments` this is, counted from 0 at
    * `beginInlineEdit` and minted at the DISPATCH site like `sessionId`.
    *
    * It exists because a React update that has been queued but not yet committed
@@ -144,10 +151,12 @@ export type ChatTileUiAction =
       readonly targetMessageId: string;
       readonly originalMessage: ChatMessageModel;
       readonly initialContent: JsonContent;
+      readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
     }
   | {
-      readonly type: "updateInlineEditContent";
+      readonly type: "updateInlineEdit";
       readonly content: JsonContent;
+      readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
       readonly revision: number;
     }
   | {
@@ -215,6 +224,7 @@ export function chatTileUiReducer(
           originalMessage: action.originalMessage,
           initialContent: action.initialContent,
           currentContent: action.initialContent,
+          comments: action.comments,
           revision: 0,
           dirty: false,
           pendingClientActionId: null,
@@ -222,7 +232,7 @@ export function chatTileUiReducer(
         },
         confirmingDeleteMessageId: null,
       };
-    case "updateInlineEditContent":
+    case "updateInlineEdit":
       if (state.inlineEdit === null) return state;
       // Deliberately NOT gated on `pendingClientActionId`. These ids are the
       // RAW record of a send, and a rejected dispatch is settled by the
@@ -239,6 +249,7 @@ export function chatTileUiReducer(
         inlineEdit: {
           ...state.inlineEdit,
           currentContent: action.content,
+          comments: action.comments,
           revision: action.revision,
           dirty: true,
           pendingClientActionId: null,
@@ -519,11 +530,60 @@ export function shouldGenerateChatTitleForSubmittedMessage(input: {
   return userRowPresence(input.transcriptWindow) === "absent";
 }
 
-const RESTORE_DETAILS_TOAST_ID = "restore-details";
+// Sonner keeps a dismissed message mounted during its exit animation.
+// A fast Revert result must not inherit the previous message’s removal timer.
+let detailsSequence = 0;
+function restoreDetailsId(): string {
+  return "restore-details-" + String(detailsSequence);
+}
 
 /** "Restore details" has no time limit, so it goes with its chat and its undo. */
 export function closeRestoreDetails(): void {
-  toast.dismiss(RESTORE_DETAILS_TOAST_ID);
+  toast.dismiss(restoreDetailsId());
+  detailsSequence += 1;
+}
+
+/** Revert is part of submitting the edit. Only exceptions need a notice. */
+export function showEditRevertDetails(
+  results: ReadonlyArray<RestoreResultEntry>,
+  root: string | null,
+): void {
+  const left = results.filter((entry) => entry.status !== "restored");
+  if (left.length === 0) {
+    closeRestoreDetails();
+    return;
+  }
+  if (!left.every((entry) => entry.reason === "kept_only_copy")) {
+    showRestoreDetails(restoreResultDetails(left), false);
+    return;
+  }
+  const prefix = root === null ? null : root.replace(/[\\/]$/, "");
+  showRestoreDetails(
+    left.map(({ filePath }) => ({
+      outcome:
+        prefix !== null &&
+        (filePath.startsWith(prefix + "/") ||
+          filePath.startsWith(prefix + "\\"))
+          ? filePath.slice(prefix.length + 1)
+          : filePath,
+      reason: "",
+    })),
+    true,
+  );
+}
+
+function showRestoreDetails(
+  details: readonly RestoreDetail[],
+  onlyCopies: boolean,
+): void {
+  toast.info("Restore details", {
+    id: restoreDetailsId(),
+    duration: Infinity,
+    description: createElement(RestoreDetailsDescription, {
+      details,
+      onlyCopies,
+    }),
+  });
 }
 
 export function showRestoreResultToast(
@@ -550,11 +610,7 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", {
-          id: RESTORE_DETAILS_TOAST_ID,
-          duration: Infinity,
-          description: createElement(RestoreDetailsDescription, { details }),
-        });
+        showRestoreDetails(details, false);
       },
     },
   };
@@ -759,6 +815,7 @@ export function chatMessageEditingForInlineEdit(input: {
     content: JsonContent,
     selection: { from: number; to: number },
   ) => void;
+  readonly onCommentsChange: ChatMessageEditing["onCommentsChange"];
   readonly onSubmit: () => void;
   readonly onCancel: () => void;
 }): ChatMessageEditing | null {
@@ -769,11 +826,12 @@ export function chatMessageEditingForInlineEdit(input: {
     isActive: input.isActive,
     initialContent: editing.initialContent,
     currentContent: editing.currentContent,
+    comments: editing.comments,
     pending,
     canSubmit:
       input.canModifyMessages &&
       input.editSettings !== null &&
-      contentIsSubmittable(editing.currentContent),
+      editIsSubmittable(editing.currentContent, editing.comments),
     slashProviderId: input.editSettings?.harnessId ?? DEFAULT_SLASH_PROVIDER_ID,
     slashProfileId: input.editSettings?.profileId ?? null,
     mentionRoots: input.mentionRoots,
@@ -782,6 +840,7 @@ export function chatMessageEditingForInlineEdit(input: {
     currentChatId: input.currentChatId,
     clearsLaterMessages: input.clearsLaterMessages,
     onSnapshot: input.onSnapshot,
+    onCommentsChange: input.onCommentsChange,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,
   };

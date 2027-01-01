@@ -1,5 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
+import { useState, type ReactNode } from "react";
 import type { TeamRole } from "@/components/settings/members/types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -12,14 +11,10 @@ import {
 import { RadioGroup } from "@/components/ui/radio-group";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
-import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
+import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { displayPersonName } from "@/lib/identity/person-name";
-import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
-import {
-  useTaskMoveDialogStore,
-  type TaskMoveDialogTarget,
-} from "@/stores/task-move/task-move-dialog-store";
+import type { TaskMoveDialogTarget } from "@/stores/task-move/task-move-dialog-store";
 import { LabelledControl } from "./task-move-views";
 
 /** One member an Admin may ask (display name and role only — never email). */
@@ -169,13 +164,8 @@ export function TaskMoveRequestDialog(props: {
   const viewerId = useCloudChatViewerId();
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
-  const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
   const list = useEnvironmentMembersList(target.environmentId, true);
   const [picked, setPicked] = useState<string | null>(null);
-  const lastSend = useRef<{
-    readonly moveId: string;
-    readonly recipient: string;
-  } | null>(null);
   const members =
     list.isError || (list.isPending && list.members.length === 0)
       ? null
@@ -196,30 +186,11 @@ export function TaskMoveRequestDialog(props: {
           })
           .sort((a, b) => Number(b.isSelf) - Number(a.isSelf));
 
-  const send = useTaskMoveSendMutation((answer, call) => {
-    if (call.op !== "request") return;
-    if (answer.kind === "refused") {
-      toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
-      return;
-    }
-    if (useTaskMoveDialogStore.getState().requestTarget === target) {
-      onClose();
-    }
-    const held = answer.move;
-    const recipient =
-      held?.to.kind === "personal" ? held.to.userId : call.body.recipientUserId;
-    const name =
-      members?.find((member) => member.userId === recipient)?.label ?? "them";
-    if (recipient === viewerId) {
-      openAccept({
-        taskId: target.taskId,
-        moveId: held?.moveId ?? call.body.moveId,
-        taskTitle,
-      });
-      return;
-    }
-    toast(`Asked ${name} to take over “${taskTitle}”.`);
-  });
+  const { request, sending } = useSendTaskMoveRequest(
+    target,
+    taskTitle,
+    members,
+  );
 
   return (
     <TaskMoveRequestPickerView
@@ -228,21 +199,11 @@ export function TaskMoveRequestDialog(props: {
       members={members}
       onRetryMembers={list.isError ? list.retry : null}
       picked={picked}
-      sending={send.isPending}
+      sending={sending}
       onPick={setPicked}
       onCancel={onClose}
       onSend={() => {
-        if (picked === null || send.isPending) return;
-        const previous = lastSend.current;
-        const moveId =
-          previous !== null && previous.recipient === picked
-            ? previous.moveId
-            : crypto.randomUUID();
-        lastSend.current = { moveId, recipient: picked };
-        send.mutate({
-          op: "request",
-          body: { taskId: target.taskId, moveId, recipientUserId: picked },
-        });
+        if (picked !== null) request(picked);
       }}
     />
   );

@@ -1,3 +1,4 @@
+import { removalHolderClear } from "@traycer-clients/shared/host-lock/removal-holder";
 import { probeProcessExistenceWithoutSpawn } from "@traycer-clients/shared/host-lock/process-identity";
 import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
 import { listRecordSync } from "@traycer/protocol/config/record-claim";
@@ -239,4 +240,13 @@ export async function incumbentMayBeAlive(
     if ((await incarnationState(identity)) !== "gone") return true;
   }
   return false;
+}
+
+// Restart has its own incumbent sweep. Removal must also veto a new data
+// writer at every registration or file mutation, including before PID publication.
+export function removalRecordsClear(environment: Environment): boolean {
+  return (
+    recordedHostSlotIsEmpty(environment) &&
+    removalHolderClear(hostHomeDir(environment))
+  );
 }

@@ -13,11 +13,13 @@ import {
   createFakeIndexExportStreamClient,
   endFrame,
   entryFrame,
+  EXPORT_METHOD,
   PLAN_EPOCH,
   skippedFrame,
   unavailablePlanFrame,
   type FakeBodyRead,
   type FakeIndexExportStreamClient,
+  type FakePlan,
   type PlanFrame,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
@@ -94,6 +96,68 @@ function start(frames: ReadonlyArray<PlanFrame>): void {
 }
 
 describe("readIndexedArtifactExport", () => {
+  describe.each([
+    { minor: 0, windowSize: 2 },
+    { minor: 1, windowSize: 2 },
+    { minor: 2, windowSize: 256 },
+  ])("credit window on @1.$minor", ({ minor, windowSize }) => {
+    function emitEntries(plan: FakePlan, count: number): void {
+      for (let index = 0; index < count; index += 1) {
+        plan.emit(
+          entryFrame({
+            id: `entry-${index}`,
+            title: `Entry ${index}`,
+            parentId: null,
+            authorityEpoch: PLAN_EPOCH,
+            hasSavedText: false,
+          }),
+        );
+      }
+    }
+
+    it("accepts the full window before returning credit", async () => {
+      start([]);
+      client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor });
+      const reading = read(TASK);
+      const plan = await client.firstPlan;
+      emitEntries(plan, windowSize);
+      expect(plan.grants).toEqual([]);
+      plan.emit(end(windowSize, 0));
+      expect(await reading).toMatchObject({ planned: windowSize });
+    });
+
+    it("refuses one entry beyond the window before returning credit", async () => {
+      start([]);
+      client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor });
+      const refused = expect(read(TASK)).rejects.toThrow(INTERRUPTED);
+      const plan = await client.firstPlan;
+      emitEntries(plan, windowSize + 1);
+      await refused;
+      expect(plan.closed).toBe(true);
+      expect(plan.grants).toEqual([]);
+      expect(client.bodies).toHaveLength(0);
+    });
+  });
+
+  it("completes a 1.2 plan from a computer still using two credits", async () => {
+    start([]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 2 });
+    client.useLegacyPlanCredits();
+
+    const reading = read(TASK);
+    const plan = await client.firstPlan;
+    const entries = ["a-1", "a-2", "a-3", "a-4", "a-5"].map((id) =>
+      entry(id, null),
+    );
+    plan.play([...entries, end(entries.length, 0)]);
+    expect(plan.emitted).toEqual(entries.slice(0, 2));
+    expect(plan.grants).toEqual([]);
+
+    expect(await reading).toMatchObject({ planned: 5, read: 5, skipped: 0 });
+    expect(plan.grants).toEqual([1, 1, 1]);
+    expect(plan.emitted).toEqual([...entries, end(entries.length, 0)]);
+  });
+
   it("reads every entry with the planned id and task epoch and counts what it wrote", async () => {
     start([
       entry("a-1", null),
@@ -101,6 +165,7 @@ describe("readIndexedArtifactExport", () => {
       entry("a-3", null),
       end(3, 0),
     ]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 1 });
 
     const result = await read(SELECTION);
 
@@ -129,11 +194,25 @@ describe("readIndexedArtifactExport", () => {
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
     ]);
-    // The window is two: one credit, for the first entry, releases the third
-    // frame and the terminal end, and the reader closes the plan at end, so no
-    // later credit is sent for the bodies it was already reading.
+    // With @1.1, accepting the first row releases the third row and end.
+    // End closes the plan before the reader starts opening bodies.
     expect(client.plans[0].grants).toEqual([1]);
     expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("still reads document bodies from a peer on @1.0", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 0 });
+
+    const result = await read(SELECTION);
+
+    expect(result).toMatchObject({
+      planned: 1,
+      read: 1,
+      skipped: 0,
+      artifacts: [{ markdown: bodyOf("a-1") }],
+    });
+    expect(client.bodies.map(({ artifactId }) => artifactId)).toEqual(["a-1"]);
   });
 
   it("reads past a keepalive pong that arrives before the body", async () => {
@@ -245,6 +324,7 @@ describe("readIndexedArtifactExport", () => {
       entry("a-2", null),
       end(2, 1),
     ]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 1 });
     client.serveBodies((body) => {
       if (body.artifactId === "a-2") {
         body.emitUnavailable("artifactNotFound", true);
@@ -425,6 +505,193 @@ describe("readIndexedArtifactExport", () => {
   });
 });
 
+describe("export plan readiness", () => {
+  function readWithRetry() {
+    return readArtifactExportWithRetry(
+      abort.signal,
+      (signal, rememberProgress, notePlanProgress) =>
+        readIndexedArtifactExport({
+          client: client.stream,
+          request: TASK,
+          authorityEpoch: PLAN_EPOCH,
+          signal,
+          rememberProgress,
+          notePlanProgress,
+        }),
+    );
+  }
+
+  it("opens the first plan immediately and backs off before opening a fresh one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const reading = readWithRetry().then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.plans).toHaveLength(1);
+
+    const pauses = [200, 400, 800, 1_600, 2_000, 2_000];
+    for (const [attempt, pause] of pauses.entries()) {
+      await vi.advanceTimersByTimeAsync(pause - 1);
+      expect(client.plans).toHaveLength(attempt + 1);
+      if (attempt === pauses.length - 1) {
+        client.servePlan([entry("a-1", null), end(1, 0)]);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.plans).toHaveLength(attempt + 2);
+    }
+    expect(await reading).toMatchObject({
+      result: { planned: 1, read: 1, skipped: 0 },
+    });
+  });
+
+  it("restarts plan backoff after a connection interruption", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const reading = readWithRetry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.plans).toHaveLength(2);
+
+    client.servePlan([]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(client.plans).toHaveLength(3);
+    client.plans[2].setStatus("reconnecting");
+    client.servePlan([unavailablePlanFrame()]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.plans).toHaveLength(4);
+
+    client.servePlan([entry("a-1", null), end(1, 0)]);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(client.plans).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toMatchObject({ planned: 1, read: 1, skipped: 0 });
+  });
+
+  it("stops retrying unavailable plans at the original idle deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1);
+    expect(client.plans).toHaveLength(18);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.plans).toHaveLength(18);
+    expect(client.plans.every(({ closed }) => closed)).toBe(true);
+  });
+
+  it("times out one idle interval after the last plan row", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const timeout = UNARY_RESPONSE_TIMEOUT_MS;
+
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    const [plan] = client.plans;
+    plan.play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout - 1);
+    expect(plan.closed).toBe(false);
+    expect(client.bodies).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    expect(plan.closed).toBe(true);
+  });
+
+  it("does not renew the deadline when a fresh plan reaches the same count", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const timeout = UNARY_RESPONSE_TIMEOUT_MS;
+    const pause = 200;
+
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    client.plans[0].play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    client.plans[0].setStatus("reconnecting");
+    await vi.advanceTimersByTimeAsync(pause);
+    expect(client.plans).toHaveLength(2);
+    const second = client.plans[1];
+    second.play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout / 2 - pause - 1);
+    expect(second.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    expect(second.closed).toBe(true);
+    expect(client.bodies).toHaveLength(0);
+  });
+});
+
+describe("archive idle timeout", () => {
+  it.each([
+    {
+      title: "finishes a long export while documents keep completing",
+      stalled: false,
+    },
+    { title: "returns a partial archive after progress stops", stalled: true },
+  ])("$title", async ({ stalled }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([
+      entry("a-1", null),
+      entry("a-2", null),
+      entry("a-3", null),
+      end(3, 0),
+    ]);
+    client.serveBodies(() => undefined);
+
+    const reading = readArtifactExportWithRetry(
+      abort.signal,
+      (signal, rememberProgress, notePlanProgress) =>
+        readIndexedArtifactExport({
+          client: client.stream,
+          request: SELECTION,
+          authorityEpoch: PLAN_EPOCH,
+          signal,
+          rememberProgress,
+          notePlanProgress,
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.bodies).toHaveLength(2);
+    const [first, second] = client.bodies;
+    const interval = UNARY_RESPONSE_TIMEOUT_MS - 1;
+
+    await vi.advanceTimersByTimeAsync(interval);
+    first.emitDoc(bodyOf(first.artifactId));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.closed).toBe(true);
+    expect(client.bodies).toHaveLength(3);
+    const third = client.bodies[2];
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(second.closed).toBe(false);
+    second.emitDoc(bodyOf(second.artifactId));
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(second.closed).toBe(true);
+    expect(third.closed).toBe(false);
+
+    if (stalled) await vi.advanceTimersByTimeAsync(1);
+    else third.emitDoc(bodyOf(third.artifactId));
+
+    const result = await reading;
+    expect([result.planned, result.read, result.skipped]).toEqual(
+      stalled ? [3, 2, 1] : [3, 3, 0],
+    );
+    expect(result.artifacts.map(({ markdown }) => markdown)).toEqual([
+      bodyOf(first.artifactId),
+      bodyOf(second.artifactId),
+      stalled ? null : bodyOf(third.artifactId),
+    ]);
+    expect(third.closed).toBe(true);
+  });
+});
+
 describe("readArtifactExportBodies", () => {
   it.each([
     {
@@ -578,7 +845,9 @@ describe("readArtifactExportBodies", () => {
       }
     }
 
-    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    // Overflow reads can finish on the backoff after the first parked reads
+    // recover. Let the idle deadline elapse after those completions too.
+    await vi.advanceTimersByTimeAsync(2 * UNARY_RESPONSE_TIMEOUT_MS);
     const result = await reading;
     expect([result.planned, result.read, result.skipped]).toEqual([
       bodies,

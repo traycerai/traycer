@@ -435,6 +435,15 @@ function bootstrapMain(config: BootstrapConfig): void {
   );
   const pixels = (value: string): number =>
     value.endsWith("px") ? Number.parseFloat(value) || 0 : 0;
+  // Boxes are measured on screen, while lengths in a style and a scroller's own
+  // sizes and offsets count in the element's pixels. Taken as the same where a
+  // browser doesn't tell an element's zoom.
+  const zoomOf = (element: Element): number => {
+    const zoom: unknown = element.currentCSSZoom;
+    return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0
+      ? zoom
+      : 1;
+  };
   // Spans are `[near, far]` along one axis.
   const nearestDelta = (
     [near, far]: readonly [number, number],
@@ -589,10 +598,11 @@ function bootstrapMain(config: BootstrapConfig): void {
     if (isSkipped(target) || target.getClientRects().length === 0) return;
     const margin = window.getComputedStyle(target);
     const rect = target.getBoundingClientRect();
-    let top = rect.top - pixels(margin.scrollMarginTop);
-    let bottom = rect.bottom + pixels(margin.scrollMarginBottom);
-    let left = rect.left - pixels(margin.scrollMarginLeft);
-    let right = rect.right + pixels(margin.scrollMarginRight);
+    const targetZoom = zoomOf(target);
+    let top = rect.top - pixels(margin.scrollMarginTop) * targetZoom;
+    let bottom = rect.bottom + pixels(margin.scrollMarginBottom) * targetZoom;
+    let left = rect.left - pixels(margin.scrollMarginLeft) * targetZoom;
+    let right = rect.right + pixels(margin.scrollMarginRight) * targetZoom;
     const viewport = document.scrollingElement;
     const bodyPropagates = bodyOverflowIsViewports();
     for (
@@ -611,24 +621,31 @@ function bootstrapMain(config: BootstrapConfig): void {
         scroller === viewport
           ? { top: 0, left: 0 }
           : scroller.getBoundingClientRect();
+      const styleZoom = zoomOf(scroller);
+      // The viewport's own size and offsets are on screen already.
+      const zoom = scroller === viewport ? 1 : styleZoom;
       const portTop =
-        box.top + (scroller === viewport ? 0 : scroller.clientTop);
+        box.top + (scroller === viewport ? 0 : scroller.clientTop * zoom);
       const portLeft =
-        box.left + (scroller === viewport ? 0 : scroller.clientLeft);
+        box.left + (scroller === viewport ? 0 : scroller.clientLeft * zoom);
       const deltaY = alignDelta(
         block,
         [top, bottom],
         [
-          portTop + pixels(style.scrollPaddingTop),
-          portTop + scroller.clientHeight - pixels(style.scrollPaddingBottom),
+          portTop + pixels(style.scrollPaddingTop) * styleZoom,
+          portTop +
+            scroller.clientHeight * zoom -
+            pixels(style.scrollPaddingBottom) * styleZoom,
         ],
       );
       const deltaX = alignDelta(
         inline,
         [left, right],
         [
-          portLeft + pixels(style.scrollPaddingLeft),
-          portLeft + scroller.clientWidth - pixels(style.scrollPaddingRight),
+          portLeft + pixels(style.scrollPaddingLeft) * styleZoom,
+          portLeft +
+            scroller.clientWidth * zoom -
+            pixels(style.scrollPaddingRight) * styleZoom,
         ],
       );
       const roomY = scroller.scrollHeight - scroller.clientHeight;
@@ -637,16 +654,16 @@ function bootstrapMain(config: BootstrapConfig): void {
       const minX = style.direction === "rtl" ? -roomX : 0;
       const fromY = scroller.scrollTop;
       const fromX = scroller.scrollLeft;
-      const toY = Math.max(0, Math.min(fromY + deltaY, roomY));
-      const toX = Math.max(minX, Math.min(fromX + deltaX, minX + roomX));
+      const toY = Math.max(0, Math.min(fromY + deltaY / zoom, roomY));
+      const toX = Math.max(minX, Math.min(fromX + deltaX / zoom, minX + roomX));
       if ((toY === fromY && toX === fromX) || !isNative(scrollElementTo)) {
         continue;
       }
       scrollElementTo.call(scroller, { top: toY, left: toX, behavior });
-      top -= toY - fromY;
-      bottom -= toY - fromY;
-      left -= toX - fromX;
-      right -= toX - fromX;
+      top -= (toY - fromY) * zoom;
+      bottom -= (toY - fromY) * zoom;
+      left -= (toX - fromX) * zoom;
+      right -= (toX - fromX) * zoom;
     }
   };
   // Same name, length and descriptor as the native; only its source text

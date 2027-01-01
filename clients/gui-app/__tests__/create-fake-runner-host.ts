@@ -348,6 +348,7 @@ export function createFakeRunnerHost(
       ),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>

@@ -90,6 +90,16 @@ vi.mock("@/components/chat/fallback/use-fallback-targets", async () =>
 vi.mock("@/components/chat/fallback/use-fallback-choice-lease", async () =>
   (await import("./routing-picker-kit")).leaseModule(),
 );
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) =>
+  (await import("./routing-picker-kit")).epicChatMutationsModule(
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-mutations")
+    >(),
+  ),
+);
 vi.mock("@/hooks/host/use-host-scoped-mutation", async () =>
   (await import("./routing-picker-kit")).hostScopedMutationModule(),
 );

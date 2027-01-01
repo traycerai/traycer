@@ -324,3 +324,21 @@ export function chromeLaunchOptions(args: readonly string[]): LaunchOptions {
     ? { args: all }
     : { args: all, executablePath: chromeBin };
 }
+
+export function holdFrames(page: Page) {
+  return page.evaluateHandle(() => {
+    const original = window.requestAnimationFrame;
+    let playing = false;
+    window.requestAnimationFrame = (callback) => {
+      function frame(time: number) {
+        if (playing) callback(time);
+        else original(frame);
+      }
+      return original(frame);
+    };
+    return () => {
+      window.requestAnimationFrame = original;
+      playing = true;
+    };
+  });
+}

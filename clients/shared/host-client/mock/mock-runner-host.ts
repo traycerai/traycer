@@ -29,6 +29,11 @@ import {
   type SkillsRoute,
 } from "../skills-request";
 import {
+  a2aReviewRequestViaHttp,
+  type A2aReviewRequestResult,
+  type A2aReviewRoute,
+} from "../a2a-review-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "../environment-directory";
@@ -875,6 +880,20 @@ export class MockRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      route,
+      body,
+    );
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return a2aReviewRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,

@@ -308,6 +308,78 @@ for (const form of [
       ).toBeFocused();
     });
 
+    if (form.touch) {
+      test("a copy keeps every button in place, from the press to after Copied", async ({
+        page,
+        context,
+      }) => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+        await page.clock.install();
+        await page.goto(`${fixture("webhook-chat")}?scene=c-allowed&slow=2800`);
+        const places = (): Promise<string> =>
+          page.locator("button").evaluateAll((buttons) =>
+            JSON.stringify(
+              buttons.map((button) => {
+                const { x, y, width, height } = button.getBoundingClientRect();
+                return [x, y, width, height];
+              }),
+            ),
+          );
+        /** Holds the page's time once nothing in it moves any more. */
+        const pauseAtRest = async (): Promise<void> => {
+          await expect
+            .poll(async () => {
+              const before = await places();
+              await nextFrames(page, 2);
+              return (await places()) === before;
+            })
+            .toBe(true);
+          const now = await page.evaluate(() => Date.now());
+          await page.clock.pauseAt(now + 1_000);
+        };
+        const pressAndWait = async (
+          button: Locator,
+          status: Locator,
+        ): Promise<void> => {
+          const before = await places();
+          await button.click();
+          await expect(status).toHaveText("Copying key");
+          await expect(button.locator("[aria-hidden]")).toBeVisible();
+          expect(await places()).toBe(before);
+          // Past the end of an earlier "Copied", and then to the answer.
+          await page.clock.runFor(2_500);
+          await expect(status).toHaveText("Copying key");
+          expect(await places()).toBe(before);
+          await page.clock.runFor(300);
+          await expect(status).toHaveText("Key copied");
+          await expect(button).toHaveAccessibleName("Copied");
+          expect(await places()).toBe(before);
+        };
+
+        const inCard = page.locator('[data-copy="key"]');
+        await expect(inCard).toBeVisible();
+        await pauseAtRest();
+        await pressAndWait(
+          inCard,
+          page.locator('[data-copy="key"] + [role="status"]'),
+        );
+        await page.clock.resume();
+
+        await page.getByRole("button", { name: "More for Alerts" }).click();
+        await page.getByRole("menuitem", { name: "Key", exact: true }).click();
+        const dialog = page.getByTestId("webhook-key-dialog");
+        const copies = dialog.locator('[data-copy="key"]');
+        const statuses = dialog.locator('[data-copy="key"] + [role="status"]');
+        await expect(copies).toHaveCount(2);
+        await pauseAtRest();
+        await pressAndWait(copies.nth(0), statuses.nth(0));
+        await pressAndWait(copies.nth(1), statuses.nth(1));
+        // Pressed again while it still reads "Copied".
+        await expect(statuses.nth(0)).toBeEmpty();
+        await pressAndWait(copies.nth(1), statuses.nth(1));
+      });
+    }
+
     test("Copy says what it copied and fills the clipboard", async ({
       page,
       context,

@@ -1,6 +1,7 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import {
-  abortCauseOf,
   composeRequestAbort,
   untilAborted,
 } from "@traycer-clients/shared/auth/request-abort";
@@ -8,6 +9,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import type {
   HostRpcRegistry,
   HostStreamRpcRegistry,
@@ -27,6 +29,7 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import {
+  ArtifactExportPlanUnavailable,
   ArtifactExportReadDeferred,
   type IndexedArtifactExport,
 } from "./index-artifact-export";
@@ -35,9 +38,18 @@ import type { ArtifactImageReader } from "./artifact-export";
 interface ExportPeer {
   readonly imageReader: (signal: AbortSignal) => ArtifactImageReader;
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly viewer: FileSaveViewer;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
   readonly watch: (check: () => void) => () => void;
+}
+
+export function captureArtifactExportViewer(): FileSaveViewer {
+  const generation = currentViewerGeneration();
+  return {
+    userId: useAuthStore.getState().profile?.userId ?? null,
+    isCurrent: () => generation === currentViewerGeneration(),
+  };
 }
 
 /** The serving task and viewer for the whole export, including the save picker. */
@@ -50,9 +62,9 @@ export function captureArtifactExportPeer(
   const stream = handleStreamClients.get(handle);
   const context = requester.getRequestContext();
   if (host === null || stream === undefined || context === null) return null;
-  const viewer = currentViewerGeneration();
+  const viewer = captureArtifactExportViewer();
   const viewerIsCurrent = () =>
-    viewer === currentViewerGeneration() &&
+    viewer.isCurrent() &&
     !context.isAborted &&
     requester.getRequestContext() === context;
   const isCurrent = () => {
@@ -133,50 +145,93 @@ export function captureArtifactExportPeer(
       }
     };
   };
-  return { stream, viewerIsCurrent, isCurrent, watch, imageReader };
+  return { stream, viewer, viewerIsCurrent, isCurrent, watch, imageReader };
 }
 
 /**
- * Each attempt has its own plan and bodies. Only the deadline can keep the
- * current attempt's partial archive.
+ * Each attempt has its own plan and bodies. Renew the idle limit when
+ * either the plan rows or the completed bodies reach a new best across
+ * attempts. On expiry, keep only the current attempt's partial archive.
  */
 export async function readArtifactExportWithRetry(
   lifetime: AbortSignal,
   read: (
     signal: AbortSignal,
     rememberProgress: (progress: () => IndexedArtifactExport | null) => void,
+    notePlanProgress: (rows: number) => void,
   ) => Promise<IndexedArtifactExport>,
 ): Promise<IndexedArtifactExport> {
-  const budget = composeRequestAbort(lifetime, UNARY_RESPONSE_TIMEOUT_MS);
+  lifetime.throwIfAborted();
+  const budget = new AbortController();
+  const cancel = () => budget.abort(lifetime.reason);
+  const timeout = new DOMException("The request timed out.", "TimeoutError");
+  const expire = () => budget.abort(timeout);
+  let timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
+  let mostRead = 0;
+  let mostPlanned = 0;
+  let unavailablePlans = 0;
+  const renewIdleLimit = (): void => {
+    unavailablePlans = 0;
+    clearTimeout(timer);
+    timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
+  };
+  const { initialDelayMs, maxDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
+  lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {
       budget.signal.throwIfAborted();
+      let attemptIsReading = true;
+      let delay = initialDelayMs;
       const attempt: { progress: (() => IndexedArtifactExport | null) | null } =
         { progress: null };
       try {
         return await untilAborted(
-          read(budget.signal, (progress) => {
-            attempt.progress = progress;
-          }),
+          read(
+            budget.signal,
+            (progress) => {
+              if (!attemptIsReading || budget.signal.aborted) return;
+              attempt.progress = progress;
+              const read = progress()?.read ?? 0;
+              if (read <= mostRead) return;
+              mostRead = read;
+              renewIdleLimit();
+            },
+            (rows) => {
+              if (
+                !attemptIsReading ||
+                budget.signal.aborted ||
+                rows <= mostPlanned
+              )
+                return;
+              mostPlanned = rows;
+              renewIdleLimit();
+            },
+          ),
           budget.signal,
         );
       } catch (error) {
         lifetime.throwIfAborted();
         const partial =
-          error === budget.signal.reason && abortCauseOf(error) === "timeout"
-            ? (attempt.progress?.() ?? null)
-            : null;
+          error === timeout ? (attempt.progress?.() ?? null) : null;
         if (partial !== null) return partial;
         if (!(error instanceof ArtifactExportReadDeferred)) throw error;
+        if (error instanceof ArtifactExportPlanUnavailable) {
+          delay = backoffFor(unavailablePlans, initialDelayMs, maxDelayMs);
+          unavailablePlans += 1;
+        } else {
+          unavailablePlans = 0;
+        }
+      } finally {
+        attemptIsReading = false;
       }
-      const { initialDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
-      await untilAborted(sleep(initialDelayMs), budget.signal);
+      await untilAborted(sleep(delay), budget.signal);
     }
   } catch (error) {
     lifetime.throwIfAborted();
     throw error;
   } finally {
-    budget.clear();
+    clearTimeout(timer);
+    lifetime.removeEventListener("abort", cancel);
   }
 }
 

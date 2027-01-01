@@ -523,11 +523,14 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
         { ...group, debug: "internal" },
         { ...group, keys: ["/home/private"] },
         { ...group, reason: "other" },
+        { reason: "unconfirmed", keys: ["gitlab"], debug: "internal" },
       ],
     };
     expect(
       focusedEventCopy(eventOf("turn.started", { metadata }))?.metadata,
-    ).toEqual({ connectorOmissions: [group] });
+    ).toEqual({
+      connectorOmissions: [group, { reason: "unconfirmed", keys: ["gitlab"] }],
+    });
     expect(
       focusedEventCopy(eventOf("turn.completed", { metadata }))?.metadata,
     ).toBeNull();

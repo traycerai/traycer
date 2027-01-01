@@ -1,3 +1,7 @@
+import {
+  CUSTOM_ORDERING_LABEL,
+  sortSummary,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import {
   BAR_HOST_OPTIONS,
@@ -413,6 +417,8 @@ const FIELD_LABELS: Readonly<Record<ArrangementField, string>> = {
   highlightUnread: "Highlight unread messages",
   sidebarSide: "Sidebar side",
   sidebarStartCollapsed: "Sidebar collapsed in new tasks",
+  showWorkers: APPEARANCE.definitions.showWorkers.label,
+  botsOrdering: APPEARANCE.definitions.botsOrdering.label,
   taskTitleActions: APPEARANCE.definitions.taskTitleActions.label,
   minimapSide: "Minimap side",
   usageHost: "Usage limits location",
@@ -435,6 +441,8 @@ const FIELD_OPTIONS: Readonly<
   highlightUnread: HIGHLIGHT_UNREAD_OPTIONS,
   sidebarSide: EDGE_SIDE_OPTIONS,
   sidebarStartCollapsed: [],
+  showWorkers: [],
+  botsOrdering: [],
   taskTitleActions: [],
   minimapSide: EDGE_SIDE_OPTIONS,
   usageHost: BAR_HOST_OPTIONS,
@@ -453,7 +461,9 @@ function fieldWord(
   // discrete set - no segment option names it, so it prints as itself rather
   // than through `optionLabel`.
   if (typeof value === "number") return `${value}px`;
+  if (value === null) return CUSTOM_ORDERING_LABEL;
   if (typeof value === "object") {
+    if ("field" in value) return sortSummary(value);
     return value.length === 0
       ? "None"
       : value.map((id) => TASK_TITLE_ACTIONS[id].label).join(", ");

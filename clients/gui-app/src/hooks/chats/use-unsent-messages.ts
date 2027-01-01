@@ -1,9 +1,11 @@
 import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { UnsentSend } from "@/components/chat/waiting-send-context";
 import { mergedIntoDraft } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { ACCOUNTS_LOADING_HINT } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
@@ -14,6 +16,11 @@ import {
 } from "@/lib/composer/message-files";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
+import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
+import {
+  settingsOnChatAccount,
+  settingsPaidNow,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import {
   chatSendSettled,
   type ChatSessionState,
@@ -62,15 +69,27 @@ interface UnsentSendsInput {
   readonly supplyFiles: (
     content: UnsentMessage["content"],
   ) => Promise<MessageFilesOutcome>;
+  /** Why nothing is sent while the account the box shows does not pay yet. */
+  readonly accountChangeRefusal: () => string | null;
+  readonly payer: ShownPayer;
   /** Sends a prepared retry, asking first where it would switch folders. */
   readonly send: (
     message: UnsentMessage,
     content: SendableContent,
-    dispatch: (content: SendableContent) => boolean,
+    dispatch: () => boolean,
   ) => boolean | Promise<boolean>;
 }
 
 const NO_UNSENT_MESSAGES: readonly UnsentMessage[] = [];
+
+const ACCOUNT_CHANGED = "The account changed. Try again.";
+
+/** One still waiting for its answer goes out again as it was. */
+function goesOutAgain(state: ChatSessionState, messageId: string): boolean {
+  return Object.values(state.pendingActions).some(
+    (action) => action.action === "send" && action.messageId === messageId,
+  );
+}
 
 export function unsentMessageRow(message: UnsentMessage): PendingUserMessage {
   return {
@@ -136,13 +155,14 @@ export function useUnsentSends(
 ): ReadonlyMap<string, UnsentSend> | null {
   const { messages, handle, hostId, epicId, chatId, canAct } = input;
   const { draftTarget, isQueueEditOpen, supplyFiles, send } = input;
+  const { accountChangeRefusal, payer } = input;
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
   const pressed = useRef(new Set<string>());
   // Preparing takes time, and the message goes out as the chat stands then.
-  const sendNow = useRef(send);
+  const latest = useRef({ send, payer });
   useLayoutEffect(() => {
-    sendNow.current = send;
-  }, [send]);
+    latest.current = { send, payer };
+  }, [payer, send]);
 
   useLayoutEffect(() => {
     if (canAct && messages.length) handle.sendChecks?.checkRows(messages);
@@ -164,6 +184,31 @@ export function useUnsentSends(
     (message: UnsentMessage): void => {
       const { messageId } = message;
       if (pressed.current.has(messageId)) return;
+      const settingsNow = (): ChatRunSettings | null =>
+        settingsPaidNow(
+          message.settings,
+          handle.store.getState().chat?.settings ?? null,
+          latest.current.payer,
+        );
+      const paying = settingsNow()?.profileId;
+      // It is charged to the account shown at the press, or not sent.
+      const accountRefusal = (
+        settings: ChatRunSettings | null,
+      ): string | null => {
+        if (goesOutAgain(handle.store.getState(), messageId)) return null;
+        const changing = accountChangeRefusal();
+        if (changing !== null) return changing;
+        if (settings === null) return ACCOUNTS_LOADING_HINT;
+        return (
+          latest.current.payer.accountRefusal(settings) ??
+          (settings.profileId === paying ? null : ACCOUNT_CHANGED)
+        );
+      };
+      const wait = accountRefusal(settingsNow());
+      if (wait !== null) {
+        toast(wait);
+        return;
+      }
       pressed.current.add(messageId);
       setRetrying(new Set(pressed.current));
       void recover(messageId, {
@@ -179,10 +224,25 @@ export function useUnsentSends(
             hostId,
           });
           const content = sendableContent(inlined.content, files);
+          const refused: { reason: string | null } = { reason: null };
           const sent =
-            content !== null && sendNow.current(offer, content, dispatch);
-          if (sent === false) toast("Message not sent. Try again.");
-          return sent;
+            content !== null &&
+            latest.current.send(offer, content, () => {
+              const settings = settingsNow();
+              refused.reason = accountRefusal(settings);
+              return (
+                refused.reason === null &&
+                dispatch(content, settings ?? message.settings)
+              );
+            });
+          if (sent === false) {
+            toast(refused.reason ?? "Message not sent. Try again.");
+            return false;
+          }
+          // Asked about its folders first, it went out only now, or not.
+          const went = await sent;
+          if (!went && refused.reason !== null) toast(refused.reason);
+          return went;
         },
       })
         .then(async (sent) => {
@@ -199,7 +259,7 @@ export function useUnsentSends(
           setRetrying(new Set(pressed.current));
         });
     },
-    [handle.store, hostId, recover, supplyFiles],
+    [accountChangeRefusal, handle.store, hostId, recover, supplyFiles],
   );
 
   const prepareRestore = useCallback(
@@ -218,10 +278,13 @@ export function useUnsentSends(
         const finish = (restored: ComposerDraftRestore) => {
           if (restored !== "restored") return restored !== "refused";
           // A draft already there keeps the model it was being written for.
-          if (wasEmpty)
-            handle.store
-              .getState()
-              .setCurrentComposerSettings(message.settings);
+          if (wasEmpty) {
+            const { chat, setCurrentComposerSettings } =
+              handle.store.getState();
+            setCurrentComposerSettings(
+              settingsOnChatAccount(message.settings, chat?.settings ?? null),
+            );
+          }
           const folders = unsentFolders(message, hostId);
           if (folders !== null) {
             const key: WorktreeStagingKey = {

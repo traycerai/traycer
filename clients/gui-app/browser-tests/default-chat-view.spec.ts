@@ -124,9 +124,7 @@ for (const chat of ["bot", "thread"] as const satisfies readonly Chat[]) {
       page,
     }) => {
       await seedDefault(page, view);
-      await page.goto(chat === "thread" ? THREAD : BOT, {
-        waitUntil: "commit",
-      });
+      await page.goto(chat === "thread" ? THREAD : BOT);
       await expect(page.getByTestId("chat-tile")).toBeVisible();
       await assertOpening(page, view);
     });
@@ -148,9 +146,7 @@ test.describe("phone opening frames", () => {
         page,
       }) => {
         await seedDefault(page, view);
-        await page.goto(chat === "thread" ? THREAD : BOT, {
-          waitUntil: "commit",
-        });
+        await page.goto(chat === "thread" ? THREAD : BOT);
         await expect(page.getByTestId("chat-tile")).toBeVisible();
         await assertOpening(page, view);
       });

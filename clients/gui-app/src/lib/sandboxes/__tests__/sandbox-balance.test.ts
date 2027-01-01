@@ -6,6 +6,7 @@ import {
   userWith,
 } from "./auth-user-fixture";
 import {
+  accountBalanceMc,
   formatRunway,
   frozenDestroyAt,
   sandboxBalanceMc,
@@ -19,6 +20,40 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 describe("sandboxBalanceMc", () => {
   it("is null until a user has loaded", () => {
     expect(sandboxBalanceMc(null)).toBeNull();
+    expect(accountBalanceMc(null)).toBeNull();
+  });
+
+  it("adds only remaining credits explicitly covering sandbox use and keeps them out of the account balance", () => {
+    const personal = userSubscription({
+      totalPlanCredits: 10,
+      consumedFromPlan: 3,
+      bonusCredits: 0,
+      consumedFromBonus: 0,
+      bundleRemaining: 1,
+    });
+    const offer = {
+      name: "Launch",
+      description: null,
+      grantCredits: 10,
+      remainingCredits: 2.75,
+      endsAt: "2099-01-01T00:00:00.000Z",
+    };
+    const user = {
+      ...userWith(personal, []),
+      campaignCredits: [
+        { ...offer, campaignId: "model", paysSandboxes: false },
+        { ...offer, campaignId: "older" },
+        { ...offer, campaignId: "sandbox", paysSandboxes: true },
+        {
+          ...offer,
+          campaignId: "both",
+          paysSandboxes: true,
+          remainingCredits: 0.125,
+        },
+      ],
+    };
+    expect(sandboxBalanceMc(user)).toBe(10_875);
+    expect(accountBalanceMc(user)).toBe(8_000);
   });
 
   it("sums the PERSONAL subscription's remaining plan, bonus and bundle credits, in millicredits", () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -92,6 +92,48 @@ beforeEach(() => {
 afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   useAuthStore.getState().setSignedOut();
+});
+
+it("does not carry a queued selection delete into a replacement pool session", async () => {
+  const successorWrite = vi.fn(() => Promise.resolve({ hostId: POOL_HOST_ID }));
+  const source = openFixture(
+    "selection-source",
+    [PARENT_ID],
+    undefined,
+    undefined,
+  );
+  const successor = openFixture(
+    "selection-successor",
+    [PARENT_ID],
+    successorWrite,
+    undefined,
+  );
+  __getOpenEpicRegistryForTests().acquire(TASK_ID, () => source.handle);
+  try {
+    source.pause();
+    const commandId = await submit(source.handle, {
+      kind: "delete-artifact",
+      artifactId: PARENT_ID,
+      fromSelection: true,
+    });
+    const outcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(commandId);
+    const abandoned = expect(outcome).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
+    source.fence();
+    swapPoolSession(source.handle, successor.handle);
+
+    await abandoned;
+    expect(successorWrite).not.toHaveBeenCalled();
+    expect(
+      successor.handle.store.getState().artifacts.byId[PARENT_ID],
+    ).toBeDefined();
+  } finally {
+    source.handle.dispose();
+    successor.handle.dispose();
+  }
 });
 
 const structuralPairs: readonly {

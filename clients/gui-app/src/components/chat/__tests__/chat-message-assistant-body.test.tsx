@@ -900,6 +900,31 @@ describe("AssistantMessageBody stopped turn rendering", () => {
     expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
   });
 
+  it("names the recorded Traycer payer and preserves the label on a legacy turn", async () => {
+    const user = userEvent.setup();
+    const body = (profileLabel: string) => (
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT],
+          elapsedStartedAt: 0,
+          completedAt: 5000,
+          meta: { ...META, provider: "traycer", profileLabel },
+        })}
+      />
+    );
+    const view = render(body("Atlas"));
+    await user.tab();
+    expect(await screen.findAllByText("Paid by")).not.toHaveLength(0);
+    expect(screen.getAllByText("Atlas").length).toBeGreaterThan(0);
+    view.unmount();
+    render(body("Local sign-in"));
+    await user.tab();
+    expect((await screen.findAllByText("Profile")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Local sign-in").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Paid by")).toBeNull();
+  });
+
   // Ground truth for "what actually ran this turn". The profile label alone
   // answers that WRONG when a shell env credential outranked the sign-in, which
   // is exactly the state that made the original incident unreadable.

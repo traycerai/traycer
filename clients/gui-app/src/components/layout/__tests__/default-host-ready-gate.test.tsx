@@ -3,6 +3,7 @@ import {
   useMoveActivityBridge,
 } from "@/stores/settings/move-activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as platform from "@/lib/keybindings/platform";
 import {
   act,
   cleanup,
@@ -1080,16 +1081,36 @@ describe("<HostReadyGate />", () => {
     ).toBe(true);
   });
 
-  it("tells a user who removed Traycer how to finish", () => {
-    // "Reinstall to start the host again" answered a question they were not
-    // asking - they removed it deliberately and need the next step.
-    renderGate({ kind: "removed-host" }, PRESENTATION);
-    expect(screen.getByTestId("local-host-removed-quit").textContent).toContain(
-      "Quit Traycer",
-    );
-    expect(
-      screen.getByText(/drag it from Applications to the Trash/),
-    ).toBeTruthy();
+  it.each([
+    [
+      "macOS",
+      "To finish, quit Traycer and drag it from Applications to the Trash.",
+    ],
+    [
+      "Windows",
+      "To finish, quit Traycer and uninstall it from Settings › Apps › Installed apps.",
+    ],
+    [
+      "Linux",
+      "To finish, quit Traycer, then remove the package with apt or dnf, or delete the AppImage.",
+    ],
+  ])("tells a user who removed Traycer how to finish on %s", (os, step) => {
+    const mac = vi.spyOn(platform, "isMac").mockReturnValue(os === "macOS");
+    const windows = vi
+      .spyOn(platform, "isWindows")
+      .mockReturnValue(os === "Windows");
+    try {
+      renderGate({ kind: "removed-host" }, PRESENTATION);
+      expect(
+        screen.getByTestId("local-host-removed-quit").textContent,
+      ).toContain("Quit Traycer");
+      expect(
+        screen.getByText((content) => content.endsWith(step)),
+      ).toBeTruthy();
+    } finally {
+      mac.mockRestore();
+      windows.mockRestore();
+    }
   });
 
   it("keeps recovery actions reachable inside the block", () => {

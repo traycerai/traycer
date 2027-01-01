@@ -126,6 +126,8 @@ const SURFACE_FIELDS_CHANGED: Readonly<
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||
     arrangement.sidebarStartCollapsed !==
       DEFAULT_ARRANGEMENT.sidebarStartCollapsed ||
+    arrangement.showWorkers !== DEFAULT_ARRANGEMENT.showWorkers ||
+    arrangement.botsOrdering !== DEFAULT_ARRANGEMENT.botsOrdering ||
     taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT),
   chat: (arrangement) =>
     arrangement.minimapSide !== DEFAULT_ARRANGEMENT.minimapSide ||

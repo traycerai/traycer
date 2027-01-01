@@ -306,6 +306,18 @@ vi.mock("../../app/core-dump-guard", () => ({
 vi.mock("../../app/crash-dump-prune", () => ({
   pruneStaleCrashDumps: () => Promise.resolve(),
 }));
+// These windows have no contents to watch. The boot harness runs the real one.
+vi.mock("../../app/desktop-desk-presence", () => ({
+  installDesktopDeskPresence: () => ({
+    reporter: {
+      setLocked: () => undefined,
+      setSuspended: () => undefined,
+      setQuitting: () => undefined,
+    },
+    syncAuth: () => undefined,
+    dispose: () => undefined,
+  }),
+}));
 vi.mock("../../app/diagnostics", () => ({
   startRendererMemorySampler: () => undefined,
 }));

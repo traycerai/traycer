@@ -164,8 +164,12 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { useTaskShowWorkers } from "./use-task-show-workers";
 import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
@@ -569,12 +573,13 @@ function useBotsPanelSearch(epicId: string, panelTabId: string) {
     if (reveal !== null) setQuery("");
   }
   // So does a control that opens the list itself (`clearSearch`).
-  const { searchClears, showWorkers } = useTaskPanelStore(
+  const { searchClears, choice } = useTaskPanelStore(
     useShallow((state) => ({
       searchClears: state.searchClearsByTabId[panelTabId] ?? 0,
-      showWorkers: state.showWorkersByTabId[panelTabId] ?? false,
+      choice: state.showWorkersByTabId[panelTabId],
     })),
   );
+  const { showWorkers } = useTaskShowWorkers(choice);
   const [seenClears, setSeenClears] = useState(searchClears);
   if (searchClears !== seenClears) {
     setSeenClears(searchClears);
@@ -1236,7 +1241,10 @@ const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
   nodeId: null,
   estimate: 40,
   content: (
-    <PanelEmpty text="No bots or threads match the filter." action={null} />
+    <PanelEmpty
+      text="No bots, threads or workers match the filter."
+      action={null}
+    />
   ),
 };
 
@@ -3517,15 +3525,18 @@ function ThreadProviderMark({
   chat: TaskChatRow;
   descriptionId: string | undefined;
 }) {
-  const external = useEpicStore((state) =>
-    chat.hostId !== null &&
-    Object.hasOwn(state.chats.byId, chat.id) &&
-    state.chats.byId[chat.id].hostId === chat.hostId &&
-    state.chats.byId[chat.id].userId === chat.userId
-      ? (state.chats.byId[chat.id].external ?? null)
-      : null,
+  const external = useMaybeEpicStore(
+    (state) =>
+      chat.hostId !== null &&
+      Object.hasOwn(state.chats.byId, chat.id) &&
+      state.chats.byId[chat.id].hostId === chat.hostId &&
+      state.chats.byId[chat.id].userId === chat.userId
+        ? (state.chats.byId[chat.id].external ?? null)
+        : null,
+    null,
   );
   const listensIn = useListensIn(chat.id);
+  if (useMaybeOpenEpicHandle() === null) return null;
   const service = external?.provider ?? listensIn;
   return service === null ? null : (
     <ExternalProviderMark

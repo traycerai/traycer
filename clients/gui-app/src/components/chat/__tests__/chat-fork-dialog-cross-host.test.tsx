@@ -585,6 +585,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   const entry = directoryEntry(hostId, hostId);
@@ -1393,6 +1394,18 @@ describe("ChatForkDialog cross-host routing", () => {
     const input = await submitFork();
     expect(input.hostId).toBe(OTHER_HOST_ID);
     expect(input.settings.model).toBe("claude-sonnet-5");
+
+    act(() => {
+      dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+        chatId: "forked-on-stand-in",
+      });
+    });
+    expect(
+      useModelStandInStore.getState().byChatId["forked-on-stand-in"],
+    ).toMatchObject({
+      chosenModel: SETTINGS_SEED.model,
+      usedModel: "claude-sonnet-5",
+    });
   });
 
   it.each([true, false])(

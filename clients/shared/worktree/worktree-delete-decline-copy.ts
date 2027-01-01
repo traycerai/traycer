@@ -1,4 +1,7 @@
-import type { WorktreeDeleteDeclinedKind } from "@traycer/protocol/host/worktree-delete-batch-stream";
+import type {
+  WorktreeDeleteDeclinedKind,
+  WorktreeInsideRefusal,
+} from "@traycer/protocol/host/worktree-delete-batch-stream";
 
 const GENERIC_DECLINE_MESSAGE =
   "Couldn't remove the worktree. It may still be in use - refresh and try again.";
@@ -33,4 +36,11 @@ export function worktreeDeleteDeclineMessage(
         ? "The worktrees couldn't be fully removed and parts of them may still be on disk - refresh the list and try again, or check the folders."
         : "The worktree couldn't be fully removed and part of it may still be on disk - refresh the list and try again, or check the folder.";
   }
+}
+
+/** What a refused delete had already done, to follow another sentence. */
+export function worktreeDeleteBegunMessage(
+  refusal: WorktreeInsideRefusal,
+): string {
+  return `${refusal.agentsStopped ? " What was working in this worktree was stopped." : ""}${refusal.teardownRan ? " Its teardown script has already run." : ""}`;
 }

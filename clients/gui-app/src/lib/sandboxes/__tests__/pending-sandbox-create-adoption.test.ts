@@ -1,3 +1,8 @@
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -227,11 +232,14 @@ describe("a draft sandbox create handed to a pending send", () => {
   });
 
   it("replays the persisted landing request unchanged after handoff restart", async () => {
+    chooseAcme();
     const prepared = prepareDraftCreate({
       surfaceKey: sourceKey,
       taskId: null,
       ownerId: "landing-draft",
     });
+    await prepared.dispatched;
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     const adopted = await adoptPendingSend({
       prepared,
       fromSurfaceKey: sourceKey,
@@ -243,6 +251,7 @@ describe("a draft sandbox create handed to a pending send", () => {
       const initialRequests = prepared.auth.requests;
       expect(initialRequests).toHaveLength(1);
       const originalRequest = initialRequests[0];
+      expect(originalRequest.accountContext).toEqual(ACME_ACCOUNT);
       const requestId = originalRequest.clientRequestId;
       const target = readStagedSandbox(adopted.key)?.target;
       if (requestId === null)

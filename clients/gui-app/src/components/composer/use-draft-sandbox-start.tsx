@@ -1,6 +1,7 @@
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { X } from "lucide-react";
 import { createStore, useStore } from "zustand";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
   useCallback,
   useEffect,
@@ -15,19 +16,22 @@ import { Button } from "@/components/ui/button";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
+  nextCreateAccount,
+  pressedCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   useStagedSandbox,
   useStagedSandboxStore,
+  cancelStagedSandboxByPerson,
   type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import {
-  usesCreditsClause,
-  paidFromLabel,
-} from "@/lib/sandboxes/sandbox-strings";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
+import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
 export function canPrepareDraftSandbox(input: {
   readonly active: boolean;
@@ -47,6 +51,8 @@ interface DraftInput {
   readonly surfaceKey: string | null;
   readonly ownerId: string | null;
   readonly eligible: boolean;
+  /** Covering the same draft can keep a refusal, never permission to start. */
+  readonly covered?: boolean;
   readonly signIn: StagedSendSignInCheck;
   readonly refused: () => void;
   readonly hasDraft: boolean;
@@ -56,13 +62,29 @@ interface DraftInput {
 interface DraftChoice {
   readonly target: StagedSandboxTarget;
   readonly userId: string;
+  /** Who was shown to pay for it ({@link payerKey}). */
+  readonly payer: string;
   readonly mode: "ask" | "automatic" | "manual";
+}
+
+/**
+ * Who pays for a new sandbox in the target: its team, or for one of the
+ * person's own the account its create names.
+ */
+function payerKey(
+  target: Extract<StagedSandboxTarget, { kind: "new" }>,
+  account: AccountContext,
+): string {
+  const { configuration } = target;
+  if (configuration.kind === "team") return `team:${configuration.teamId}`;
+  return account.type === "TEAM" ? `paid-by:${account.teamId}` : "personal";
 }
 
 function draftOffer(
   input: DraftInput,
   stage: StagedSandbox | null,
   userId: string | null,
+  account: AccountContext,
 ) {
   const { surfaceKey, ownerId } = input;
   if (
@@ -84,8 +106,11 @@ function draftOffer(
       : null;
   return {
     stage,
+    target: stage.target,
     surfaceKey,
     userId,
+    account,
+    payer: payerKey(stage.target, account),
     configuration: stage.target.configuration,
     preparation,
     first:
@@ -100,27 +125,36 @@ function selectedMode(
   choice: DraftChoice | null,
   stage: StagedSandbox | null,
   userId: string | null,
+  account: AccountContext,
 ) {
   return choice !== null &&
-    choice.target === stage?.target &&
+    stage?.target.kind === "new" &&
+    choice.target === stage.target &&
+    choice.payer === payerKey(stage.target, account) &&
     choice.userId === userId
     ? choice.mode
     : null;
 }
 
-/** Legacy keys are bare account ids and grant consent only for Personal. */
+/**
+ * Consent to start as the person types, for one payer. A bare user id is
+ * consent to use the person's own credits, and nothing else.
+ */
 function preferenceKey(
   userId: string | null,
   stage: StagedSandbox | null,
   choice: DraftChoice | null,
+  account: AccountContext,
 ): string | null {
   const target =
     stage?.target ?? (choice?.userId === userId ? choice.target : undefined);
   if (userId === null || target?.kind !== "new") return null;
   const { configuration } = target;
-  return configuration.kind === "personal"
-    ? userId
-    : JSON.stringify([userId, configuration.teamId]);
+  if (configuration.kind === "team")
+    return JSON.stringify([userId, configuration.teamId]);
+  return account.type === "TEAM"
+    ? JSON.stringify([userId, "personal", account.teamId])
+    : userId;
 }
 
 function autoStartEnabled(
@@ -128,6 +162,20 @@ function autoStartEnabled(
   choices: Readonly<Record<string, unknown>>,
 ): boolean {
   return key !== null && choices[key] === true;
+}
+
+/** The account a create of `stage` would name now. */
+function useNextCreateAccount(stage: StagedSandbox | null): AccountContext {
+  const account = useDefaultTraycerAccount();
+  return (stage === null ? null : nextCreateAccount(stage)) ?? account;
+}
+
+/** `your credits` / `Acme's credits`; `null` is a team the app cannot name. */
+function creditsInSentence(payer: StageConfiguration | null): string {
+  if (payer === null) return "a team's credits";
+  return payer.kind === "personal"
+    ? "your credits"
+    : `${teamPossessive(payer.teamName)} credits`;
 }
 
 /**
@@ -142,6 +190,8 @@ export function useDraftSandboxStart(input: DraftInput): {
 } {
   const { surfaceKey, ownerId, hasDraft } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
+  const accountCredits = useAccountCredits(null);
+  const account = useNextCreateAccount(stage);
   const userId = useAuthStore((state) => {
     const verified = signedInUserId(state);
     return state.profile === null || state.profile.userId === verified
@@ -149,64 +199,83 @@ export function useDraftSandboxStart(input: DraftInput): {
       : null;
   });
   const [choice, setChoice] = useState<DraftChoice | null>(null);
-  const key = preferenceKey(userId, stage, choice);
+  const key = preferenceKey(userId, stage, choice, account);
   const automatic = useSandboxShapeMemoryStore((s) =>
     autoStartEnabled(key, s.autoStartByUser),
   );
-  const offer = input.eligible ? draftOffer(input, stage, userId) : null;
-  const mode = selectedMode(choice, stage, userId);
+  const offer = input.eligible
+    ? draftOffer(input, stage, userId, account)
+    : null;
+  const mode = selectedMode(choice, stage, userId, account);
   const noteEdit = useCallback(() => {
     if (!offer?.first || mode === "manual" || mode === "ask") return;
     setChoice({
       target: offer.stage.target,
       userId: offer.userId,
+      payer: offer.payer,
       mode: automatic ? "automatic" : "ask",
     });
   }, [automatic, mode, offer]);
 
   // Send takes precedence over a balance check that has not issued a create.
-  const [pending] = useState(() => createStore<symbol | null>(() => null));
-  const checking = useStore(pending) !== null;
+  const [pending] = useState(() =>
+    createStore<{ token: symbol; canStart: boolean } | null>(() => null),
+  );
+  const checking = useStore(pending)?.canStart === true;
   const beforeSubmit = useCallback(() => {
     pending.setState(null, true);
   }, [pending]);
-  const { signIn, refused, eligible } = input;
+  const { signIn, refused, eligible, covered } = input;
   const stillAllowed = useLiveFlag(
     offer !== null && offer.preparation !== null,
   );
   useLayoutEffect(
     () => beforeSubmit,
-    [beforeSubmit, eligible, ownerId, stage, surfaceKey, userId],
+    [beforeSubmit, ownerId, stage, surfaceKey, userId],
   );
+  useLayoutEffect(() => {
+    if (eligible) return;
+    if (covered) {
+      pending.setState((read) => read && { ...read, canStart: false }, true);
+    } else beforeSubmit();
+  }, [beforeSubmit, covered, eligible, pending]);
 
   const start = useCallback(
-    async (remember: boolean) => {
-      if (!offer?.preparation || key === null || pending.getState() !== null)
+    async (press: "once" | "always" | "typing") => {
+      if (!offer?.preparation || key === null || pending.getState()?.canStart)
         return;
       const current = () =>
         readStagedSandbox(offer.surfaceKey) === offer.stage &&
         !stagedSandboxMoveInFlight(offer.surfaceKey) &&
-        signedInUserId(useAuthStore.getState()) === offer.userId;
+        signedInUserId(useAuthStore.getState()) === offer.userId &&
+        // Typing goes ahead only on the payer the person agreed to. A press
+        // names the one it was shown, and the server refuses it if it cannot.
+        (press !== "typing" ||
+          offer.payer ===
+            payerKey(offer.target, pressedCreateAccount(offer.stage)));
       if (!current()) return;
       const token = Symbol();
-      pending.setState(token, true);
+      pending.setState({ token, canStart: true }, true);
       // Send can supersede this start without undoing the preference.
-      if (remember)
+      if (press === "always")
         useSandboxShapeMemoryStore.getState().setAutoStart(key, true);
       const reason = await signIn
         .beforeSend(offer.stage)
         .catch(() => undefined);
-      if (pending.getState() !== token) return;
+      const read = pending.getState();
+      if (read?.token !== token) return;
       beforeSubmit();
       if (!current()) return;
       if (reason !== null) {
         refused();
         return;
       }
-      if (!stillAllowed()) return;
-      useStagedSandboxStore
-        .getState()
-        .report(offer.surfaceKey, { ownerId, draftStart: true });
+      if (!read.canStart || !stillAllowed()) return;
+      useStagedSandboxStore.getState().report(offer.surfaceKey, {
+        ownerId,
+        draftStart: true,
+        pressedAccount: offer.account,
+      });
       offer.preparation.run(false);
     },
     [beforeSubmit, key, offer, ownerId, pending, refused, signIn, stillAllowed],
@@ -229,7 +298,7 @@ export function useDraftSandboxStart(input: DraftInput): {
         useSandboxShapeMemoryStore.getState().autoStartByUser,
       )
     )
-      void start(false);
+      void start("typing");
   }, [choice, hasDraft, key, mode, offer, start]);
 
   const dismiss = () => {
@@ -238,6 +307,7 @@ export function useDraftSandboxStart(input: DraftInput): {
     setChoice({
       target: offer.stage.target,
       userId: offer.userId,
+      payer: offer.payer,
       mode: "manual",
     });
   };
@@ -261,7 +331,7 @@ export function useDraftSandboxStart(input: DraftInput): {
     const current = readStagedSandbox(offer.surfaceKey);
     if (current !== offer.stage) return;
     dismiss();
-    useStagedSandboxStore.getState().cancel(offer.surfaceKey);
+    cancelStagedSandboxByPerson(offer.surfaceKey);
   };
   const cancelButton = (
     <Button type="button" variant="outline" size="sm" onClick={cancel}>
@@ -280,7 +350,7 @@ export function useDraftSandboxStart(input: DraftInput): {
       type="button"
       size="sm"
       disabled={checking}
-      onClick={() => void start(false)}
+      onClick={() => void start("once")}
     >
       {spinner}
       Start sandbox
@@ -289,10 +359,11 @@ export function useDraftSandboxStart(input: DraftInput): {
   function controls(): ReactNode {
     if (offer === null) return null;
     const { configuration } = offer;
-    const credits =
-      configuration.kind === "personal"
-        ? "your credits"
-        : paidFromLabel(configuration);
+    const payer = accountCredits(
+      configuration,
+      offer.stage.createdAccount ?? offer.account,
+    );
+    const credits = creditsInSentence(payer);
     if (offer.waiting)
       return (
         <>
@@ -308,8 +379,8 @@ export function useDraftSandboxStart(input: DraftInput): {
       return (
         <span>
           {configuration.kind === "team"
-            ? `Typing starts a sandbox and ${usesCreditsClause(configuration)}.`
-            : "Typing starts a personal sandbox and uses your credits."}
+            ? `Typing starts a sandbox and uses ${credits}.`
+            : `Typing starts a personal sandbox and uses ${credits}.`}
         </span>
       );
     if (mode !== "ask" || !hasDraft) return null;
@@ -322,7 +393,7 @@ export function useDraftSandboxStart(input: DraftInput): {
           type="button"
           size="sm"
           disabled={checking}
-          onClick={() => void start(false)}
+          onClick={() => void start("once")}
         >
           {spinner}
           Start once
@@ -332,7 +403,7 @@ export function useDraftSandboxStart(input: DraftInput): {
           size="sm"
           variant="outline"
           disabled={checking}
-          onClick={() => void start(true)}
+          onClick={() => void start("always")}
         >
           {spinner}
           Always start when I type

@@ -56,6 +56,12 @@ interface DockReading {
   readonly dock: Box | null;
   readonly strip: Box | null;
   readonly queue: Box | null;
+  /**
+   * The open list's slot is still changing height. The slot clips the list, so
+   * until it has the list's height, the list's own box ends below the slot,
+   * behind the composer.
+   */
+  readonly slotMoving: boolean;
   readonly composer: Box;
   readonly rowHeights: ReadonlyArray<number>;
   readonly provenanceBadges: number;
@@ -87,6 +93,12 @@ async function readDock(page: Page): Promise<DockReading> {
     const composer = box(frame.closest("[data-composer-shell]") ?? frame);
     if (composer === null) throw new Error("the composer has no box");
     const pills = [...document.querySelectorAll("[data-chat-dock-chip]")];
+    const slot = document.querySelector(
+      '[data-testid="chat-dock-attached-panel-slot"]',
+    );
+    const list = slot?.firstElementChild ?? null;
+    const heightOf = (element: Element): number =>
+      element.getBoundingClientRect().height;
     return {
       dock: box(document.querySelector('[data-testid="chat-lower-dock"]')),
       strip: box(
@@ -97,10 +109,15 @@ async function readDock(page: Page): Promise<DockReading> {
           '[data-testid="queued-message-rows"], [data-testid="chat-dock-attached-panel"]',
         ),
       ),
+      // The slot takes the list's height rounded up to a whole pixel.
+      slotMoving:
+        slot !== null &&
+        (slot.hasAttribute("data-panel-leaving") ||
+          (list !== null && Math.abs(heightOf(slot) - heightOf(list)) > 1)),
       composer,
       rowHeights: [
         ...document.querySelectorAll('[data-testid="queued-message-row"]'),
-      ].map((row) => row.getBoundingClientRect().height),
+      ].map(heightOf),
       provenanceBadges: document.querySelectorAll(
         '[data-testid="queued-message-provenance-chip"]',
       ).length,
@@ -132,13 +149,17 @@ async function readDock(page: Page): Promise<DockReading> {
  * A reading once the lower surface has stopped moving: a pill's 140ms arrival
  * or a queue row leaving can still be settling it when the state has changed.
  * Condition, not time - the frames between two equal readings are the only wait.
+ * Equal readings alone are not enough: the slot follows its list a few frames
+ * later, and nothing moves until then.
  */
 async function settledReading(page: Page): Promise<DockReading> {
   let previous = await readDock(page);
   for (let attempt = 0; attempt < 90; attempt += 1) {
     await nextFrames(page, 2);
     const next = await readDock(page);
-    if (JSON.stringify(next) === JSON.stringify(previous)) return next;
+    if (!next.slotMoving && JSON.stringify(next) === JSON.stringify(previous)) {
+      return next;
+    }
     previous = next;
   }
   throw new Error("the lower surface never stopped moving");

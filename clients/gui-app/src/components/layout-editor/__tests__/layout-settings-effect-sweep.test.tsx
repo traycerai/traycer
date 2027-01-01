@@ -525,6 +525,8 @@ const DEFINITION_SWEEP: Record<
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  showWorkers: SWEPT,
+  botsOrdering: SWEPT,
   taskTitleActions: SWEPT,
   resourceReadings: SWEPT,
   chat: heading("the Chat card; its rows are swept as themselves"),
@@ -576,6 +578,8 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   tabStripPlacement: SWEPT,
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  showWorkers: SWEPT,
+  botsOrdering: SWEPT,
   taskTitleActions: SWEPT,
   sideTabView: SWEPT,
   taskTabLayout: SWEPT,
@@ -754,6 +758,7 @@ const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 function pageControls(root: HTMLElement): ReadonlyMap<string, PageControl> {
   const controls = new Map<string, PageControl>();
   addRadioControls(root, controls);
+  addOrderingMenuControls(root, controls);
   addSwitchControls(root, controls);
   addCheckboxControls(root, controls);
   addButtonControls(root, controls);
@@ -788,6 +793,29 @@ function addRadioControls(
         { node: option, live: !checked && operable(option), checked },
       );
     }
+  }
+}
+
+function addOrderingMenuControls(
+  root: HTMLElement,
+  controls: Map<string, PageControl>,
+): void {
+  const label = LAYOUT_MEMBERS.botsOrdering.label;
+  const id = root
+    .querySelector('button[aria-label="' + label + '"]')
+    ?.getAttribute("aria-controls");
+  const menu = id ? document.getElementById(id) : null;
+  if (!menu) return;
+  for (const item of menu.querySelectorAll<HTMLElement>(
+    '[role="menuitemradio"]',
+  )) {
+    const key = radioControl(NO_ROW, label, nameOf(item));
+    const checked = item.getAttribute("aria-checked") === "true";
+    controls.set(key, {
+      node: item,
+      live: !checked && operable(item),
+      checked,
+    });
   }
 }
 
@@ -905,6 +933,23 @@ async function pageAfter(
     });
   }
   await openEveryDisclosure(panel);
+  const trigger = panel
+    .root()
+    .querySelector<HTMLElement>(
+      'button[aria-label="' + LAYOUT_MEMBERS.botsOrdering.label + '"]',
+    );
+  if (trigger && trigger.getAttribute("aria-expanded") !== "true") {
+    await panel.apply(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
   return pageControls(panel.root());
 }
 

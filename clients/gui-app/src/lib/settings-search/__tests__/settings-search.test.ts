@@ -364,6 +364,13 @@ describe("settings search", () => {
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });
 
+  it.each(["funny", "jokes", "bot messages"])(
+    "opens Connectors for %s",
+    (query) => {
+      expect(landingFor(query, DESKTOP)).toBe("mcp-servers#<top>");
+    },
+  );
+
   it.each(["github", "unlink"])(
     "finds Connectors for %s, where the person's GitHub user is unlinked",
     (query) => {

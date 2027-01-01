@@ -71,6 +71,9 @@ const NOW = Date.now();
 const REQUEST_EXPIRES_AT = NOW + 6 * 24 * 60 * 60 * 1000;
 
 const INPUTS: MoveInputs = {
+  collaborators: undefined,
+  targetTeamId: null,
+  sourceEnvironmentId: null,
   direction: "personal-to-team",
   teamName: "Acme Platform",
   environmentId: "env-acme",

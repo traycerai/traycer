@@ -602,9 +602,10 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks, Buttons by the task title and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Buttons by the task title, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
   A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Appearance, below).
+- The installed mobile app also hides **Readings on agent rows**. A narrow browser can use it for the terminal switcher.
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -1190,7 +1191,8 @@ is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
 awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
-usage and credits**; and **Awake with nothing running**, whose **Review**
+usage and credits** (neither figure on Personal counts a sandbox a team pays
+for); and **Awake with nothing running**, whose **Review**
 filters the list to those rows. **Costing** reads **from {sum}** when an awake
 row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
@@ -1296,7 +1298,9 @@ on a resting row inside its warning lead. After a failed setup, **Retry
 applying** (or **Repair setup** on an older host) leads. Where available,
 **Suspend** comes just before **Stop**, followed by **Choose another host**.
 A frozen row leads with **Add credits** for whoever can add them and
-**Resume** for everyone else. A row waiting for a machine offers only
+**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+the person left it, says so and leads with **Change who pays…** in place of
+what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
 the menu, while the sandbox rests in the state it was pressed from, or was
@@ -1312,7 +1316,8 @@ from a row's menu returns focus to that row's **⋯** when it closes without the
 row leaving, one opened by the fix in its fold-out returns it to the row, and
 the one from **More in Hosts** returns it to that link. A state with nothing to
 offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
-once.
+once, and for a sandbox of the person's own that a team pays for, the team and
+that it pays for running time and storage.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
 list; when that label is another row's too, or the pod list does not name the
@@ -1393,7 +1398,17 @@ running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
-custom** beside its title. **Your connectors** holds a row for everything
+custom** beside its title. **More** at the right opens **Funny messages
+when a bot can’t answer**. The switch applies to every bot in the selected
+Personal or team environment. It defaults to on and saves immediately to the
+`bot_messages` item with key `messages`. **More** appears after the first
+successful read and stays hidden on Local and on services without this kind.
+People with read-only access can inspect the setting and its example. Hover
+over, focus or tap the information mark to read the example. Escape closes
+the example first, then the menu. Settings search finds Connectors for
+“funny”, “jokes” and “bot messages”.
+
+**Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
 for every other service, filtered by category. A switch that stays in sight
 shows one part at a time, with each part's whole count. Where only one part
@@ -2354,8 +2369,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback, Ask before archiving a bot and Ask before deleting a bot. The
-    first four were four groups of one setting each (Running
+    Agent feedback, Ask before archiving a bot, Ask before deleting a bot and Ask
+    before deleting a worktree inside another one. The first four were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2413,9 +2428,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       Worktrees heading; with the heading gone the label names worktrees
       itself.
     - **Ask before archiving a bot** and **Ask before deleting a bot**
-      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      (`ask-before-row.tsx`, store `bot-rules-list-store.ts`): the
       way back from "Don't ask again" in those two windows. On by default, and
       kept for each person on this device.
+    - **Ask before deleting a worktree inside another one** (the same row and
+      store): the way back from "always allow" in the window of
+      `worktree-inside-delete-dialog.tsx`. Off, the Worktrees page deletes the
+      inner ones with the outer one without asking, even when work in them
+      would be lost. Sweep, deleting a Task and automatic cleanup never read it
+      and leave such a worktree in place.
   - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
     `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
     default). Off, her row is drawn only while a tab of hers is open
@@ -3007,7 +3028,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
     Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), followed by **`Show workers in Bots`**, **`Bots ordering`** and **`Readings on agent rows`**.
+    **`Show workers in Bots`** lists workers under the bot or thread that started them. It starts off. The device remembers the default across restarts. **Show workers** in a task's Bots menu overrides it for that tab until restart.
+    **`Bots ordering`** sets the default order of bots, threads and workers. It starts at Custom. A task keeps its own ordering when you pick one in the Bots menu or drag a bot into place.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
     Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.
@@ -3874,17 +3897,33 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **Credit breakdown**: a consumed/total bar per bucket -
-    **Plan**, **Bonus**, **Bundle** - matching the VS Code
-    extension's wording (`getCreditBreakdown`; "Bundle" is what older copy called
-    pay-as-you-go). There is no tier badge and no Trial badge (feedback: "badge
-    is not needed, just show plan, bonus and credits"); the tier chip lives on
-    the header popover's account cards instead. Each bar is shown only when that
-    bucket's total > 0; amounts
+    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
+    Credits): one total and up to three lines that add up to it - **Only for
+    model use**, **Only for sandboxes**, **For anything** - each with what it is
+    made of and when that ends or starts again. A line with nothing left is not
+    shown. On a team account it is the reader's own share, **With your seat**
+    and **Your budget**, over the same lines for **The team's shared credit**,
+    which every member sees. authn computes the amounts (`creditLeft` and
+    `teamCreditLeft` on the user record) and
+    `@traycer/protocol/auth/credit-left` holds the words, shared with the web
+    dashboard. The header popover's account cards show the small version
+    (`CreditLeftSummary`): one number, highlighted when it runs low as a whole,
+    and a line under it only when one kind of use is low or trial credit is
+    about to end. While one of these is on screen the record is read again just
+    after a part of it ends or starts again (`useRefreshCreditsAtChange`).
+    Account ▸ Credits also reads it again with the offers, and shows
+    "Updating…" for the total until a claimed offer is counted in it, about 10
+    seconds at most (`useCreditsWithOffers`). When the record carries neither
+    field, the two cards show a consumed/total bar per bucket instead -
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
+    and Account ▸ Credits shows the same bars for a team, and for the personal
+    account what is left outside offers. There is no
+    tier badge and no Trial badge (feedback: "badge is not needed"); the tier
+    chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by
     `usesCreditView`: a credit-based status (`isCreditBasedPricing` - FREE and
     the V3 plans), or any plan whose
-    server payload carries `totalPlanCredits > 0`, shows the credit breakdown. No
+    server payload carries `totalPlanCredits > 0`, shows the credit left. No
     client clock is involved, so legacy plans switch when the server grants them
     plan credits. **Legacy / v2 (usage-limit) plans without plan credits** instead render a **Usage limit** section with the
     recharge rate ("New artifact every N minutes", from `rechargeRateSeconds`)
@@ -3910,15 +3949,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       nothing to buy. The heading is **Usage**, the "Manage subscription" link
       is gone (Refresh stays, labelled "Refresh usage"), and the card's own
       state lines say "usage" rather than "subscription". The account picker,
-      the Plan/Bonus/Bundle bars and the legacy rate-limit view are all
-      unchanged except for denomination: `creditMeterDetail`
-      (`traycer-subscription-views.tsx`) drops the `$` there and states the
-      same reading as `C / T credits` (no spelled-out percent - the bar
+      the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
+      view are all unchanged except for denomination: `formatCreditAmount`
+      names the unit there instead of the `$`, an offer whose name or
+      description names a price goes without it (`offerWords`), and
+      `creditMeterDetail`
+      (`traycer-subscription-views.tsx`) states a bar's reading as
+      `C / T credits` (no spelled-out percent - the bar
       directly below is already the ratio). Artifact rows are untouched -
       they were never money. The branch is the BUILD flag, never the viewport
       hook: a narrow desktop window is still a desktop and keeps its billing.
-      The shared body is what the header popover's Traycer tab renders too, so
-      the phone's popover gets the currency-free amounts for free; that
+      The header popover's Traycer tab follows the same rule; that
       popover's own plan-tier chip is hidden on the same flag
       (`rate-limit-popover.tsx`).
   - **Traycer OpenCode binary selection.** Traycer's built-in harness runs
@@ -4611,8 +4652,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) appears in the sidebar only for admins of
-  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  `/settings/message-review`) appears in the sidebar only for admins and editors of
+  the selected team. Verified team admins and editors can review messages inline, edit **Judge instructions** and choose
   the review mode in all builds. Turning on Auto requires a positive
   availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
@@ -6071,12 +6112,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rather than a hover-only icon, so a resting row never shows a destructive
     affordance. Confirmation copy escalates with what the row actually risks -
     discard-N-uncommitted-changes, unpushed/local-only commits, the
-    unknown-risk copy above, forced cleanup for orphaned rows, or a plain
-    confirmation for a proven-green row (`deleteDialogCopy` /
-    `singleWorktreeDeleteDialogCopy`). On confirm the row is re-checked
-    against current state; if it became ineligible in the interim the delete
-    is skipped and the user is told why instead of proceeding on stale
-    information.
+    unknown-risk copy above, a repository that can't be found
+    (`repositoryNotFound`), or a plain confirmation for a proven-green row
+    (`deleteDialogCopy` / `singleWorktreeDeleteDialogCopy`). On confirm the
+    row is re-checked against current state; if it became ineligible in the
+    interim the delete is skipped and the user is told why instead of
+    proceeding on stale information.
   - **Selection and bulk delete** use always-keyboard-reachable checkboxes
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
@@ -6089,8 +6130,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
     (never one warning per row), names concrete dirty-loss counts, adds a
     neutral unverified-branch-status caveat and a separate unknown-risk
-    caveat for rows whose enrichment failed, and lists what was excluded from
-    the selection (in-use, still-checking, or otherwise not selected).
+    caveat for rows whose enrichment failed, names rows whose repository can't
+    be found (the window then shows every path in full), and lists what was
+    excluded from the selection (in-use, still-checking, or otherwise not
+    selected).
     Confirm re-checks every selected row and skips/names any that became
     ineligible; in-use rows can never be selected or deleted, and explain why
     inline.
@@ -6129,8 +6172,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   (Computer, Sandbox, or Team machine, or Host when the kind is unknown) is a
   tag on the name row. The fact line is the sandbox state word, or the health
   label when there is no sandbox or that word yields to health; **Out of
-  credits** when the sandbox is frozen; platform · architecture · version
-  when any of those is known; the work fact (a named breakdown with the
+  credits** when the sandbox is frozen, or **The team no longer pays** when it
+  is frozen because the person left the team that paid; platform ·
+  architecture · version when any of those is known; the work fact (a named breakdown with the
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
@@ -6150,7 +6194,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   CLI-floor remedies stay on Overview.
 
   Exceptions sit under the tab bar, on every tab: offline, update required, settings failure,
-  out of credits with whose credits ran out and the removal date, withdrawal and update progress.
+  out of credits with whose credits ran out (for a sandbox of the person's own
+  that a team pays for, only which team pays) and the removal date, withdrawal and update progress.
   The Environment row is a sentence plus a Move button, not a select. On a
   computer it is `HostEnvironmentSection`: **Move to Personal…** while the
   host is local, **Move to…** while it is on Personal. Both call
@@ -6160,7 +6205,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   which still offers **Move to…**. A sandbox draws the row with no Move
   button. There is no Remote access row and no Name row; the host header
   keeps the name.
-  Out of credits sits beside a frozen sandbox's lifecycle state. The separate
+  Out of credits, or The team no longer pays, sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
   The six host tools are Overview, Updates, Ports, Simulators, Data and
@@ -6251,7 +6296,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
   line, and so does a computer that holds no secrets and names none it lacks.
   Costs holds the awake rate and the storage rate and, for a
-  personal sandbox, today's charge
+  personal sandbox, who pays, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -7277,7 +7322,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       computer does not report it, so it has no row, and nor has an agent's
       sandbox known only from a cached list) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
-      a team's sandbox with no price has no row). An unknown is said as unknown: "Not known while offline", "Not known
+      a team's sandbox with no price has no row). The open ledger names who
+      pays for one of the person's own sandboxes, **You** or **{team}, for
+      running time and storage**, with **Change who pays**
+      (`hosts/sandbox-payer-row.tsx`), off while the sandbox runs. A sandbox a
+      team pays for shows no balance, since the person's own does not pay for
+      it. An unknown is said as unknown: "Not known while offline", "Not known
       yet" for a cost only the ledger can say, "Not
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".

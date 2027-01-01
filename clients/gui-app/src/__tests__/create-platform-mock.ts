@@ -17,6 +17,7 @@ export interface PlatformMockControl {
 export function createPlatformMock(control: PlatformMockControl) {
   return {
     isMac: () => control.mac,
+    isWindows: () => false,
     modLabel: () => (control.mac ? "⌘" : "Ctrl"),
     ctrlLabel: () => (control.mac ? "⌃" : "Ctrl"),
     altLabel: () => (control.mac ? "⌥" : "Alt"),

@@ -6726,6 +6726,53 @@ describe("useRenderedMessages turn.stopped", () => {
     },
   );
 
+  it.each([
+    [["linear"], "Linear isn't available for this message."],
+    [
+      ["gitlab", "linear"],
+      "GitLab and Linear aren't available for this message.",
+    ],
+  ])("says which connectors were not confirmed: %s", (keys, title) => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          blocks: [textBlock("block-1", 12_000, "Done")],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 11_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [
+              {
+                reason: "unconfirmed",
+                keys,
+                services: { gitlab: "gitlab", linear: "linear" },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+
+    expect(
+      result.current
+        .flatMap((row) => row.segments)
+        .filter((part) => part.kind === "provider_notice"),
+    ).toEqual([
+      expect.objectContaining({
+        title,
+        message: "Traycer couldn't check whether the bot has its own.",
+      }),
+    ]);
+  });
+
   it("stamps the stopped marker and uses its event time for turn completion", () => {
     const assistant = {
       ...assistantMessage("turn-1", 10_000),

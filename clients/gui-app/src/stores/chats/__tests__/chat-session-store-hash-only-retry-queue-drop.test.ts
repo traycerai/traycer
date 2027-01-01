@@ -474,7 +474,8 @@ it.each(["keep", "withdraw", "retry then withdraw", "retry"] as const)(
       expect(
         await handle.store.getState().recoverUnsentMessage(sent.messageId, {
           kind: "retry",
-          prepare: (dispatch) => dispatch(sendable(content)),
+          prepare: (dispatch, { settings }) =>
+            dispatch(sendable(content), settings),
         }),
       ).toBe(true);
       expect(transport.frames).toHaveLength(2);

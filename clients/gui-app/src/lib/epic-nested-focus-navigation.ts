@@ -11,7 +11,7 @@ import {
 } from "@/lib/epic-nested-focus-route";
 import { parseEpicTabHref } from "@/lib/routes";
 import { getHistoryController } from "@/lib/persistent-history";
-import { requestNestedRoutePrimaryEditorFocus } from "@/lib/nested-route-dom-focus";
+import { requestNestedRouteDomFocus } from "@/lib/nested-route-dom-focus";
 import {
   beginNestedFocusNavigation,
   markExplicitNestedFocusIntent,
@@ -146,9 +146,12 @@ function navigateNestedFocusWithDomRestore(
     return target;
   }
 
-  if (restorePrimaryEditor) {
-    requestNestedRoutePrimaryEditorFocus(epicId, tabId, target);
-  }
+  requestNestedRouteDomFocus(
+    epicId,
+    tabId,
+    target,
+    restorePrimaryEditor ? "primary-editor" : "tile",
+  );
   beginNestedFocusNavigation(epicId, tabId, target);
 
   void router.navigate({

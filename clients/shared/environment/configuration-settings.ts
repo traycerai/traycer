@@ -134,7 +134,10 @@ export async function readConfigurationRevision(
   );
 }
 
-export type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+// Bot messages stay with the environment, outside the full list read for a move.
+export type ConfigurationItemRouteKind =
+  | (typeof ITEM_ROUTE_KINDS)[number]
+  | "bot_messages";
 
 /**
  * Reads the items of each of `kinds`, one request a kind; one that fails fails
@@ -168,9 +171,10 @@ export async function readConfigurationItemKind(
 ): Promise<EnvironmentConfigurationItemsResponse> {
   const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
   const answer = await readSettings(cloud, path, capabilities, signal);
-  // An older authn has no route for a newer kind: that kind has no rows, and every
-  // other kind still reads.
+  // A missing kind normally has no rows. For bot messages an empty list means
+  // the switch is on, so keep the refusal that tells Settings to hide it.
   if (
+    kind !== "bot_messages" &&
     answer.status === 400 &&
     errorBodyCode(answer.body) === "kind_not_item_route"
   ) {

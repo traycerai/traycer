@@ -187,9 +187,22 @@ vi.mock("@/components/settings/hosts/tabs/host-provider-standing", () => ({
 }));
 
 import { act, cleanup, waitFor } from "@testing-library/react";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
+  commitProfileSelection,
+  commitSelection,
+} from "@/stores/composer/commit-selection";
+import {
+  renderHookWithQueryClient,
+  renderWithQueryClient,
+} from "@/components/composer/__tests__/composer-query-wrapper";
 import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
 import { setWebApp } from "@/lib/mobile-app";
-import { renderHookWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -205,6 +218,7 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
+  pressedCreateAccount,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -294,6 +308,15 @@ function sent(state: ComposerToolbarStoreState) {
   };
 }
 
+const toolbarScope = {
+  hostClient: HOST_CLIENT,
+  hostId: HOST_ID,
+  chatLineCarriesAutoMode: null,
+  ultracodeCarried: false,
+  stagedSurfaceKey: SURFACE,
+  sendsToRestingSandbox: false,
+};
+
 function renderLandingToolbar(
   onSettingsChange: ((settings: ChatRunSettings) => void) | null,
   pick: ChatRunSettings,
@@ -303,21 +326,14 @@ function renderLandingToolbar(
       "landing",
       fallbackSeedSource(pick, HOST_CLIENT),
       onSettingsChange,
-      {
-        hostClient: HOST_CLIENT,
-        hostId: HOST_ID,
-        chatLineCarriesAutoMode: null,
-        ultracodeCarried: false,
-        stagedSurfaceKey: SURFACE,
-        sendsToRestingSandbox: false,
-      },
+      toolbarScope,
     ),
   );
 }
 
 beforeEach(() => {
   localStorage.clear();
-  useStagedSandboxStore.setState({ bySurface: {} });
+  useStagedSandboxStore.setState({ bySurface: {}, chatAccounts: {} });
   host.harnesses = host.available(true, false);
   host.sandboxCatalogueReady = false;
   host.cloudTraycer = undefined;
@@ -338,7 +354,61 @@ const CLAUDE_SHOWN = {
   reasoningEffort: "low",
 };
 
+function useChatToolbar(settings: ChatRunSettings) {
+  return useComposerToolbarStore(
+    null,
+    { kind: "authoritative", settings },
+    null,
+    toolbarScope,
+  );
+}
+
+function RetainedDraft() {
+  useChatToolbar(PICK);
+  return null;
+}
+
 describe("a composer with a sandbox staged (E19)", () => {
+  it("charges a staged sandbox to the visible Traycer chat until the composer switches to Codex", () => {
+    installPayers(HOST_ID, { type: "PERSONAL" });
+    host.harnesses = host.available(true, true);
+    host.cloudTraycer = [{ slug: "traycer-default" }];
+    const settings: ChatRunSettings = {
+      ...PICK,
+      harnessId: "traycer",
+      model: "traycer-default",
+      profileId: "traycer:team:team-a",
+    };
+    const { result } = renderHookWithQueryClient(() =>
+      useChatToolbar(settings),
+    );
+    const payer = () => {
+      const stage = readStagedSandbox(SURFACE);
+      if (!stage) throw new Error("missing stage");
+      return pressedCreateAccount(stage);
+    };
+    act(() => {
+      useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
+    });
+    expect(payer()).toEqual(atlas);
+    renderWithQueryClient(
+      <PaneVisibilityContext value={false}>
+        <RetainedDraft />
+      </PaneVisibilityContext>,
+    );
+    expect(payer()).toEqual(atlas);
+    act(() => commitProfileSelection(result.current, "traycer:team:team-b"));
+    // A pick elsewhere changes the default without moving the open chat.
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-a"),
+    );
+    expect(payer()).toEqual(birch);
+    act(() => commitSelection(result.current, "codex", PICK.model, undefined));
+    expect(payer()).toEqual(atlas);
+  });
+
   it("keeps the shown reroute through every shape, and writes no other store", async () => {
     const onSettingsChange = vi.fn<(settings: ChatRunSettings) => void>();
     const { result } = renderLandingToolbar(onSettingsChange, PICK);

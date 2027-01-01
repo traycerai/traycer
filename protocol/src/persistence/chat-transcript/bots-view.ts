@@ -54,13 +54,14 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 21;
+export const BOTS_VIEW_RULE_VERSION = 22;
 
+/** `unconfirmed`: the host couldn't find out whether the bot has its own. */
 export type ConnectorOmissionGroup = {
   readonly services?: Readonly<Record<string, string>>;
   readonly keys: readonly string[];
 } & (
-  | { readonly reason: "name" | "alias" }
+  | { readonly reason: "name" | "alias" | "unconfirmed" }
   | {
       readonly reason: "settings";
       readonly provider: "claude-code" | "codex" | "grok";
@@ -90,7 +91,7 @@ export function connectorOmissions(value: unknown): ConnectorOmissionGroup[] {
       ? { keys, services: Object.fromEntries(services) }
       : { keys };
     const { reason, provider } = item;
-    if (reason === "name" || reason === "alias")
+    if (reason === "name" || reason === "alias" || reason === "unconfirmed")
       groups.push({ reason, ...display });
     if (
       reason === "settings" &&

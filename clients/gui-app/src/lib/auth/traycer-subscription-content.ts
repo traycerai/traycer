@@ -11,6 +11,8 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   AuthenticatedUser,
+  AuthenticatedUserCreditLeft,
+  AuthenticatedUserTeamCreditLeft,
   SubscriptionStatus,
   TraycerTeamSubscription,
   TraycerUserSubscription,
@@ -139,6 +141,43 @@ export function selectSubscription(
   return teams.find((t) => t.team.id === resolved.teamId) ?? null;
 }
 
+/**
+ * What the selected account has left, as the server computed it: all of the
+ * personal account's credit, or the reader's own share of a team's.
+ */
+export type AccountCreditLeft =
+  | {
+      readonly kind: "personal";
+      readonly creditLeft: AuthenticatedUserCreditLeft;
+    }
+  | {
+      readonly kind: "member";
+      readonly teamName: string;
+      readonly creditLeft: AuthenticatedUserTeamCreditLeft;
+    };
+
+/** Null when the server did not say: an older one, or offers it could not read. */
+export function selectCreditLeft(
+  user: AuthenticatedUser | null,
+  resolved: AccountContext,
+): AccountCreditLeft | null {
+  if (user === null) return null;
+  if (resolved.type === "PERSONAL") {
+    return user.creditLeft === undefined
+      ? null
+      : { kind: "personal", creditLeft: user.creditLeft };
+  }
+  const team = user.teamSubscriptions.find(
+    (t) => t.team.id === resolved.teamId,
+  );
+  const creditLeft = user.teamCreditLeft?.find(
+    (t) => t.teamId === resolved.teamId,
+  );
+  return team === undefined || creditLeft === undefined
+    ? null
+    : { kind: "member", teamName: team.team.slug, creditLeft };
+}
+
 export function accountContextValue(context: AccountContext): string {
   return context.type === "PERSONAL"
     ? PERSONAL_VALUE
@@ -171,6 +210,33 @@ export function formatCredits(value: number): string {
 // (`traycer-subscription-views.tsx`), which is where the build signal lives.
 export function formatCreditsPlain(value: number): string {
   return value.toFixed(2);
+}
+
+/** Dollars on desktop and in the browser; bare credits in the installed app. */
+export function formatCreditAmount(
+  credits: number,
+  installedApp: boolean,
+): string {
+  return installedApp
+    ? `${formatCreditsPlain(credits)} credits`
+    : formatCredits(credits);
+}
+
+const PRICE_PATTERN =
+  /\p{Sc}|\d\s*(?:usd|eur|gbp|inr|dollars?|euros?)\b|\b(?:usd|eur|gbp|inr)\s*\d/iu;
+
+/**
+ * An offer's name or description as this app may show it: null for one with a
+ * price or a currency sign in the installed app, which shows neither
+ * (`formatCreditsPlain`).
+ */
+export function offerWords(
+  words: string | null,
+  installedApp: boolean,
+): string | null {
+  return words !== null && installedApp && PRICE_PATTERN.test(words)
+    ? null
+    : words;
 }
 
 // Local mirror of the extension's `getCreditBreakdown` (the helper lives in
@@ -216,15 +282,14 @@ export function creditBreakdown(
 }
 
 /**
- * The popover Traycer block's display state - the same cold/error/degraded shape
- * the host-RPC providers use (`resolvePopoverProviderRateLimitState`), but keyed
+ * The popover Traycer block's display state - the same cold/error shape the
+ * host-RPC providers use (`resolvePopoverProviderRateLimitState`), but keyed
  * off the identity query (`useAuthUser`) rather than a per-provider host pull:
  *
  * - `cold`: no user loaded yet and no failure -> skeleton.
  * - `error`: no user loaded and the fetch failed -> retry message.
  * - `empty`: the user loaded but the selected account has no subscription.
- * - `ready`: a subscription is present. `degraded` is true when the latest
- *   refetch failed while a last-known-good reading is still shown (dimmed).
+ * - `ready`: a subscription is present; it stays when the latest refetch failed.
  *
  * The aperture usage query (`useHostRateLimitUsageQuery`) is deliberately NOT an
  * input here: it's best-effort supplementary data for rate-limit-based plans
@@ -238,7 +303,6 @@ export type TraycerSubscriptionState =
   | {
       readonly kind: "ready";
       readonly subscription: TraycerSubscription;
-      readonly degraded: boolean;
     };
 
 export function resolveTraycerSubscriptionState(args: {
@@ -247,11 +311,7 @@ export function resolveTraycerSubscriptionState(args: {
   readonly subscription: TraycerSubscription | null;
 }): TraycerSubscriptionState {
   if (args.subscription !== null) {
-    return {
-      kind: "ready",
-      subscription: args.subscription,
-      degraded: args.isError,
-    };
+    return { kind: "ready", subscription: args.subscription };
   }
   if (args.isError) return { kind: "error" };
   if (args.isPending) return { kind: "cold" };

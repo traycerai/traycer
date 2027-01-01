@@ -111,7 +111,8 @@ const CLAUDE_PARITY_MINOR = 20;
 // `1.82` carries relayed permission requests.
 // Earlier thresholds still read `>=` against the live line.
 // `1.83` adds ordered record updates.
-const LIVE_MINOR = 83;
+// `1.84` lets an edit keep the comments of the message it replaces.
+const LIVE_MINOR = 84;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -467,7 +468,7 @@ export function checkLineSurfaces(range: Range) {
 
 function registerSurfaces(range: Range) {
   if (range === "early") {
-    it("covers chat.subscribe@1.0 through @1.83 (a line added later cannot drop out)", () => {
+    it("covers chat.subscribe@1.0 through @1.84 (a line added later cannot drop out)", () => {
       // RESTATED on purpose: this is the change-detector for the line SET, so a
       // derived list would assert the registry against itself. When a new minor
       // lands, extending this by hand is the acknowledgement.
@@ -476,7 +477,7 @@ function registerSurfaces(range: Range) {
         20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
         38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
         56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-        74, 75, 76, 77, 78, 79, 80, 81, 82, 83,
+        74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
       ]);
       expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
     });

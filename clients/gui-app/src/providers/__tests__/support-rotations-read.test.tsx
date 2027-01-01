@@ -26,14 +26,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  cleanup,
-  configure,
-  getConfig,
-  render,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -329,12 +322,7 @@ async function environmentNamed(): Promise<void> {
   });
 }
 
-const testingLibraryTimeout = getConfig().asyncUtilTimeout;
-
 beforeEach(async () => {
-  // Each step waits on a sign-in and several reads, which a loaded machine
-  // does not finish in Testing Library's one second.
-  configure({ asyncUtilTimeout: 15_000 });
   harness.hostId = HOST_ID;
   harness.methods.clear();
   harness.client = null;
@@ -366,7 +354,6 @@ afterEach(() => {
   authRuntime.dispose();
   __resetSupportContextRegistryForTests();
   useDesktopDialogStore.setState(useDesktopDialogStore.getInitialState(), true);
-  configure({ asyncUtilTimeout: testingLibraryTimeout });
 });
 
 describe("a support report's replaced secrets", () => {

@@ -183,7 +183,7 @@ describe("the review of a new skill waiting for approval", () => {
     within(review).getByRole("button", { name: "Decline" });
     within(review).getByRole("button", { name: "Approve" });
     expect(
-      within(review).queryByText("Waiting for an admin of Acme."),
+      within(review).queryByText("Waiting for an admin or editor of Acme."),
     ).toBeNull();
   });
 
@@ -426,8 +426,12 @@ describe("the review of a new skill waiting for approval", () => {
     if (tooltipTrigger === null) {
       throw new Error("Expected member-only tooltip trigger on Once accepted.");
     }
-    expect(await tooltipOf(tooltipTrigger)).toBe("Only admins change this.");
-    const waiting = within(review).getByText("Waiting for an admin of Acme.");
+    expect(await tooltipOf(tooltipTrigger)).toBe(
+      "Only admins and editors change this.",
+    );
+    const waiting = within(review).getByText(
+      "Waiting for an admin or editor of Acme.",
+    );
     const footer = waiting.parentElement;
     if (footer === null) throw new Error("The waiting line has no footer.");
     expect(within(footer).getByRole("button", { name: "Close" })).toBeTruthy();

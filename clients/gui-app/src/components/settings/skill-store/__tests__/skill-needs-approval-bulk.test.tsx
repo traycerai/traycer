@@ -318,7 +318,9 @@ describe("Needs approval rows and Variation A header", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
     expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
-    expect(screen.getByText("An admin decides on these.")).toBeTruthy();
+    expect(
+      screen.getByText("An admin or editor decides on these."),
+    ).toBeTruthy();
   });
 });
 
@@ -1036,7 +1038,7 @@ describe("2 changes competing review dialog", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
     });
-    within(dialog).getByText("Waiting for an admin of Acme.");
+    within(dialog).getByText("Waiting for an admin or editor of Acme.");
     within(dialog).getAllByRole("button", { name: "Close" });
     expect(
       within(dialog).queryByRole("button", { name: "Decline both" }),

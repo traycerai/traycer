@@ -1,5 +1,14 @@
+import { join } from "node:path";
 import { rmSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import {
   afterAll,
   afterEach,
@@ -87,16 +96,24 @@ import {
   relaunchHostAfterRestartWithAttempt,
   startHostServiceWithAttempt,
 } from "../update-mutation";
-import { atServiceSpawnEdge } from "../../service/spawn-edge";
+import {
+  recordWindowsRestartTimeout,
+  atServiceSpawnEdge,
+} from "../../service/spawn-edge";
 import { HOST_START_ADOPTION_ACK_WAIT_MS } from "../../service/spawn-edge-bounds";
-import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
+import {
+  bootstrapLogPath,
+  hostHomeDir,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { readProcessStartIdentity } from "../../store/process-identity";
 import {
   writeSupervisorRecords,
   type SupervisorRunState,
 } from "../lifecycle-files";
 import { readHostPidMetadataEvidence } from "../pid-metadata";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { CLI_ERROR_CODES } from "../../runner/errors";
+import { WindowsStartEvidenceTimeout } from "../../service/windows-start-evidence";
 import type { ServiceLabel, RestartStop } from "../../service";
 import type { LifecycleRecordRead } from "../lifecycle-files";
 
@@ -297,13 +314,7 @@ function fakeManagedController(): FakeControllerHandle {
  * the still-parking supervisor's active service, so no spawn evidence ever
  * appears inside its 15s poll, and it throws this instead of returning. */
 function windowsSpawnEvidenceTimeout() {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "schtasks /Run for ai.traycer.host accepted the request but no host spawn evidence appeared within 15000ms",
-    details: { task: "ai.traycer.host", registrationCommitted: true },
-    exitCode: 1,
-  });
+  return new WindowsStartEvidenceTimeout("ai.traycer.host", "267009", 15_000);
 }
 
 /**
@@ -671,7 +682,7 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(grants.count).toBe(1);
   });
 
-  it("control (h): an acknowledged Windows spawn still reports SERVICE_CONTROL_FAILED, and is never retried", async () => {
+  it("a Windows start outside the restart scope preserves a committed failure despite an acknowledgement", async () => {
     await runParkingSupervisor();
     const { controller, calls } =
       fakeWindowsAcknowledgedButReportedLostController();
@@ -771,7 +782,10 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
 
 const STOPPED: RestartStop = { forcedRecycle: false };
 
-async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
+async function runRelauncher(
+  controller: Parameters<typeof relaunchHostAfterRestartWithAttempt>[3],
+  stopped: RestartStop,
+) {
   const admitted = await withUpdateContender(
     {
       hostHomeDir: hostHomeDir(ENVIRONMENT),
@@ -799,6 +813,414 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
+  it.each([
+    ["poll", "starting", true],
+    ["poll", "failed-to-spawn", true],
+    ["poll", "recovered", true],
+    ["poll", "retry restart", true],
+    ["poll", "retry update", true],
+    ["deadline", "failed-to-spawn", false],
+    ["query", "failed-to-spawn", false],
+    ["deadline", "starting", false],
+    ["query", "starting", false],
+    ["query", "older host PID", false],
+    ["query", "reused PID", false],
+    ["query", "another supervisor", false],
+    ["query", "old log becomes readable", false],
+    ["query", "starting after exit", false],
+    ["query", "old PID becomes readable", false],
+    ["query", "old PID changes mtime", false],
+    ["query", "recovered", true],
+    ["query", "update", true],
+    ["query", "plain start", false],
+    ["query", "recovery", false],
+  ] as const)(
+    "checks Windows start results at %s with %s",
+    async (when, phase, started) => {
+      const windows = await import("../../service/platforms/windows");
+      const { spawn } = await import("node:child_process");
+      const { writeBootstrapMarker } = await import("../bootstrap-log");
+      const { captureSpawnEvidenceBaseline, createSpawnEvidenceReader } =
+        await import("../spawn-evidence");
+      const cli = { command: "C:\\Traycer\\traycer.exe", args: [] };
+      const sid = "S-1-5-21-100-200-300-1001";
+      const xml = windows.buildScheduledTaskXml(
+        { label: LABEL, cli, windowsBootRunLevel: null },
+        sid,
+        true,
+      );
+      windows.setWindowsTaskUserSidReaderForTests(() => sid);
+      windows.setWindowsTaskHiddenProbeForTests(async () => false);
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+        resolveCli: async () => cli,
+        predictCli: async () => cli,
+      });
+      let now = Date.now();
+      const retry = phase === "retry restart" || phase === "retry update";
+      const grants = new Set<string>();
+      const clock = vi.spyOn(Date, "now");
+      if (!retry) clock.mockImplementation(() => now);
+      let elapsed = 0;
+      let demands = 0;
+      let queries = 0;
+      const fields = {
+        attemptId: "old-supervisor",
+        supervisorPid: process.pid,
+        bundle: "unavailable",
+        shell: undefined,
+        args: undefined,
+        exitCode: undefined,
+        signal: undefined,
+        error: undefined,
+        exitMeaning: undefined,
+        report: undefined,
+        stderrTail: undefined,
+      };
+      const pidPath = hostPidMetadataPath(ENVIRONMENT);
+      const logPath = bootstrapLogPath(ENVIRONMENT);
+      // Hide pre-existing files until the diagnostic query, preserving their
+      // contents and timestamps across the period when they are unreadable.
+      if (phase === "old log becomes readable") {
+        await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+        await rename(logPath, logPath + ".hidden");
+      }
+      if (
+        phase === "old PID becomes readable" ||
+        phase === "old PID changes mtime"
+      ) {
+        await writeLivePidMetadata();
+        await rename(pidPath, pidPath + ".hidden");
+      }
+      const publish = async () => {
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (nonce !== null) grants.add(nonce);
+        if (phase === "recovered") {
+          await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+            ...fields,
+            attemptId: "earlier",
+          });
+        }
+        if (phase !== "old log becomes readable")
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        if (retry) {
+          if (demands === 1) {
+            await consumed.grant.abandon();
+            await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+              ...fields,
+              error: "spawn EBUSY",
+            });
+          } else {
+            expect(
+              await consumed.grant.acknowledgeSpawnWithPid(process.pid),
+            ).toBe(true);
+          }
+          return;
+        }
+        const confirmed =
+          phase === "recovered" ||
+          phase === "update" ||
+          phase === "recovery" ||
+          phase === "plain start";
+        // The old supervisor wrote its own PID even when spawn returned no child PID.
+        if (phase === "failed-to-spawn" || phase === "starting") {
+          const child = spawn(join(osHome.current, "missing-executable"), [], {
+            stdio: "ignore",
+          });
+          const failure = new Promise<NodeJS.ErrnoException>((resolve) =>
+            child.once("error", resolve),
+          );
+          expect(child.pid).toBeUndefined();
+          expect((await failure).code).toBe("ENOENT");
+        }
+        await writeFile(
+          join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+          JSON.stringify({
+            version: 2,
+            nonce,
+            childPid: process.pid,
+            hostSpawned: confirmed ? true : undefined,
+          }),
+        );
+        await consumed.grant.abandon();
+        if (phase === "older host PID" || phase === "reused PID") {
+          await writeLivePidMetadata();
+          if (phase === "reused PID") {
+            const old = JSON.parse(await readFile(pidPath, "utf8"));
+            await writeFile(
+              pidPath,
+              JSON.stringify({ ...old, processStartIdentity: "linux:1" }),
+            );
+          }
+        } else if (phase === "another supervisor") {
+          const other = { ...fields, supervisorPid: process.pid + 1 };
+          await writeBootstrapMarker(ENVIRONMENT, "starting", other);
+          await writeBootstrapMarker(ENVIRONMENT, "exited", other);
+        } else if (phase === "starting after exit") {
+          await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        } else if (phase === "old log becomes readable") {
+          await rename(logPath + ".hidden", logPath);
+        } else if (
+          phase === "old PID becomes readable" ||
+          phase === "old PID changes mtime"
+        ) {
+          await rename(pidPath + ".hidden", pidPath);
+          if (phase === "old PID changes mtime") {
+            const bumped = new Date((await stat(pidPath)).mtimeMs + 1000);
+            await utimes(pidPath, bumped, bumped);
+          }
+        } else if (phase === "failed-to-spawn")
+          await writeBootstrapMarker(ENVIRONMENT, phase, fields);
+      };
+      windows.setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async (environment) => {
+          const baseline = await captureSpawnEvidenceBaseline(environment);
+          if (phase !== "old PID changes mtime") return baseline;
+          // stat succeeded but reading the PID failed at the baseline.
+          return {
+            ...baseline,
+            pidMetadata: {
+              ...baseline.pidMetadata,
+              exists: true,
+              mtimeMs: (await stat(pidPath + ".hidden")).mtimeMs,
+            },
+          };
+        },
+        createEvidenceReader: createSpawnEvidenceReader,
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          elapsed += ms;
+          now += ms;
+          if (when === "deadline" && elapsed === 15_000) {
+            now -= 100;
+            await publish();
+            now += 100;
+          }
+        },
+      });
+      const controller = windows.createWindowsController(
+        async (_command, args) => {
+          if (args[0] === "/Run") {
+            demands++;
+            if (when === "poll") await publish();
+          }
+          if (args.includes("/V")) {
+            queries++;
+            if (when === "query") await publish();
+          }
+          return { stdout: "3", stderr: "", exitCode: 0 };
+        },
+        { now: () => now * 1000 },
+      );
+      try {
+        const stopped: RestartStop =
+          phase === "retry update" || phase === "update"
+            ? {
+                ...STOPPED,
+                shutdownMode: "require-cooperative",
+                cooperativeExit: true,
+                windowsRestartBaseline:
+                  await captureSpawnEvidenceBaseline(ENVIRONMENT),
+              }
+            : STOPPED;
+        const acknowledged = vi.fn();
+        const result =
+          phase === "plain start" || phase === "recovery"
+            ? withUpdateContender(
+                { ...CONTENDER_OPTIONS, hostHomeDir: hostHomeDir(ENVIRONMENT) },
+                (capability) =>
+                  startHostServiceWithAttempt(
+                    capability,
+                    CONTENDER_OPTIONS,
+                    "maintenance",
+                    controller,
+                    LABEL,
+                    phase === "recovery" ? acknowledged : undefined,
+                  ),
+              )
+            : runRelauncher(controller, stopped);
+        if (started) await expect(result).resolves.toEqual({ kind: "started" });
+        else {
+          await expect(result).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            grant: "acknowledged",
+            message: expect.stringContaining("no host spawn evidence"),
+          });
+        }
+        if (phase === "recovery")
+          expect(acknowledged).toHaveBeenCalledWith(process.pid);
+        expect(demands).toBe(retry ? 2 : 1);
+        expect(grants.size).toBe(demands);
+        expect(queries).toBe(when === "poll" ? 0 : 1);
+      } finally {
+        clock.mockRestore();
+        windows.setWindowsStartEvidenceDepsForTests(null);
+        windows.setWindowsDefinitionDepsForTests(null);
+        windows.setWindowsTaskHiddenProbeForTests(null);
+        windows.setWindowsTaskUserSidReaderForTests(null);
+      }
+    },
+  );
+
+  it.each([
+    ["win32", "failed spawn"],
+    ["win32", "spawn then exit"],
+    ["win32", "legacy supervisor"],
+    ["darwin", "failed spawn"],
+    ["linux", "failed spawn"],
+  ])(
+    "checks child launch evidence on %s after the restart poll expires (%s)",
+    async (platform, scenario) => {
+      const { spawn } = await import("node:child_process");
+      const { defaultRunHostStartDeps } =
+        await import("../../commands/host-start");
+      const { controller, calls } = fakeManagedRelauncher();
+      const timeout = windowsSpawnEvidenceTimeout();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        recordWindowsRestartTimeout(timeout);
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (scenario === "legacy supervisor") {
+          // The old wire acknowledgement carries only the supervisor PID.
+          await writeFile(
+            join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+            JSON.stringify({ version: 2, nonce, childPid: process.pid }),
+          );
+          await consumed.grant.abandon();
+        } else {
+          const ending = Promise.withResolvers<string | number | null>();
+          const failed = scenario === "failed spawn";
+          const original = process.platform;
+          await defaultRunHostStartDeps
+            .admitHostStartSpawn(
+              {
+                environment: ENVIRONMENT,
+                cwd: null,
+                serviceLabel: LABEL.id,
+                adoptionNonce: nonce,
+              },
+              async () => {
+                const child = failed
+                  ? spawn(osHome.current + "/does-not-exist", [], {
+                      stdio: "ignore",
+                    })
+                  : spawn(process.execPath, ["-e", "process.exit(3)"], {
+                      stdio: "ignore",
+                    });
+                child.once("error", (error: NodeJS.ErrnoException) =>
+                  ending.resolve(error.code ?? null),
+                );
+                child.once("exit", (code) => ending.resolve(code));
+                // Use native spawn, then exercise the specified supervisor policy.
+                Object.defineProperty(process, "platform", { value: platform });
+                return child;
+              },
+              () => undefined,
+              {
+                attemptId: "test-restart",
+                isRelaunch: false,
+                consumed,
+                onGranted: () => undefined,
+                stopRequested: async () => null,
+              },
+            )
+            .finally(() =>
+              Object.defineProperty(process, "platform", { value: original }),
+            );
+          expect(await ending.promise).toBe(failed ? "ENOENT" : 3);
+        }
+        throw timeout;
+      };
+      // Do not let a second demand mask the result of the first.
+      controller.relaunchRegistration = async () => ({ kind: "none" });
+      const result = runRelauncher(controller, STOPPED);
+      if (scenario === "spawn then exit") {
+        await expect(result).resolves.toEqual({ kind: "started" });
+      } else {
+        await expect(result).rejects.toBe(timeout);
+        expect(timeout.grant).toBe("acknowledged");
+      }
+      expect(calls.relaunch).toBe(1);
+    },
+  );
+
+  it.each(["win32", "darwin", "linux"])(
+    "handles an indeterminate supervisor identity on %s before retry",
+    async (platform) => {
+      const original = process.platform;
+      const { controller, calls } = fakeManagedRelauncher();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        await writeSupervisorRecords(ENVIRONMENT, {
+          record: sampleSupervisorRecord(process.pid),
+          runState: sampleRunState(process.pid, "granted", null),
+        });
+        if (platform === "win32") {
+          const timeout = windowsSpawnEvidenceTimeout();
+          recordWindowsRestartTimeout(timeout);
+          throw timeout;
+        }
+      };
+      controller.relaunchRegistration = async () => {
+        Object.defineProperty(process, "platform", { value: platform });
+        return { kind: "registered" };
+      };
+      try {
+        const result = runRelauncher(controller, STOPPED);
+        await expect(result).rejects.toThrow();
+        expect(calls.relaunch).toBe(2);
+      } finally {
+        Object.defineProperty(process, "platform", { value: original });
+      }
+    },
+  );
+
+  it.each(["unknown", "stopped"])(
+    "keeps the final Windows failure after a %s observation",
+    async (state) => {
+      await runParkingSupervisor();
+      incumbent.hostServing = false;
+      const { controller, calls } = fakeManagedRelauncher();
+      if (state === "unknown")
+        controller.relaunchRegistration = async () => ({ kind: "none" });
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        const timeout = windowsSpawnEvidenceTimeout();
+        recordWindowsRestartTimeout(timeout);
+        throw timeout;
+      };
+      const failure = await runRelauncher(controller, STOPPED).catch(
+        (error: unknown) => error,
+      );
+      if (!(failure instanceof WindowsStartEvidenceTimeout))
+        throw new Error("expected a Windows timeout");
+      expect(calls.relaunch).toBe(state === "unknown" ? 1 : 2);
+      expect(failure.sentryTags()).toMatchObject({
+        windows_start_grant: "timed-out",
+        windows_start_retry: state === "unknown" ? "withheld" : "retried",
+        windows_start_readiness: state === "unknown" ? "unknown" : "unchecked",
+      });
+    },
+  );
+
   it("(r1) an unacknowledged relaunch whose service is positively stopped is relaunched once more with a fresh proof", async () => {
     await runParkingSupervisor();
     const { controller, calls, grants, service, noOpDecided } =

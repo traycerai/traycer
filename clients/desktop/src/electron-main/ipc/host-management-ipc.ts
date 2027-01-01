@@ -14,7 +14,11 @@ import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
-import { runTraycerCliJson, TraycerCliError } from "../cli/traycer-cli";
+import {
+  runBundledTraycerCliJson,
+  runTraycerCliJson,
+  TraycerCliError,
+} from "../cli/traycer-cli";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
   HostAvailableSnapshot,
@@ -32,6 +36,7 @@ import type {
   MutationKind,
   FreePortAndRestartResult,
   HostUninstallResult,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
 } from "../../ipc-contracts/host-management-types";
 import {
@@ -42,10 +47,7 @@ import {
   type LifecycleAdmissionBlock,
   type LocalHostMutationIntent,
 } from "../host/host-controller-types";
-import {
-  clearHostRemovedByUser,
-  isHostRemovedByUser,
-} from "../host/host-removal-state";
+import { readHostRemovalState } from "../host/host-removal-state";
 import {
   environmentSubdir,
   getHostFsLayout,
@@ -1033,18 +1035,6 @@ function convergeVersionPolicyForRepair(
   return repair === "converge-latest" ? "pinned-minimum" : "keep-installed";
 }
 
-// An explicit user-driven (re)provision - install host, update host, register
-// service - means the user wants the host back on this device. Clear the
-// removal sentinel so the host stops being treated as removed; otherwise the
-// host would come back but the gate would still show the removed surface and
-// `ensureHost` would keep short-circuiting. No-op (and no disk write) when the
-// device was not removed.
-async function clearHostRemovalIfSet(): Promise<void> {
-  if (await isHostRemovedByUser()) {
-    await clearHostRemovedByUser();
-  }
-}
-
 export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   const activationIdleMonitor = createPendingActivationIdleMonitor({
     hostController: bridge.options.hostController,
@@ -1114,7 +1104,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostApplyStaged,
     async (_event, raw: unknown) => {
-      await clearHostRemovalIfSet();
       const trigger =
         optionalString(raw, "trigger") === "launch" ? "launch" : "manual";
       const force = optionalBoolean(raw, "force");
@@ -1215,7 +1204,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostInstallVersion,
     async (_event, raw: unknown) => {
-      await clearHostRemovalIfSet();
       const pin = optionalString(raw, "pin") ?? "";
       const force = optionalBoolean(raw, "force");
       const outcome = await bridge.options.hostController.installVersion(
@@ -1252,9 +1240,20 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
+  // The bundled CLI can check this computer even before enrollment created a Settings row.
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerRemovalCheck,
+    async (): Promise<TraycerRemovalCheck> =>
+      runBundledTraycerCliJson<TraycerRemovalCheck>([
+        "host",
+        "status",
+        "--removal-check",
+      ]),
+  );
+
   // In-app "Remove Traycer" (Settings → General → Danger Zone). Orchestrates
   // the full background-component teardown while preserving all user data -
-  // marking removed-by-user first, dropping the macOS SMAppService/BTM login
+  // stopping the host, marking removal, dropping the macOS SMAppService/BTM login
   // item, and running `host uninstall --all` - all owned by
   // `HostController.removeTraycer()` now. `~/.traycer` user data is never
   // touched (the CLI has no purge path by design).
@@ -1280,20 +1279,30 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
         });
       });
 
-      log.info("[host-management] in-app uninstall complete", { ...result });
-      return { kind: "removed", ...result };
+      const complete =
+        result.removedHost &&
+        (result.serviceRegistrationRetained !== true ||
+          result.serviceWarning !== null);
+      log.info("[host-management] in-app uninstall result", {
+        ...result,
+        complete,
+      });
+      return { kind: complete ? "removed" : "incomplete", ...result };
     },
   );
 
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostRemovalGet,
     async (): Promise<HostRemovalState> => {
-      return { removedByUser: await isHostRemovedByUser() };
+      return readHostRemovalState();
     },
   );
 
   bridge.handleInvoke(RunnerHostInvoke.traycerHostRemovalClear, async () => {
-    await clearHostRemovedByUser();
+    const controller = bridge.options.hostController;
+    if (controller.clearRemoval === undefined)
+      throw new Error("Host setup is unavailable.");
+    await controller.clearRemoval();
   });
 
   bridge.handleInvoke(RunnerHostInvoke.traycerHostInstalled, async () => {
@@ -1638,15 +1647,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(RunnerHostInvoke.traycerServiceRegister, async () => {
-    await clearHostRemovalIfSet();
     // Dev-slot CLI argv (the staged wrapper / self-invocation flags, Ticket
     // f0ae4530) is owned by `HostController.registerService()` itself,
     // environment-aware since the controller already carries `environment`.
     //
-    // `background` even though this IS user-driven: the clear it needs
-    // already happened on the line above, and this channel carries no
-    // `expectedHostId` to build a guard from. Passing the intent would change
-    // an unfenced legacy route this PR does not otherwise touch.
+    // Registration clears the mark at the head of the controller lane.
     // Narrowed before crossing IPC: the renderer's contract is plain
     // `MutationOutcome`, and a guardless intent cannot be abandoned.
     return projectMutationOutcome(

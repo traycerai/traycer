@@ -242,6 +242,7 @@ export default defineConfig({
       ),
       "./__tests__/test-file-reset.ts",
       "./__tests__/test-browser-apis.ts",
+      "./__tests__/test-element-wait.ts",
     ],
     sequence: {
       setupFiles: "list",

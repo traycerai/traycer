@@ -840,6 +840,8 @@ function omissionMessage(group: ConnectorOmissionGroup): string {
       PROVIDER_DISPLAY_NAMES[group.provider] + "'s settings could not be read."
     );
   }
+  if (group.reason === "unconfirmed")
+    return "Traycer couldn't check whether the bot has its own.";
   if (group.keys.length === 1) {
     const why =
       group.reason === "name"
@@ -862,26 +864,26 @@ function connectorCard(
 ): MessageSegment {
   const { keys, reason } = group;
   const single = keys.length === 1;
-  const settings = reason === "settings";
+  const thisMessage = reason === "settings" || reason === "unconfirmed";
   const catalogueId = (key: string) =>
     group.services && Object.hasOwn(group.services, key)
       ? group.services[key]
       : null;
   const labels = keys.map((key) => {
     if (key === "A connector") return key;
-    if (!settings) return '"' + key + '"';
+    if (!thisMessage) return '"' + key + '"';
     const id = catalogueId(key);
     return id ? (connectorCatalogueName(id) ?? key) : key;
   });
   const names = connectorNames.format(labels);
   let subject = names;
-  if (!settings && !keys.includes("A connector")) {
+  if (!thisMessage && !keys.includes("A connector")) {
     subject = (single ? "The connector " : "The connectors ") + names;
   }
   const title =
     subject +
     (single ? " isn't" : " aren't") +
-    (settings ? " available for this message." : " available in this chat.");
+    (thisMessage ? " available for this message." : " available in this chat.");
   const message = omissionMessage(group);
   return {
     kind: "provider_notice",
@@ -1888,10 +1890,8 @@ export function useRenderedMessages(
   input: RenderedMessagesInput,
   displayContext: RenderedMessagesDisplayContext,
 ): ReadonlyArray<ChatMessageModel> {
-  // The store assigns a fresh `activeTurn` object on every snapshot, so depend
-  // on its stable primitive fields (not the object identity) to avoid busting
-  // this memo each frame. These are all set at turn-start and never rewritten
-  // per delta, so they make safe, churn-free deps.
+  // The `activeTurn` object changes when any part of it does (its status, its
+  // settings), so a memo that needs only these depends on them alone.
   const {
     turnId: activeTurnId,
     userMessageId: activeTurnUserMessageId,

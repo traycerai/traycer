@@ -68,6 +68,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -353,17 +357,9 @@ export class SupersededUserCheckError extends Error {
   }
 }
 
-// Stored-session recovery backoff bounds (see `sessionRecoveryTimer`).
+// Both recovery loops can block remote host discovery until verification.
 const SESSION_RECOVERY_INITIAL_DELAY_MS = 1_000;
 const SESSION_RECOVERY_MAX_DELAY_MS = 30_000;
-/**
- * The steady-state ceiling once the local plane has been admitted.
- *
- * Keep the fast ramp for short outages. Once local work is available, the
- * five-minute ceiling cuts traffic roughly tenfold compared with 30 s.
- * Each probe may make AUTH_FETCH_MAX_ATTEMPTS requests to /api/v3/user.
- */
-const SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS = 300_000;
 
 /** Backoff for rereading main's session while this window does not know it. */
 const MAIN_AUTHORITY_RETRY_INITIAL_MS = 500;
@@ -2936,14 +2932,10 @@ export class AuthService
       return;
     }
     const delayMs = this.sessionRecoveryDelayMs;
-    // Read at each scheduling rather than latched: the ceiling relaxes as soon
-    // as the local plane is admitted, and tightens again if that session is
-    // ever cleared, without this loop having to be restarted.
-    const maxDelayMs =
-      useAuthStore.getState().status === "unverified"
-        ? SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS
-        : SESSION_RECOVERY_MAX_DELAY_MS;
-    this.sessionRecoveryDelayMs = Math.min(delayMs * 2, maxDelayMs);
+    this.sessionRecoveryDelayMs = Math.min(
+      delayMs * 2,
+      SESSION_RECOVERY_MAX_DELAY_MS,
+    );
     this.sessionRecoveryAttempt += 1;
     if (trigger !== "recovery:store-unavailable") {
       appLogger.info("[auth] stored-session recovery scheduled", {
@@ -3000,16 +2992,7 @@ export class AuthService
   }
 
   /**
-   * Try again on request or when the network comes back.
-   *
-   * `online` / OS-resume is the precise event the recovery loop spends its
-   * whole life polling FOR, so hearing it directly is strictly better than
-   * waiting out a backoff step. It is also what makes the relaxed
-   * `SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS` ceiling affordable: the long
-   * ceiling covers the case where nothing announces the network's return,
-   * while this covers the common case where something does - so a user who
-   * regains connectivity upgrades to a real session in about a second rather
-   * than sitting at `unverified` for up to five minutes.
+   * On request, on `online` or on OS resume, retry from the one-second floor.
    *
    * Scoped to `unverified` deliberately. A signed-in session's wake handling
    * is the refresh scheduler's job (above), and a signed-out one has nothing
@@ -3080,7 +3063,7 @@ export class AuthService
     const delayMs = this.provisionalValidationDelayMs;
     this.provisionalValidationDelayMs = Math.min(
       delayMs * 2,
-      SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS,
+      SESSION_RECOVERY_MAX_DELAY_MS,
     );
     this.provisionalValidationTimer = AuthService.scheduleTimeout(() => {
       this.provisionalValidationTimer = null;
@@ -5138,6 +5121,19 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  async a2aReviewRequest(
+    route: A2aReviewRoute,
+    body: object,
+    expectedUserId: string,
+  ): Promise<A2aReviewRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.a2aReviewRequest(bearer, route, body);
     this.refuseAnotherAccount(expectedUserId);
     return result;
   }

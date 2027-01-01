@@ -8,10 +8,8 @@ import type {
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
-  EPIC_INDEX_EXPORT_WINDOW,
-  epicIndexExportSelectionServerFrameSchemaV10,
   type EpicIndexExportSelectionOpenRequestV10,
-  type EpicIndexExportSelectionServerFrameV10,
+  type EpicIndexExportSelectionServerFrameV11,
 } from "@traycer/protocol/host/epic/index-export";
 import {
   hostStreamRpcRegistry,
@@ -39,10 +37,19 @@ export class ArtifactExportReadDeferred extends Error {
     super("The export was interrupted.");
   }
 }
-type ExportFrame = EpicIndexExportSelectionServerFrameV10;
+
+/** The peer answered that it cannot build a plan yet. */
+export class ArtifactExportPlanUnavailable extends ArtifactExportReadDeferred {}
+
+type ExportFrame = EpicIndexExportSelectionServerFrameV11;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
 type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
+type PlanVersions =
+  HostStreamRpcRegistry[typeof INDEX_EXPORT_METHOD][1]["versions"];
+const PLAN_VERSIONS: Readonly<
+  Partial<Record<number, PlanVersions[keyof PlanVersions]>>
+> = hostStreamRpcRegistry[INDEX_EXPORT_METHOD][1].versions;
 type BodyVersions = HostStreamRpcRegistry[typeof BODY_METHOD][1]["versions"];
 const BODY_VERSIONS: Readonly<
   Partial<Record<number, BodyVersions[keyof BodyVersions]>>
@@ -93,7 +100,7 @@ function openPlan(
   abort.signal.throwIfAborted();
   const session = client.subscribe(INDEX_EXPORT_METHOD, request);
   let open = true;
-  let credits = EPIC_INDEX_EXPORT_WINDOW;
+  let credits: number | null = null;
   let receivedEntries = false;
   const close = (): void => {
     if (!open) return;
@@ -114,9 +121,17 @@ function openPlan(
       });
       session.onServerFrame((envelope, bytes) => {
         if (!open) return;
-        const parsed =
-          epicIndexExportSelectionServerFrameSchemaV10.safeParse(envelope);
-        if (!parsed.success || bytes !== null) {
+        const version = session.getNegotiatedSchemaVersion();
+        const contract =
+          version?.major === 1
+            ? PLAN_VERSIONS[version.minor]?.contract
+            : undefined;
+        if (contract === undefined || bytes !== null) {
+          fail(interrupted());
+          return;
+        }
+        const parsed = contract.serverFrameSchema.safeParse(envelope);
+        if (!parsed.success) {
           fail(interrupted());
           return;
         }
@@ -138,6 +153,7 @@ function openPlan(
           close();
           return;
         }
+        credits ??= contract.creditWindow;
         if (credits === 0) {
           fail(interrupted());
           return;
@@ -158,7 +174,7 @@ function openPlan(
   return {
     frames,
     credit: () => {
-      if (!open) return;
+      if (!open || credits === null) return;
       credits += 1;
       session.sendClientFrame(
         { kind: "credit", entries: 1, hasBinaryPayload: false },
@@ -342,6 +358,7 @@ export async function readArtifactExportBodies({
   authorityEpoch,
   sources,
   planSkips,
+  shouldSkipBody,
   beforeBody,
   rememberProgress,
   signal,
@@ -352,6 +369,7 @@ export async function readArtifactExportBodies({
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
   readonly planSkips: number;
+  readonly shouldSkipBody?: (artifactId: string) => boolean;
   readonly beforeBody: BeforeExportBody | undefined;
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
@@ -367,7 +385,6 @@ export async function readArtifactExportBodies({
     read,
     skipped: planSkips + artifacts.length - read,
   });
-  rememberProgress?.(() => (read > 0 ? result() : null));
 
   const abort = new AbortController();
   const bodySignal = AbortSignal.any([signal, abort.signal]);
@@ -408,6 +425,7 @@ export async function readArtifactExportBodies({
             return;
           }
         }
+        if (shouldSkipBody?.(source.id) === true) return;
         const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
@@ -422,6 +440,7 @@ export async function readArtifactExportBodies({
               ? { ...source, markdown: null, pdfBody: body }
               : { ...source, markdown: body };
           read += 1;
+          rememberProgress?.(result);
         }
       })
       .catch((error: unknown) => abort.abort(error))
@@ -494,6 +513,8 @@ export async function readIndexedArtifactExport(args: {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
+  readonly sawLocalEdit?: (artifactId: string) => boolean;
+  readonly notePlanProgress?: (rows: number) => void;
   readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
@@ -503,6 +524,8 @@ export async function readIndexedArtifactExport(args: {
     authorityEpoch,
     signal,
     beforeBody,
+    sawLocalEdit,
+    notePlanProgress,
     rememberProgress,
   } = args;
   signal.throwIfAborted();
@@ -517,6 +540,7 @@ export async function readIndexedArtifactExport(args: {
   signal.addEventListener("abort", cancel, { once: true });
   const seen = new Set<string>();
   const planned = new Set<string>();
+  const skipBodyIds = new Set<string>();
   const sources: Array<Omit<ArtifactExportSource, "markdown">> = [];
   let planSkips = 0;
   let plan: OpenExportPlan | null = null;
@@ -527,7 +551,8 @@ export async function readIndexedArtifactExport(args: {
       const { done, value: frame } = await reader.read();
       abort.signal.throwIfAborted();
       if (done) throw interrupted();
-      if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
+      if (frame.kind === "unavailable")
+        throw new ArtifactExportPlanUnavailable();
       if (frame.kind === "end") {
         if (frame.entries !== sources.length || frame.skipped !== planSkips)
           throw interrupted();
@@ -538,6 +563,8 @@ export async function readIndexedArtifactExport(args: {
           authorityEpoch,
           sources,
           planSkips,
+          shouldSkipBody: (id) =>
+            skipBodyIds.has(id) && sawLocalEdit?.(id) !== true,
           beforeBody,
           rememberProgress,
           signal: abort.signal,
@@ -551,12 +578,14 @@ export async function readIndexedArtifactExport(args: {
         if (frame.parentId !== null && !planned.has(frame.parentId))
           throw interrupted();
         planned.add(frame.artifactId);
+        if (frame.hasSavedText === false) skipBodyIds.add(frame.artifactId);
         sources.push({
           id: frame.artifactId,
           title: displayTitle(frame.title, frame.artifactKind),
           parentId: frame.parentId,
         });
       }
+      notePlanProgress?.(seen.size);
       plan.credit();
     }
   } finally {

@@ -269,14 +269,14 @@ function doneWords(
       return `Set ${skills} to ${skillModeLabel(change.setting)}.`;
     case "delete": {
       const gone = done.length - forApproval;
-      if (gone === 0) return `Asked an admin to delete ${skills}.`;
+      if (gone === 0) return `Asked an admin or editor to delete ${skills}.`;
       return [
         `Deleted ${skillsWord(gone)}${onlyIn(change.where, onlyHere, gone)}.`,
         ...(onlyHere === 0 ? [] : [DECIDES_FOR_THE_REST]),
         ...(forApproval === 0
           ? []
           : [
-              `${String(forApproval)} ${forApproval === 1 ? "waits" : "wait"} for an admin.`,
+              `${String(forApproval)} ${forApproval === 1 ? "waits" : "wait"} for an admin or editor.`,
             ]),
       ].join(" ");
     }

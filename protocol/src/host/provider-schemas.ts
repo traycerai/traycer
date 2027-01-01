@@ -30,6 +30,7 @@ import {
   type ProviderIdV10,
   type ProviderIdV20,
 } from "./provider-ids";
+import { traycerProfileScopeSchema } from "./traycer-account-profile";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
@@ -2746,9 +2747,15 @@ export const providersListResponseSchemaV1023Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1024Preimage = lazySchema(() =>
   providersListResponseSchemaV1023Preimage.clone(),
 );
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.25 response, before 10.26 said which Traycer accounts can pay. */
+export const providersListResponseSchemaV1025Preimage = lazySchema(() =>
   providersListResponseSchemaV1024Preimage.extend({
     native: nativeListResultSchemaV1025.nullable().default(null),
+  }),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1025Preimage.extend({
+    traycerProfileScope: traycerProfileScopeSchema.optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;

@@ -62,7 +62,11 @@ import {
 } from "@/stores/auth/auth-store";
 import { answersShown } from "@/lib/query/answers-shown";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  keepDroppedBotsOrdering,
+  storedBotsOrdering,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
@@ -537,11 +541,11 @@ export function OrganizationProvider({
       sendCommand({ commandId: crypto.randomUUID(), action }, null),
     [sendCommand],
   );
-  // A drop on a sorted list leaves the task in Custom once its save is kept.
+  // A saved drop keeps the task in Custom across later changes to the default.
   useLayoutEffect(
     () =>
-      edits.onSortedDropKept((save) => {
-        useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+      edits.onDropKept((save) => {
+        keepDroppedBotsOrdering(save.taskId, save.orderingAtDrop);
       }),
     [edits],
   );
@@ -558,6 +562,10 @@ export function OrganizationProvider({
         version: shown.version,
         entries,
         shownBefore: shown.entries,
+        orderingAtDrop: storedBotsOrdering(
+          useLeftPanelStore.getState(),
+          taskId,
+        ),
         sorted,
       };
       if (!edits.begin(save)) return null;

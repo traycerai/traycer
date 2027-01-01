@@ -12,9 +12,12 @@ const { readSignedFeedMock } = mocks;
 
 import {
   fetchCliVersions,
+  parseCliFeed,
   readCliFeedCompatibilityEpoch,
+  resolveCliAsset,
 } from "../cli-versions";
 import { CliError } from "../../runner/errors";
+import { parsePlatformAsset } from "../manifest-schema";
 
 function acceptedPayload(
   compatibilityEpoch: unknown,
@@ -91,5 +94,82 @@ describe("readCliFeedCompatibilityEpoch", () => {
     expect(
       await readCliFeedCompatibilityEpoch(new AbortController().signal),
     ).toBeNull();
+  });
+});
+
+describe("CLI feed gzip descriptors", () => {
+  const platformKey = "darwin-arm64";
+  const rawAsset = {
+    available: true,
+    unavailableReason: null,
+    url: "https://example.com/traycer-cli-macos-arm64",
+    sizeBytes: 120,
+    sha256: "a".repeat(64),
+    signatureUrl: "https://example.com/traycer-cli-macos-arm64.minisig",
+    signatureAlgorithm: "minisign",
+    publicKeyId: "0123456789abcdef",
+  };
+  const feed = (asset: Record<string, unknown>) => ({
+    schemaVersion: 2,
+    generatedAt: "2026-05-15T12:00:00Z",
+    latest: "1.2.0",
+    versions: [
+      {
+        version: "1.2.0",
+        releaseNotesUrl: "https://example.com/notes/1.2.0",
+        platforms: { [platformKey]: asset },
+      },
+    ],
+  });
+
+  it("preserves an optional gzip descriptor on the resolved CLI asset", () => {
+    const gzip = { sizeBytes: 47, sha256: "b".repeat(64) };
+    const manifest = parseCliFeed(
+      feed({ ...rawAsset, gzip }),
+      "test://cli-feed",
+    );
+
+    expect(resolveCliAsset(manifest, platformKey)).toMatchObject({
+      url: rawAsset.url,
+      sizeBytes: rawAsset.sizeBytes,
+      sha256: rawAsset.sha256,
+      gzip,
+    });
+  });
+
+  it("keeps old feeds without gzip usable", () => {
+    const manifest = parseCliFeed(feed(rawAsset), "test://legacy-cli-feed");
+    expect(resolveCliAsset(manifest, platformKey)).toMatchObject({
+      url: rawAsset.url,
+      sha256: rawAsset.sha256,
+    });
+    expect(resolveCliAsset(manifest, platformKey).gzip).toBeUndefined();
+  });
+
+  it("ignores malformed gzip metadata and retains the raw platform asset", () => {
+    for (const gzip of [
+      null,
+      {},
+      { sizeBytes: 0, sha256: "b".repeat(64) },
+      { sizeBytes: 47, sha256: "not-a-digest" },
+      { sizeBytes: 47.5, sha256: "b".repeat(64) },
+    ]) {
+      const asset = resolveCliAsset(
+        parseCliFeed(feed({ ...rawAsset, gzip }), "test://bad-gzip"),
+        platformKey,
+      );
+      expect(asset.url).toBe(rawAsset.url);
+      expect(asset.sha256).toBe(rawAsset.sha256);
+      expect(asset.gzip).toBeUndefined();
+    }
+  });
+
+  it("leaves the host parser's existing raw asset behavior unchanged", () => {
+    const parsed = parsePlatformAsset(
+      { ...rawAsset, gzip: { sizeBytes: 47, sha256: "b".repeat(64) } },
+      "test://host-platform",
+    );
+    expect(parsed.url).toBe(rawAsset.url);
+    expect("gzip" in parsed).toBe(false);
   });
 });

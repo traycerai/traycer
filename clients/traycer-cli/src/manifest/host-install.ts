@@ -1,4 +1,4 @@
-import { rename, unlink, writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   readHostInstallRecordAtPath,
@@ -130,26 +130,4 @@ export async function writeHostInstallRecord(
     environment,
     version: record.version,
   });
-}
-
-export async function deleteHostInstallRecord(
-  environment: Environment,
-): Promise<boolean> {
-  const logger = createCliLogger(environment);
-  try {
-    await unlink(hostInstallRecordPath(environment));
-    logger.info("Host install record deleted", {
-      environment,
-      deleted: true,
-    });
-    return true;
-  } catch (err) {
-    logger.debug("Host install record delete skipped or failed", {
-      environment,
-      deleted: false,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
-    });
-    return false;
-  }
 }

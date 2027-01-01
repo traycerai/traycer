@@ -15,7 +15,10 @@ import {
   type HostScopeOption,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
-import { formatSandboxTime } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  formatSandboxTime,
+  sandboxFrozenWord,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   COMPUTER_ACTIVE,
   WAITING_FOR_CAPACITY,
@@ -107,6 +110,13 @@ export function isHostOptionSelectable(
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
+}
+
+/** Why a frozen sandbox cannot run, beside its state; `null` for any other host. */
+export function hostFrozenWord(host: HostScopeOption): string | null {
+  return host.sandbox === null
+    ? null
+    : sandboxFrozenWord(host.sandbox, host.sandbox.payerLost === true);
 }
 
 /**

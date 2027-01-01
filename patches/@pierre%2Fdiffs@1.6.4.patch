@@ -130,7 +130,23 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	getText() {
  		return (this.#editSession ?? this.#initialState)?.document?.getText() ?? "";
  	}
-@@ -867,6 +914,7 @@ var Editor = class {
+@@ -598,8 +645,15 @@ var Editor = class {
+ 			});
+ 		}
+ 	}
++	// Chromium can discard preedit without firing compositionend.
++	#abandonComposition() {
++		if (!this.#isComposing) return;
++		this.#isComposing = false;
++		this.#shouldIgnoreSelectionChange = false;
++	}
+ 	/** @internal */
+ 	__captureFocusForDOMReplacement() {
++		this.#abandonComposition();
+ 		const contentElement = this.#contentElement;
+ 		const shadowActiveElement = this.#fileContainer?.shadowRoot?.activeElement;
+ 		if (contentElement != null && (this.#contentHasFocus || shadowActiveElement === contentElement || shadowActiveElement != null && contentElement.contains(shadowActiveElement))) this.#replacementFocusRequest = {};
+@@ -867,6 +921,7 @@ var Editor = class {
  		this.#lastAccessedCharX = void 0;
  	}
  	#resetState(preserveCarets = false) {
@@ -138,7 +154,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#setEditorActiveLineSafe(null);
  		this.#gutterWidthCache = void 0;
  		this.#contentWidthCache = void 0;
-@@ -954,8 +1002,50 @@ var Editor = class {
+@@ -954,8 +1009,50 @@ var Editor = class {
  			this.#contentHasFocus = false;
  			this.#shouldIgnoreSelectionChange = false;
  		};
@@ -189,7 +205,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			const refocusEditor = this.#isGutterMouseDown;
  			this.#resetSelectionGesture();
  			if (refocusEditor) this.#focus();
-@@ -971,36 +1061,7 @@ var Editor = class {
+@@ -971,36 +1068,7 @@ var Editor = class {
  				capture: true,
  				passive: true
  			}),
@@ -227,7 +243,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(document, "pointerup", finishMouseSelection, { passive: true }),
  			addEventListener(document, "pointercancel", finishMouseSelection, { passive: true }),
  			addEventListener(document, "keydown", (e) => {
-@@ -1016,6 +1077,7 @@ var Editor = class {
+@@ -1016,6 +1084,7 @@ var Editor = class {
  		];
  	}
  	#resetSelectionGesture() {
@@ -235,7 +251,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#selectEventDisposes?.forEach((dispose) => dispose());
  		this.#selectEventDisposes = void 0;
  		this.#shouldIgnoreSelectionChange = false;
-@@ -1057,6 +1119,11 @@ var Editor = class {
+@@ -1057,6 +1126,11 @@ var Editor = class {
  				this.#contentHasFocus = false;
  				onBlur?.();
  			}, { passive: true }),
@@ -247,15 +263,35 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(contentEl, "pointerdown", (e) => {
  				this.#canMountSelectionAction = true;
  				this.#suppressNativeSelectionSync = false;
-@@ -1078,6 +1145,7 @@ var Editor = class {
+@@ -1078,6 +1152,8 @@ var Editor = class {
  					})]).flat();
  					selectEventDisposes.push(...annotationDisposes);
  				}
++				if (e.button === 0) this.#abandonComposition();
 +				this.#placedSelection = void 0;
  				this.#isContentMouseDown = true;
  				const isAltColumnDrag = e.button === 0 && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
  				this.#selectionStart = void 0;
-@@ -1781,6 +1849,7 @@ var Editor = class {
+@@ -1214,6 +1290,7 @@ var Editor = class {
+ 					this.#cancelEditPrediction(true);
+ 					return;
+ 				}
++				if (!e.isComposing) this.#abandonComposition();
+ 				e.preventDefault();
+ 				this.#handleInput(e.inputType, e.data);
+ 			}),
+@@ -1230,9 +1307,8 @@ var Editor = class {
+ 			addEventListener(contentEl, "compositionend", (e) => {
+ 				if (!targetIsContentElement(e)) return;
+ 				this.#shouldIgnoreSelectionChange = false;
+-				const wasComposing = this.#isComposing;
+ 				this.#isComposing = false;
+-				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
++				if (e.data !== "") this.#handleInput("insertText", e.data);
+ 			}, { passive: true })
+ 		];
+ 		const deletionsCode = this.#fileContainer?.shadowRoot?.querySelector("[data-deletions]");
+@@ -1781,6 +1857,7 @@ var Editor = class {
  		const gutterWidthChanged = this.#getGutterWidth() !== prevGutterWidth;
  		const contentWidthChanged = this.#getContentWidth() !== prevContentWidth;
  		if (!gutterWidthChanged && !contentWidthChanged) return;
@@ -263,7 +299,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#lineElementsCache.clear();
  		this.#lastAccessedCharX = void 0;
  		this.#metrics.clearTextWidthCache();
-@@ -1790,10 +1859,9 @@ var Editor = class {
+@@ -1790,10 +1867,9 @@ var Editor = class {
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -275,7 +311,16 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#renderCarets();
  	};
  	#remeasureMetricsOnFontLoad() {
-@@ -2072,6 +2140,7 @@ var Editor = class {
+@@ -1962,7 +2038,7 @@ var Editor = class {
+ 				}
+ 				this.#contentElement?.focus({ preventScroll });
+ 				queueRender(() => {
+-					this.#shouldIgnoreSelectionChange = false;
++					if (!this.#isComposing) this.#shouldIgnoreSelectionChange = false;
+ 				});
+ 			});
+ 		} else if (shouldFocus?.() !== false) this.#contentElement?.focus({ preventScroll });
+@@ -2072,6 +2148,7 @@ var Editor = class {
  		];
  		try {
  			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
@@ -283,7 +328,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		} catch (err) {
  			console.error("[diffs/editor] failed to update window selection:", err);
  		}
-@@ -3423,7 +3492,17 @@ var Editor = class {
+@@ -3423,7 +3500,17 @@ var Editor = class {
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -302,7 +347,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		else if (textDocument != null) {
  			this.#applySuspendedDocumentChange?.(textDocument, newLineAnnotations);
  			if (newLineAnnotations != null) this.#lineAnnotations = newLineAnnotations;
-@@ -3433,7 +3512,7 @@ var Editor = class {
+@@ -3433,7 +3520,7 @@ var Editor = class {
  		this.#checkpointEditSessionState();
  		this.#recordEditPredictionHistory(change, options?.editSource ?? "user");
  		this.#scheduleEditPrediction();

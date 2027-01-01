@@ -115,7 +115,8 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import {
-  requestNestedRoutePrimaryEditorFocus,
+  leaveFocusWhile,
+  requestNestedRouteDomFocus,
   resetNestedRouteDomFocusForTests,
 } from "@/lib/nested-route-dom-focus";
 import {
@@ -349,7 +350,7 @@ const testState = vi.hoisted<TestState>(() => ({
     closeCanvasTab: vi.fn(),
     replaceArtifactTileInTab: vi.fn(),
     selfDeletedArtifactIds: new Set<string>(),
-    ownArtifactDeletionTabs: new Map<string, symbol>(),
+    ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
     unmarkArtifactSelfDeleted: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
     closedTilePayloadsByTabId: {},
@@ -922,7 +923,7 @@ function resetStores(): void {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     selfDeletedArtifactIds: new Set<string>(),
-    ownArtifactDeletionTabs: new Map<string, symbol>(),
+    ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
   });
   forgetListedSandboxStates();
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
@@ -5103,10 +5104,12 @@ describe("useEpicRouteSynchronization", () => {
     paneEl.appendChild(tileEl);
     document.body.appendChild(paneEl);
 
-    requestNestedRoutePrimaryEditorFocus(EPIC_ID, TAB_ID, {
-      paneId: "pane-target",
-      tileInstanceId: "tile-target",
-    });
+    requestNestedRouteDomFocus(
+      EPIC_ID,
+      TAB_ID,
+      { paneId: "pane-target", tileInstanceId: "tile-target" },
+      "primary-editor",
+    );
 
     try {
       renderHook(
@@ -5134,6 +5137,82 @@ describe("useEpicRouteSynchronization", () => {
       paneEl.remove();
     }
   });
+
+  it.each([
+    {
+      move: "leaves the focus",
+      where: "in a text box in sight",
+      leaves: true,
+      inBox: true,
+      ends: "box",
+    },
+    {
+      move: "leaves the focus",
+      where: "on the body",
+      leaves: true,
+      inBox: false,
+      ends: "tile",
+    },
+    {
+      move: "says nothing of it",
+      where: "in a text box in sight",
+      leaves: false,
+      inBox: true,
+      ends: "tile",
+    },
+  ])(
+    "gives the focus to the $ends after a move that $move, made with it $where",
+    async ({ leaves, inBox, ends }) => {
+      testState.nestedFocusEnabled = true;
+      const target = { paneId: "pane-target", tileInstanceId: "tile-target" };
+      setSinglePaneCanvas(
+        target.paneId,
+        [specTile("spec-target", target.tileInstanceId, "Target")],
+        target.tileInstanceId,
+      );
+      const box = document.createElement("textarea");
+      const paneEl = document.createElement("div");
+      paneEl.setAttribute("data-group-id", target.paneId);
+      paneEl.setAttribute("data-active", "true");
+      const tileEl = document.createElement("div");
+      tileEl.setAttribute("data-tab-instance-id", target.tileInstanceId);
+      tileEl.setAttribute("data-selected", "true");
+      tileEl.tabIndex = -1;
+      paneEl.appendChild(tileEl);
+      document.body.append(box, paneEl);
+      if (inBox) box.focus();
+
+      try {
+        // A tab, a link or a mention moves without any note of the focus.
+        if (leaves) {
+          leaveFocusWhile(() =>
+            requestNestedRouteDomFocus(EPIC_ID, TAB_ID, target, "tile"),
+          );
+        }
+        renderHook(
+          (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+          {
+            initialProps: {
+              epicId: EPIC_ID,
+              tabId: TAB_ID,
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
+              focusThreadId: undefined,
+              focusPaneId: target.paneId,
+              focusTileInstanceId: target.tileInstanceId,
+            },
+          },
+        );
+
+        await flushFocusRestore();
+        expect(document.activeElement).toBe(ends === "box" ? box : tileEl);
+      } finally {
+        box.remove();
+        paneEl.remove();
+      }
+    },
+  );
 
   it("does not re-focus the tile when a rename fires while focus sits outside it (tab-strip rename)", async () => {
     testState.nestedFocusEnabled = true;

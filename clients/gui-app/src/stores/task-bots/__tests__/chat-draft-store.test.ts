@@ -446,7 +446,7 @@ describe("a bot draft's computer and settings", () => {
     const store = await loadStore();
     const draft = await store.createChatDraft(TARGET, null);
     await store.setChatDraftHost(draft, "host-2", "person");
-    await store.recordDraftPick(draft, {}, SETTINGS);
+    await store.recordDraftPick(draft, {}, SETTINGS, false);
     const picked = await store.readChatDraft(USER, draft.id);
     expect(picked).toMatchObject({ hostId: "host-2", settings: SETTINGS });
     await store.changeChatDraft(draft, (current) => ({
@@ -459,6 +459,7 @@ describe("a bot draft's computer and settings", () => {
       draft,
       {},
       { ...SETTINGS, model: "claude-opus" },
+      false,
     );
 
     expect(await store.readChatDraft(USER, draft.id)).toMatchObject({

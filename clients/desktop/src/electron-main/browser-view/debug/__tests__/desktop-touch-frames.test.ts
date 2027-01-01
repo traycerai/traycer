@@ -12,6 +12,7 @@ import {
   type GuestEmbedPlace,
   type GuestEmbedQuestion,
 } from "../../../../ipc-contracts/guest-embed-channel";
+import { trackBrowserViewPopupGesture } from "../../manager/browser-view-popup-gesture";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchFrames,
@@ -847,6 +848,87 @@ describe("DesktopTouchFrames", () => {
     vi.useRealTimers();
   });
 
+  it("grants a frame tap once, during the actual lift, and never for a drag", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    const gesture = trackBrowserViewPopupGesture(
+      harness.webContents,
+      () => 1_000,
+    );
+    const send = async (step: TouchCommand) => {
+      harness.session.touchArrived(step, true);
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, step),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    const point = { id: 1, x: 100, y: 260 };
+    const grants: boolean[] = [];
+    harness.webContents.debugger.onSendCommand = ({
+      method,
+      params,
+      sessionId,
+    }) => {
+      if (
+        method === "Input.dispatchTouchEvent" &&
+        sessionId !== undefined &&
+        params["type"] === "touchEnd"
+      ) {
+        grants.push(gesture.consume());
+      }
+    };
+    await send(touchCommand("touchStart", [point]));
+    expect(gesture.consume()).toBe(false);
+    await send(touchCommand("touchEnd", []));
+    expect(gesture.consume()).toBe(false);
+    await send(touchCommand("touchStart", [point]));
+    await send(touchCommand("touchMove", [{ ...point, y: 310 }]));
+    await send(touchCommand("touchEnd", []));
+    expect(grants).toEqual([true, false]);
+    gesture.dispose();
+    release();
+  });
+
+  it.each([false, true])(
+    "a failed lift revokes only its own tap (later press: %s)",
+    async (laterPress) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      const gesture = trackBrowserViewPopupGesture(
+        harness.webContents,
+        () => 1_000,
+      );
+      const press = touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]);
+      harness.session.touchArrived(press, true);
+      await harness.session.dispatch(ROOT_TARGET, press);
+      const send = harness.webContents.debugger.sendCommand;
+      let sentLift = false;
+      harness.webContents.debugger.sendCommand = (
+        method,
+        params,
+        sessionId,
+      ) => {
+        if (
+          method !== "Input.dispatchTouchEvent" ||
+          params["type"] !== "touchEnd"
+        )
+          return send(method, params, sessionId);
+        sentLift = true;
+        if (laterPress)
+          harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
+        return Promise.reject(new Error("lift refused"));
+      };
+      const lift = touchCommand("touchEnd", []);
+      harness.session.touchArrived(lift, true);
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, lift),
+      ).resolves.toMatchObject({ ok: false });
+      expect(sentLift).toBe(true);
+      expect(gesture.consume()).toBe(laterPress);
+      gesture.dispose();
+      release();
+    },
+  );
+
   it("pins 0 -> 1 to root or OOPIF via hit-test + box model, reuses pinned OOPIF across 2nd-5th contacts without hopping, and resolves fresh after -> 0", async () => {
     const sent: RecordedCommand[] = [];
     const harness = new TouchSceneHarness(twoOopifScenes());
@@ -1160,6 +1242,44 @@ describe("DesktopTouchFrames", () => {
   const isLift = (command: RecordedCommand): boolean =>
     command.method === "Input.dispatchTouchEvent" &&
     command.params["type"] === "touchEnd";
+
+  it.each(["detach", "other", "key", "cancel"])(
+    "keeps the pending lift tied to its own document and contact (%s)",
+    async (kind) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      if (kind === "other") await attachedFrameSession(harness, "oopif-b");
+      vi.useFakeTimers();
+      const gesture = trackBrowserViewPopupGesture(harness.webContents, () =>
+        Date.now(),
+      );
+      const down = touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]);
+      harness.session.touchArrived(down, true);
+      await harness.session.dispatch(ROOT_TARGET, down);
+      const answer = harness.holdAnswer(isLift);
+      const up = touchCommand("touchEnd", []);
+      harness.session.touchArrived(up, true);
+      const result = harness.session.dispatch(ROOT_TARGET, up);
+      await answer.reached;
+      if (kind === "key")
+        harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
+      if (kind === "cancel") await harness.session.resetTouchViewport();
+      else {
+        const frameId = kind === "other" ? "oopif-b" : "oopif-a";
+        expect(harness.sessionByFrameId.has(frameId)).toBe(true);
+        harness.detachFrame(frameId);
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      const first = gesture.consume();
+      const second = gesture.consume();
+      answer.release();
+      await result;
+      release();
+      gesture.dispose();
+      expect(second).toBe(false);
+      expect(first).toBe(kind === "other" || kind === "key");
+    },
+  );
 
   it("stays busy until 350 ms after the page answers the lift, however late that is", async () => {
     const harness = new TouchSceneHarness(twoOopifScenes());

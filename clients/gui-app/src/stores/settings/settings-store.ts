@@ -68,6 +68,7 @@ import {
 } from "@/lib/notifications/notification-chime";
 import {
   DEFAULT_NOTIFICATION_NOTIFY,
+  resolvePersistedNotificationNotify,
   type NotificationNotifyByEvent,
 } from "@/lib/notifications/notification-notify";
 import {
@@ -1076,25 +1077,6 @@ function resolvePersistedNotificationChimeSounds(
     }
   }
 
-  return resolved;
-}
-
-/**
- * Per kind, the stored switch when it is a boolean and the default otherwise:
- * a blob written before the switches existed, or before a kind was added,
- * takes that kind's default rather than turning it on or off by accident.
- */
-function resolvePersistedNotificationNotify(
-  value: unknown,
-): NotificationNotifyByEvent {
-  const persisted = isRecord(value) ? value : {};
-  const resolved: Record<NotificationChimeEventType, boolean> = {
-    ...DEFAULT_NOTIFICATION_NOTIFY,
-  };
-  for (const eventType of NOTIFICATION_CHIME_EVENT_TYPES) {
-    const stored = persisted[eventType];
-    if (typeof stored === "boolean") resolved[eventType] = stored;
-  }
   return resolved;
 }
 

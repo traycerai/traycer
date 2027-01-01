@@ -26,6 +26,8 @@ import {
   runPendingDispatch,
 } from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { appLogger } from "@/lib/logger";
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
+import type { PendingStageRetryRequest } from "@/lib/sandboxes/pending-stage-storage";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -245,7 +247,12 @@ import {
   stagedRunActive,
   pendingProbePauseMs,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { OLDER_COMPUTER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
+import {
+  olderComputerLeavesAccount,
+  readMessageAccount,
+  settingsForComputer,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import {
@@ -1390,6 +1397,24 @@ function PendingSendDelivery(
   return null;
 }
 
+/**
+ * Whether a request is still this stage's to run. One whose payer cannot be
+ * read runs nothing, since its Retry may create again.
+ */
+function retryStillAsked(
+  retry: PendingStageRetryRequest,
+  send: PendingSandboxSend,
+  stage: StagedSandbox,
+): boolean {
+  return (
+    retry.userId === send.userId &&
+    retry.clientRequestId === stage.clientRequestId &&
+    retry.id !== stage.retryHandledId &&
+    (retry.pressedAccount === undefined ||
+      accountContextSchema.safeParse(retry.pressedAccount).success)
+  );
+}
+
 /** Resolve and acknowledge the current mailbox before executing any accepted intent. */
 function pendingStageObservation(
   id: string,
@@ -1414,9 +1439,7 @@ function pendingStageObservation(
   const action = retry?.action ?? "send-again";
   const requestedRetry =
     retry !== undefined &&
-    retry.userId === send.userId &&
-    retry.clientRequestId === stage.clientRequestId &&
-    retry.id !== stage.retryHandledId &&
+    retryStillAsked(retry, send, stage) &&
     !retryAimsAtGoneSandbox(action, stage);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const decision = transitionPendingSend(
@@ -1438,6 +1461,7 @@ function pendingStageObservation(
     stage,
     action,
     manualRetry: requestedRetry,
+    pressedAccount: retry?.pressedAccount,
     decision,
     rowState,
   };
@@ -1541,21 +1565,32 @@ function preparePendingReadySend(input: {
   readonly opencodeLine: OpencodeLine | null;
 }): void {
   const { send, stage, client } = input;
-  const settings = {
-    ...send.settings,
-    model: input.model ?? send.settings.model,
-    profileId:
-      send.request.kind === "chat"
-        ? input.profileId
-        : resolveSeededProfileId(
-            send.settings.profileId,
-            input.profiles,
-            input.removedProfiles,
-            true,
-          ),
-  };
   const hostId = stage.createdHostId;
   if (hostId === null) return;
+  // A team's sandbox is its team's to pay, whatever its version reads.
+  if (
+    stage.target.configuration.kind !== "team" &&
+    olderComputerLeavesAccount(send.settings, hostId)
+  ) {
+    holdForOlderComputer(send);
+    return;
+  }
+  const settings = settingsForComputer(
+    {
+      ...send.settings,
+      model: input.model ?? send.settings.model,
+      profileId:
+        send.request.kind === "chat"
+          ? input.profileId
+          : resolveSeededProfileId(
+              send.settings.profileId,
+              input.profiles,
+              input.removedProfiles,
+              true,
+            ),
+    },
+    hostId,
+  );
   if (send.request.kind === "fork")
     deliverPendingFork({
       settingsCurrent: input.settingsCurrent,
@@ -1580,6 +1615,19 @@ function preparePendingReadySend(input: {
       supplyFiles: input.supplyFiles,
       opencodeLine: input.opencodeLine,
     });
+}
+
+/** Keeps what was to be sent, with Retry and give back, and says why. */
+function holdForOlderComputer(send: PendingSandboxSend): void {
+  const surfaceKey = pendingSendSurfaceKey(send.id);
+  const decision = transitionPendingSend(
+    pendingSendState(send, stageBlocker(readStagedSandbox(surfaceKey))),
+    "prepare-failed",
+    pendingSendFactsFor(send, UNKNOWN_PENDING_SEND_FACTS),
+  );
+  if (!decision.effects.includes("report-not-sent")) return;
+  notSent(surfaceKey);
+  toast.error(OLDER_COMPUTER_ACCOUNT_HINT);
 }
 
 type PendingProbe = Pick<UseQueryResult, "dataUpdatedAt" | "refetch">;
@@ -2255,7 +2303,7 @@ function deliverPendingSend(input: {
             content: input.content,
             sender: { type: "user", userId: send.userId },
             settings,
-            accountContext: useAccountContextStore.getState().accountContext,
+            accountContext: readMessageAccount(send.settings, hostId),
             sentFromHostId: readLocalHostIdSnapshot(),
             ...(send.request.kind === "chat" &&
             send.request.browserAnnotations !== undefined

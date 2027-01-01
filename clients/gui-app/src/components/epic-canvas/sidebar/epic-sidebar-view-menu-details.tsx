@@ -1,3 +1,8 @@
+import {
+  BOTS_ORDERING_FIELDS,
+  botsOrderingWithField,
+  type BotsOrdering,
+} from "@/lib/bots-in-tasks/bots-ordering";
 import type { CSSProperties } from "react";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
@@ -21,6 +26,7 @@ import {
   type SortMode,
 } from "@/lib/epic-sort";
 import {
+  flipDirection,
   useArtifactTypeFilter,
   useLeftPanelStore,
   type ChatArchiveVisibility,
@@ -31,6 +37,31 @@ import {
   CHAT_OWNERSHIP_OPTIONS,
   CUSTOM_ORDERING_LABEL,
 } from "./epic-sidebar-view-menu-shared";
+
+/** The Bots list's ordering: Custom, or a sort and its direction. */
+export function BotsOrderingDetail(props: {
+  readonly choose: (ordering: BotsOrdering) => void;
+  readonly ordering: BotsOrdering;
+  readonly rowClassName: string;
+}) {
+  const { choose, ordering } = props;
+  return (
+    <OrderingDetail
+      fields={BOTS_ORDERING_FIELDS}
+      sort={ordering}
+      rowClassName={props.rowClassName}
+      onCustom={() => choose(null)}
+      onFieldChange={(field) => choose(botsOrderingWithField(ordering, field))}
+      onToggleDirection={() => {
+        if (ordering === null) return;
+        choose({
+          ...ordering,
+          direction: flipDirection(ordering.direction),
+        });
+      }}
+    />
+  );
+}
 
 const CUSTOM_ORDERING = "custom";
 

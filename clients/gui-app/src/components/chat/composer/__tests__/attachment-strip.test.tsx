@@ -134,6 +134,54 @@ describe("AttachmentStrip", () => {
 
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
+
+  it("takes nothing off a message being sent", () => {
+    const quote: JsonContent = {
+      type: "blockquote",
+      content: ["PR acme/garden#482", "description", "", "Adds petals."].map(
+        (text) => ({
+          type: "paragraph",
+          content: text === "" ? [] : [{ type: "text", text }],
+        }),
+      ),
+    };
+    render(
+      <TooltipProvider>
+        <AttachmentStrip
+          content={{
+            type: "doc",
+            content: [
+              quote,
+              { type: "paragraph", content: [imageNode("img-1")] },
+            ],
+          }}
+          onRemoveImage={() => undefined}
+          locked
+          onReplaceContent={() => undefined}
+          fetcher={FETCHER}
+          sessionObjectUrl={() => null}
+          comments={{
+            records: [note(1)],
+            remove: () => () => undefined,
+            imageFetcher: FETCHER,
+            sessionObjectUrl: () => null,
+            opensIn: { epicId: "epic-1", covers: [] },
+          }}
+        />
+      </TooltipProvider>,
+    );
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Remove/ })
+        .map((button) => [
+          button.getAttribute("aria-label"),
+          button.hasAttribute("disabled"),
+        ]),
+    ).toEqual([
+      ["Remove annotation", true],
+      ["Remove quote", true],
+    ]);
+  });
 });
 
 const FETCHER = {
@@ -205,7 +253,7 @@ function Box(props: {
           },
           imageFetcher: FETCHER,
           sessionObjectUrl: () => null,
-          opensIn: { epicId: "epic-1", onOpen: null },
+          opensIn: { epicId: "epic-1", covers: [] },
         }}
       />
     </TooltipProvider>

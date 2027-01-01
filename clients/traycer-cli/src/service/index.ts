@@ -21,19 +21,24 @@ import { serviceLabelFor } from "./label";
 import type { Environment } from "../runner/environment";
 import {
   createLinuxController,
+  linuxRemovalState,
   linuxServiceMayRespawn,
   linuxSystemdManagerAbsent,
   linuxUserManagerUnreachable,
 } from "./platforms/linux";
 import {
   createMacosController,
+  macRemovalSlotEmpty,
   macosServiceMayRespawn,
 } from "./platforms/macos";
 import {
   createWindowsController,
+  windowsRemovalSlotEmpty,
+  windowsCrashAncestryKnown,
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -114,7 +119,11 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
-  /** Full host uninstall can explicitly force the Windows teardown. */
+  /** The removal claim already stopped the host. A second stop could hit a successor. */
+  readonly removalStopped?: true;
+  /** Called immediately before the first change to the registration. */
+  readonly onRemovalStarted?: () => void;
+  /** An explicit forced uninstall must still refuse an unrelated successor. */
   readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
@@ -124,9 +133,8 @@ export interface UninstallServiceOptions {
    * live beside it in one slot (a start declines to a live incumbent), so
    * there is nothing of the service's left to take down.
    *
-   * `null` when the caller read none, or when it takes the host down itself
-   * (`host uninstall --all`): the uninstall then also ends whatever the
-   * service runs, as it always has.
+   * `null` when the caller read none. Host removal first stops the
+   * identified host, then refuses a successor before deregistration.
    */
   readonly leaveForegroundRun: ForegroundHostRun | null;
 }
@@ -470,7 +478,7 @@ async function announceStop(
   // only thing telling it the death was asked for. Proceeding without it
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
-  mode: "ordinary" | "force" | "cooperative-restart",
+  mode: "ordinary" | "force" | "cooperative-restart" | "removal",
 ): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
   if (persisted) return persisted;
@@ -486,6 +494,15 @@ async function announceStop(
       exitCode: 1,
     });
   }
+  if (mode === "removal") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+      message:
+        "Could not record the removal request. Check that the Traycer host directory is writable, then try again.",
+      details: { environment, reason },
+      exitCode: 1,
+    });
+  }
   const why =
     mode === "force"
       ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
@@ -496,6 +513,47 @@ async function announceStop(
     details: { environment, reason },
     exitCode: 1,
   });
+}
+
+export async function canRequestCrashExit(
+  environment: Environment,
+  supervisor: number,
+): Promise<boolean> {
+  return (
+    process.platform !== "win32" ||
+    windowsCrashAncestryKnown(serviceLabelFor(environment), supervisor)
+  );
+}
+
+export async function removalSlotEmpty(
+  environment: Environment,
+  recovery: {
+    explain: (message: string) => void;
+    macScheduled: string;
+  } | null,
+): Promise<boolean> {
+  const explain = recovery?.explain ?? null;
+  if (!removalRecordsClear(environment)) return false;
+  if (process.platform === "win32")
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
+  if (process.platform === "darwin")
+    return macRemovalSlotEmpty(serviceLabelFor(environment), () =>
+      recovery?.explain(recovery.macScheduled),
+    );
+  return (
+    process.platform === "linux" &&
+    (await linuxRemovalState(serviceLabelFor(environment), null, explain)) !==
+      null
+  );
+}
+
+export async function announceRemoval(
+  environment: ServiceLabel["environment"],
+): Promise<(() => Promise<void>) | undefined> {
+  return undoUncommittedStop(
+    environment,
+    await announceStop(environment, "uninstall", "removal"),
+  );
 }
 
 function undoUncommittedStop(
@@ -586,11 +644,30 @@ export function withCliInvocationRecord(
       // it is `withStopIntent`'s own contract for any composition that lacks
       // this decorator, and a second cgroup read costs nothing.
       await assertNotInsideHostUnit();
+      const begin = options.onRemovalStarted;
       return runServiceUninstallWithInvocationRecord({
         environment: options.label.environment,
         hostHomeDir: hostHomeDir(options.label.environment),
         serviceLabel: options.label.id,
-        uninstall: () => controller.uninstall(options),
+        uninstall: async () => {
+          if (begin === undefined) return controller.uninstall(options);
+          // A preflight refusal inside the transaction leaves the live
+          // registration intact. Only a started teardown can make it stale.
+          let started = false;
+          try {
+            await controller.uninstall({
+              ...options,
+              onRemovalStarted: () => {
+                started = true;
+                begin();
+              },
+            });
+            return;
+          } catch (cause) {
+            if (started) throw cause;
+            return { refused: cause };
+          }
+        },
         waitMs: CLI_INVOCATION_TXN_WAIT_MS,
         pollIntervalMs: CLI_INVOCATION_TXN_POLL_MS,
       });
@@ -745,7 +822,7 @@ export function withStopIntent(
       // behind would tell that host's own supervisor its child's next exit
       // was asked for. Nor is any existing intent retired on a failure: it
       // is not this uninstall's.
-      if (options.leaveForegroundRun !== null) {
+      if (options.leaveForegroundRun !== null || options.removalStopped) {
         return controller.uninstall(options);
       }
       await announceStop(options.label.environment, "uninstall", "ordinary");

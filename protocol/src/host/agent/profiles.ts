@@ -34,6 +34,7 @@ import {
   providerProfileRateLimitStatusSchema,
   providerLocalSignInStatusSchema,
 } from "@traycer/protocol/host/provider-schemas";
+import { traycerProfileScopeSchema } from "@traycer/protocol/host/traycer-account-profile";
 import {
   degradeProviderRateLimitsToV151,
   mapCursorAvailableToUnavailable,
@@ -113,9 +114,20 @@ const agentListProviderProfilesResponseSchemaV7 = lazySchema(() =>
     profiles: z.array(agentProviderProfileSummarySchema),
   }),
 );
-export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+/** Frozen 7.1 response, before 7.2 said which Traycer accounts can pay. */
+const agentListProviderProfilesResponseSchemaV71 = lazySchema(() =>
   agentListProviderProfilesResponseSchemaV7.extend({
     localSignInStatus: providerLocalSignInStatusSchema.optional(),
+  }),
+);
+/**
+ * `traycerProfileScope` rides only on an answer for the Traycer harness. With
+ * it, `ambient` is Personal and each `profile` row is a team the person has a
+ * seat in.
+ */
+export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+  agentListProviderProfilesResponseSchemaV71.extend({
+    traycerProfileScope: traycerProfileScopeSchema.optional(),
   }),
 );
 export type AgentListProviderProfilesResponse = z.infer<
@@ -278,6 +290,13 @@ export const agentListProviderProfilesV71 = defineRpcContract({
   method: "agent.listProviderProfiles",
   schemaVersion: { major: 7, minor: 1 } as const,
   requestSchema: agentListProviderProfilesRequestSchema,
+  responseSchema: agentListProviderProfilesResponseSchemaV71,
+});
+
+export const agentListProviderProfilesV72 = defineRpcContract({
+  method: "agent.listProviderProfiles",
+  schemaVersion: { major: 7, minor: 2 } as const,
+  requestSchema: agentListProviderProfilesRequestSchema,
   responseSchema: agentListProviderProfilesResponseSchema,
 });
 
@@ -287,6 +306,16 @@ export const agentListProviderProfilesUpgradeV70ToV71 = defineUpgradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 7, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const agentListProviderProfilesUpgradeV71ToV72 = defineUpgradePath<
+  typeof agentListProviderProfilesV71,
+  typeof agentListProviderProfilesV72
+>({
+  from: { major: 7, minor: 1 },
+  to: { major: 7, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -301,11 +330,11 @@ export const agentListProviderProfilesUpgradeV60ToV70 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentListProviderProfilesDowngradeV71ToV60 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV60 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV60
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -328,11 +357,11 @@ export const agentListProviderProfilesDowngradeV71ToV60 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV71ToV50 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV50 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV50
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -355,11 +384,11 @@ export const agentListProviderProfilesDowngradeV71ToV50 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV71ToV40 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV40 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV40
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -379,11 +408,11 @@ export const agentListProviderProfilesDowngradeV71ToV40 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV71ToV30 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV30 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV30
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -403,11 +432,11 @@ export const agentListProviderProfilesDowngradeV71ToV30 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV71ToV20 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV20 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV20
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -427,11 +456,11 @@ export const agentListProviderProfilesDowngradeV71ToV20 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV71ToV10 = defineDowngradePath<
-  typeof agentListProviderProfilesV71,
+export const agentListProviderProfilesDowngradeV72ToV10 = defineDowngradePath<
+  typeof agentListProviderProfilesV72,
   typeof agentListProviderProfilesV10
 >({
-  from: { major: 7, minor: 1 },
+  from: { major: 7, minor: 2 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {

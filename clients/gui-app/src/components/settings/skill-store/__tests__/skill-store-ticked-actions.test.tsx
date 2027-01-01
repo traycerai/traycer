@@ -273,7 +273,8 @@ describe("what is done to several ticked skills", () => {
     {
       of: "one that everyone has",
       answers: { alpha: "live_here" },
-      notice: "Deleted 1 skill in Acme. An admin decides for the rest.",
+      notice:
+        "Deleted 1 skill in Acme. An admin or editor decides for the rest.",
     },
     {
       of: "five of which one everyone has and two wait whole",
@@ -285,7 +286,7 @@ describe("what is done to several ticked skills", () => {
         epsilon: "waiting",
       },
       notice:
-        "Deleted 3 skills, 1 of them only in Acme. An admin decides for the rest. 2 wait for an admin.",
+        "Deleted 3 skills, 1 of them only in Acme. An admin or editor decides for the rest. 2 wait for an admin or editor.",
     },
   ])(
     "say what of a member's deletion an admin still decides on, of $of",

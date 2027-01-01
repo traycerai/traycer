@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import * as Sentry from "@sentry/node";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { spawnAckSentryTags } from "../host/spawn-ack-tags";
@@ -191,8 +192,12 @@ async function reportCommandFailure(
     defaultRepeatGateIo,
   );
   if (decision.kind === "report") {
-    const extra = { repeatsSinceLastReport: decision.repeatsSinceLastReport };
-    const tags = spawnAckSentryTags(err) ?? windowsHandoffSentryTags(cliErr);
+    const { repeatsSinceLastReport } = decision;
+    const extra = { repeatsSinceLastReport, ...cliErr.verification };
+    const tags =
+      err instanceof WindowsStartEvidenceTimeout
+        ? err.sentryTags()
+        : (spawnAckSentryTags(err) ?? windowsHandoffSentryTags(cliErr));
     Sentry.captureException(err, tags === null ? { extra } : { extra, tags });
     return;
   }
